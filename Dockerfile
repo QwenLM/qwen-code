@@ -156,7 +156,7 @@ RUN set -e; \
     if [ "${install_rc}" -ne 0 ]; then \
       cat "${install_log}" >&2; \
       if ! grep -Eq 'npm (error|ERR!) code (ELIFECYCLE|EACCES|EPERM|ENOSPC)' "${install_log}" && \
-         grep -Eq 'npm (error|ERR!) code (E404|E5[0-9]{2}|ETARGET|EINTEGRITY|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|EPROTO|FETCH_ERROR)|HTTP 5[0-9]{2}|socket hang up|FetchError' "${install_log}"; then \
+         grep -Eq 'npm (error|ERR!) code (E4[0-9]{2}|E5[0-9]{2}|ETARGET|EINTEGRITY|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|EPROTO|FETCH_ERROR)|HTTP 5[0-9]{2}|socket hang up|FetchError' "${install_log}"; then \
         rm -f "${install_log}"; \
         echo "Warning: npm install -g via configured registry mirror failed; falling back to default registry" >&2; \
         env -u NPM_CONFIG_REGISTRY -u npm_config_registry \

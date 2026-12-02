@@ -3428,9 +3428,9 @@ esac`,
         '--build-arg https_proxy=http://172.17.0.1:7890',
       );
       const expectedNoProxy =
-        'localhost,127.0.0.1,::1,.aliyuncs.com,mirrors.cloud.aliyuncs.com,registry.npmmirror.com,.npmmirror.com';
-      expect(buildLine).toContain(`--build-arg NO_PROXY=${expectedNoProxy}`);
-      expect(buildLine).toContain(`--build-arg no_proxy=${expectedNoProxy}`);
+        'localhost,127.0.0.1,[::1],.aliyuncs.com,mirrors.cloud.aliyuncs.com,registry.npmmirror.com,.npmmirror.com';
+      expect(buildLine).toContain(`--build-arg 'NO_PROXY=${expectedNoProxy}'`);
+      expect(buildLine).toContain(`--build-arg 'no_proxy=${expectedNoProxy}'`);
       expect(buildLine).not.toContain('127.0.0.1:7890');
       expect(buildLine).not.toContain('*');
     },
@@ -3452,7 +3452,7 @@ esac`,
         .find((line) => line.startsWith('npm run build:sandbox'));
       expect(buildLine).toContain('--build-arg APT_MIRROR=mirrors.aliyun.com');
       expect(buildLine).toContain(
-        '--build-arg NO_PROXY=localhost,127.0.0.1,::1,mirrors.aliyun.com',
+        "--build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],mirrors.aliyun.com'",
       );
     },
   );
@@ -3477,7 +3477,7 @@ esac`,
         '--build-arg NPM_CONFIG_REGISTRY=https://mirrors.example-npm.internal/npm/',
       );
       expect(buildLine).toContain(
-        '--build-arg NO_PROXY=localhost,127.0.0.1,::1,mirrors.cloud.aliyuncs.com,mirrors.example-npm.internal',
+        "--build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],mirrors.cloud.aliyuncs.com,mirrors.example-npm.internal'",
       );
       expect(buildLine).not.toContain('.npmmirror.com');
     },

@@ -310,8 +310,10 @@ _docker_build_normalize_no_proxy() {
   done
 
   local item_re='^[A-Za-z0-9._:/-]+$'
+  local ipv6_host_re='^[0-9a-f:.]+$'
+  local seen=''
   local out=''
-  local raw_item item
+  local raw_item item emitted
   local -a raw_items=()
   # Use `read -r -a` instead of unquoted word-splitting so wildcard entries such
   # as `*.aliyuncs.com` never trigger pathname expansion (globbing).
@@ -325,7 +327,10 @@ _docker_build_normalize_no_proxy() {
     if [[ "${item}" == \*.* ]]; then
       item="${item#\*}"
     fi
-    # Normalize bracketed IPv6 literals like `[::1]` to `::1` (avoids bash glob `[]`).
+    # Strip brackets for validation and deduplication, then re-bracket bare IPv6
+    # host literals on emit: Node's `URL.hostname` keeps IPv6 literals bracketed,
+    # so npm's `@npmcli/agent` only matches bracketed IPv6 entries in NO_PROXY.
+    # `_docker_build_append_build_arg` single-quotes values containing `[`/`]`.
     if [[ "${item}" == \[*\] ]]; then
       item="${item#\[}"
       item="${item%\]}"
@@ -334,13 +339,20 @@ _docker_build_normalize_no_proxy() {
       continue
     fi
     item="$(_docker_build_lowercase "${item}")"
-    case ",${out}," in
+    if [[ "${item}" == *:*:* && "${item}" != */* && "${item}" =~ ${ipv6_host_re} ]]; then
+      emitted="[${item}]"
+    else
+      emitted="${item}"
+    fi
+    case ",${seen}," in
       *",${item},"*) ;;
       *)
-        if [[ -z "${out}" ]]; then
-          out="${item}"
+        if [[ -z "${seen}" ]]; then
+          seen="${item}"
+          out="${emitted}"
         else
-          out="${out},${item}"
+          seen="${seen},${item}"
+          out="${out},${emitted}"
         fi
         ;;
     esac

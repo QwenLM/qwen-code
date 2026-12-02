@@ -1459,20 +1459,22 @@ describe('e2e workflow', () => {
         expect(explicitDefaultNpm.flags).toBe('');
 
         // Accepts scheme-less proxy, uppercase scheme, and bracketed IPv6 proxy/registry;
-        // keeps non-loopback IPv6 literals quoted in flags and unbracketed in NO_PROXY.
+        // keeps IPv6 host literals bracketed in NO_PROXY (for npm/Node URL.hostname matching)
+        // and single-quoted in BUILD_SANDBOX_FLAGS so bash never globs `[`/`]`.
         const extendedForms = await runHelper({
           HTTP_PROXY: '172.17.0.1:7890',
           HTTPS_PROXY: 'HTTP://[fd00::10]:3128/',
           NPM_CONFIG_REGISTRY: 'HTTPS://[fd00::1]:4873/npm/',
-          NO_PROXY: '[2001:db8::1], LOCALHOST, *.Aliyuncs.com, .aliyuncs.com',
+          NO_PROXY:
+            '[2001:db8::1], 2001:db8::1, 2001:db8::/32, LOCALHOST, *.Aliyuncs.com, .aliyuncs.com',
         });
         expect(extendedForms.flags).toBe(
           "--build-arg 'NPM_CONFIG_REGISTRY=https://[fd00::1]:4873/npm/'" +
             " --build-arg 'COREPACK_NPM_REGISTRY=https://[fd00::1]:4873/npm/'" +
             ' --build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
             " --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128' --build-arg 'https_proxy=http://[fd00::10]:3128'" +
-            ' --build-arg NO_PROXY=localhost,127.0.0.1,::1,2001:db8::1,.aliyuncs.com,fd00::1' +
-            ' --build-arg no_proxy=localhost,127.0.0.1,::1,2001:db8::1,.aliyuncs.com,fd00::1',
+            " --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],[2001:db8::1],2001:db8::/32,.aliyuncs.com,[fd00::1]'" +
+            " --build-arg 'no_proxy=localhost,127.0.0.1,[::1],[2001:db8::1],2001:db8::/32,.aliyuncs.com,[fd00::1]'",
         );
 
         // Treats NO_PROXY='*' as bypass-all (does not forward proxy flags, keeps mirror).
@@ -1500,8 +1502,8 @@ describe('e2e workflow', () => {
         expect(sanitized.flags).toBe(
           '--build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
             ' --build-arg HTTPS_PROXY=http://172.17.0.1:7890 --build-arg https_proxy=http://172.17.0.1:7890' +
-            ' --build-arg NO_PROXY=localhost,127.0.0.1,::1,.aliyuncs.com,10.0.0.0/8' +
-            ' --build-arg no_proxy=localhost,127.0.0.1,::1,.aliyuncs.com,10.0.0.0/8',
+            " --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],.aliyuncs.com,10.0.0.0/8'" +
+            " --build-arg 'no_proxy=localhost,127.0.0.1,[::1],.aliyuncs.com,10.0.0.0/8'",
         );
 
         // Rejects IPv6 loopback proxies, octal IPv4, and path-bearing proxies with reason logs.
@@ -1590,8 +1592,10 @@ describe('e2e workflow', () => {
             '#!/bin/sh',
             'printf "npm args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" >> "$CALLS_LOG"',
             'if [ "$FAIL_MIRROR" = "fetch" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code E404" >&2; exit 1; fi',
-            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code ELIFECYCLE" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "throttle" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code E429" >&2; echo "npm error 429 Too Many Requests" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "prebuild-install warn socket hang up" >&2; echo "npm error code ELIFECYCLE" >&2; exit 1; fi',
             'if [ "$FAIL_FALLBACK" = "1" ] && printf "%s" "$*" | grep -q "registry.npmjs.org"; then echo "npm error code ETIMEDOUT" >&2; exit 1; fi',
+            'if [ "$1" = "install" ]; then echo "RUNTIME-MIRROR-INSTALL-STDOUT-OK"; fi',
             'exit 0',
           ].join('\n'),
           { mode: 0o755 },
@@ -1737,7 +1741,33 @@ describe('e2e workflow', () => {
             `${tgzDir}/*.tgz`,
           );
 
-          // Runtime stage: registry fetch error falls back to npmjs.org via proxy.
+          // Runtime stage: mirror succeeds -> prints install output, cleans temp log, skips fallback.
+          const runtimeTmp = join(dir, 'runtime-tmp');
+          mkdirSync(runtimeTmp);
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeMirrorOk = runSh(isolatedRuntimeRun, {
+            TMPDIR: runtimeTmp,
+          });
+          expect(runtimeMirrorOk.res.status, runtimeMirrorOk.res.stderr).toBe(
+            0,
+          );
+          expect(runtimeMirrorOk.res.stderr).not.toContain('falling back');
+          expect(runtimeMirrorOk.res.stdout).toContain(
+            'RUNTIME-MIRROR-INSTALL-STDOUT-OK',
+          );
+          expect(
+            runtimeMirrorOk.calls.match(/npm args=\[install -g/g),
+          ).toHaveLength(1);
+          expect(runtimeMirrorOk.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmmirror.com ${tgzDir}/pkg.tgz]`,
+          );
+          expect(runtimeMirrorOk.calls).toContain(
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
+          );
+          expect(readdirSync(runtimeTmp)).toEqual([]);
+
+          // Runtime stage: registry fetch error (E404) falls back to npmjs.org via proxy.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
           const runtimeFallback = runSh(isolatedRuntimeRun, {
             FAIL_MIRROR: 'fetch',
           });
@@ -1751,6 +1781,22 @@ describe('e2e workflow', () => {
             `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890]`,
           );
           expect(runtimeFallback.calls).toContain(
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
+          );
+
+          // Runtime stage: registry throttling error (E429) falls back to npmjs.org via proxy.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeThrottleFallback = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'throttle',
+          });
+          expect(
+            runtimeThrottleFallback.res.status,
+            runtimeThrottleFallback.res.stderr,
+          ).toBe(0);
+          expect(runtimeThrottleFallback.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890]`,
+          );
+          expect(runtimeThrottleFallback.calls).toContain(
             'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
           );
 

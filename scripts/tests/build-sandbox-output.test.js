@@ -169,7 +169,7 @@ describe.skipIf(os.platform() === 'win32')(
 
       const { status, stderr } = runBuildSandbox({
         BUILD_SANDBOX_FLAGS:
-          "--label org.qwen-code.ci.sandbox=true --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128'",
+          "--label org.qwen-code.ci.sandbox=true --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128' --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],[fd00::1]'",
       });
       expect(status, stderr).toBe(0);
       const argv = readFileSync(argvLog, 'utf8').trim().split('\n');
@@ -178,6 +178,7 @@ describe.skipIf(os.platform() === 'win32')(
         'NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
       );
       expect(argv).toContain('HTTPS_PROXY=http://[fd00::10]:3128');
+      expect(argv).toContain('NO_PROXY=localhost,127.0.0.1,[::1],[fd00::1]');
     });
   },
 );
