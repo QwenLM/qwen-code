@@ -269,7 +269,6 @@ describe('SettingsDialog', () => {
       // Should show some default settings
       expect(output).toContain('●'); // Active indicator
     });
-
   });
 
   describe('Settings Navigation', () => {
@@ -798,7 +797,6 @@ describe('SettingsDialog', () => {
 
       unmount();
     });
-
   });
 
   describe('Scope Selection', () => {
@@ -822,7 +820,6 @@ describe('SettingsDialog', () => {
 
       unmount();
     });
-
   });
 
   describe('Restart Prompt', () => {

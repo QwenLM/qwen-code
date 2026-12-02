@@ -8017,7 +8017,6 @@ describe('InputPrompt', () => {
       expect(mockInputHistory.navigateUp).toHaveBeenCalled();
       unmount();
     });
-
   });
 });
 function clean(str: string | undefined): string {
