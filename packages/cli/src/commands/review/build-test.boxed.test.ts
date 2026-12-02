@@ -459,4 +459,52 @@ describe('run (boxed): the declared heap reaches the container', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('refuses pnpm two-phase install fail-closed before Phase 1 when TMPDIR is missing/unwritable (R2-4)', () => {
+    mocks.verdict = { kind: 'container', runtime: 'docker' };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'pnpm-tmpdir-refusal-fixture',
+        version: '1.0.0',
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        pr: 28,
+        head: 'h',
+        base: 'b',
+        mergeBase: 'b',
+        isCrossRepository: false,
+        authorAssociation: 'MEMBER',
+        diffStat: { files: 1, added: 1, deleted: 0 },
+        files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+        worktree: root,
+      }),
+    );
+
+    vi.stubEnv('TMPDIR', join(root, 'definitely-missing-pnpm-tmpdir'));
+    try {
+      const report = runBuildTest({
+        plan: planPath,
+        worktree: root,
+        out: join(root, 'out.json'),
+        timeout: 30,
+        install: true,
+        buildOnly: false,
+      });
+      expect(report.ok).toBe(false);
+      expect(report.install).toBeNull();
+      expect(report.note).toContain('pnpm staging directory');
+      expect(report.note).toContain('TMPDIR');
+      // Neither `pnpm fetch` nor `pnpm install --offline` ran inside Docker.
+      expect(callsOf('docker')).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

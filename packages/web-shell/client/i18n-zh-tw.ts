@@ -6220,7 +6220,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在每條助手回覆前顯示 [HH:MM:SS] 時間戳。',
   'settings.label.review.sandbox': '沙箱隔離被評審程式碼：review',
   'settings.description.review.sandbox':
-    '在隔離邊界內執行被評審倉庫自己的命令——共享核心沙箱下採用兩步離線安裝、構建、測試套件及變異探針——而不是直接以你的身分執行。「auto」在 docker/podman 可用時使用硬化容器，Linux 無容器時回退至 bubblewrap（`bwrap`），否則直接執行；「required」絕不在沙箱外執行；「tiered」依信任分檔（受信 PR 用容器/bwrap，不可信或高風險走硬體隔離，fail-closed）；「off」保持預設直接執行。僅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
+    '在隔離邊界內執行被評審倉庫自己的命令——共享核心沙箱下採用兩階段依賴安裝（聯網 `--ignore-scripts` 獲取 + 離線生命週期指令碼重建）、構建、測試套件及變異探針——而不是直接以你的身分執行；非沙箱命令會繼承評審程序的全部環境（在 CI 上含模型與 GitHub 憑證）。「auto」優先使用 docker/podman 硬化容器，Linux 無容器時回退至 `bwrap`，皆不可用時直接執行；「required」拒絕在沙箱外執行，僅使依賴執行的證據不可用而不中止評審；「tiered」依信任分檔（受信 PR 用容器/`bwrap`，不可信或高風險走硬體隔離，fail-closed）；「off」保持預設直接執行。僅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
   'settings.option.review.sandbox.off': '關閉（直接執行被評審程式碼）',
   'settings.option.review.sandbox.auto':
     '自動（容器或 Linux bwrap 可用時使用）',

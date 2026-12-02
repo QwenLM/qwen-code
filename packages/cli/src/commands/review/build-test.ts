@@ -1288,6 +1288,7 @@ function runBuildTestUnguarded(
   vmSession?: MicrovmBuildSession,
   corepackDir?: string,
   pnpmStageDir?: string,
+  pnpmStageUnavailableReason?: string,
 ): BuildTestReport {
   // yargs `type: 'number'` coerces `--timeout abc` to NaN rather than
   // rejecting it; NaN defeats every budget-floor comparison and reaches
@@ -1430,6 +1431,11 @@ function runBuildTestUnguarded(
       : {}),
     ...(isolateInstallScriptsOffline && pnpmStageDir
       ? { pnpmStoreDir: CONTAINER_PNPM_STORE }
+      : {}),
+    ...(isolateInstallScriptsOffline &&
+    !pnpmStageDir &&
+    pnpmStageUnavailableReason
+      ? { pnpmStageUnavailableReason }
       : {}),
     ...(vmSession ? { installComplete: () => vmSession.installed } : {}),
     exec:
@@ -1746,6 +1752,7 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
   // rather than aborting before any command or report is produced (R2-4).
   let corepackDir: string | undefined;
   let pnpmStageDir: string | undefined;
+  let pnpmStageUnavailableReason: string | undefined;
   if (
     !args.exec &&
     (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
@@ -1766,8 +1773,11 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
         mkdirSync(join(stage, 'store'), { recursive: true });
         mkdirSync(join(stage, 'cache'), { recursive: true });
         pnpmStageDir = stage;
-      } catch {
+      } catch (err) {
         pnpmStageDir = undefined;
+        const detail =
+          err instanceof Error && err.message ? err.message : String(err);
+        pnpmStageUnavailableReason = `could not create per-run pnpm staging directory under TMPDIR (${tmpdir()}): ${detail}`;
       }
     }
   }
@@ -1779,6 +1789,7 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
       vmSession,
       corepackDir,
       pnpmStageDir,
+      pnpmStageUnavailableReason,
     );
   } finally {
     for (const dir of [corepackDir, pnpmStageDir]) {

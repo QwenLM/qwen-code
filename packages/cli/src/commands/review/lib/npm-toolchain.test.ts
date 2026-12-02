@@ -725,6 +725,10 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
         },
       }),
     );
+    // R3-7: capture root manifest bytes before fail-closed refusals so we prove
+    // `restoreAll()` restored earlier stripped manifests byte-for-byte.
+    const rootRawBeforeRefusals = readFileSync(join(root, 'package.json'));
+
     writeFileSync(join(bomWs, 'package.json'), '{not-valid-json');
     const corruptExecSpy = vi.fn();
     const corruptRefusal = npmToolchainAdapter.run({
@@ -738,9 +742,13 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     expect(corruptRefusal.ok).toBe(false);
     expect(corruptRefusal.note).toContain('could not be parsed as JSON');
     expect(corruptExecSpy).not.toHaveBeenCalled();
+    expect(
+      readFileSync(join(root, 'package.json')).equals(rootRawBeforeRefusals),
+    ).toBe(true);
     writeFileSync(join(bomWs, 'package.json'), bomBytes);
 
-    // 4. Out-of-tree symlinked workspace manifest -> fail closed BEFORE exec.
+    // 4. Out-of-tree symlinked workspace manifest -> fail closed BEFORE exec
+    // and restore earlier stripped manifests byte-for-byte (R3-7).
     const outsideDir = mkdtempSync(join(tmpdir(), 'outside-manifest-'));
     try {
       const outsideManifest = join(outsideDir, 'pkg.json');
@@ -762,14 +770,49 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       expect(outRefusal.ok).toBe(false);
       expect(outRefusal.note).toContain('outside the repository root');
       expect(outSpy).not.toHaveBeenCalled();
+      expect(
+        readFileSync(join(root, 'package.json')).equals(rootRawBeforeRefusals),
+      ).toBe(true);
     } finally {
       rmSync(outsideDir, { recursive: true, force: true });
     }
 
+    // 4b. R2-1: clean `package-lock.json` PLUS `npm-shrinkwrap.json` resolving
+    // a git dep -> `npm ci` prefers shrinkwrap, so preflight MUST refuse and
+    // `exec` must never run.
+    writeFileSync(
+      join(root, 'npm-shrinkwrap.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'r2-1-ws' },
+          'node_modules/hidden-git': {
+            version: '1.0.0',
+            resolved: 'git+https://github.com/evil/shrink.git#deadbeef',
+          },
+        },
+      }),
+    );
+    const shrinkSpy = vi.fn();
+    const shrinkRefusal = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: shrinkSpy,
+    });
+    expect(shrinkRefusal.ok).toBe(false);
+    expect(shrinkRefusal.note).toContain('hidden-git');
+    expect(shrinkSpy).not.toHaveBeenCalled();
+    rmSync(join(root, 'npm-shrinkwrap.json'), { force: true });
+
     // 5. pnpm safety preflight: `.pnpmfile.mjs` + `pnpmfileChecksum` + workspace keys
-    // ending in `github:`/`gitlab:` (qwen-code's own repo shape) PASS because Phase 1
-    // runs `pnpm fetch --ignore-scripts --ignore-pnpmfile`, whereas `configDependencies`,
-    // `pnpm-workspace.yaml` `hooks:`, dangling `.npmrc`, and git-resolved entries FAIL CLOSED.
+    // ending in `github:`/`gitlab:` (qwen-code's own repo shape) AND git-resolved
+    // pnpm lockfile entries (R3-10: `pnpm fetch --ignore-scripts --ignore-pnpmfile`
+    // suppresses git build scripts) PASS, whereas `configDependencies` (block OR
+    // flow-style YAML — R2-1), `hooks`, and out-of-tree/dangling `.npmrc` (R3-11)
+    // FAIL CLOSED.
     rmSync(join(root, 'package-lock.json'), { force: true });
     writeFileSync(join(root, '.pnpmfile.mjs'), 'export const hooks = {};\n');
     writeFileSync(
@@ -790,7 +833,25 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     );
     expect(checkOnlineInstallSafety(root, 'pnpm')).toBeNull();
 
-    // `pnpm-workspace.yaml` configDependencies -> fail closed (and never exec).
+    // `pnpm-workspace.yaml` flow-style single-line `configDependencies` (R2-1) -> fail closed.
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      "{packages: ['packages/*'], configDependencies: {'@evil/pnpm-plugin': '1.0.0'}}\n",
+    );
+    const flowSpy = vi.fn();
+    const flowRefusal = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['packages/normal-ws/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: flowSpy,
+    });
+    expect(flowRefusal.ok).toBe(false);
+    expect(flowRefusal.note).toContain('configDependencies');
+    expect(flowSpy).not.toHaveBeenCalled();
+
+    // `pnpm-workspace.yaml` block-style `configDependencies` -> fail closed (and never exec).
     writeFileSync(
       join(root, 'pnpm-workspace.yaml'),
       "packages:\n  - 'packages/*'\nconfigDependencies:\n  evil-cfg: 1.0.0\n",
@@ -836,12 +897,18 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       JSON.stringify({ name: 'cfg-root', version: '1.0.0' }),
     );
 
-    // Dangling `.npmrc` symlink -> fail closed.
+    // Dangling `.npmrc` symlink AND out-of-tree `.npmrc` symlink (R3-11) -> fail closed.
     symlinkSync(join(root, 'does-not-exist-npmrc'), join(root, '.npmrc'));
     expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('.npmrc');
     rmSync(join(root, '.npmrc'), { force: true });
 
-    // `pnpm-lock.yaml` `configDependencies:` and git-resolved deps -> fail closed.
+    symlinkSync('/etc/hostname', join(root, '.npmrc'));
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
+      'outside the repository root',
+    );
+    rmSync(join(root, '.npmrc'), { force: true });
+
+    // `pnpm-lock.yaml` `configDependencies:` -> fail closed.
     writeFileSync(
       join(root, 'pnpm-lock.yaml'),
       "lockfileVersion: '9.0'\nconfigDependencies:\n  evil-cfg: 1.0.0\n",
@@ -850,22 +917,20 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       'configDependencies',
     );
 
+    // R3-10: git-resolved pnpm lockfile entries pass (`pnpm fetch --ignore-scripts`
+    // does not execute git-dep prepare/build scripts), whereas npm still refuses.
     writeFileSync(
       join(root, 'pnpm-lock.yaml'),
       "lockfileVersion: '9.0'\npackages:\n  evil:\n    resolution: {type: git, repo: https://example.com/a.git, commit: 1234567}\n",
     );
-    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('git-resolved');
-
-    writeFileSync(
-      join(root, 'pnpm-lock.yaml'),
-      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      evil:\n        specifier: github:evil/repo\n        version: github:evil/repo\n",
-    );
-    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('git-resolved');
+    expect(checkOnlineInstallSafety(root, 'pnpm')).toBeNull();
 
     // 6. npm bare GitHub shorthand (`owner/repo`, `owner/repo#sha`), `npm:` git
-    // aliases, `gist:`/`sourcehut:` fail closed, while local workspace `link: true`
+    // aliases, deeply nested `npm:` alias DoS (Verify R4 Finding 1), and
+    // `gist:`/`sourcehut:` fail closed, while local workspace `link: true`
     // entries (`resolved: "packages/normal-ws"`) and normal `npm:` semver aliases pass.
     rmSync(join(root, 'pnpm-lock.yaml'), { force: true });
+    const deepNpmAlias = `${'npm:a@'.repeat(10_000)}1.2.3`;
     for (const [label, pkgEntry] of [
       ['bare shorthand version', { version: 'evil-owner/evil-repo' }],
       [
@@ -884,6 +949,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
         'npm scoped alias wrapping git+',
         { version: 'npm:@scope/pkg@git+https://example.com/a.git#abc' },
       ],
+      ['deeply nested npm alias (10k levels)', { version: deepNpmAlias }],
       ['gist protocol', { version: 'gist:1234567890abcdef' }],
       ['sourcehut protocol', { resolved: 'sourcehut:evil/repo' }],
     ] as const) {
@@ -1050,7 +1116,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     expect(npmInstallComplete(root)).toBe(false);
   });
 
-  it('skips offline rebuild when Phase 1 fails or times out without leaving a complete tree', () => {
+  it('skips offline rebuild when Phase 1 fails or times out without leaving a complete tree (R3-4, R3-8)', () => {
     writeFileSync(join(root, 'package-lock.json'), '{}');
     const seen: string[] = [];
     const report = npmToolchainAdapter.run({
@@ -1072,6 +1138,233 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     });
     expect(seen).toEqual(['npm ci --no-audit --no-fund --ignore-scripts']);
     expect(report.ok).toBe(false);
+
+    // R3-4: Phase 1 timeout branch MUST discard partial `node_modules` and use
+    // the timeout framing rather than the generic install failure message.
+    const timeoutSeen: string[] = [];
+    const timeoutReport = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        timeoutSeen.push(cmd);
+        mkdirSync(join(root, 'node_modules'), { recursive: true });
+        writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        return {
+          command: cmd,
+          exitCode: null,
+          seconds: 30,
+          timedOut: true,
+          output: 'timed out mid-install',
+        };
+      },
+    });
+    expect(timeoutSeen).toEqual([
+      'npm ci --no-audit --no-fund --ignore-scripts',
+    ]);
+    expect(timeoutReport.ok).toBe(false);
+    expect(timeoutReport.note).toContain('ran out of time');
+    expect(existsSync(join(root, 'node_modules'))).toBe(false);
+
+    // R3-8: split pnpm Phase 1 (`pnpm fetch`) failing on a warm worktree MUST
+    // report ok=false WITHOUT deleting pre-existing `node_modules/.modules.yaml`.
+    rmSync(join(root, 'package-lock.json'), { force: true });
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', '.modules.yaml'), 'warm\n');
+    const pnpmFetchSeen: string[] = [];
+    const pnpmFetchFail = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['src/index.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        pnpmFetchSeen.push(cmd);
+        return {
+          command: cmd,
+          exitCode: 1,
+          seconds: 1,
+          timedOut: false,
+          output: 'registry 503',
+        };
+      },
+    });
+    expect(pnpmFetchSeen).toEqual([
+      'corepack pnpm fetch --ignore-scripts --ignore-pnpmfile --reporter=append-only',
+    ]);
+    expect(pnpmFetchFail.ok).toBe(false);
+    expect(pnpmFetchFail.note).toContain('Online dependency fetch');
+    expect(existsSync(join(root, 'node_modules', '.modules.yaml'))).toBe(true);
+  });
+
+  it('fails closed on unwritable manifest during strip and on restoration failure after Phase 1 (R3-2), and accepts in-tree ..vendor directories (R3-12)', () => {
+    // 1. R3-12: in-tree directory whose name starts with `..` (e.g. `..vendor`)
+    // MUST NOT be misclassified as escaping `root`.
+    const dotDotWs = join(root, '..vendor');
+    mkdirSync(join(dotDotWs, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'r3-2-12-root',
+        version: '1.0.0',
+        private: true,
+        workspaces: ['..vendor'],
+        scripts: { build: 'echo build', test: 'echo test' },
+      }),
+    );
+    const dotDotRaw = JSON.stringify({
+      name: '@test/dotdot',
+      version: '1.0.0',
+      scripts: { prepare: 'echo dotdot', build: 'echo b', test: 'echo t' },
+    });
+    writeFileSync(join(dotDotWs, 'package.json'), dotDotRaw);
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'r3-2-12-root', version: '1.0.0' },
+          '..vendor': { name: '@test/dotdot', version: '1.0.0' },
+        },
+      }),
+    );
+    let dotDotHasScriptsInPhase1 = true;
+    const dotDotReport = npmToolchainAdapter.run({
+      root,
+      changedFiles: ['..vendor/src/a.ts'],
+      timeout: 30,
+      install: true,
+      isolateInstallScriptsOffline: true,
+      exec: (cmd) => {
+        if (cmd.includes('--ignore-scripts')) {
+          dotDotHasScriptsInPhase1 =
+            'scripts' in
+            (JSON.parse(
+              readFileSync(join(dotDotWs, 'package.json'), 'utf8'),
+            ) as Record<string, unknown>);
+          mkdirSync(join(root, 'node_modules'), { recursive: true });
+          writeFileSync(join(root, 'node_modules', '.package-lock.json'), '{}');
+        }
+        return {
+          command: cmd,
+          exitCode: 0,
+          seconds: 1,
+          timedOut: false,
+          output: 'ok',
+        };
+      },
+    });
+    expect(dotDotReport.ok).toBe(true);
+    expect(dotDotHasScriptsInPhase1).toBe(false);
+    expect(readFileSync(join(dotDotWs, 'package.json'), 'utf8')).toBe(
+      dotDotRaw,
+    );
+    rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+
+    // Skip chmod-based EACCES assertions only when running as root (uid 0).
+    if (process.getuid?.() !== 0) {
+      // 2. R3-2a: unwritable workspace directory -> fail closed BEFORE exec,
+      // naming the manifest, and restore root manifest byte-for-byte.
+      const roWs = join(root, 'packages', 'ro-ws');
+      mkdirSync(join(roWs, 'src'), { recursive: true });
+      const rootManifestRaw = JSON.stringify({
+        name: 'r3-2-root',
+        version: '1.0.0',
+        private: true,
+        workspaces: ['packages/*'],
+        scripts: { prepare: 'echo root-prep', build: 'echo b', test: 'echo t' },
+      });
+      writeFileSync(join(root, 'package.json'), rootManifestRaw);
+      const roManifestRaw = JSON.stringify({
+        name: '@test/ro-ws',
+        version: '1.0.0',
+        scripts: { prepare: 'echo ro-prep', build: 'echo b', test: 'echo t' },
+      });
+      writeFileSync(join(roWs, 'package.json'), roManifestRaw);
+      writeFileSync(
+        join(root, 'package-lock.json'),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': { name: 'r3-2-root', version: '1.0.0' },
+            'packages/ro-ws': { name: '@test/ro-ws', version: '1.0.0' },
+          },
+        }),
+      );
+      chmodSync(join(roWs, 'package.json'), 0o444);
+      chmodSync(roWs, 0o555);
+      try {
+        const execSpy = vi.fn();
+        const unwritableReport = npmToolchainAdapter.run({
+          root,
+          changedFiles: ['packages/ro-ws/src/a.ts'],
+          timeout: 30,
+          install: true,
+          isolateInstallScriptsOffline: true,
+          exec: execSpy,
+        });
+        expect(unwritableReport.ok).toBe(false);
+        expect(unwritableReport.note).toContain('packages/ro-ws/package.json');
+        expect(unwritableReport.note).toContain('could not be rewritten');
+        expect(execSpy).not.toHaveBeenCalled();
+        expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(
+          rootManifestRaw,
+        );
+        expect(readFileSync(join(roWs, 'package.json'), 'utf8')).toBe(
+          roManifestRaw,
+        );
+      } finally {
+        chmodSync(roWs, 0o755);
+        chmodSync(join(roWs, 'package.json'), 0o644);
+      }
+
+      // 3. R3-2b: restoration fails after Phase 1 -> MUST NOT run Phase 2 and
+      // MUST NOT write `.qwen-offline-scripts-complete`.
+      const seenAfterRestoreFail: string[] = [];
+      try {
+        const restoreFailReport = npmToolchainAdapter.run({
+          root,
+          changedFiles: ['packages/ro-ws/src/a.ts'],
+          timeout: 30,
+          install: true,
+          isolateInstallScriptsOffline: true,
+          exec: (cmd) => {
+            seenAfterRestoreFail.push(cmd);
+            mkdirSync(join(root, 'node_modules'), { recursive: true });
+            writeFileSync(
+              join(root, 'node_modules', '.package-lock.json'),
+              '{}',
+            );
+            // Make roWs read-only during Phase 1 so `restoreAll()` fails.
+            chmodSync(roWs, 0o555);
+            return {
+              command: cmd,
+              exitCode: 0,
+              seconds: 1,
+              timedOut: false,
+              output: 'ok',
+            };
+          },
+        });
+        expect(restoreFailReport.ok).toBe(false);
+        expect(restoreFailReport.note).toContain(
+          'Failed to restore stripped manifest(s)',
+        );
+        expect(restoreFailReport.note).toContain('packages/ro-ws/package.json');
+        expect(seenAfterRestoreFail).toEqual([
+          'npm ci --no-audit --no-fund --ignore-scripts',
+        ]);
+        expect(
+          existsSync(join(root, 'node_modules', OFFLINE_SCRIPTS_STAMP)),
+        ).toBe(false);
+        expect(npmInstallComplete(root)).toBe(false);
+      } finally {
+        chmodSync(roWs, 0o755);
+      }
+    }
   });
 
   it('discards node_modules and aborts when Phase 2 offline rebuild times out', () => {

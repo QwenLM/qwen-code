@@ -33,6 +33,7 @@ import {
   CONTAINER_PIDS_LIMIT,
   containerCommand,
   containerCommandEnv,
+  type ReviewTrustInput,
   describeExecutionBoundary,
   firstAnsweringRuntime,
   killContainer,
@@ -1770,12 +1771,11 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
 
     // External content-allowlist downgrade authorizes hardened containers ONLY,
     // never bwrap (R1-4).
-    const externalDocsCtx = {
+    const externalDocsCtx: ReviewTrustInput = {
       isLocal: false,
       isCrossRepository: true,
       authorAssociation: 'NONE',
       changedFiles: [{ path: 'docs/guide.md', mode: '100644' }],
-      changedFilesComplete: true,
     };
     const extDocsNoDocker = sandboxVerdict(
       'tiered',

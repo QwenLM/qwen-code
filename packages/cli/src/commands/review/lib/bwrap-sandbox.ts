@@ -40,7 +40,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { userInfo } from 'node:os';
 import {
   basename,
   delimiter,
@@ -298,7 +298,11 @@ export function appendMinimalRootfsArgs(args: string[]): void {
   args.push('--proc', '/proc', '--dev', '/dev');
 }
 
-let cachedBwrapProbe: { binary: string; available: boolean } | undefined;
+type BwrapProbeCacheEntry =
+  | { binary: string; available: true }
+  | { binary: string; available: false; failures: number };
+
+let cachedBwrapProbe: BwrapProbeCacheEntry | undefined;
 
 export function resetBwrapProbeCacheForTesting(): void {
   cachedBwrapProbe = undefined;
@@ -308,6 +312,11 @@ export function resetBwrapProbeCacheForTesting(): void {
  * Real-behavior probe verifying that Linux `bwrap` can establish a user, PID,
  * and network namespace on this host. Cached per resolved binary path when
  * called with default `process.env`, `isFileSourcedEnvKey`, and host platform.
+ *
+ * A negative verdict is cached only after two consecutive clean non-zero exits
+ * so a single transient kernel/resource `exit 1` (e.g. `EAGAIN` / `ENOMEM` /
+ * `ENOSPC` under load) does not disable the backend for the rest of the
+ * process (R3-9).
  */
 export function probeBwrapRuntime(
   env: NodeJS.ProcessEnv = process.env,
@@ -329,7 +338,8 @@ export function probeBwrapRuntime(
     fileSourced === isFileSourcedEnvKey &&
     platform === process.platform;
   if (useCache && cachedBwrapProbe?.binary === binary) {
-    return cachedBwrapProbe.available ? binary : undefined;
+    if (cachedBwrapProbe.available) return binary;
+    if (cachedBwrapProbe.failures >= 2) return undefined;
   }
 
   const args: string[] = [];
@@ -385,7 +395,17 @@ export function probeBwrapRuntime(
     if (resolved) {
       cachedBwrapProbe = { binary, available: true };
     } else if (cacheNegative) {
-      cachedBwrapProbe = { binary, available: false };
+      const prevFailures =
+        cachedBwrapProbe &&
+        !cachedBwrapProbe.available &&
+        cachedBwrapProbe.binary === binary
+          ? cachedBwrapProbe.failures
+          : 0;
+      cachedBwrapProbe = {
+        binary,
+        available: false,
+        failures: prevFailures + 1,
+      };
     }
   }
   return resolved;
@@ -403,7 +423,12 @@ export interface ResolveToolchainMountsOptions {
   tmpDir: string;
   env?: NodeJS.ProcessEnv;
   fileSourced?: (key: string) => boolean;
-  homeDir?: string;
+  homeDir?: string | null;
+  /**
+   * Optional passwd home lookup used when `homeDir` is omitted and scrubbed
+   * `safeEnv['HOME']` is absent (R3-1). Defaults to `os.userInfo().homedir`.
+   */
+  passwdHomeDir?: () => string | null;
   execPath?: string;
   /**
    * System bin directories inside `/usr` whose top-level symlinks should still
@@ -411,6 +436,15 @@ export interface ResolveToolchainMountsOptions {
    * /opt/pnpm/bin/pnpm`). Defaults to `/usr/local/bin` and `/usr/local/sbin`.
    */
   systemSymlinkBinDirs?: readonly string[];
+}
+
+function defaultPasswdHomeDir(): string | null {
+  try {
+    const dir = userInfo().homedir?.trim();
+    return dir && isAbsolute(dir) ? dir : null;
+  } catch {
+    return null;
+  }
 }
 
 function buildForbiddenChecker(
@@ -475,7 +509,10 @@ function selectMountPrefixForBinDir(
   // allowing a leaf `.../bin` entry such as `$CARGO_HOME/bin`.
   if (isNoPromoteRoot(realBinDir)) return null;
 
-  if (basename(realBinDir) === 'bin') {
+  // Fail closed when `homeDir` could not be determined (neither scrubbed HOME
+  // nor `/etc/passwd` available — R3-1): mount only the leaf `.../bin` dir
+  // without parent promotion so an unknown real home can never be exposed.
+  if (homeDir !== null && basename(realBinDir) === 'bin') {
     const parent = dirname(realBinDir);
     const parentName = basename(parent);
     // Never promote a `.../bin` entry into a dot-directory (e.g. `~/.cargo`,
@@ -487,7 +524,7 @@ function selectMountPrefixForBinDir(
     // `$HOME/.nvm/versions/node/v22.0.0/bin`, and
     // `$RUSTUP_HOME/toolchains/stable/bin` still promote cleanly.
     const isHiddenParent = parentName.startsWith('.');
-    const isDirectChildOfHome = homeDir !== null && dirname(parent) === homeDir;
+    const isDirectChildOfHome = dirname(parent) === homeDir;
     if (
       !isHiddenParent &&
       !isDirectChildOfHome &&
@@ -527,7 +564,22 @@ export function resolveBwrapToolchainMounts(
   const env = opts.env ?? process.env;
   const fileSourced = opts.fileSourced ?? isFileSourcedEnvKey;
   const safeEnv = trustedProcessEnv(env, fileSourced);
-  const rawHome = opts.homeDir ?? homedir();
+  // R3-1: never read unscrubbed `process.env.HOME` via `os.homedir()` — a
+  // repo-controlled `.env` can overwrite an empty `HOME`. Prefer the scrubbed
+  // `safeEnv['HOME']`, then the OS passwd entry; when neither is available,
+  // `homeDir` stays `null` and parent promotion / symlink widening fail closed.
+  let rawHome: string | null;
+  if (opts.homeDir !== undefined) {
+    rawHome = opts.homeDir;
+  } else {
+    const envHome = safeEnv['HOME']?.trim();
+    if (envHome && isAbsolute(envHome)) {
+      rawHome = envHome;
+    } else {
+      const passwdHome = (opts.passwdHomeDir ?? defaultPasswdHomeDir)()?.trim();
+      rawHome = passwdHome && isAbsolute(passwdHome) ? passwdHome : null;
+    }
+  }
   const homeDir = rawHome ? (safeRealpath(rawHome) ?? resolve(rawHome)) : null;
   const extraSensitiveDirs: string[] = [];
   for (const key of ['QWEN_HOME', 'XDG_CONFIG_HOME'] as const) {
@@ -604,6 +656,9 @@ export function resolveBwrapToolchainMounts(
   const expandSymlinksInBinDir = (real: string): void => {
     if (expandedSymlinkDirs.has(real)) return;
     expandedSymlinkDirs.add(real);
+    // R3-1: without a known trusted `$HOME`, refuse to widen mount prefixes
+    // via external regular-file symlinks.
+    if (homeDir === null) return;
     // Follow symlinks directly inside `real` (e.g. `~/.local/bin/mvn ->
     // ~/opt/apache-maven-3.9.11/bin/mvn` or `/usr/local/bin/pnpm ->
     // /opt/hostedtoolcache/...`) so wrapper symlinks resolve cleanly.
@@ -643,18 +698,18 @@ export function resolveBwrapToolchainMounts(
             continue;
           }
         }
-        // R2-2: never widen a bin-dir symlink into an env-declared credential
-        // home root or any non-`bin` subdirectory inside it (e.g.
-        // `$CARGO_HOME/credentials.toml` or `$CARGO_HOME/registry/creds`).
-        // Applied only to dedicated credential home dirs — not to
-        // `credentialFileDirs` (such as `dirname($NPM_CONFIG_USERCONFIG)`),
-        // whose exact dir and ancestors are already blocked by `isNoPromoteRoot`
-        // without interfering with benign sibling toolchains.
+        // R2-2 & Verify R4 Finding 3: never widen a bin-dir symlink into any
+        // env-declared credential root (home or dedicated credential-file dir)
+        // or any non-`bin` subdirectory inside it (e.g. `$CARGO_HOME/registry`,
+        // `$AWS_CONFIG_FILE`'s `/opt/aws/sso/cache`). Because `addTrackedDir`
+        // excludes `homeDir`, `FORBIDDEN_EXACT_DIRS`, and system roots, benign
+        // settings such as `NPM_CONFIG_USERCONFIG=$HOME/.npmrc` never enter
+        // `noPromoteRoots` and do not interfere with sibling toolchains.
         if (
-          credentialHomeDirs.some(
-            (credHome) =>
-              targetDir === credHome ||
-              (isSameOrWithin(credHome, targetDir) &&
+          noPromoteRoots.some(
+            (credRoot) =>
+              targetDir === credRoot ||
+              (isSameOrWithin(credRoot, targetDir) &&
                 basename(targetDir) !== 'bin'),
           )
         ) {

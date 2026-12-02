@@ -351,7 +351,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在每条助手回复前显示 [HH:MM:SS] 时间戳。',
   'settings.label.review.sandbox': '沙箱隔离被评审代码：review',
   'settings.description.review.sandbox':
-    '在隔离边界内运行被评审仓库自己的命令——共享内核沙箱下采用两步离线安装、构建、测试套件及变异探针——而不是直接以你的身份运行。“auto”在 docker/podman 可用时使用硬化容器，Linux 无容器时回退到 bubblewrap（`bwrap`），否则直接运行；“required”绝不在沙箱外运行；“tiered”按信任分档（受信 PR 用容器/bwrap，不可信或高风险走硬件隔离，fail-closed）；“off”保持默认直接运行。仅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
+    '在隔离边界内运行被评审仓库自己的命令——共享内核沙箱下采用两阶段依赖安装（联网 `--ignore-scripts` 获取 + 离线生命周期脚本重建）、构建、测试套件及变异探针——而不是直接以你的身份运行；非沙箱命令会继承评审进程的全部环境（在 CI 上含模型与 GitHub 凭据）。“auto”优先使用 docker/podman 硬化容器，Linux 无容器时回退到 `bwrap`，均不可用时直接运行；“required”拒绝在沙箱外执行，仅令依赖执行的证据不可用而不中止评审；“tiered”按信任分档（受信 PR 用容器/`bwrap`，不可信或高风险走硬件隔离，fail-closed）；“off”保持默认直接运行。仅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
   'settings.option.review.sandbox.off': '关闭（直接运行被评审代码）',
   'settings.option.review.sandbox.auto':
     '自动（容器或 Linux bwrap 可用时使用）',
@@ -780,7 +780,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Показывать метку [HH:MM:SS] перед каждым ответом ассистента.',
   'settings.label.review.sandbox': 'Песочница для проверяемого кода: review',
   'settings.description.review.sandbox':
-    'Запускать команды проверяемого репозитория в изолированной среде (с двухфазной офлайн-установкой в общих песочницах), а не напрямую. «auto» использует контейнер (docker/podman) или Linux `bwrap`, иначе запускает напрямую; «required» запрещает запуск вне песочницы; «tiered» разделяет доверенные PR (контейнер/`bwrap`) и недоверенные (аппаратная изоляция, fail-closed); «off» — запуск напрямую по умолчанию. Действует только в User/System/SystemDefaults.',
+    'Запускать команды проверяемого репозитория в изолированной среде (в общих песочницах — двухфазная установка: онлайн-загрузка с `--ignore-scripts`, затем офлайн-выполнение хуков), а не напрямую: вне песочницы команды наследуют всё окружение ревью (в CI — ключи модели и GitHub). «auto» использует контейнер (docker/podman) или Linux `bwrap`, иначе запускает напрямую; «required» запрещает запуск вне песочницы (недоступны лишь доказательства от исполнения, само ревью продолжается); «tiered» делит PR на доверенные (контейнер/`bwrap`) и недоверенные (аппаратная изоляция, fail-closed); «off» — запуск напрямую по умолчанию. Действует только в User/System/SystemDefaults.',
   'settings.option.review.sandbox.off':
     'Выкл (запускать проверяемый код напрямую)',
   'settings.option.review.sandbox.auto':
@@ -1168,7 +1168,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض الطابع الزمني [HH:MM:SS] قبل كل رد من المساعد.',
   'settings.label.review.sandbox': 'عزل الكود المُراجَع في بيئة عزل: المراجعة',
   'settings.description.review.sandbox':
-    'تشغيل أوامر المستودع أثناء المراجعة داخل حاوية أو Linux `bwrap` (مع تثبيت من مرحلتين دون اتصال للسكربتات) بدلاً من بيئتك المباشرة.',
+    'تشغيل أوامر المستودع أثناء المراجعة داخل حاوية أو Linux `bwrap` (جلب الحزم عبر الشبكة مع `--ignore-scripts` ثم تشغيل سكربتات التثبيت دون اتصال) بدلاً من بيئتك المباشرة التي تورّث بيانات اعتماد النموذج وGitHub.',
   'settings.option.review.sandbox.off': 'معطّل (تشغيل الكود مباشرة)',
   'settings.option.review.sandbox.auto':
     'تلقائي (حاوية أو Linux bwrap عند توفرهما)',

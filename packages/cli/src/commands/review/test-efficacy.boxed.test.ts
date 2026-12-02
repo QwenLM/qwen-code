@@ -11,7 +11,16 @@
 // without calling `reapContainer`.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONTAINER_HOME } from './lib/sandboxed-exec.js';
@@ -146,5 +155,76 @@ describe('test-efficacy runProbeSuite boxed bwrap branch (always-run, R2-6)', ()
 
     expect(teardowns).toEqual(['clean']);
     expect(mocks.reapContainer).not.toHaveBeenCalled();
+  });
+
+  it('canonicalises a symlinked dependencyRoot before farming node_modules under bwrap (R3-5)', () => {
+    const depBase = mkdtempSync(join(tmpdir(), 'teff-dep-real-'));
+    const depLinkDir = mkdtempSync(join(tmpdir(), 'teff-dep-link-'));
+    try {
+      const realDepRoot = realpathSync(depBase);
+      mkdirSync(join(realDepRoot, 'node_modules', 'vitest'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(realDepRoot, 'node_modules', 'vitest', 'package.json'),
+        JSON.stringify({
+          name: 'vitest',
+          version: '1.0.0',
+          bin: { vitest: 'vitest.mjs' },
+        }),
+      );
+      writeFileSync(
+        join(realDepRoot, 'node_modules', 'vitest', 'vitest.mjs'),
+        '#!/usr/bin/env node\n',
+      );
+      const symlinkedDepRoot = join(depLinkDir, 'dep-alias');
+      symlinkSync(realDepRoot, symlinkedDepRoot);
+
+      // Remove probeTree's own node_modules so `exposeDependencies` farms a
+      // symlink pointing at `farmRoot/node_modules`.
+      rmSync(join(probeTree, 'node_modules'), { recursive: true, force: true });
+
+      let observedFarmTarget: string | undefined;
+      mocks.spawnSync.mockImplementation(() => {
+        const farmedPkgPath = join(probeTree, 'node_modules', 'vitest');
+        if (lstatSync(farmedPkgPath).isSymbolicLink()) {
+          observedFarmTarget = readlinkSync(farmedPkgPath);
+        }
+        return {
+          status: 0,
+          signal: null,
+          error: undefined,
+          stdout: JSON.stringify({
+            success: true,
+            testResults: [
+              {
+                name: join(probeTree, 'src', 'a.test.ts'),
+                status: 'passed',
+                assertionResults: [{ title: 't', status: 'passed' }],
+              },
+            ],
+          }),
+          stderr: '',
+        };
+      });
+
+      const out = runProbeSuite(
+        probeTree,
+        ['src/a.test.ts'],
+        undefined,
+        Date.now,
+        symlinkedDepRoot,
+      );
+      expect(out.perFile).toHaveLength(1);
+      // Farm link target MUST resolve under canonical `realDepRoot`, never the
+      // lexical `symlinkedDepRoot` spelling (which is outside bwrap's tmpDir mount).
+      expect(observedFarmTarget).toBe(
+        join(realDepRoot, 'node_modules', 'vitest'),
+      );
+      expect(observedFarmTarget).not.toContain(depLinkDir);
+    } finally {
+      rmSync(depBase, { recursive: true, force: true });
+      rmSync(depLinkDir, { recursive: true, force: true });
+    }
   });
 });

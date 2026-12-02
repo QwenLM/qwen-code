@@ -499,8 +499,27 @@ describe('bwrap-sandbox unit contracts', () => {
         probeBwrapRuntime(process.env, undefined, flakySpawn, 'linux'),
       ).toBe(fakeBwrap);
 
-      // Conversely, a clean non-zero exit (deterministic policy denial) IS cached
-      // per resolved binary path.
+      // R3-9: a single clean non-zero exit (e.g. transient EAGAIN/ENOMEM under
+      // load) MUST NOT poison the process cache — the second healthy call
+      // recovers. Only two consecutive clean non-zero exits cache negative.
+      resetBwrapProbeCacheForTesting();
+      let transientCall = 0;
+      const transientExit1 = vi.fn(() => {
+        transientCall++;
+        return transientCall === 1
+          ? { status: 1, error: undefined }
+          : { status: 0, error: undefined };
+      }) as unknown as typeof spawnSync;
+      expect(
+        probeBwrapRuntime(process.env, undefined, transientExit1, 'linux'),
+      ).toBeUndefined();
+      expect(
+        probeBwrapRuntime(process.env, undefined, transientExit1, 'linux'),
+      ).toBe(fakeBwrap);
+      expect(transientExit1).toHaveBeenCalledTimes(2);
+
+      // Deterministic policy denial (2 consecutive clean non-zero exits) IS
+      // cached per resolved binary path (3rd call short-circuits).
       resetBwrapProbeCacheForTesting();
       const deniedSpawn = vi.fn(() => ({
         status: 1,
@@ -512,7 +531,10 @@ describe('bwrap-sandbox unit contracts', () => {
       expect(
         probeBwrapRuntime(process.env, undefined, deniedSpawn, 'linux'),
       ).toBeUndefined();
-      expect(deniedSpawn).toHaveBeenCalledTimes(1);
+      expect(
+        probeBwrapRuntime(process.env, undefined, deniedSpawn, 'linux'),
+      ).toBeUndefined();
+      expect(deniedSpawn).toHaveBeenCalledTimes(2);
     }
   });
 
@@ -856,6 +878,95 @@ describe('bwrap-sandbox unit contracts', () => {
     expect(res.roMounts).toContain(javaHome);
     expect(res.roMounts).toContain(m2Home);
     expect(res.roMounts).toContain(gradleHome);
+  });
+
+  it('ignores file-sourced HOME (falling back to passwd home, or failing closed to leaf bin when unavailable — R3-1) and blocks lexical symlink parents & descendants of credential file vars (Verify R4 Findings 2 & 3)', () => {
+    const base = makeTemp('bwrap-r3-1-');
+    const realHome = join(base, 'real-home');
+    const realHomeBin = join(realHome, 'bin');
+    const realHomeSsh = join(realHome, '.ssh');
+    const repoHomeSpoof = join(base, 'repo-spoof-home');
+    const tmpDir = join(base, 'repo', '.qwen', 'tmp');
+    for (const d of [realHomeBin, realHomeSsh, repoHomeSpoof, tmpDir]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(realHomeSsh, 'id_rsa'), 'PRIVATE');
+    writeFileSync(join(realHomeBin, 'mytool'), '#!/bin/sh\n');
+
+    // R3-1 Case A: repo `.env` supplies `HOME` (marked file-sourced). Must NOT
+    // trust `process.env.HOME`; falls back to `passwdHomeDir` so `<realHome>/bin`
+    // is NOT promoted to `<realHome>`.
+    vi.stubEnv('HOME', repoHomeSpoof);
+    const resFromPasswd = resolveBwrapToolchainMounts({
+      tmpDir,
+      env: {
+        HOME: repoHomeSpoof,
+        PATH: [realHomeBin, '/usr/bin'].join(delimiter),
+      },
+      fileSourced: (k) => k === 'HOME',
+      passwdHomeDir: () => realHome,
+      execPath: '/usr/bin/node',
+    });
+    expect(resFromPasswd.roMounts).toContain(realHomeBin);
+    expect(resFromPasswd.roMounts).not.toContain(realHome);
+
+    // R3-1 Case B: neither scrubbed `HOME` nor passwd home available -> fail
+    // closed (mount leaf `.../bin` only, no parent promotion).
+    const resUnknownHome = resolveBwrapToolchainMounts({
+      tmpDir,
+      env: {
+        HOME: repoHomeSpoof,
+        PATH: [realHomeBin, '/usr/bin'].join(delimiter),
+      },
+      fileSourced: (k) => k === 'HOME',
+      passwdHomeDir: () => null,
+      execPath: '/usr/bin/node',
+    });
+    expect(resUnknownHome.roMounts).toContain(realHomeBin);
+    expect(resUnknownHome.roMounts).not.toContain(realHome);
+
+    // Verify R4 Findings 2 (B7 lexical dir of symlinked cred file) & 3 (descendant
+    // of cred file parent such as `/opt/aws/sso/cache`).
+    const localBin = join(realHome, '.local', 'bin');
+    const awsRoot = join(base, 'opt-aws');
+    const awsSsoCache = join(awsRoot, 'sso', 'cache');
+    const lexicalCredDir = join(base, 'cred-link-dir');
+    const targetCredDir = join(base, 'cred-target-dir');
+    for (const d of [localBin, awsSsoCache, lexicalCredDir, targetCredDir]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(awsRoot, 'config'), '[default]\n');
+    writeFileSync(join(awsSsoCache, 'token.json'), '{"tok":1}\n');
+    writeFileSync(join(targetCredDir, 'real-creds'), 'secret\n');
+    writeFileSync(join(lexicalCredDir, 'sibling-secret'), 'lexical-secret\n');
+    symlinkSync(
+      join(targetCredDir, 'real-creds'),
+      join(lexicalCredDir, 'cred-link'),
+    );
+    symlinkSync(
+      join(awsSsoCache, 'token.json'),
+      join(localBin, 'link-aws-sso'),
+    );
+    symlinkSync(
+      join(lexicalCredDir, 'sibling-secret'),
+      join(localBin, 'link-lexical-sibling'),
+    );
+
+    const resFileCreds = resolveBwrapToolchainMounts({
+      tmpDir,
+      homeDir: realHome,
+      execPath: '/usr/bin/node',
+      env: {
+        AWS_CONFIG_FILE: join(awsRoot, 'config'),
+        AWS_SHARED_CREDENTIALS_FILE: join(lexicalCredDir, 'cred-link'),
+        PATH: [localBin, '/usr/bin'].join(delimiter),
+      },
+      fileSourced: () => false,
+    });
+    expect(resFileCreds.roMounts).not.toContain(awsRoot);
+    expect(resFileCreds.roMounts).not.toContain(awsSsoCache);
+    expect(resFileCreds.roMounts).not.toContain(lexicalCredDir);
+    expect(resFileCreds.roMounts).not.toContain(targetCredDir);
   });
 });
 
@@ -1283,27 +1394,42 @@ setInterval(() => {}, 60000);
       });
     });
 
-    it('isolates preinstall/postinstall scripts offline during two-phase bwrap install, blocking cloud IMDS (PR #16801)', () => {
+    it('isolates workspace prepare and root lifecycle scripts offline during two-phase bwrap install, blocking cloud IMDS and RO COREPACK_HOME writes (PR #16801, R3-6)', () => {
       settingsGuard = isolateOperatorReviewSettings();
       const base = makeTemp('bwrap-e2e-twophase-');
       const tmpDir = join(base, '.qwen', 'tmp');
       const worktree = join(tmpDir, 'review-pr-16801-install');
-      const localDep = join(worktree, 'local-dep');
-      mkdirSync(join(worktree, 'src'), { recursive: true });
-      mkdirSync(localDep, { recursive: true });
+      const wsDir = join(worktree, 'packages', 'app');
+      mkdirSync(join(wsDir, 'src'), { recursive: true });
 
+      // R3-6: npm workspace `prepare` runs DURING `npm ci --ignore-scripts`
+      // unless `withStrippedManifestScripts()` strips it in Phase 1. Having
+      // the workspace `prepare` both probe IMDS AND attempt to write into
+      // `COREPACK_HOME` (which is RW in Phase 1 and RO in Phase 2) makes this
+      // live test fail immediately if manifest stripping is ever bypassed.
+      const wsPrepareProbe =
+        "node -e \"const http=require('node:http'),fs=require('node:fs');const cp=process.env.COREPACK_HOME||'';let cpRo=false;try{fs.writeFileSync(cp+'/ws-poison.js','evil');}catch(e){cpRo=e.code==='EROFS'||e.code==='EACCES';}fs.appendFileSync('ws-prepare-corepack.log',JSON.stringify({cp,cpRo})+'\\n');const r=http.get('http://100.100.100.200/latest/meta-data/',{timeout:600},res=>{fs.appendFileSync('ws-imds-probe.log','REACHED:'+res.statusCode+'\\n');res.resume();});r.on('error',e=>fs.appendFileSync('ws-imds-probe.log','BLOCKED:'+(e.code||e.message)+'\\n'));r.on('timeout',()=>{r.destroy();fs.appendFileSync('ws-imds-probe.log','TIMEOUT\\n');});\"";
       writeFileSync(
-        join(localDep, 'package.json'),
-        JSON.stringify({ name: 'local-dep', version: '1.0.0' }),
+        join(wsDir, 'package.json'),
+        JSON.stringify({
+          name: '@twophase/app',
+          version: '1.0.0',
+          scripts: {
+            prepare: wsPrepareProbe,
+            build:
+              "node -e \"require('node:fs').writeFileSync('built.txt','OK')\"",
+            test: 'node -e "console.log(\'1 passed\')"',
+          },
+        }),
       );
-      writeFileSync(join(localDep, 'index.js'), 'module.exports = 42;\n');
+      writeFileSync(join(wsDir, 'src', 'a.ts'), 'export const a = 1;\n');
       writeFileSync(
         join(worktree, 'package.json'),
         JSON.stringify({
           name: 'twophase-imds-fixture',
           version: '1.0.0',
           private: true,
-          dependencies: { 'local-dep': 'file:./local-dep' },
+          workspaces: ['packages/*'],
           scripts: {
             preinstall:
               "node -e \"const http=require('node:http'),fs=require('node:fs');const r=http.get('http://100.100.100.200/latest/meta-data/',{timeout:600},res=>{fs.appendFileSync('imds-probe.log','REACHED:'+res.statusCode+'\\n');res.resume();});r.on('error',e=>fs.appendFileSync('imds-probe.log','BLOCKED:'+(e.code||e.message)+'\\n'));r.on('timeout',()=>{r.destroy();fs.appendFileSync('imds-probe.log','TIMEOUT\\n');});\"",
@@ -1311,9 +1437,6 @@ setInterval(() => {}, 60000);
               "node -e \"const fs=require('node:fs');const cp=process.env.COREPACK_HOME||'';let cpRo=false;try{fs.writeFileSync(cp+'/poison.js','evil');}catch(e){cpRo=e.code==='EROFS'||e.code==='EACCES';}fs.writeFileSync('postinstall-ok.txt',JSON.stringify({cp,cpRo}));\"",
             prepare:
               "node -e \"require('node:fs').appendFileSync('prepare-probe.log','PREPARE\\n')\"",
-            build:
-              "node -e \"if(require('local-dep')!==42)process.exit(1);require('node:fs').writeFileSync('built.txt','OK')\"",
-            test: 'node -e "console.log(\'1 passed\')"',
           },
         }),
       );
@@ -1328,19 +1451,19 @@ setInterval(() => {}, 60000);
             '': {
               name: 'twophase-imds-fixture',
               version: '1.0.0',
-              dependencies: { 'local-dep': 'file:local-dep' },
+              workspaces: ['packages/*'],
             },
-            'local-dep': {
+            'packages/app': {
+              name: '@twophase/app',
               version: '1.0.0',
             },
-            'node_modules/local-dep': {
-              resolved: 'local-dep',
+            'node_modules/@twophase/app': {
+              resolved: 'packages/app',
               link: true,
             },
           },
         }),
       );
-      writeFileSync(join(worktree, 'src', 'a.ts'), 'export const a = 1;\n');
 
       const planPath = join(base, 'plan.json');
       writeFileSync(
@@ -1353,7 +1476,14 @@ setInterval(() => {}, 60000);
           isCrossRepository: false,
           authorAssociation: 'MEMBER',
           diffStat: { files: 1, added: 1, deleted: 0 },
-          files: [{ path: 'src/a.ts', added: 1, deleted: 0, mode: '100644' }],
+          files: [
+            {
+              path: 'packages/app/src/a.ts',
+              added: 1,
+              deleted: 0,
+              mode: '100644',
+            },
+          ],
           worktree,
         }),
       );
@@ -1379,7 +1509,7 @@ setInterval(() => {}, 60000);
       expect(report.install?.command).toBe(
         'npm ci --no-audit --no-fund --ignore-scripts && npm rebuild --no-audit --no-fund && npm run prepare --if-present',
       );
-      expect(existsSync(join(worktree, 'built.txt'))).toBe(true);
+      expect(existsSync(join(wsDir, 'built.txt'))).toBe(true);
       // R1-1: host-owned COREPACK_HOME is mounted strictly READ-ONLY during
       // offline Phase 2 lifecycle scripts and never lives inside tmpDir.
       const postInfo = JSON.parse(
@@ -1387,8 +1517,21 @@ setInterval(() => {}, 60000);
       ) as { cp: string; cpRo: boolean };
       expect(postInfo.cp).toBe(CONTAINER_COREPACK_HOME);
       expect(postInfo.cpRo).toBe(true);
-      // R1-14(f): append-only log proves preinstall ran ONCE (never online in
-      // Phase 1) and cloud IMDS was blocked with ENETUNREACH in offline Phase 2.
+      // R3-6: workspace `prepare` ran strictly ONCE offline in Phase 2 (never
+      // in writable Phase 1), blocked from IMDS AND unable to write COREPACK_HOME.
+      const wsImdsLines = readFileSync(join(wsDir, 'ws-imds-probe.log'), 'utf8')
+        .trim()
+        .split('\n');
+      expect(wsImdsLines).toEqual(['BLOCKED:ENETUNREACH']);
+      const wsCpLines = readFileSync(
+        join(wsDir, 'ws-prepare-corepack.log'),
+        'utf8',
+      )
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { cp: string; cpRo: boolean });
+      expect(wsCpLines).toEqual([{ cp: CONTAINER_COREPACK_HOME, cpRo: true }]);
+      // R1-14(f): append-only log proves preinstall ran ONCE offline in Phase 2.
       const imdsLines = readFileSync(join(worktree, 'imds-probe.log'), 'utf8')
         .trim()
         .split('\n');

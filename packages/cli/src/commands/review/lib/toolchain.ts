@@ -63,6 +63,14 @@ export interface ToolchainRunArgs {
    */
   pnpmStoreDir?: string;
   /**
+   * Set when a sandboxed two-phase pnpm install requires a per-run host
+   * staging directory but creating it failed (e.g. unwritable/missing
+   * `TMPDIR`). Causes `npm-toolchain` to refuse fail-closed BEFORE online
+   * Phase 1 when an install is needed (R2-4), while already-installed trees
+   * still proceed to build and test.
+   */
+  pnpmStageUnavailableReason?: string;
+  /**
    * `kind` decides the containment policy when the reviewed repository's
    * commands run sandboxed (#9556): only an install is given the network.
    * Optional, and it defaults to the RESTRICTIVE side, so an adapter that
