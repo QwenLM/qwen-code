@@ -193,10 +193,14 @@ describe('WebShellSidebar custom items', () => {
     renderSidebar({
       activePage: toCustomSidebarPageKey('bi-report'),
       onSelectCustomItem,
-      primaryNav: { items: ['newTask', 'plugins'] },
+      primaryNav: {
+        items: ['newTask', 'plugins'],
+        customItems: [{ id: 'shared', label: 'Primary', icon: <span>P</span> }],
+      },
       footer: {
         items: ['collapse'],
         customItems: [
+          { id: ' shared ', label: 'Footer', icon: <span>F</span> },
           {
             id: 'bi-report',
             label: 'BI Reports',
@@ -229,6 +233,14 @@ describe('WebShellSidebar custom items', () => {
       '[data-web-shell-sidebar-more]',
     );
     expect(moreMenu).not.toBeNull();
+    expect(
+      document.querySelectorAll(
+        '[data-web-shell-sidebar-custom-item="shared"]',
+      ),
+    ).toHaveLength(1);
+    expect(
+      moreMenu?.querySelector('[data-web-shell-sidebar-custom-item="shared"]'),
+    ).toBeNull();
 
     const reportButton = moreMenu?.querySelector<HTMLButtonElement>(
       '[data-web-shell-sidebar-custom-item="bi-report"]',
@@ -251,6 +263,34 @@ describe('WebShellSidebar custom items', () => {
     expect(
       document.body.querySelector('[data-web-shell-sidebar-more]'),
     ).toBeNull();
+  });
+
+  it('keeps More closed when the only footer action is removed and restored', async () => {
+    const customItems = [
+      { id: 'reports', label: 'Reports', icon: <span>R</span> },
+    ];
+    const moreTrigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-rail-footer] button[aria-label="More"]',
+      );
+    const moreMenu = () =>
+      document.body.querySelector('[data-web-shell-sidebar-more]');
+    renderSidebar({ footer: { items: ['collapse'], customItems } });
+    await flushSidebar();
+    act(() => {
+      clickSidebarElement(moreTrigger()!);
+    });
+    await flushSidebar();
+    expect(moreMenu()).not.toBeNull();
+
+    renderSidebar({ footer: { items: ['collapse'] } });
+    await flushSidebar();
+    expect(moreTrigger()).toBeNull();
+
+    renderSidebar({ footer: { items: ['collapse'], customItems } });
+    await flushSidebar();
+    expect(moreTrigger()).not.toBeNull();
+    expect(moreMenu()).toBeNull();
   });
 
   it('renders footer.customItems inline in single-column layout without a rail or More menu', async () => {

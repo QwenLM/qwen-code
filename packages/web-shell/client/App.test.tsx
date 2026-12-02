@@ -2244,8 +2244,7 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       typeof import('./components/sidebar/WebShellSidebar')
     >();
   return {
-    DEFAULT_SESSION_ACTION_ITEMS: actual.DEFAULT_SESSION_ACTION_ITEMS,
-    SIDEBAR_RAIL_WIDTH: actual.SIDEBAR_RAIL_WIDTH,
+    ...actual,
     WebShellSidebar: (props: {
       collapsed?: boolean;
       onCollapsedChange?: (collapsed: boolean) => void;

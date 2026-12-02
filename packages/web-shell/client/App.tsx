@@ -4000,6 +4000,16 @@ function SecondaryWorkspaceSettingsBridge({
   return <>{render(state)}</>;
 }
 
+function CustomSidebarPanelContent({
+  renderContent,
+  close,
+}: {
+  renderContent: NonNullable<WebShellSidebarCustomItem['renderContent']>;
+  close: () => void;
+}) {
+  return <>{renderContent({ close })}</>;
+}
+
 export function App({
   onRefreshModels,
   askUserFreeTextLabel,
@@ -12002,11 +12012,9 @@ export function App({
     );
     return item?.renderContent ? item : undefined;
   }, [activePanel, customSidebarItemsById]);
-  useEffect(() => {
-    if (isCustomSidebarPageKey(activePanel) && !activeCustomPanel) {
-      setActivePanel(null);
-    }
-  }, [activeCustomPanel, activePanel]);
+  if (isCustomSidebarPageKey(activePanel) && !activeCustomPanel) {
+    setActivePanel(null);
+  }
   const [managedSessionId, setManagedSessionId] = useState<string | undefined>(
     () => managedSelectionFromUrl().sessionId,
   );
@@ -28797,9 +28805,10 @@ export function App({
                           />
                         )}
                       >
-                        {activeCustomPanel.renderContent({
-                          close: returnToChat,
-                        })}
+                        <CustomSidebarPanelContent
+                          renderContent={activeCustomPanel.renderContent}
+                          close={returnToChat}
+                        />
                       </ErrorBoundary>
                     ) : (
                       <SessionOverviewPanel

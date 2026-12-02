@@ -326,6 +326,11 @@ vi.mock('./components/plugins/PluginManagerPage', async () => {
   };
 });
 
+const renderSessionsOverview = vi.fn(() => null);
+vi.mock('./components/SessionOverviewPanel', () => ({
+  SessionOverviewPanel: renderSessionsOverview,
+}));
+
 const { App } = await import('./App');
 
 installSidebarDomShims();
@@ -478,6 +483,11 @@ describe('App custom left-sidebar entries and main-area views', () => {
   });
 
   it('keeps single-column layout for footer.customItems alone, and opens from More menu when rail is enabled', async () => {
+    const renderReports = ({ close }: { close: () => void }) => (
+      <button type="button" data-testid="reports-view" onClick={close}>
+        Close reports
+      </button>
+    );
     renderApp({
       sidebar: {
         primaryNav: { items: ['newTask'] },
@@ -488,9 +498,7 @@ describe('App custom left-sidebar entries and main-area views', () => {
               id: 'reports',
               label: 'Reports',
               icon: <span>R</span>,
-              renderContent: () => (
-                <div data-testid="reports-view">Reports</div>
-              ),
+              renderContent: renderReports,
             },
           ],
         },
@@ -513,6 +521,15 @@ describe('App custom left-sidebar entries and main-area views', () => {
     expect(
       container.querySelector('[data-web-shell-custom-panel="reports"]'),
     ).not.toBeNull();
+    act(() => {
+      clickSidebarElement(
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="reports-view"]',
+        )!,
+      );
+    });
+    await flushSidebar();
+    expect(container.querySelector('[data-testid="reports-view"]')).toBeNull();
 
     // Switch to rail mode by adding a built-in primary item: footer.customItems moves into More.
     renderApp({
@@ -525,9 +542,7 @@ describe('App custom left-sidebar entries and main-area views', () => {
               id: 'reports',
               label: 'Reports',
               icon: <span>R</span>,
-              renderContent: () => (
-                <div data-testid="reports-view">Reports</div>
-              ),
+              renderContent: renderReports,
             },
           ],
         },
@@ -560,58 +575,59 @@ describe('App custom left-sidebar entries and main-area views', () => {
     ).not.toBeNull();
   });
 
-  it('keeps custom panels open when project features are unavailable and closes when the active item is removed', async () => {
-    setProjectFeatures(false);
-    const item = {
-      id: 'analytics',
-      label: 'Analytics',
-      icon: <span>A</span>,
-      renderContent: () => <div data-testid="analytics-view">Analytics</div>,
-    };
+  it.each([false, true])(
+    'returns to visible chat when the active item is removed (project features: %s)',
+    async (projectFeatures) => {
+      setProjectFeatures(projectFeatures);
+      renderSessionsOverview.mockClear();
+      const item = {
+        id: 'analytics',
+        label: 'Analytics',
+        icon: <span>A</span>,
+        renderContent: () => <div data-testid="analytics-view">Analytics</div>,
+      };
 
-    renderApp({
-      sidebar: {
-        primaryNav: { items: ['newTask'], customItems: [item] },
-      },
-    });
-    await flushSidebar();
+      renderApp({
+        sidebar: {
+          primaryNav: { items: ['newTask'], customItems: [item] },
+        },
+      });
+      await flushSidebar();
 
-    act(() => {
-      clickSidebarElement(
-        container.querySelector<HTMLButtonElement>(
-          '[data-web-shell-sidebar-custom-item="analytics"]',
-        )!,
-      );
-    });
-    await flushSidebar();
-    expect(
-      container.querySelector('[data-testid="analytics-view"]'),
-    ).not.toBeNull();
+      act(() => {
+        clickSidebarElement(
+          container.querySelector<HTMLButtonElement>(
+            '[data-web-shell-sidebar-custom-item="analytics"]',
+          )!,
+        );
+      });
+      await flushSidebar();
+      expect(
+        container.querySelector('[data-testid="analytics-view"]'),
+      ).not.toBeNull();
 
-    // Dynamically removing the active custom item returns to chat cleanly.
-    renderApp({
-      sidebar: {
-        primaryNav: { items: ['newTask'], customItems: [] },
-      },
-    });
-    await flushSidebar();
-    expect(
-      container.querySelector('[data-web-shell-custom-panel="analytics"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="transcript"]'),
-    ).not.toBeNull();
-  });
+      // Dynamically removing the active custom item returns to chat cleanly.
+      renderApp({
+        sidebar: {
+          primaryNav: { items: ['newTask'], customItems: [] },
+        },
+      });
+      await flushSidebar();
+      expect(renderSessionsOverview).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-testid="inline-panel"]'),
+      ).toBeNull();
+      const transcript = container.querySelector('[data-testid="transcript"]');
+      expect(transcript).not.toBeNull();
+      expect(transcript?.closest('[aria-hidden="true"]')).toBeNull();
+    },
+  );
 
   it('supports action-only items without dismissing chat and isolates throws inside renderContent', async () => {
     const onAction = vi.fn();
     const consoleError = vi
       .spyOn(console, 'error')
       .mockImplementation(() => {});
-
-    function BrokenView(): ReactNode {
-      throw new Error('custom view crash');
-    }
 
     try {
       renderApp({
@@ -630,7 +646,9 @@ describe('App custom left-sidebar entries and main-area views', () => {
                 id: 'broken-panel',
                 label: 'Broken Panel',
                 icon: <span>!</span>,
-                renderContent: () => <BrokenView />,
+                renderContent: () => {
+                  throw new Error('custom view crash');
+                },
               },
             ],
           },
@@ -685,40 +703,41 @@ describe('App custom left-sidebar entries and main-area views', () => {
     }
   });
 
-  it('preserves a custom panel when switching from a URL-routed built-in page under WebShellNavigationBoundary', async () => {
-    act(() => {
-      root.render(
-        <WebShellNavigationBoundary
-          options={{ basePath: '' }}
-          externalTarget={{}}
-        >
-          {(target, onSessionIdChange) => (
-            <App
-              language="en"
-              sessionId={target.sessionId}
-              workspaceId={target.workspaceId}
-              sessionContext={target.sessionContext}
-              onSessionIdChange={onSessionIdChange}
-              sidebar={{
-                primaryNav: {
-                  items: ['newTask', 'plugins'],
-                  customItems: [
-                    {
-                      id: 'bi-nav',
-                      label: 'BI Nav',
-                      icon: <span>B</span>,
-                      renderContent: () => (
-                        <div data-testid="bi-nav-view">BI Nav</div>
-                      ),
-                    },
-                  ],
-                },
-              }}
-            />
-          )}
-        </WebShellNavigationBoundary>,
-      );
-    });
+  it('preserves a custom panel after leaving a URL-routed page and returns to chat when removed', async () => {
+    const customItems = [
+      {
+        id: 'bi-nav',
+        label: 'BI Nav',
+        icon: <span>B</span>,
+        renderContent: () => <div data-testid="bi-nav-view">BI Nav</div>,
+      },
+    ];
+    const renderRoutedApp = (items: typeof customItems) =>
+      act(() => {
+        root.render(
+          <WebShellNavigationBoundary
+            options={{ basePath: '' }}
+            externalTarget={{}}
+          >
+            {(target, onSessionIdChange) => (
+              <App
+                language="en"
+                sessionId={target.sessionId}
+                workspaceId={target.workspaceId}
+                sessionContext={target.sessionContext}
+                onSessionIdChange={onSessionIdChange}
+                sidebar={{
+                  primaryNav: {
+                    items: ['newTask', 'plugins'],
+                    customItems: items,
+                  },
+                }}
+              />
+            )}
+          </WebShellNavigationBoundary>,
+        );
+      });
+    renderRoutedApp(customItems);
     await flushSidebar();
 
     const pluginsButton = container.querySelector<HTMLButtonElement>(
@@ -749,5 +768,13 @@ describe('App custom left-sidebar entries and main-area views', () => {
     expect(
       container.querySelector('[data-web-shell-custom-panel="bi-nav"]'),
     ).not.toBeNull();
+
+    renderRoutedApp([]);
+    await flushSidebar();
+    expect(window.location.pathname).toBe('/');
+    expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
+    const transcript = container.querySelector('[data-testid="transcript"]');
+    expect(transcript).not.toBeNull();
+    expect(transcript?.closest('[aria-hidden="true"]')).toBeNull();
   });
 });

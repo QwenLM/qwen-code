@@ -83,12 +83,12 @@ export interface WebShellSidebarCustomItem {
 
 ### 3.2 规范化与去重
 
-`normalizeCustomSidebarItems` 会对 `item.id` 执行 `trim()`、过滤空 ID，并在 ID 重复时保留首次出现的条目。`App` 汇总 `primaryNav.customItems` 与 `footer.customItems` 时，若同一个 ID 同时出现在两处，以 `primaryNav` 优先。
+`normalizeCustomSidebarItems` 会对 `item.id` 执行 `trim()`、过滤空 ID，并在 ID 重复时保留首次出现的条目。若同一个 ID 同时出现在两处，侧边栏仅显示一级导航的条目，`App` 也根据该条目查找当前视图。
 
 ### 3.3 主内容区视图承载（`renderContent`）
 
 - 点击带有 `renderContent` 的自定义项时，将 `activePanel` 设为 `custom:<id>`，调用 `showChat()`（退出分屏等覆盖视图），自动收起移动端抽屉与「更多」弹窗，并在对应按钮上设置 `aria-current="page"`。
-- `App` 在 `panelHost` 中通过弹性容器（`.customPanelBody`，带 `data-web-shell-custom-panel={item.id}`）渲染 `item.renderContent({ close: returnToChat })`，默认不额外叠加内置返回标题栏，把完整主画布交由自定义工作台控制。
+- `App` 在 `panelHost` 中通过可滚动的弹性容器（`.customPanelBody`，带 `data-web-shell-custom-panel={item.id}`）渲染 `item.renderContent({ close: returnToChat })`。宿主可按需设置自己的标题栏和内边距。
 - **无项目特性 / 断连兼容**：与依赖项目能力的内置面板不同，激活中的自定义面板不受 `!projectFeaturesAvailable` 自动清零逻辑影响，确保未启用项目能力的嵌入宿主也能正常使用自定义视图。
 - **错误隔离**：`renderContent` 外层使用 `ErrorBoundary`（`resetKeys={[item.id, item.renderContent]}`）配合 `RootErrorFallback`，自定义页面抛错时仅局部降级，不会导致侧边栏或整页白屏。
 - **返回聊天**：在侧边栏外按 `Escape`、点击首页、打开会话、切换到其他内置面板、调用 `context.close()`，或宿主动态移除当前激活的自定义项（或移除其 `renderContent`），都会平滑退出并返回聊天视图。

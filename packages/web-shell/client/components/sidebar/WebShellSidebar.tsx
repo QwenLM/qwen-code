@@ -1638,9 +1638,18 @@ export function WebShellSidebar({
     () =>
       footer === false || typeof footer !== 'object'
         ? []
-        : normalizeCustomSidebarItems(footer.customItems),
-    [footer],
+        : normalizeCustomSidebarItems(footer.customItems).filter(
+            (item) => !primaryNavCustomItems.some(({ id }) => id === item.id),
+          ),
+    [footer, primaryNavCustomItems],
   );
+  const showRailMore =
+    footer !== false &&
+    ([...footerItems].some((item) => item !== 'collapse') ||
+      footerCustomItems.length > 0);
+  useEffect(() => {
+    if (!showRailMore) setMoreOpen(false);
+  }, [showRailMore]);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -9977,74 +9986,72 @@ export function WebShellSidebar({
                 {primaryNavigation}
               </div>
               <div className={styles.footer} data-web-shell-rail-footer>
-                {footer !== false &&
-                  ([...footerItems].some((item) => item !== 'collapse') ||
-                    footerCustomItems.length > 0) && (
-                    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          className={styles.collapseButton}
-                          aria-label={t('sidebar.more')}
-                        >
-                          <EllipsisIcon size={16} strokeWidth={1.2} />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        side={isRtl ? 'left' : 'right'}
-                        align="end"
-                        sideOffset={8}
-                        className={styles.moreMenu}
+                {showRailMore && (
+                  <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className={styles.collapseButton}
                         aria-label={t('sidebar.more')}
-                        data-web-shell-sidebar-more
-                        onInteractOutside={(event) => {
-                          const target =
-                            event.detail.originalEvent.composedPath()[0] ??
-                            event.target;
-                          if (
-                            target instanceof Element &&
-                            target.closest(
-                              '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-                            )
-                          )
-                            event.preventDefault();
-                        }}
                       >
-                        {footerContent}
-                      </PopoverContent>
-                      {showUpdate && (
-                        <UpdateControl
-                          client={workspace.client}
-                          collapsed={false}
-                          currentVersion={qwenCodeVersion}
-                          onError={onError}
-                          portalContainer={updateSlot}
+                        <EllipsisIcon size={16} strokeWidth={1.2} />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      side={isRtl ? 'left' : 'right'}
+                      align="end"
+                      sideOffset={8}
+                      className={styles.moreMenu}
+                      aria-label={t('sidebar.more')}
+                      data-web-shell-sidebar-more
+                      onInteractOutside={(event) => {
+                        const target =
+                          event.detail.originalEvent.composedPath()[0] ??
+                          event.target;
+                        if (
+                          target instanceof Element &&
+                          target.closest(
+                            '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
+                          )
+                        )
+                          event.preventDefault();
+                      }}
+                    >
+                      {footerContent}
+                    </PopoverContent>
+                    {showUpdate && (
+                      <UpdateControl
+                        client={workspace.client}
+                        collapsed={false}
+                        currentVersion={qwenCodeVersion}
+                        onError={onError}
+                        portalContainer={updateSlot}
+                      />
+                    )}
+                    {footerItems.has('localFiles') &&
+                      isPageOriginDaemon(workspace.baseUrl) && (
+                        <LocalFilesControl
+                          triggerClassName={styles.moreLocalFiles}
+                          workspaces={workspaces}
+                          portalContainer={localFilesSlot}
                         />
                       )}
-                      {footerItems.has('localFiles') &&
-                        isPageOriginDaemon(workspace.baseUrl) && (
-                          <LocalFilesControl
-                            triggerClassName={styles.moreLocalFiles}
-                            workspaces={workspaces}
-                            portalContainer={localFilesSlot}
-                          />
-                        )}
-                      {footerItems.has('desktopRelay') &&
-                        isPageOriginDaemon(workspace.baseUrl) && (
-                          <DesktopRelayControl
-                            triggerClassName={styles.moreLocalFiles}
-                            workspaces={workspaces}
-                            portalContainer={desktopRelaySlot}
-                            showWhenIdle={Boolean(
-                              footer?.items?.includes('desktopRelay') ||
-                                workspace.capabilities?.features?.includes(
-                                  'client_mcp_over_ws',
-                                ),
-                            )}
-                          />
-                        )}
-                    </Popover>
-                  )}
+                    {footerItems.has('desktopRelay') &&
+                      isPageOriginDaemon(workspace.baseUrl) && (
+                        <DesktopRelayControl
+                          triggerClassName={styles.moreLocalFiles}
+                          workspaces={workspaces}
+                          portalContainer={desktopRelaySlot}
+                          showWhenIdle={Boolean(
+                            footer?.items?.includes('desktopRelay') ||
+                              workspace.capabilities?.features?.includes(
+                                'client_mcp_over_ws',
+                              ),
+                          )}
+                        />
+                      )}
+                  </Popover>
+                )}
                 {collapseControl}
               </div>
             </nav>

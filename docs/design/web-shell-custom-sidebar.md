@@ -84,12 +84,12 @@ Consistent with [Minimal embedded WebShell navigation](webshell-minimal-navigati
 
 ### 3.2 Normalization & Deduplication
 
-`normalizeCustomSidebarItems` trims `item.id`, skips blank IDs, and keeps the first occurrence of duplicate IDs. When `App` indexes items across `primaryNav.customItems` and `footer.customItems`, `primaryNav` takes precedence if an ID appears in both lists.
+`normalizeCustomSidebarItems` trims `item.id`, skips blank IDs, and keeps the first occurrence of duplicate IDs. When an ID appears in both lists, the sidebar displays the primary entry and `App` uses that entry to resolve the active view.
 
 ### 3.3 Main-Area View Hosting (`renderContent`)
 
 - Selecting a custom item with `renderContent` switches `activePanel` to `custom:<id>`, calls `showChat()` (closing overlays such as split view), closes the mobile drawer and **More** popover, and sets `aria-current="page"` on the matching entry.
-- `App` renders `item.renderContent({ close: returnToChat })` inside `panelHost` with a dedicated flex container (`.customPanelBody`, `data-web-shell-custom-panel={item.id}`) without imposing a built-in back header, giving custom workbenches the full main-area canvas.
+- `App` renders `item.renderContent({ close: returnToChat })` inside `panelHost` with a dedicated scrollable flex container (`.customPanelBody`, `data-web-shell-custom-panel={item.id}`). The host provides its own header and padding when needed.
 - **Projectless / disconnected tolerance**: unlike project-scoped built-in panels, an active custom panel is exempt from the `!projectFeaturesAvailable` panel-clearing effect so embedded hosts without project features can still use custom views.
 - **Error isolation**: `renderContent` is wrapped in `ErrorBoundary` (keyed by `[item.id, item.renderContent]`) using `RootErrorFallback`, so a throw in host content degrades locally without crashing the sidebar or shell.
 - **Returning to chat**: pressing `Escape` outside the sidebar, clicking Home, loading a session, switching to a built-in panel, calling `context.close()`, or dynamically removing the active custom item (or its `renderContent`) returns cleanly to chat.
