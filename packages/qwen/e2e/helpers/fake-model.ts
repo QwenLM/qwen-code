@@ -8,7 +8,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export type Step =
-  | { kind: 'reply'; text: string }
+  // promptTokens: the usage reported back; 1 unless a test needs it larger.
+  | { kind: 'reply'; text: string; promptTokens?: number }
   | { kind: 'tool'; name: string; input: Record<string, unknown> }
   // The gateway puts its error text in the stream and ends with
   // finish_reason `error_finish`, as DashScope-compatible gateways do.
@@ -16,7 +17,11 @@ export type Step =
   | { kind: 'http-error'; status: number }
   | { kind: 'disconnect' };
 
-export const reply = (text: string): Step => ({ kind: 'reply', text });
+export const reply = (text: string, promptTokens?: number): Step => ({
+  kind: 'reply',
+  text,
+  promptTokens,
+});
 export const toolCall = (
   name: string,
   input: Record<string, unknown>,
@@ -126,7 +131,12 @@ function respond(
       : step.kind === 'stream-error'
         ? 'error_finish'
         : 'stop';
-  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+  const promptTokens = (step.kind === 'reply' && step.promptTokens) || 1;
+  const usage = {
+    prompt_tokens: promptTokens,
+    completion_tokens: 1,
+    total_tokens: promptTokens + 1,
+  };
   const base = {
     id: 'chatcmpl-fake',
     created: 1,
