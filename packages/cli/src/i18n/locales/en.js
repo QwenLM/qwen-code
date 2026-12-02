@@ -1705,6 +1705,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.',
   'Voice Model': 'Voice Model',
+  'No voice detected. Please start speaking':
+    'No voice detected. Please start speaking',
   'Selected compaction model is unavailable.':
     'Selected compaction model is unavailable.',
   'Selected voice model is unavailable.':
