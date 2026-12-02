@@ -27,6 +27,7 @@ import type {
   AnyToolInvocation,
   ToolResult,
 } from './tools.js';
+
 import type {
   ToolCallRequestInfo,
   ToolSettlement,
@@ -197,7 +198,7 @@ export interface StreamingToolExecutorOptions {
   resolveTool: (name: string) => AnyDeclarativeTool | undefined;
   /**
    * Executes a single tool invocation. The STE delegates actual execution
-   * to this callback so the caller can inject hooks, diagnostics, etc.
+   * to this callback so the caller can inject hooks, telemetry, etc.
    *
    * The callback receives:
    * - `invocation`: the built ToolInvocation
@@ -311,12 +312,12 @@ export class StreamingToolExecutor {
     return this.trackedTools.length;
   }
 
-  /** Current queue depth, exposed for scheduler-level queue stats. */
+  /** Current queue depth, exposed for scheduler-level queue telemetry. */
   get queuedSize(): number {
     return this.queuedCount;
   }
 
-  /** Current execution concurrency, exposed for queue stats. */
+  /** Current execution concurrency, exposed for queue telemetry. */
   get runningSize(): number {
     return this.executingCount;
   }
@@ -345,6 +346,12 @@ export class StreamingToolExecutor {
 
     const tool = this.resolveTool(request.name);
     const concurrencySafe = determineToolConcurrencySafety(tool, request.args);
+    request.lifecycleTelemetry?.recordToolCheck(tool ? 'success' : 'failed');
+    request.lifecycleTelemetry?.recordQueueEntered({
+      aheadCount: this.queuedSize,
+      runningCount: this.executingCount,
+      ...(tool ? { concurrencySafe } : {}),
+    });
 
     const tracked: TrackedTool = {
       index: this.trackedTools.length,
@@ -388,6 +395,10 @@ export class StreamingToolExecutor {
       if (tracked.status === 'yielded') continue;
       if (tracked.status === 'completed') {
         tracked.status = 'yielded';
+        tracked.request.lifecycleTelemetry?.recordResultPipeline(
+          'ordered_yield',
+          'success',
+        );
         this.notifyStatusChange(tracked, 'yielded');
         yield tracked.executionResult!;
       } else if (
@@ -435,6 +446,7 @@ export class StreamingToolExecutor {
       }
 
       if (tracked.status === 'queued') {
+        tracked.request.lifecycleTelemetry?.recordQueueCancelled();
         this.markCompleted(tracked, {
           request: tracked.request,
           tool: tracked.tool,
@@ -531,6 +543,7 @@ export class StreamingToolExecutor {
         configurable: true,
       },
     });
+    tracked.request.lifecycleTelemetry?.recordQueueStarted();
     this.executingCount++;
 
     // Create per-tool abort controller
@@ -561,6 +574,7 @@ export class StreamingToolExecutor {
       // If tool is undefined (unresolved), produce an error result
       if (!tracked.tool) {
         const error = new Error(`Tool "${tracked.request.name}" not found.`);
+
         this.markCompleted(tracked, {
           request: tracked.request,
           tool: undefined,
@@ -575,12 +589,32 @@ export class StreamingToolExecutor {
 
       // Build invocation (validate params)
       let invocation: AnyToolInvocation;
+      const validationStartedAt = performance.now();
       try {
         invocation = tracked.tool.build(tracked.request.args, toolUseContext);
         tracked.invocation = invocation;
+        tracked.request.lifecycleTelemetry?.recordValidation(
+          'success',
+          performance.now() - validationStartedAt,
+        );
+        try {
+          const customValidation = invocation.getValidationTelemetry?.();
+          if (customValidation) {
+            tracked.request.lifecycleTelemetry?.appendValidation(
+              customValidation,
+            );
+          }
+        } catch {
+          // Tool-owned telemetry is best-effort and cannot fail validation.
+        }
       } catch (buildError) {
         const error = toError(buildError);
         const result = createInvalidToolParamsResult(error, buildError);
+        tracked.request.lifecycleTelemetry?.recordValidation(
+          'failed',
+          performance.now() - validationStartedAt,
+        );
+
         this.markCompleted(tracked, {
           request: tracked.request,
           tool: tracked.tool,
@@ -596,6 +630,7 @@ export class StreamingToolExecutor {
       // Check abort before starting
       if (signal.aborted) {
         const error = new Error('Operation cancelled');
+
         this.markCompleted(tracked, {
           request: tracked.request,
           tool: tracked.tool,
@@ -643,6 +678,32 @@ export class StreamingToolExecutor {
         const isGateBlocked =
           lifecycleResult.preExecutionStatus === 'denied' ||
           lifecycleResult.preExecutionStatus === 'hook-error';
+
+        if (lifecycleResult.stage === 'build') {
+          tracked.request.lifecycleTelemetry?.recordValidation(
+            'failed',
+            0,
+            'tool.validation.rebuild.failed',
+          );
+        } else if (lifecycleResult.stage === 'validation') {
+          tracked.request.lifecycleTelemetry?.recordValidation(
+            'failed',
+            0,
+            'tool.validation.runtime.failed',
+          );
+        } else if (lifecycleResult.stage === 'pre-gate') {
+          tracked.request.lifecycleTelemetry?.fail(
+            lifecycleResult.cancelled
+              ? 'tool.pre_gate.decision.cancelled'
+              : 'tool.pre_gate.decision.denied',
+            lifecycleResult.cancelled ? 'cancelled' : 'denied',
+            'pre_gate',
+          );
+        } else {
+          tracked.request.lifecycleTelemetry?.executionFinished(
+            lifecycleResult.cancelled ? 'cancelled' : 'failed',
+          );
+        }
 
         const blockedResult: ToolResult | undefined = isGateBlocked
           ? {
@@ -704,6 +765,17 @@ export class StreamingToolExecutor {
       const result = lifecycleResult.result;
       const cancelled = lifecycleResult.cancelled;
       const failed = isToolResultFailure(result);
+      if (lifecycleResult.stage === 'validation') {
+        tracked.request.lifecycleTelemetry?.recordValidation(
+          failed ? 'failed' : 'success',
+          0,
+          'tool.validation.runtime.failed',
+        );
+      } else {
+        tracked.request.lifecycleTelemetry?.executionFinished(
+          cancelled ? 'cancelled' : failed ? 'failed' : 'success',
+        );
+      }
 
       // Build resultMessages via ToolUseResultBuilder
       const builder = new ToolUseResultBuilder(
@@ -747,6 +819,9 @@ export class StreamingToolExecutor {
     } catch (execError) {
       const cancelled = isCancelledError(execError, signal);
       const err = toError(execError);
+      tracked.request.lifecycleTelemetry?.executionFinished(
+        cancelled ? 'cancelled' : 'failed',
+      );
       if (!cancelled) {
         runLogger.warn(
           `[STE] Tool "${tracked.request.name}" (callId=${tracked.request.callId}) execution threw: ${err.message}`,
