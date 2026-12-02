@@ -18,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -12441,7 +12442,7 @@ describe('qwen-triage tmux lane parity', () => {
   // flag does not override script-shell or hooks.
   it('runs the tmux global install away from the checked-out tree', () => {
     expect(stepIn('tmux-testing', 'Install tmux runner tools')).toContain(
-      '(cd "${RUNNER_TEMP:?}" && npm install -g',
+      '(cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g',
     );
   });
 
@@ -13086,10 +13087,133 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps ten minutes of headroom above the java- and webkit-inclusive worst case', () => {
+  it('keeps 8 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('223 leaves 10m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('223');
+    expect(verify).toContain('405 leaves 8m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('405');
+  });
+
+  it('caps install/build above its measured cost including the retry', () => {
+    const doc = parse(workflow);
+    const prepare = doc.jobs.verify.steps.find((s) => s.id === 'prepare');
+    expect(prepare['timeout-minutes']).toBe(30);
+    expect(job('verify')).toContain('~14.5m median / ~14.8m p90 measured');
+    expect(job('verify')).toContain('prepare cap is');
+  });
+
+  // The published worst case is only a real bound if each browser/Java prepare
+  // download is capped at its TERM+KILL ceiling. Java downloads keep --retry
+  // for resilience but under an outer hard timeout; both Chromium legs carry
+  // the same timeout as WebKit. Each assertion is anchored to its own command
+  // and counted, so deleting one wrapper — or restoring an unbounded
+  // per-attempt retry — reds it rather than passing on a sibling's copy.
+  it('bounds the browser and Java prepare downloads at their ceilings', () => {
+    const toolchain = stepIn('verify', 'Install Java toolchain');
+    // Both downloads: the outer timeout binds the whole retry loop (305s).
+    expect(
+      toolchain.match(
+        /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/g,
+      ),
+    ).toHaveLength(2);
+    const tools = stepIn('verify', 'Install verify runner tools');
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps chromium',
+    );
+    const browser = stepIn('verify', 'Install evidence browser');
+    // Anchor to the Chromium leg (the step also holds WebKit's identical
+    // prefix), so deleting Chromium's wrapper reds the test.
+    expect(browser).toMatch(
+      /timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_CLI" install chromium/,
+    );
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps webkit',
+    );
+    expect(browser).toMatch(
+      /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
+    );
+    expect(tools).toContain(
+      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+    );
+    expect(tools).toContain(
+      "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
+    );
+  });
+
+  it('lets a stalled Java download retry inside its bounded envelope', async () => {
+    const GNU_TIMEOUT = '/usr/bin/timeout';
+    if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
+    const source = stepIn('verify', 'Install Java toolchain');
+    const downloads = [
+      {
+        path: '/JDK',
+        pattern:
+          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/jdk\.tar\.gz"/,
+      },
+      {
+        path: '/Maven',
+        pattern:
+          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/maven\.tar\.gz"/,
+      },
+    ].map(({ path, pattern }) => {
+      const production = source.match(pattern)?.[1];
+      expect(production, `${path} download wrapper`).toBeDefined();
+      return { path, production };
+    });
+    const attempts = new Map(downloads.map(({ path }) => [path, 0]));
+    const server = http.createServer((request, response) => {
+      const count = (attempts.get(request.url) ?? 0) + 1;
+      attempts.set(request.url, count);
+      if (count === 1) return;
+      response.end('ok\n');
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const children = [];
+    const watchdogs = [];
+    try {
+      await Promise.all(
+        downloads.map(async ({ path, production }) => {
+          const wrapper = `${production
+            .replace('timeout -k 5 300', 'timeout -k 1 6')
+            .replace('--retry-delay 2', '--retry-delay 1')
+            .replace(
+              '--max-time 120',
+              '--max-time 1',
+            )} http://127.0.0.1:${port}${path}`;
+          const args = wrapper.split(' ');
+          const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+          children.push(child);
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          watchdogs.push(setTimeout(() => child.kill('SIGKILL'), 15_000));
+          const result = await new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('close', (code, signal) => resolve({ code, signal }));
+          });
+          expect(result.signal, `${path}: ${stderr}`).toBeNull();
+          expect(result.code, `${path}: ${stderr}`).toBe(0);
+          expect(attempts.get(path), `${path}: ${stderr}`).toBe(2);
+        }),
+      );
+    } finally {
+      for (const watchdog of watchdogs) {
+        clearTimeout(watchdog);
+      }
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    }
   });
 });
 
@@ -13162,7 +13286,12 @@ describe('verify lane path-gated WebKit', () => {
 
   it('clears stale WebKit path marker, downloads WebKit unprivileged, and hands QWEN_VERIFY_WEBKIT to the agent', () => {
     const prepare = stepIn('verify', 'Install and build PR app');
-    expect(prepare).toContain('rm -f /opt/verify-webkit/browser-path');
+    // Best-effort cleanup: the flakiness gate replays this step as the non-root
+    // test harness, where the root-only /opt/verify-webkit makes a bare `rm -f`
+    // die under `set -e` before prepare.log is written.
+    expect(prepare).toContain(
+      'rm -f /opt/verify-webkit/browser-path 2>/dev/null || true',
+    );
 
     const doc = parse(workflow);
     const browserStep = doc.jobs.verify.steps.find(
