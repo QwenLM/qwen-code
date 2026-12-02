@@ -12,7 +12,9 @@ Web Shell adds a Sessions category to its desktop `@` picker and to the touch co
 
 The daemon advertises `session_references`. Web Shell exposes the category when the capability is present and the composer resolves to a trusted local workspace. The main composer and split panes use their respective workspace identities. Managed, SSH, Live, and standalone composers are outside this feature's scope.
 
-The ACP backend reads references under the receiving session's workspace identity and runtime storage. This identity also applies when the receiving session runs from a Git worktree or changes its working directory. Each active workspace task resolves at most once per submitted message. The existing transcript projection keeps visible conversation text and one-line tool statuses. Its default budget of 8,000 estimated tokens per reference favors recent messages. The projection is added to model context and the user-facing message retains the submitted text. Cancelling a reference read during a queued message preserves the submitted message.
+The ACP backend reads references under the receiving session's workspace identity and runtime storage. This identity also applies when the receiving session runs from a Git worktree or changes its working directory. Each active workspace task resolves at most once per submitted message. The existing transcript projection keeps visible conversation text and one-line tool statuses. Its default budget of 8,000 estimated tokens per reference favors recent messages. The projection is escaped and labeled as untrusted reference material inside a system reminder sent to the model. The user-facing message retains the submitted text. Cancelling a reference read during a queued message preserves the submitted message.
+
+Manual title resolution scans the active workspace catalog up to the existing title lookup limit to detect ambiguous titles. Picking a session uses a direct UUID lookup.
 
 References to the current, archived, hidden, missing, or foreign sessions and ambiguous titles stay as literal prompt text. Channel-delivered prompts and automatic Goal prompts keep their existing resolution behavior.
 
