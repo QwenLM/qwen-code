@@ -17,6 +17,7 @@ import {
   MOD_MAX_BYTES,
   type ModCommand,
   type ModLog,
+  type ModHostReads,
   type ModModelHost,
   type ModPromptSubmit,
   type ModPromptSubmitted,
@@ -541,6 +542,35 @@ describe('Mod session ownership', () => {
       expect(command.extensionName).toBe(
         terminal ? 'hello mod' : extension.name,
       );
+    },
+  );
+
+  it.each([false, true])(
+    'keeps aliases and offers a terminal-only command in the terminal alone (terminal: %s)',
+    async (terminal) => {
+      const { session, runtime } = setup(
+        terminal ? { isInteractive: () => true } : {},
+        terminal
+          ? {
+              surface: 'terminal',
+              log: vi.fn(),
+              presentation: () => ({ isFullscreen: false, columns: 80 }),
+            }
+          : undefined,
+      );
+      runtime.getCommands.mockReturnValue([
+        { name: 'hello', description: 'Hello', aliases: ['hi'] },
+        { name: 'pane', description: 'Pane', isTerminalOnly: true },
+      ]);
+      const [hello, pane] = await session.loadCommands(
+        new AbortController().signal,
+      );
+      expect(hello.altNames).toEqual(['hi']);
+      expect(pane).not.toHaveProperty('altNames');
+      const mode = terminal ? 'interactive' : 'non_interactive';
+      expect(hello.supportedModes).toEqual([mode]);
+      // A headless run still knows it, so typing it is refused, not prompted.
+      expect(pane.supportedModes).toEqual(['interactive']);
     },
   );
 
@@ -1908,16 +1938,19 @@ describe('Mod session ownership', () => {
         experimental: { mods: true },
         pluginConfigs: { 'hello-mod': { options: { value: 'workspace' } } },
       },
-      systemDefaults: { settings: {} },
+      systemDefaults: { settings: {}, originalSettings: {} },
       user: {
         settings: {
           pluginConfigs: { 'hello-mod@inline': { options: { value: 'user' } } },
         },
+        originalSettings: {},
       },
+      workspace: { settings: {}, originalSettings: {} },
       system: {
         settings: {
           pluginConfigs: { 'hello-mod': { options: { value: 'system' } } },
         },
+        originalSettings: {},
       },
     } as unknown as LoadedSettings;
     const session = ModSession.create(
@@ -1930,6 +1963,9 @@ describe('Mod session ownership', () => {
     expect(mocks.create.mock.calls[0][0][0].options).toEqual({
       value: 'system',
     });
+    // Mods read the session's environment and settings.
+    const reads = mocks.create.mock.calls[0][15] as ModHostReads;
+    expect(reads.env('PATH')).toBe(process.env['PATH']);
   });
 
   it.each([

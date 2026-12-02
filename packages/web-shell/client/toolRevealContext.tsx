@@ -17,7 +17,9 @@ import {
  */
 export interface ToolRevealStore {
   /** Ask the row for `callId` to expand. Replaces any earlier request. */
-  request(callId: string): void;
+  request(callId: string, onRevealed?: (target: HTMLElement) => void): void;
+  /** Pass the matching group's focus target to the optional callback. */
+  notifyRevealed(callId: string, target: HTMLElement): void;
   /** Drop a request that can no longer be served (e.g. the scroll failed). */
   cancel(callId: string): void;
   /**
@@ -51,6 +53,7 @@ export function createToolRevealStore(
   let pending: string | undefined;
   let requestedAt = 0;
   let firstServedAt: number | undefined;
+  let onRevealed: ((target: HTMLElement) => void) | undefined;
   let version = 0;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -58,15 +61,23 @@ export function createToolRevealStore(
     for (const listener of listeners) listener();
   };
   return {
-    request(callId) {
+    request(callId, callback) {
       pending = callId;
       requestedAt = now();
       firstServedAt = undefined;
+      onRevealed = callback;
       notify();
+    },
+    notifyRevealed(callId, target) {
+      if (pending !== callId) return;
+      const callback = onRevealed;
+      onRevealed = undefined;
+      callback?.(target);
     },
     cancel(callId) {
       if (pending !== callId) return;
       pending = undefined;
+      onRevealed = undefined;
       notify();
     },
     consume(matches) {
@@ -78,6 +89,7 @@ export function createToolRevealStore(
             at - firstServedAt > REVEAL_REMOUNT_GRACE_MS))
       ) {
         pending = undefined;
+        onRevealed = undefined;
       }
       if (pending === undefined || !matches(pending)) return undefined;
       firstServedAt ??= at;
@@ -92,6 +104,10 @@ export function createToolRevealStore(
 }
 
 const ToolRevealContext = createContext<ToolRevealStore | undefined>(undefined);
+
+export function useToolRevealStore() {
+  return useContext(ToolRevealContext);
+}
 
 export function ToolRevealProvider({
   store,
@@ -119,7 +135,7 @@ export function useToolRevealRequest(
   matches: (callId: string) => boolean,
   onReveal: (callId: string) => void,
 ): void {
-  const store = useContext(ToolRevealContext);
+  const store = useToolRevealStore();
   const version = useSyncExternalStore(
     store?.subscribe ?? noopSubscribe,
     store?.getVersion ?? zeroVersion,

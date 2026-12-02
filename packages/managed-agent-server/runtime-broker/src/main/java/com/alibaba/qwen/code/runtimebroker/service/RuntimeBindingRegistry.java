@@ -127,6 +127,16 @@ final class RuntimeBindingRegistry {
         liveBindings.remove(bindingId);
     }
 
+    void forgetBinding(RuntimeBindingRecord binding) {
+        if (binding == null) {
+            return;
+        }
+        liveBindings.remove(binding.getBindingId());
+        if (!binding.isActive()) {
+            provisioner.forgetPlacement(binding);
+        }
+    }
+
     void cancelPendingOperations() {
         bindingOperations.values().forEach(future -> future.cancel(false));
         sessions.values().forEach(future -> future.cancel(false));
@@ -156,9 +166,9 @@ final class RuntimeBindingRegistry {
 
     CompletionStage<SessionContext> requireSession(
             String harnessSessionId, String runtimeSessionId) {
-        String harnessId = BrokerValues.requireId(harnessSessionId,
+        String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId,
                 "harnessSessionId");
-        String runtimeId = BrokerValues.requireId(runtimeSessionId,
+        String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         CompletableFuture<SessionContext> context = sessions.get(runtimeId);
         if (context == null) {
@@ -389,6 +399,9 @@ final class RuntimeBindingRegistry {
                     "Runtime Session was not found");
         }
         RuntimeBindingRecord parent = bindingRepository.findById(record.getBindingId());
+        if (parent != null && !parent.isActive()) {
+            forgetBinding(parent);
+        }
         if (parent == null || parent.getGeneration() != record.getRuntimeGeneration()
                 || parent.getState() != RuntimeBindingRecord.State.READY
                         && parent.getState() != RuntimeBindingRecord.State.DRAINING) {

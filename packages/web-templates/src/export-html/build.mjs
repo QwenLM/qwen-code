@@ -12,9 +12,6 @@ const srcDir = join(assetsDir, 'src');
 const assetsDistDir = join(assetsDir, 'dist');
 const generatedDir = join(assetsDir, '..', 'generated');
 await mkdir(generatedDir, { recursive: true });
-await rm(assetsDistDir, { recursive: true, force: true });
-await mkdir(assetsDistDir, { recursive: true });
-await rm(join(generatedDir, 'exportHtmlTemplate.ts'), { force: true });
 
 const documentTemplateModulePath = join(
   generatedDir,
@@ -71,7 +68,47 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Keep the warning close to the measurement and the hard ceiling close above
 // it: a cap left far above the measurement is a ratchet with enough slack for
 // a whole dependency family to come back unnoticed.
-const DOCUMENT_RUNTIME_WARNING_BYTES = 2_150_577;
+// The baseline includes reader metadata and attachment-reference checks.
+// A clean build of the CI merge tree at 71161df9, including current upstream
+// Web Shell inputs, measures 2,154,340 injected JS bytes. Branch-only builds
+// must not replace this measured shared-tree baseline with an older estimate.
+// The expansion-preserving normalization adds 42 bytes to that merged build.
+// The schema-version narrowing capture adds a further 8 bytes.
+// Including the merged ChatSurface inputs, local builds and the CI merge tree
+// both measure 2,155,023 injected JS bytes, with 2,428,500 bytes of CSS.
+// Main CI then measured 2,156,327 on a0dced748e (run 45741862667), 2,156,357
+// after #18437, 2,156,880 after #18009 and 2,157,683 after #18140 (build job
+// 139890640548 on run 45814470900), which crossed the old 2,157,286 ceiling.
+// #18140 adds nine sidebar and workspace-hooks keys to the EN and ZH-CN
+// catalogs; the export entry inlines the whole table (see above), so none of
+// that PR's component code reaches the document entry and the forbidden-input
+// guard still passes. Independent same-toolchain A/B builds measured the
+// scheduled-task branch transcript renderer at 2,160,446 bytes locally;
+// merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
+// catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The Arabic catalog is inlined into this same document entry, and #18756's
+// artifact-card actions land in the same bundle. A clean build of that merged
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted). Adding the
+// direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
+// interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
+// JS bytes (CSS unchanged at 1,925,140); none of the new command module
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+// Main at 0155cf6e (run 46684028451) and PR #18765's merged tree (run
+// 46689967545) both measure 2,186,081 injected JS bytes with 1,930,296 CSS
+// bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
+// #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
+// byte warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
+const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
 // locales plus their mapping) adds 5,139: 2,041,583 against 2,046,722 on main
@@ -148,6 +185,22 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_150_577;
 // to the warning and 1,671 to the ceiling. (A local build against the worktree's
 // own node_modules measures lower — 2,138,797 — but the lane's absolute number
 // is what these constants track.)
+// Arabic transcript strings and RTL runtime wiring are retained in the
+// document bundle; interactive-only Arabic and Traditional Chinese are stubbed.
+// With the same installed dependencies on Node 24.22.3, main d83fa2154e
+// measures 2,146,529 JS bytes and Arabic head 15d3a19824 measures 2,191,830.
+// Their merge plus the RTL fixes measures 2,195,499 (+48,970 over main,
+// +3,669 over the Arabic head). Third-party input bytes are unchanged and
+// the forbidden-input guard passes for all three. The warning sits 501
+// bytes above the merged measurement and the ceiling 1,501 above it.
+// The workspace artifact library copy (nine keys across three locales) is
+// interactive-only: managed-artifact-library-messages.transcript-stub.ts
+// replaces it in transcript mode, so it contributes no bytes here. Merging
+// main c5247e9727 (its transcript-reachable copy since d83fa2154e) measures
+// 2,196,205 JS bytes on Node 22.23.2 with the workflow's installed
+// dependencies (CSS 2,438,122, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits
+// 795 above that measurement and the ceiling 1,795 above it.
 //
 // The restart recovery inbox (#17677: panel copy and state strings across
 // three locales) measures 2,145,251 bytes on the merged 0c28638cc7 tree;
@@ -186,7 +239,48 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_150_577;
 // 2,149,864 bytes. The forbidden-input guard passes. Preserve the existing
 // 713- and 1,713-byte margins above the CI measurement, leaving 430 bytes
 // above the local measurement.
-const MAX_DOCUMENT_RUNTIME_BYTES = 2_151_577;
+//
+// Merging main e92f3090e8 into the Arabic branch measures 2,199,754 JS bytes
+// on Node 22.23.2 (CSS 2,439,556, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits 946
+// above that measurement and the ceiling 1,946 above it.
+// A paired local Node 24 build of PR head 27c2ee57 before and after merging
+// main 2421ad2c measures the same 2,138,480 JS and 2,439,280 separate CSS
+// bytes in both trees. This merge keeps the Arabic branch's existing cap.
+//
+// The machine-title provenance work after that measurement (toolFormatting's
+// framing-aware classifier and its emitter/adapter wiring) is transcript
+// reachable and outgrew the cap: CI measures 2,202,708 JS bytes on head
+// b107d7b1d3, identically on the TUI-parity and both Managed-loop lanes, 1,008
+// above the previous 2,201,700 ceiling. A local Node 22.23.2 build of that head
+// measures 2,201,546, and 2,201,617 with this round's framing narrowing (+71);
+// CSS is unchanged at 2,439,556 in both and the forbidden-input guard passes,
+// so the ~1,162-byte spread is the install/Node difference this file already
+// tracks, not new inputs. Re-track against the lane figure: the warning sits
+// 992 above it and the ceiling 1,992 above it, leaving 1,921 above this tree's
+// expected 2,202,779.
+//
+// The ChatSurface chat column (#17952) then grows the transcript dictionary
+// past that ceiling: the Build lane measures 2,151,214 bytes on main
+// 3911b60fc4 (run 44953143515, green) against 2,151,847 on 580108434f
+// (run 44963775498), +633, with CSS unchanged at 2,427,365; the three
+// subsequent main runs measure the same 2,151,847. The cause is six chat.*
+// keys in the two catalogs the document entry inlines (EN and ZH-CN; zh-TW
+// and RU are transcript-stubbed), the CHAT_MESSAGE_KEYS parity export, and
+// the transcript-reachable pendingPermissionRevision helper. The ChatSurface
+// component graph is not wired into any column and useDaemonChatController
+// has no importer, so no component code reaches the document entry; the
+// forbidden-input guard passes and the third-party input mix is unchanged.
+// Re-track the lane measurement, preserving the 713- and 1,713-byte margins.
+//
+// A normal build at the measured size below is not warned; only further
+// growth is warned. The identity placeholder can change byte length when it
+// is replaced, so the budget measures the actual injected asset below,
+// including the metadata checks: 2,155,023 bytes with ChatSurface merged.
+// The latest measured merged tree re-tracks this ceiling to 1,713 bytes above
+// MEASURED_DOCUMENT_RUNTIME_BYTES, and stays coupled
+// to the warning threshold instead of becoming an independent literal.
+const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 
 // Modules that must not be reachable from the document entry, checked against
 // the esbuild metafile inputs after the bundle is produced.
@@ -360,6 +454,22 @@ const rendererDelegateIntegrity =
   process.env.QWEN_EXPORT_RENDERER_INTEGRITY?.trim() || undefined;
 const rendererDelegateCssIntegrity =
   process.env.QWEN_EXPORT_RENDERER_CSS_INTEGRITY?.trim() || undefined;
+const rendererDelegateSchemaOverride =
+  process.env.QWEN_EXPORT_RENDERER_SCHEMA_MAX_VERSION?.trim() || undefined;
+if (rendererDelegateSchemaOverride && !rendererDelegateIdentity) {
+  throw new Error(
+    'QWEN_EXPORT_RENDERER_SCHEMA_MAX_VERSION requires QWEN_EXPORT_RENDERER_IDENTITY.',
+  );
+}
+const exportTranscriptDocumentMaxSchemaVersion = rendererDelegateIdentity
+  ? Number(rendererDelegateSchemaOverride ?? 1)
+  : 2;
+if (![1, 2].includes(exportTranscriptDocumentMaxSchemaVersion)) {
+  throw new Error(
+    `QWEN_EXPORT_RENDERER_SCHEMA_MAX_VERSION must be 1 or 2; got ${rendererDelegateSchemaOverride}. ` +
+      'It must describe the delegated renderer actually pinned by the identity and SRI hashes.',
+  );
+}
 if (Boolean(rendererDelegateIdentity) !== Boolean(rendererDelegateIntegrity)) {
   throw new Error(
     'QWEN_EXPORT_RENDERER_IDENTITY and QWEN_EXPORT_RENDERER_INTEGRITY must be set together: ' +
@@ -404,6 +514,10 @@ if (
   );
 }
 
+await rm(assetsDistDir, { recursive: true, force: true });
+await mkdir(assetsDistDir, { recursive: true });
+await rm(join(generatedDir, 'exportHtmlTemplate.ts'), { force: true });
+
 const documentBuildResult = await build({
   entryPoints: [join(srcDir, 'document-main.tsx')],
   bundle: true,
@@ -429,6 +543,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),
@@ -513,8 +628,21 @@ if (forbiddenInputs.length > 0) {
   );
 }
 
-const documentRendererJsBytes = Buffer.byteLength(documentJsBundle.text);
 const transcriptCssBytes = Buffer.byteLength(extractedTranscriptCss.css);
+const rendererBuildId = createHash('sha256')
+  .update(documentJsBundle.contents)
+  .digest('hex')
+  .slice(0, 16);
+const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
+if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
+  throw new Error('Document renderer build identity placeholder is missing.');
+}
+// Delegation changes generated documents, not the identity of this asset.
+const documentJs = documentJsBundle.text.replaceAll(
+  rendererVersionPlaceholder,
+  localRendererVersion,
+);
+const documentRendererJsBytes = Buffer.byteLength(documentJs);
 console.log(
   `Document export renderer JS is ${documentRendererJsBytes} bytes; ` +
     `component CSS moved to export-transcript-document.css is ${transcriptCssBytes} bytes`,
@@ -532,19 +660,6 @@ if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
     `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
-const rendererBuildId = createHash('sha256')
-  .update(documentJsBundle.contents)
-  .digest('hex')
-  .slice(0, 16);
-const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
-if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
-  throw new Error('Document renderer build identity placeholder is missing.');
-}
-// Delegation changes generated documents, not the identity of this asset.
-const documentJs = documentJsBundle.text.replaceAll(
-  rendererVersionPlaceholder,
-  localRendererVersion,
-);
 const exportTranscriptRendererVersion =
   rendererDelegateIdentity ?? localRendererVersion;
 const documentRendererUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`;
@@ -604,6 +719,7 @@ const documentTemplateModule = `/**
 
 export const DOCUMENT_HTML_TEMPLATE = ${JSON.stringify(documentHtmlOutput)};
 export const EXPORT_TRANSCRIPT_RENDERER_VERSION = ${JSON.stringify(exportTranscriptRendererVersion)};
+export const EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION: 1 | 2 = ${exportTranscriptDocumentMaxSchemaVersion};
 export const EXPORT_TRANSCRIPT_RENDERER_LIMITS = Object.freeze({
   maxBlocks: ${exportTranscriptMaxBlocks},
   maxEnvelopeBytes: ${exportTranscriptMaxEnvelopeBytes},

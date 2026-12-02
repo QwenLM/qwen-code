@@ -5,6 +5,7 @@ export const CI_PROFILES = {
   DOCS_ONLY: 'docs_only',
   GITHUB_CI_ONLY: 'github_ci_only',
   JAVA_ONLY: 'java_only',
+  HARNESS_ONLY: 'harness_only',
   FULL: 'full',
 };
 
@@ -30,6 +31,20 @@ function isJavaOnlyFile(file) {
   );
 }
 
+// packages/qwen and the Harness packages it builds on are leaves of the
+// workspace graph: nothing else imports them, so a change confined to them
+// runs harness-ci.yml instead of the full TypeScript lanes. Harness sync PRs
+// also move the lockfile and .pnpmfile.mjs, which stay lite only beside a
+// Harness change; on their own they keep the full profile.
+const HARNESS_ONLY_ROOTS = ['packages/harness/', 'packages/qwen/'];
+const HARNESS_DEPENDENCY_FILES = new Set(['pnpm-lock.yaml', '.pnpmfile.mjs']);
+const HARNESS_DEPENDENCY = 'harness_dependency';
+
+function isHarnessOnlyFile(file) {
+  const normalized = file.replace(/\\/g, '/');
+  return HARNESS_ONLY_ROOTS.some((root) => normalized.startsWith(root));
+}
+
 // Membership skips application tests while keeping full-effort automatic
 // review (only docs_only downgrades review). Add a path only when the
 // dep-free helper lane (actionlint/yamllint/helper tests) covers it, or no
@@ -39,9 +54,19 @@ export const GITHUB_CI_ONLY_FILES = new Set([
   '.github/actionlint.yaml',
   '.github/scripts/pr-safety-precheck.mjs',
   '.github/scripts/pr-safety-precheck.test.mjs',
+  '.github/scripts/pr-safety-precheck.workflow.test.mjs',
   '.github/scripts/update-ecs-runner-qwen-workflow.test.mjs',
   '.github/workflows/qwen-pr-safety-precheck.yml',
   '.github/workflows/update-ecs-runner-qwen.yml',
+  // Read directly by pr-safety-precheck.test.mjs (runs in the dep-free helper
+  // lane on github_ci_only/full, skipped on docs_only). settings.md is also
+  // read by packages/cli/src/config/settings-docs-sync.test.ts (full-only),
+  // so it lives in TEST_READ_MARKDOWN instead.
+  'docs/users/features/headless.md',
+  // Read directly by contributor-merge-gate-docs.test.mjs (dep-free helper
+  // lane on github_ci_only/full, skipped on docs_only).
+  'CONTRIBUTING.md',
+  'docs/developers/contributing.md',
 ]);
 
 function isDocsOnlyFile(file) {
@@ -72,19 +97,26 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/deflake/SKILL.md',
   '.qwen/skills/e2e-testing/SKILL.md',
   '.qwen/skills/prepare-pr/SKILL.md',
+  '.qwen/skills/tmux-real-user-testing/SKILL.md',
   '.qwen/skills/triage/SKILL.md',
   '.qwen/skills/triage/references/issue-workflow.md',
   '.qwen/skills/triage/references/pr-workflow.md',
   '.qwen/skills/verify-pr/SKILL.md',
   '.qwen/skills/verify-pr/references/android.md',
+  '.qwen/skills/verify-pr/references/database.md',
+  '.qwen/skills/verify-pr/references/ios-browser.md',
   '.qwen/skills/verify-pr/references/web-shell.md',
   'AGENTS.md',
   'CLAUDE.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
+  'docs/users/configuration/settings.md',
   'integrations/generated-ui/README.md',
   'integrations/generated-ui/skills/generated-ui/SKILL.md',
   'integrations/test-failure-explorer/skills/test-failure-explorer/SKILL.md',
   'packages/cua-driver/docs/tool-output-format.md',
   'packages/cua-driver/scripts/README.md',
+  'packages/managed-agent-server/AGENTS.md',
   'packages/managed-agent-server/README.md',
   'packages/managed-agent-server/distribution/systemd/README.md',
   'packages/managed-agent-server/distribution/systemd/README.zh-CN.md',
@@ -110,13 +142,16 @@ function isTestFreeMarkdown(file) {
 }
 
 function classifyPath(file) {
-  if (isDocsOnlyFile(file)) return CI_PROFILES.DOCS_ONLY;
-  if (GITHUB_CI_ONLY_FILES.has(file)) return CI_PROFILES.GITHUB_CI_ONLY;
-  if (isTestFreeMarkdown(file)) return CI_PROFILES.GITHUB_CI_ONLY;
-  // A test may read it from a TypeScript suite, so it keeps the full profile.
+  // A test may read it from a TypeScript suite, so it keeps the full profile
+  // even when it lives under docs/.
   if (TEST_READ_MARKDOWN.has(file.replace(/\\/g, '/'))) {
     return CI_PROFILES.FULL;
   }
+  if (GITHUB_CI_ONLY_FILES.has(file)) return CI_PROFILES.GITHUB_CI_ONLY;
+  if (isHarnessOnlyFile(file)) return CI_PROFILES.HARNESS_ONLY;
+  if (HARNESS_DEPENDENCY_FILES.has(file)) return HARNESS_DEPENDENCY;
+  if (isDocsOnlyFile(file)) return CI_PROFILES.DOCS_ONLY;
+  if (isTestFreeMarkdown(file)) return CI_PROFILES.GITHUB_CI_ONLY;
   if (isJavaOnlyFile(file)) return CI_PROFILES.JAVA_ONLY;
   return CI_PROFILES.FULL;
 }
@@ -145,6 +180,13 @@ export function classifyChangedFiles(files) {
     return CI_PROFILES.DOCS_ONLY;
   }
   if (profiles.includes(CI_PROFILES.FULL)) return CI_PROFILES.FULL;
+  if (profiles.includes(CI_PROFILES.HARNESS_ONLY)) {
+    // Neither lite lane covers the other's tree.
+    return profiles.includes(CI_PROFILES.JAVA_ONLY)
+      ? CI_PROFILES.FULL
+      : CI_PROFILES.HARNESS_ONLY;
+  }
+  if (profiles.includes(HARNESS_DEPENDENCY)) return CI_PROFILES.FULL;
   // Java plus docs or helper files: the java_only lanes cover both.
   if (profiles.includes(CI_PROFILES.JAVA_ONLY)) return CI_PROFILES.JAVA_ONLY;
   // Any mix of docs, test-free Markdown and helper files still needs no
