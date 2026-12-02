@@ -324,11 +324,12 @@ export function registerSessionAgentRoutes(
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      // A read never creates an orchestrator: no orchestrator, no runs.
+      // A read never creates an orchestrator. Its snapshot awaits recovery.
       const orchestrator = getSessionAgentOrchestrator(runtime.workspaceCwd);
       try {
         res.json({
           frames: orchestrator ? await orchestrator.snapshot(sessionId) : [],
+          authoritative: orchestrator !== undefined,
         });
       } catch (error) {
         fail(res, error);

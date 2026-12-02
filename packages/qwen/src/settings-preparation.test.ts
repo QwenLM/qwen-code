@@ -6,6 +6,7 @@
 
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -275,6 +276,114 @@ describe('QwenSettingsService cliModel', () => {
   });
 });
 
+describe('QwenSettingsService envAuth', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('declares the OPENAI_* provider without a user settings file, in memory only', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-env-auth-'));
+    try {
+      vi.stubEnv('OPENAI_API_KEY', 'sk-env');
+      vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:1/v1');
+      vi.stubEnv('OPENAI_MODEL', 'env-model');
+      const userDir = join(root, 'home', '.qwen');
+      const service = new QwenSettingsService({
+        envAuth: true,
+        cliModel: 'undeclared',
+      });
+      service.initialize({ userConfigDir: userDir });
+
+      const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
+      expect(user.model).toEqual({ name: 'openai/env-model' });
+      expect(user.providers.openai).toMatchObject({
+        apiKey: 'sk-env',
+        models: [{ model: 'env-model' }, { model: 'undeclared' }],
+      });
+      expect(existsSync(join(userDir, 'settings.json'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('QwenSettingsService 0.28 tool names', () => {
+  const rules = {
+    schema: {},
+    validation: { safeParse: (data: unknown) => ({ success: true, data }) },
+  } as unknown as Parameters<SettingsService['configureDefaults']>[0];
+
+  function resolveWith(
+    files: { user?: object; project?: object },
+    context: { fatal: boolean; trusted: boolean },
+  ): () => unknown {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-tool-names-'));
+    roots.push(root);
+    const userDir = join(root, 'home', '.qwen');
+    const projectDir = join(root, 'repo');
+    mkdirSync(userDir, { recursive: true });
+    mkdirSync(join(projectDir, '.qwen'), { recursive: true });
+    if (files.user) {
+      writeFileSync(join(userDir, 'settings.json'), JSON.stringify(files.user));
+    }
+    if (files.project) {
+      writeFileSync(
+        join(projectDir, '.qwen', 'settings.json'),
+        JSON.stringify(files.project),
+      );
+    }
+    const service = new QwenSettingsService();
+    service.configureDefaults(rules, {
+      resolveTrust: () => context.trusted,
+      ...(context.fatal
+        ? {
+            createFatalError: (message: string) =>
+              new Error(`fatal: ${message}`),
+          }
+        : {}),
+    });
+    service.initialize({
+      userConfigDir: userDir,
+      projectConfigDirName: '.qwen',
+    });
+    return () => service.resolve({ projectPath: projectDir });
+  }
+
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const legacyDeny = { permissions: { deny: ['run_shell_command'] } };
+
+  it('rejects a session whose settings name a 0.28 tool, naming the file and the new name', () => {
+    const resolve = resolveWith(
+      { user: legacyDeny },
+      { fatal: true, trusted: true },
+    );
+    expect(resolve).toThrow(
+      /^fatal: Settings name 0\.28 tools:\n {2}\S*settings\.json: permissions\.deny\[0\]: `run_shell_command` is a 0\.28 tool name; use `Bash` instead\.$/,
+    );
+  });
+
+  it('checks project settings only when the project is trusted', () => {
+    expect(
+      resolveWith({ project: legacyDeny }, { fatal: true, trusted: true }),
+    ).toThrow(/permissions\.deny\[0\]/);
+    expect(
+      resolveWith({ project: legacyDeny }, { fatal: true, trusted: false }),
+    ).not.toThrow();
+  });
+
+  it('leaves command readers, which have no fatal error factory, alone', () => {
+    expect(
+      resolveWith({ user: legacyDeny }, { fatal: false, trusted: true }),
+    ).not.toThrow();
+  });
+});
+
 describe('prepareQwenSettings', () => {
   it('installs a factory that creates Qwen settings services', async () => {
     const restore = vi.fn();
@@ -285,7 +394,7 @@ describe('prepareQwenSettings', () => {
     expect(create()).toBeInstanceOf(QwenSettingsService);
   });
 
-  describe('-m outside a headless run', () => {
+  describe('outside a headless run', () => {
     const stdinTTY = process.stdin.isTTY;
     const stdoutTTY = process.stdout.isTTY;
     beforeEach(() => {
@@ -309,11 +418,20 @@ describe('prepareQwenSettings', () => {
       return (service as unknown as { options: unknown }).options;
     };
 
-    it('passes the id on only when the run is headless', async () => {
-      expect(await createdOptions(true)).toEqual({ cliModel: 'undeclared' });
-      expect(await createdOptions(false)).toEqual({ cliModel: undefined });
+    it('passes the id and environment auth on only when the run is headless', async () => {
+      expect(await createdOptions(true)).toEqual({
+        cliModel: 'undeclared',
+        envAuth: true,
+      });
+      expect(await createdOptions(false)).toEqual({
+        cliModel: undefined,
+        envAuth: false,
+      });
       vi.stubEnv('CI', 'true');
-      expect(await createdOptions(false)).toEqual({ cliModel: 'undeclared' });
+      expect(await createdOptions(false)).toEqual({
+        cliModel: 'undeclared',
+        envAuth: true,
+      });
     });
   });
 });

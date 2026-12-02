@@ -648,8 +648,8 @@ public class EventTransportMultiNodeGate {
      * clock), and each skewed node proves it took effect; without libfaketime the row cannot test
      * anything — the wake path reads no Clock bean — and is skipped. The node that holds the
      * Session runs with the flag off, so the skewed node is the only member of the bootstrap lane,
-     * and no Turn runs while a skewed node is up: the Turn dispatch lease is stamped with the JVM
-     * clock, which the MQ3 design records as outside this row.
+     * and no Turn runs while a skewed node is up: the row was written while the Turn dispatch lease
+     * was stamped with the JVM clock, before #14248 moved it to database time.
      */
     @Test
     @Timeout(300)
@@ -660,8 +660,8 @@ public class EventTransportMultiNodeGate {
         Node a = node("a").start(false);
         String session = createSession(a);
         turn(a, session, "MQ3_HELD_BY_A");
-        // Started after the Turn: a node this far ahead reads every Turn
-        // dispatch lease, which the JVM clock stamps, as lapsed.
+        // Started after the Turn, as the row was written before #14248 moved
+        // the Turn dispatch lease to database time.
         Node ahead = node("ahead").skewed(Duration.ofMinutes(10)).start(true);
         ManagedEventEnvelope wake = journalEnvelopes(session).getFirst();
         long generation = writerGeneration(session);
