@@ -4608,18 +4608,19 @@ describe('qwen-triage verify hardening', () => {
   it('renders report.md as sanitized markdown with an escaped-pre fallback', () => {
     // #8140's verify comment displayed the whole curated bilingual report
     // as a wall of raw markdown source inside <pre><code>. report.md now
-    // renders as MARKDOWN, wrapped in a collapsed <details> so it still
-    // costs one line in the conversation. A code-region-aware node sanitizer
-    // holds the security floor: CommonMark does NOT decode entities in code
-    // spans/fences, so escaping there would show &amp;&amp; / &lt;T&gt; in
-    // the very commands and types the report is read to copy — prose is
-    // escaped, code is left alone (inert under a code/pre ancestor), the
-    // comment-open token is broken EVERYWHERE so no forged qwen-triage:*
-    // marker survives in the RAW body the upsert greps, prose @ cannot fire
-    // mentions, and folds are balanced over prose only (a </details> quoted
-    // in code is inert) so a malformed report cannot swallow the footer or
-    // escape its wrapper. Oversized reports fall back to the escaped <pre>
-    // wholesale (cut markdown dangles fences).
+    // renders as unfolded MARKDOWN directly below `---` (replacing the earlier
+    // collapsed <details> wrapper that double-folded report.md's own 中文摘要).
+    // A code-region-aware node sanitizer holds the security floor: CommonMark
+    // does NOT decode entities in code spans/fences, so escaping there would
+    // show &amp;&amp; / &lt;T&gt; in the very commands and types the report is
+    // read to copy — prose is escaped, code is left alone (inert under a
+    // code/pre ancestor), the comment-open token is broken EVERYWHERE so no
+    // forged qwen-triage:* marker survives in the RAW body the upsert greps,
+    // prose @ cannot fire mentions, and folds are balanced over non-indented
+    // prose only (a </details> quoted in fenced or 4-space-indented code is
+    // inert) so a malformed report cannot swallow the footer. Oversized reports
+    // fall back to the collapsed escaped <pre> wholesale (cut markdown dangles
+    // fences).
     const publishStep = step('Post verification report comment');
     const body = publishStep.match(/run: \|-\n([\s\S]*)$/)?.[1];
     const script = body.replace(/^ {10}/gm, '');
@@ -4976,11 +4977,11 @@ describe('qwen-triage verify hardening', () => {
       // CLOSE one. Before the fix proseLine paired the escaped backtick with a
       // later one and shipped the gap as inert code, so GitHub rendered prose:
       // a live <a href>, an un-defused @everyone, and a </details> that
-      // balance() never saw (it went through escCode), closing the wrapper
+      // balance() never saw (it went through escCode), closing an outer fold
       // early. The scanner now fails closed on an odd backslash run. Asserted
       // on the RAW output (parser-independent): no live <a href>/<img>, the
-      // mention is ZWSP-defused, and the injected closer is dropped so the
-      // wrapper stays 1 open / 1 close.
+      // mention is ZWSP-defused, and the injected closer is dropped so zero
+      // live <details> tags remain in the unfolded output (0 open / 0 close).
       const escBt = join(dir, 'esc-bt.md');
       writeFileSync(
         escBt,
@@ -4993,6 +4994,25 @@ describe('qwen-triage verify hardening', () => {
       expect(escBtOut).not.toContain('@everyone');
       expect(escBtOut.split('<details>').length - 1).toBe(0);
       expect(escBtOut.split('</details>').length - 1).toBe(0);
+
+      // R3-1 Critical: a `</details>` inside 4-space-indented code must NOT
+      // decrement fold depth; otherwise the report's real column-0 closer is
+      // dropped as "surplus" and the still-open fold swallows the footer.
+      const indCloser = join(dir, 'indented-closer.md');
+      writeFileSync(
+        indCloser,
+        '<details>\n<summary>Fold</summary>\n\nQuoted markup:\n\n    </details>\n\nReal prose after the fold.\n\n</details>\n\nFOOTER-LINE\n',
+      );
+      const indCloserOut = emit(indCloser, 45000);
+      const liveOpens = (indCloserOut.match(/^ {0,3}<details>/gm) || []).length;
+      const liveCloses = (indCloserOut.match(/^ {0,3}<\/details>/gm) || [])
+        .length;
+      expect(liveOpens).toBe(1);
+      expect(liveCloses).toBe(1);
+      expect(indCloserOut.indexOf('\n</details>\n')).toBeGreaterThan(-1);
+      expect(indCloserOut.indexOf('\n</details>\n')).toBeLessThan(
+        indCloserOut.indexOf('FOOTER-LINE'),
+      );
 
       // Pre-escaped entities (review Medium): escProse restores the allowlist
       // by round-tripping through &lt;, so before the fix it could not tell a
@@ -5055,6 +5075,7 @@ describe('qwen-triage verify hardening', () => {
       );
       expect(pf.status).toBe(0);
       expect(pf.stdout).not.toContain('<summary>Verification report</summary>');
+      expect(pf.stdout).not.toContain('<pre><code>');
       expect(pf.stdout).toContain('## heading');
 
       // Appended fold closers land in the sanitized output BEFORE the size
@@ -5698,10 +5719,12 @@ describe('qwen-triage verify hardening round 2', () => {
       );
 
       // 02-rel.png rewrites the relative markdown image in place without
-      // mutating the backtick-quoted copy or duplicating it.
+      // mutating the backtick-quoted copy or duplicating it; the raw relative
+      // embed on its own line must be gone (R3-8 #4).
       const img02 = `![shot](${base}/02-rel.png)`;
       expect(comment).toContain(img02);
       expect(comment).toContain('`![shot](evidence/02-rel.png)`');
+      expect(comment).not.toContain('\n![shot](evidence/02-rel.png)\n');
       expect(comment).not.toContain(`![02-rel](${base}/02-rel.png)`);
 
       // Boundary check: ab.png did NOT falsely match 01-ab.png or rewrite the
@@ -5811,7 +5834,10 @@ describe('qwen-triage verify hardening round 2', () => {
             Buffer.alloc(128, fill),
           ]),
         );
-      // 7 distinct + 1 colliding nested basename (8 total -> 7 staged, 1 skipped).
+      // 9 PNGs written (01..07 + after/screenshot.png + before/screenshot.png):
+      // `sort | head -8` stages the first 8 (01..07 + after/screenshot.png) and
+      // skips 1 (before/screenshot.png); the basename collision across the round
+      // marks screenshot.png ambiguous so bare-name matching stays off.
       png('evidence/01-title.png');
       png('evidence/02-angle.png');
       png('evidence/03-ref.png');
@@ -5819,11 +5845,8 @@ describe('qwen-triage verify hardening round 2', () => {
       png('evidence/05-period.png');
       png('evidence/06-order.png');
       png('evidence/07-indented.png');
-      // Nested collision: after/ sorts before before/ so after/screenshot.png is staged.
       png('evidence/after/screenshot.png', 0xaa);
       png('evidence/before/screenshot.png', 0xbb);
-      // Keep total staged <= 8 (we have 8 distinct names + 1 duplicate = 9 files, head -8 takes first 8 sorted).
-      // Remove 07-indented into a separate check? No: 01..07 + after/screenshot.png = 8 sorted before before/screenshot.png!
       writeFileSync(
         join(dir, 'gh'),
         [
@@ -5934,23 +5957,34 @@ describe('qwen-triage verify hardening round 2', () => {
         ].join('\n'),
       );
 
-      // R1-4: titled, angle-bracket, reference-style, and Witness:name all
-      // resolve cleanly and appear exactly once.
+      // R1-4 + R3-8 #4: titled, angle-bracket, reference-style, and Witness:name
+      // all resolve in place (raw relative spellings gone) and appear once.
       expect(comment).toContain(`![t](${base}/01-title.png "the title")`);
+      expect(comment).not.toContain('](evidence/01-title.png');
       expect(comment.split(`${base}/01-title.png`)).toHaveLength(2);
       expect(comment).toContain(`![a](${base}/02-angle.png)`);
+      expect(comment).not.toContain('<evidence/02-angle.png>');
       expect(comment.split(`${base}/02-angle.png`)).toHaveLength(2);
       expect(comment).toContain(`[shotref]: ${base}/03-ref.png`);
+      expect(comment).not.toContain('[shotref]: evidence/03-ref.png');
       expect(comment.split(`${base}/03-ref.png`)).toHaveLength(2);
       expect(comment).toContain(`![04-colon](${base}/04-colon.png)`);
       expect(comment.split(`${base}/04-colon.png`)).toHaveLength(2);
 
-      // R1-9: unquoted sentence-ending period inlines above the gallery.
+      // R1-9 + R3-8 #5/#6: unquoted sentence-ending period inlines exactly once
+      // above the gallery, while `.png.bak` alone does NOT match or inline.
       const galleryAt = comment.indexOf('### Evidence images');
       expect(galleryAt).toBeGreaterThan(-1);
       const periodImg = `![05-period](${base}/05-period.png)`;
       expect(comment.indexOf(periodImg)).toBeGreaterThan(-1);
       expect(comment.indexOf(periodImg)).toBeLessThan(galleryAt);
+      expect(comment.split(`${base}/05-period.png`)).toHaveLength(2);
+      const bakOnly = runWith(
+        'PR 7999 — **Verdict: findings**\n\nOnly backup 05-period.png.bak mentioned.\n',
+      );
+      expect(
+        bakOnly.indexOf(`![05-period](${base}/05-period.png)`),
+      ).toBeGreaterThan(bakOnly.indexOf('### Evidence images'));
 
       // R1-11: mention before explicit embed emits the hosted URL once, not twice.
       expect(comment.split(`${base}/06-order.png`)).toHaveLength(2);
@@ -6051,6 +6085,14 @@ describe('qwen-triage verify hardening round 2', () => {
       png('shot@2x.png');
       png('01-fold.png');
       png('02-escaped.png');
+      png('a(1).png');
+      png('a&b.png');
+      png('03-r35.png');
+      // Stripped-character collision at root evidence/ (8 files total -> 7
+      // staged, 1 skipped): dup1.png sorts after dup@1.png, both sanitize to
+      // dup1.png, marking dup1.png ambiguous so bare matching stays off.
+      png('dup@1.png');
+      png('dup1.png');
       writeFileSync(
         join(dir, 'gh'),
         [
@@ -6073,8 +6115,47 @@ describe('qwen-triage verify hardening round 2', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
-      writeFileSync(
-        join(art, 'report.md'),
+      const runBody = (md) => {
+        writeFileSync(join(art, 'report.md'), md);
+        const res = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+          cwd: work,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            GH_STUB_OUT: out,
+            GH_TOKEN: 'test',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            RUNNER_TEMP: dir,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            GITHUB_RUN_ID: '90',
+            GITHUB_RUN_ATTEMPT: '1',
+            PR_NUMBER: '7999',
+            RUN_URL: 'https://github.com/QwenLM/qwen-code/actions/runs/90',
+            VERIFY_RESULT: 'success',
+            VERDICT: 'pass',
+            AGENT_VERDICT: 'findings',
+            FLAKE_VERDICT: 'pass',
+            SKIP_REASON: '',
+            PREPARE_FAILURE_PHASE: '',
+            VERIFY_PR_CHECK: join(
+              process.cwd(),
+              'scripts',
+              'verify-pr-check.mjs',
+            ),
+            QWEN_VERIFY_ASSETS_REPO: 'qwen-code-review-bot/qwen-code',
+            QWEN_VERIFY_ASSETS_BRANCH: 'pr-assets',
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        return readFileSync(out, 'utf8');
+      };
+      const base =
+        'https://raw.githubusercontent.com/qwen-code-review-bot/qwen-code/' +
+        'e'.repeat(40) +
+        '/pr-assets/verify/pr7999-90-1';
+
+      const body = runBody(
         [
           'PR 7999 round 1 — **Verdict: findings**',
           '',
@@ -6087,46 +6168,18 @@ describe('qwen-triage verify hardening round 2', () => {
           '',
           'Retina embed: ![shot](evidence/shot@2x.png) with @everyone in prose.',
           '',
+          'Escaped paren: ![ep](evidence/a\\(1\\).png) and entity: ![amp](evidence/a&amp;b.png).',
+          '',
+          'Stripped-char collision bare: ![bare](dup1.png) vs exact: ![ex](evidence/dup@1.png).',
+          '',
+          'Whitespace-folded ref: ![cap][shot  1]',
+          '',
+          '[shot 1]: evidence/03-r35.png',
+          '',
           'Escaped literal: \\![lit](evidence/02-escaped.png)',
           '',
         ].join('\n'),
       );
-      const res = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out,
-          GH_TOKEN: 'test',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '90',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'https://github.com/QwenLM/qwen-code/actions/runs/90',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          FLAKE_VERDICT: 'pass',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          VERIFY_PR_CHECK: join(
-            process.cwd(),
-            'scripts',
-            'verify-pr-check.mjs',
-          ),
-          QWEN_VERIFY_ASSETS_REPO: 'qwen-code-review-bot/qwen-code',
-          QWEN_VERIFY_ASSETS_BRANCH: 'pr-assets',
-        },
-      });
-      expect(res.status, res.stderr).toBe(0);
-      const body = readFileSync(out, 'utf8');
-      const base =
-        'https://raw.githubusercontent.com/qwen-code-review-bot/qwen-code/' +
-        'e'.repeat(40) +
-        '/pr-assets/verify/pr7999-90-1';
 
       // R2-2 (1): @-bearing filename is rewritten cleanly while prose @everyone
       // stays defused, and shot2x.png is NOT duplicated in the bottom gallery.
@@ -6142,6 +6195,24 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(body.split(`${base}/01-fold.png`)).toHaveLength(2);
       expect(body).not.toContain('evidence/01-fold.png');
 
+      // R3-8 #9 + F2: CommonMark backslash unescape + HTML entity decode.
+      expect(body).toContain(`![ep](${base}/a1.png)`);
+      expect(body.split(`${base}/a1.png`)).toHaveLength(2);
+      expect(body).toContain(`![amp](${base}/ab.png)`);
+      expect(body.split(`${base}/ab.png`)).toHaveLength(2);
+
+      // R3-8 #7/#8 (W7/S2): stripped-character collision marks dup1.png
+      // ambiguous so bare `dup1.png` stays relative while exact `evidence/dup@1.png`
+      // rewrites, and 1 skipped duplicate is disclosed.
+      expect(body).toContain('![bare](dup1.png)');
+      expect(body).toContain(`![ex](${base}/dup1.png)`);
+      expect(body.split(`${base}/dup1.png`)).toHaveLength(2);
+      expect(body).toContain('1 additional image(s) did not pass');
+
+      // R3-5 #3: whitespace-folded ref label `[shot 1]` === `![cap][shot  1]`.
+      expect(body).toContain(`[shot 1]: ${base}/03-r35.png`);
+      expect(body.split(`${base}/03-r35.png`)).toHaveLength(2);
+
       // R2-2 (3): backslash-escaped `\![` is NOT rewritten as an image opener,
       // and 02-escaped.png falls through to the bottom gallery.
       expect(body).toContain('\\![lit](evidence/02-escaped.png)');
@@ -6149,8 +6220,74 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(galleryAt).toBeGreaterThan(-1);
       const gallery = body.slice(galleryAt);
       expect(gallery).toContain(`![02-escaped](${base}/02-escaped.png)`);
-      expect(gallery).not.toContain('shot2x.png');
-      expect(gallery).not.toContain('01-fold.png');
+      for (const placedName of [
+        'shot2x.png',
+        '01-fold.png',
+        'a1.png',
+        'ab.png',
+        'dup1.png',
+        '03-r35.png',
+      ]) {
+        expect(gallery).not.toContain(placedName);
+      }
+
+      // R2-2 (fragment + soft-line-break label) + R3-8 #9 (origBase bare name)
+      // + R3-2 (caption <details>/<summary>中文摘要</summary> stays stateless)
+      // + R3-4 (<details> line image stays relative & renders in gallery)
+      // + R3-5 #1/#2 (spanUnknown + stray-backtick ref-style embed).
+      const edges = runBody(
+        [
+          'PR 7999 — **Verdict: findings**',
+          '',
+          '<details> fold ![on-opener](evidence/01-fold.png)',
+          '</details>',
+          '',
+          'Bare origBase: ![b](shot@2x.png)',
+          '',
+          'Fragment: ![f](evidence/a&amp;b.png#dark)',
+          '',
+          'Soft break: ![sh',
+          'ot](evidence/a\\(1\\).png)',
+          '',
+          'Caption trap: ![cap <details> <summary>中文摘要</summary>](evidence/03-r35.png)',
+          '',
+          'a `stray backtick paragraph with ![rc][rref]',
+          'x ![unrewritten](evidence/02-escaped.png)',
+          '',
+          '[rref]: evidence/dup@1.png',
+          '',
+        ].join('\n'),
+      );
+      // R3-2: caption-only 中文摘要 did NOT suppress CI Chinese fold, and
+      // caption <details> did NOT append a stray closing </details>.
+      const edgesSep = edges.indexOf('\n---\n');
+      expect(edges.indexOf('<summary>中文 — 判定：')).toBeGreaterThan(-1);
+      expect(edges.indexOf('<summary>中文 — 判定：')).toBeLessThan(edgesSep);
+      const edgesRep = edges.slice(edgesSep + 5);
+      expect((edgesRep.match(/<details>/g) || []).length).toBe(1);
+      expect((edgesRep.match(/<\/details>/g) || []).length).toBe(1);
+      // R3-4: image on the <details> opener line stays relative & lands in gallery.
+      expect(edgesRep).toContain(
+        '<details> fold ![on-opener](evidence/01-fold.png)',
+      );
+      // R3-8 #9: bare origBase `shot@2x.png` rewrites cleanly.
+      expect(edgesRep).toContain(`![b](${base}/shot2x.png)`);
+      expect(edges.split(`${base}/shot2x.png`)).toHaveLength(2);
+      // R2-2: fragment & soft-line-break label rewrite in place once.
+      expect(edgesRep).toContain(`![f](${base}/ab.png#dark)`);
+      expect(edges.split(`${base}/ab.png`)).toHaveLength(2);
+      expect(edgesRep).toContain(`![sh\not](${base}/a1.png)`);
+      expect(edges.split(`${base}/a1.png`)).toHaveLength(2);
+      // R3-5 #1/#2: spanUnknown line is not re-inlined by Pass 2 (lands once in
+      // gallery), while stray-backtick ref-style `![rc][rref]` marks dup1.png
+      // placed (not duplicated in gallery).
+      expect(edgesRep).toContain('x ![unrewritten](evidence/02-escaped.png)');
+      expect(edges.split(`${base}/02-escaped.png`)).toHaveLength(2);
+      expect(edges.split(`${base}/dup1.png`)).toHaveLength(2);
+      const edgesGallery = edges.slice(edges.indexOf('### Evidence images'));
+      expect(edgesGallery).toContain(`![01-fold](${base}/01-fold.png)`);
+      expect(edgesGallery).toContain(`![02-escaped](${base}/02-escaped.png)`);
+      expect(edgesGallery).not.toContain('dup1.png');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -10004,6 +10141,22 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(bare).toContain('<summary>中文 — 判定：');
       expect(bare).not.toContain('## real report');
 
+      // R3-8 #8: pin the reportless `else` twin of flaky-and-job-failed.
+      const flakyFailedBare = render(dir, {
+        NAME: 'rec-flaky-failed-bare',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        FLAKE_VERDICT: 'flaky',
+        NO_REPORT: '1',
+      });
+      expect(flakyFailedBare).toContain(
+        '<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败</summary>',
+      );
+      expect(flakyFailedBare).toContain(
+        '验证作业未完成，但确定性抖动门已观测到轮间分歧',
+      );
+      expect(flakyFailedBare).not.toContain('## real report');
+
       const reportPath = join(
         dir,
         'work',
@@ -10229,10 +10382,11 @@ describe('qwen-triage verify publish fidelity', () => {
           expect(body).not.toContain(
             '<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a',
           );
-          // When report.md degrades to escaped fallback (R1-2 & R1-6), the
-          // CI-authored Chinese fold is restored with the distinct per-arm
-          // qualitative call for every agent-verdict arm too.
-          writeFileSync(reportPath, '## real report\n\n```bash\nunclosed\n');
+          // When report.md degrades to escaped fallback (R1-2, R1-6, R3-8 #2),
+          // the CI-authored Chinese fold is restored even though the report
+          // carries a live 中文摘要 — proving degradation, not missing summary,
+          // triggered the fold.
+          writeFileSync(reportPath, `${reportWithZh}\n\`\`\`bash\nunclosed\n`);
           try {
             const degraded = render(dir, {
               NAME: `hl-deg-${i}`,
@@ -10853,14 +11007,27 @@ describe('qwen-triage verify publish fidelity', () => {
           expect(flakyBody).toContain('本次运行按不通过报告');
           expect(flakyBody.indexOf('## real report')).toBeGreaterThan(flakySep);
 
-          // R2-1 + F1: a trusted unfolded report with NO live prose 中文摘要
-          // (either absent or only inside a fenced code block) MUST keep the
-          // outer CI Chinese fold above `---`.
+          // R2-1 + R3-3 + F1 + R3-8 #1 (S5): a trusted unfolded report with NO
+          // genuine first-summary prose 中文摘要 (absent, fenced, indented,
+          // mirror `<summary>中文摘要</summary> <details>`, or second summary
+          // inside `<pre><code>`) MUST keep the outer CI Chinese fold above `---`.
           for (const [tag, content] of [
             ['no-zh', '## real report\n'],
             [
               'fenced-zh',
               '## real report\n\n```html\n<details>\n<summary>中文摘要</summary>\n</details>\n```\n',
+            ],
+            [
+              'indented-zh',
+              '## real report\n\n    <details>\n    <summary>中文摘要</summary>\n    </details>\n',
+            ],
+            [
+              'mirror-zh',
+              '<summary>中文摘要</summary> <details>\n\n## real report\n\n</details>\n',
+            ],
+            [
+              'pre-second-summary',
+              '<details>\n<summary>Flakiness gate log</summary>\n\n<pre><code>\nsummary example: <summary>中文摘要</summary>\n</code></pre>\n\n</details>\n\n## real report\n',
             ],
           ]) {
             writeFileSync(reportPath, content);
@@ -10870,30 +11037,97 @@ describe('qwen-triage verify publish fidelity', () => {
             });
             const noZhSep = noZhBody.indexOf('\n---\n');
             const noZhSummary = noZhBody.indexOf('<summary>中文 — 判定：');
+            const noZhClose = noZhBody.indexOf('</details>');
             expect(noZhSep).toBeGreaterThan(-1);
             expect(noZhSummary).toBeGreaterThan(-1);
-            expect(noZhSummary).toBeLessThan(noZhSep);
+            expect(noZhClose).toBeGreaterThan(noZhSummary);
+            expect(noZhClose).toBeLessThan(noZhSep);
           }
+
+          // R3-3: a compact one-line `<details><summary>中文摘要</summary>…</details>`
+          // IS a live Chinese summary, so agreeing clean-gate omits CI fold.
+          writeFileSync(
+            reportPath,
+            '<details><summary>中文摘要</summary>结论正常</details>\n\n## real report\n',
+          );
+          const oneLineZh = render(dir, {
+            NAME: 'fold-pass-oneline-zh',
+            ...env,
+          });
+          expect(oneLineZh).not.toContain('<summary>中文 — 判定：');
+          expect(oneLineZh).toContain(
+            '\n---\n\n<details><summary>中文摘要</summary>',
+          );
+
           writeFileSync(reportPath, reportWithZh);
 
-          // R2-1: non-clean gate verdicts (error / consistent-fail / timeout)
-          // MUST keep the CI Chinese fold with `抖动门：⚠️ …` above `---`.
-          for (const gateState of ['error', 'consistent-fail', 'timeout']) {
+          // R3-8 #1: `FLAKE_VERDICT: 'n/a'` is also clean -> omits outer fold.
+          const naGateBody = render(dir, {
+            NAME: 'fold-pass-gate-na',
+            VERDICT: 'pass',
+            AGENT_VERDICT: 'merge-ready',
+            FLAKE_VERDICT: 'n/a',
+          });
+          expect(naGateBody).not.toContain('<summary>中文 — 判定：');
+          expect(naGateBody).toContain('\n---\n');
+
+          // R2-1 + R3-8 #1: non-clean AND unset/unrecognized gate verdicts MUST
+          // keep the CI Chinese fold with `抖动门：⚠️ …` above `---`.
+          for (const [tag, gateState, expectedZh] of [
+            ['error', 'error', '抖动门：⚠️ error'],
+            [
+              'consistent-fail',
+              'consistent-fail',
+              '抖动门：⚠️ consistent-fail',
+            ],
+            ['timeout', 'timeout', '抖动门：⚠️ timeout'],
+            ['unset', '', '抖动门：⚠️ error — 发布时门判定缺失或无法识别'],
+          ]) {
             const gateBody = render(dir, {
-              NAME: `fold-pass-gate-${gateState}`,
+              NAME: `fold-pass-gate-${tag}`,
               VERDICT: 'pass',
               AGENT_VERDICT: 'merge-ready',
               FLAKE_VERDICT: gateState,
             });
             const gateSep = gateBody.indexOf('\n---\n');
-            const gateZh = gateBody.indexOf(`抖动门：⚠️ ${gateState}`);
+            const gateZh = gateBody.indexOf(expectedZh);
+            const gateClose = gateBody.indexOf('</details>');
             expect(gateSep).toBeGreaterThan(-1);
             expect(gateZh).toBeGreaterThan(-1);
-            expect(gateZh).toBeLessThan(gateSep);
+            expect(gateClose).toBeGreaterThan(gateZh);
+            expect(gateClose).toBeLessThan(gateSep);
+          }
+
+          // R3-8 #1: live 中文摘要 + clean gate + UNTRUSTED verdict MUST keep
+          // the CI Chinese fold above `---` (kills dropping TRUST_AGENT_VERDICT).
+          const assertFile = join(
+            dir,
+            'work',
+            'verify-results',
+            'prA-verify-1',
+            'assertions.json',
+          );
+          writeFileSync(assertFile, '{"pass":9,"fail":1,"total":10}');
+          try {
+            const untrustedBody = render(dir, {
+              NAME: 'fold-pass-untrusted-with-zh',
+              VERDICT: 'pass',
+              AGENT_VERDICT: 'merge-ready',
+              FLAKE_VERDICT: 'pass',
+            });
+            const untrustedSep = untrustedBody.indexOf('\n---\n');
+            const untrustedZh = untrustedBody.indexOf('<summary>中文 — 判定：');
+            const untrustedClose = untrustedBody.indexOf('</details>');
+            expect(untrustedSep).toBeGreaterThan(-1);
+            expect(untrustedZh).toBeGreaterThan(-1);
+            expect(untrustedClose).toBeGreaterThan(untrustedZh);
+            expect(untrustedClose).toBeLessThan(untrustedSep);
+          } finally {
+            writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
           }
         } else {
           // Incomplete/timeout run keeps the CI-authored Chinese fold above ---
-          // (R1-1) so Chinese readers see 未完成 alongside partial evidence.
+          // (R1-1 + R3-8: pin detailsEnd > details before detailsEnd < sep).
           const partialAt = body.indexOf(
             'The verification run did not complete',
           );
@@ -10904,6 +11138,7 @@ describe('qwen-triage verify publish fidelity', () => {
           expect(partialAt).toBeGreaterThan(-1);
           expect(partialAt).toBeLessThan(details);
           expect(details).toBeGreaterThan(-1);
+          expect(detailsEnd).toBeGreaterThan(details);
           expect(detailsEnd).toBeLessThan(sep);
         }
 

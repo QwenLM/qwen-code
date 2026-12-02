@@ -6604,12 +6604,13 @@ jobs:
             printf '%s%s\n' "$esc" "$truncated"
             printf '</code></pre>\n\n</details>\n\n'
           }
-          # Render report.md as MARKDOWN instead of an escaped <pre> dump.
-          # The report is a curated bilingual document (tables, nested
-          # <details>, headings); the pre/code embedding displayed it as a
-          # wall of raw source (#8140's comment was the exhibit). The section
-          # is wrapped in a collapsed <details> so it still costs one line in
-          # the conversation but renders as real markdown when opened.
+          # Render report.md as unfolded MARKDOWN instead of an escaped <pre>
+          # dump (or the earlier collapsed <details> wrapper, which double-
+          # folded report.md's own 中文摘要 and diverged from local
+          # `/verify-pr --publish`). The report is a curated bilingual document
+          # (tables, nested <details>, headings); the pre/code embedding
+          # displayed it as a wall of raw source (#8140's comment was the
+          # exhibit) and is now kept only as a collapsed size/parse fallback.
           #
           # A node sanitizer (not sed) does the escaping so it can tell code
           # regions apart from prose. CommonMark does NOT decode entities in
