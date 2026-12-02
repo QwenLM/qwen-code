@@ -1010,7 +1010,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
-    'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. أعد تشغيل الجلسة المعنية لتطبيق التغييرات.',
+    'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
   'settings.models.editWindow': 'تعديل نافذة السياق',
   'settings.models.windowHint':
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',

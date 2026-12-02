@@ -75,9 +75,10 @@ commands, and notifies `mcp-changed`, as the MCP reload does.
 
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
 the `modelPreferencesOnly` precedent, and answers whether a session must be
-recreated. A full reload also applies the setting, so an edited settings file
-reaches running sessions through `/reload`; it does not report the restart
-answer, which only the settings route shows.
+recreated. In a paired runtime it runs on the Legacy engine, which owns
+Generated UI. A full reload also applies the setting, so an edited settings
+file reaches running sessions through `/reload`; it does not report the
+restart answer, which only the settings route shows.
 
 ### Daemon
 
@@ -97,11 +98,12 @@ nothing to apply.
 
 ### Web Shell
 
-`experimental.generatedUi` joins the keys whose `settings_changed` makes Web
-Shell read the session context again. After that read, the existing path
-releases live and parked cards, history shows the summary fallback, and saved
-view state is kept. The settings page shows its restart notice only when the
-route asks for it.
+When Generated UI becomes enabled or disabled in a session, the agent's MCP
+change notice makes Web Shell release live and parked cards and read the
+session context again. When disabled, history shows the summary fallback, and
+saved view state is kept. A user-scope write that the workspace overrides
+leaves its cards running. The settings page shows its restart notice only
+when the route asks for it.
 
 ## Non-goals
 
@@ -110,16 +112,16 @@ route asks for it.
   the feature off.
 - Applying changes written outside the daemon's settings routes at once.
 - TUI and headless clients: they do not render cards, so their status is
-  `unsupported-client` either way.
+  `setting-disabled` when the setting is off and `unsupported-client` otherwise.
 
 ## Risks
 
 - A busy session keeps the tool declarations of its current turn until the
-  turn ends. Its calls are refused, so no card appears, but the model may try
-  once.
+  turn ends. Calls started after the switch are refused. A request already
+  sent to the MCP server can finish.
 - Re-adding the bundled server when turning the feature back on can fail like
-  any MCP server start. The status then follows the server state, as it does
-  at startup.
+  any MCP server start. The feature status reflects configuration and session
+  eligibility. It can still report `enabled: true` while the tool is unavailable.
 - Web Shell observes the change through the open session. When the setting is
   turned off while no session is open, such as from New task, a card parked
   from an earlier session is not released by this change. Parked cards cannot

@@ -4263,6 +4263,7 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
+        if (params?.['generatedUiOnly'] === true) return undefined;
         return {
           kind: 'settings',
           tightening: true,

@@ -9515,10 +9515,14 @@ export class Config {
     return this.mcpAppHostSupported && this.sessionSourceType !== 'channel';
   }
 
-  private generatedUiUnavailableReason(
-    setting = this.bundledGeneratedUiSetting,
-  ): BundledGeneratedUiStatus['reason'] {
-    if (!setting) return 'setting-disabled';
+  private generatedUiUnavailableReason({
+    enabled = this.bundledGeneratedUiSetting,
+    requireAssets = true,
+  }: {
+    enabled?: boolean;
+    requireAssets?: boolean;
+  } = {}): BundledGeneratedUiStatus['reason'] {
+    if (!enabled) return 'setting-disabled';
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
       this.getBareMode() ||
@@ -9536,7 +9540,10 @@ export class Config {
     if (this.bundledGeneratedUi.unavailableReason) {
       return this.bundledGeneratedUi.unavailableReason;
     }
-    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
+    if (
+      requireAssets &&
+      (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir)
+    ) {
       return 'assets-missing';
     }
     if (
@@ -9624,7 +9631,10 @@ export class Config {
         restartRequired:
           enabled &&
           this.bundledGeneratedUiStatus.reason === 'setting-disabled' &&
-          this.generatedUiUnavailableReason(true) === 'assets-missing',
+          this.generatedUiUnavailableReason({
+            enabled,
+            requireAssets: false,
+          }) === undefined,
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
@@ -9645,7 +9655,8 @@ export class Config {
   }
 
   getBundledGeneratedUiSkillsDir(): string | undefined {
-    return this.getBundledGeneratedUiStatus().enabled
+    // Discovery keeps the prepared skill cached. isSkillEnabled controls use.
+    return this.bundledGeneratedUiActive
       ? this.bundledGeneratedUi.skillsDir
       : undefined;
   }

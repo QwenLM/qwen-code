@@ -4146,7 +4146,6 @@ describe('Server Config (config.ts)', () => {
         enabled: false,
         reason,
       });
-      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'bundled' }),
       ).toBe(false);
@@ -4158,6 +4157,7 @@ describe('Server Config (config.ts)', () => {
       expect(pending.getMcpServers()).not.toHaveProperty('generated-ui');
       const config = await ready({ bundledGeneratedUi: undefined });
       expectUnavailable(config, 'setting-disabled');
+      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       config.setMcpServers({ ordinary: { command: 'ordinary' } });
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
       expect(
@@ -4171,6 +4171,7 @@ describe('Server Config (config.ts)', () => {
         const config = create({}, false);
         await config.initialize();
         expectUnavailable(config, 'unsupported-client');
+        expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
         expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
         expect(config.getWarnings()).not.toContainEqual(
           expect.stringContaining('Generated UI'),
@@ -4267,6 +4268,75 @@ describe('Server Config (config.ts)', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     });
 
+    it('restores the bundled skill after scanning skill files while disabled', async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'generated-ui-'));
+      try {
+        const bundledSkillsDir = path.join(tempDir, 'bundled');
+        const projectSkillsDir = path.join(tempDir, 'project');
+        const bundledSkill = path.join(bundledSkillsDir, 'generated-ui');
+        const projectSkill = path.join(projectSkillsDir, 'example');
+        await mkdir(bundledSkill, { recursive: true });
+        await mkdir(projectSkill, { recursive: true });
+        await writeFile(
+          path.join(bundledSkill, 'SKILL.md'),
+          '---\nname: generated-ui\ndescription: Show an interactive view\n---\nWrite a card.\n',
+        );
+        const projectSkillFile = path.join(projectSkill, 'SKILL.md');
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An existing skill\n---\nExample.\n',
+        );
+
+        const { SkillManager: RealSkillManager } = await vi.importActual<
+          typeof import('../skills/skill-manager.js')
+        >('../skills/skill-manager.js');
+        vi.mocked(SkillManager).mockImplementationOnce((config) => {
+          const manager = new RealSkillManager(config);
+          vi.spyOn(manager, 'getSkillsBaseDirs').mockImplementation((level) =>
+            level === 'project' ? [projectSkillsDir] : [],
+          );
+          vi.spyOn(manager, 'startWatching').mockImplementation(() =>
+            manager.refreshCache(),
+          );
+          return manager;
+        });
+
+        const config = await ready({
+          bundledGeneratedUi: { ...candidate, skillsDir: bundledSkillsDir },
+        });
+        const manager = config.getSkillManager()!;
+        const listBundledSkillNames = async () =>
+          (await manager.listSkills({ level: 'bundled' })).map(
+            (skill) => skill.name,
+          );
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+
+        await config.applyGeneratedUiSetting(false);
+        await manager.notifyConfigChanged();
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An edited skill\n---\nExample.\n',
+        );
+        await manager.refreshCache();
+        expect(await manager.listSkills({ level: 'project' })).toContainEqual(
+          expect.objectContaining({
+            name: 'example',
+            description: 'An edited skill',
+          }),
+        );
+        expect(await listBundledSkillNames()).not.toContain('generated-ui');
+        await expect(
+          manager.loadSkillForRuntime('generated-ui', 'bundled'),
+        ).resolves.toBeNull();
+
+        await config.applyGeneratedUiSetting(true);
+        await manager.notifyConfigChanged();
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
     it('needs a new session to turn on a feature it started without', async () => {
       const off = await ready({ bundledGeneratedUi: { enabled: false } });
       await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
@@ -4297,6 +4367,27 @@ describe('Server Config (config.ts)', () => {
           restartRequired: false,
         },
       );
+    });
+
+    it.each([
+      {
+        reason: 'the tool is disabled',
+        overrides: { disabledTools: ['generated_ui_show'] },
+      },
+      {
+        reason: 'a manual provider is configured',
+        overrides: { mcpServers: { 'generated-ui': { command: 'manual' } } },
+      },
+    ])('does not request recreation when $reason', async ({ overrides }) => {
+      const config = await ready({
+        ...overrides,
+        bundledGeneratedUi: { enabled: false },
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
     });
 
     it.each([
