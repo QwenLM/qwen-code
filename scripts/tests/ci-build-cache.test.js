@@ -343,7 +343,13 @@ describe('ci-build-cache CLI', () => {
       const missingPatch = preflight();
       expect(missingPatch.status).toBe(1);
       expect(missingPatch.stderr).toContain('patches/chokidar+4.0.3.patch');
-      expect(readFileSync(fixture.calls, 'utf8')).toBe('npm run postinstall\n');
+      // Three preflights ran above (one per chokidar copy, then the removed
+      // copy) and the fixture's npm shim APPENDS, so the budget is exactly one
+      // line per preflight: nothing here reached generate, the workspace build
+      // or the schema step.
+      expect(readFileSync(fixture.calls, 'utf8')).toBe(
+        'npm run postinstall\n'.repeat(3),
+      );
     } finally {
       fixture.cleanup();
     }
