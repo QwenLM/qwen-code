@@ -179,6 +179,56 @@ describe('projectModelStreamEventForSdk', () => {
     ).toMatchObject({ usage: { input_tokens: 0, output_tokens: 0 } });
   });
 
+  it.each(['true', 'false'])(
+    '流式占比按完整输入量计算且不受 Token 可见性影响：%s',
+    (visible) => {
+      process.env[ENV_EXPOSE_TOKEN_USAGE] = visible;
+      const event: ModelStreamEvent = {
+        type: 'message_delta',
+        delta: { stopReason: 'tool_use' },
+        usage: {
+          inputTokens: 10000,
+          cacheReadInputTokens: 9000,
+          outputTokens: 100,
+        },
+      };
+      expect(
+        projectModelStreamEventForSdk(event, 'request-1', 400000),
+      ).toMatchObject({
+        usage: {
+          context_usage_ratio: 0.025,
+          input_tokens: visible === 'true' ? 10000 : 0,
+          cache_read_input_tokens: visible === 'true' ? 9000 : 0,
+        },
+      });
+      expect(event.usage).not.toHaveProperty('context_usage_ratio');
+    },
+  );
+
+  it.each([
+    [undefined, 400000, undefined],
+    [{ outputTokens: 100 }, 400000, undefined],
+    [{ inputTokens: 10000 }, undefined, undefined],
+    [{ inputTokens: 10000 }, 0, undefined],
+    [{ inputTokens: 0 }, 400000, 0],
+  ])('缺少输入量或有效窗口不伪造占比：%j / %s', (usage, window, ratio) => {
+    const projected = projectModelStreamEventForSdk(
+      {
+        type: 'message_delta',
+        delta: { stopReason: 'end_turn' },
+        usage,
+      },
+      'request-1',
+      window,
+    );
+    expect(projected).toHaveProperty('type', 'message_delta');
+    if (projected.type !== 'message_delta')
+      throw new Error('Expected message_delta');
+    if (ratio === undefined)
+      expect(projected.usage).not.toHaveProperty('context_usage_ratio');
+    else expect(projected.usage).toHaveProperty('context_usage_ratio', ratio);
+  });
+
   it('在块出口转换思考元数据并保留密文、原始下标和工具身份', () => {
     const reasoning: ModelReasoningMetadata = {
       id: 'reasoning-1',

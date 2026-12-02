@@ -3622,6 +3622,14 @@ export interface DaemonGeneratedAgentContent {
 /** Stateless generation events emitted by the resolved workspace runtime. */
 export type DaemonWorkspaceGenerationEvent = DaemonSessionGenerationEvent;
 
+export interface DaemonWorkspaceGenerationOptions {
+  workspaceId?: string;
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<ReasoningSelection, 'default'>;
+  signal?: AbortSignal;
+  clientId?: string;
+}
+
 /**
  * Body of `POST /workspace/agents/:agentType`. `name` / `level` /
  * `filePath` / `isBuiltin` are intentionally omitted — agent type
@@ -4983,6 +4991,7 @@ export interface DaemonModelDeleteRequest {
 
 export interface DaemonModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonModelDeleteResult {
@@ -5005,6 +5014,7 @@ export interface DaemonVoiceModelDescriptor {
   baseUrl?: string;
   contextWindow?: number;
   id: string;
+  authType?: string;
   transport: DaemonVoiceTransport;
 }
 
@@ -5016,6 +5026,7 @@ export interface DaemonWorkspaceVoiceStatus {
   language: string;
   voiceModel: string | null;
   availableVoiceModels: DaemonVoiceModelDescriptor[];
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonWorkspaceVoiceUpdate {

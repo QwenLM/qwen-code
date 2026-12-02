@@ -7,6 +7,7 @@
 
 import {
   sameTranscriptSnapshot,
+  snapshotFromStat,
   matchesTranscriptSnapshot,
 } from './snapshot.js';
 import { runTranscriptSteps } from './cooperative.js';
@@ -17,14 +18,23 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { isNodeError } from '../../utils/errors.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { isTranscriptMessage } from '../../protocol/transcript/entry.js';
+import type { CompactMetadata } from '../../protocol/transcript/message.js';
 import {
   isCompactBoundary,
   isCommittedCompactBoundary,
+  isQueuedCommandAttachment,
   recordCompactCommit,
+  shouldSkipPersistedMessage,
   type CompactCommit,
 } from './compatibility.js';
-import { buildTranscriptIndexSteps, type TranscriptIndex } from './index.js';
+import {
+  buildResumeIndexSteps,
+  buildTranscriptIndexSteps,
+  type ResumeTranscriptIndex,
+  type TranscriptIndex,
+} from './index.js';
 import { hasReplacementTarget } from './read-compatibility.js';
+import { resolveTranscriptResumeFastRead } from '../../config-service/features/transcriptResumeFastRead.js';
 import {
   COMPACT_TAIL_THRESHOLD_BYTES,
   type EntryScanner,
@@ -50,6 +60,8 @@ interface Position {
 /** 全文件 UUID 去重只保留最后位置和会话，不保留已裁掉正文的图信息。 */
 interface MessageDescriptor extends Position {
   readonly sessionId: string;
+  /** 首遍只读了行首和行尾，正文未经解码。 */
+  readonly skimmed?: boolean;
 }
 
 /** 边界按物理记录保存；同 UUID 的不同版本可能具有不同提交状态。 */
@@ -59,6 +71,9 @@ interface CompactDescriptor extends Position {
   readonly sessionId: string;
   readonly parentUuid: string | null;
   readonly preserved: boolean;
+  readonly segment?: NonNullable<CompactMetadata['preservedSegment']>;
+  /** 物理上紧邻本边界之前、兼容层不会跳过的消息行。 */
+  readonly previousUuid?: string;
   readonly requiresActiveLeafCommit?: boolean;
 }
 
@@ -68,8 +83,16 @@ interface ReplacementPosition extends Position {
 
 interface Structure {
   readonly messages: Map<string, MessageDescriptor>;
+  /** 出现多次的消息 UUID 及其首个物理位置。 */
+  readonly repeated: Map<string, number>;
+  /** 兼容层在建图前跳过的消息行。 */
+  readonly skipped: Set<string>;
+  /** 排队命令附件的空父节点也可能由前一条附件补齐，继而影响下一条根消息。 */
+  readonly queued: Set<string>;
+  previousUuid?: string;
   readonly compacts: CompactDescriptor[];
   readonly metadata: Position[];
+  readonly plainLeaves: Map<string, { first: Position; last: Position }>;
   readonly latestMetadata: Map<string, Position>;
   readonly snapshots: Map<string, Position>;
   readonly replacements: ReplacementPosition[];
@@ -79,16 +102,10 @@ interface Structure {
 }
 
 type ProjectResume = (
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   messageUuids: readonly string[],
   retainedEntries: number,
 ) => Promise<ResumeTranscriptResult>;
-
-/**
- * 默认单遍保留的源文件字节上限。超限只降级回两遍流式读取，不拒绝读取；
- * 解码后堆占用约为源字节的数倍，阈值保证超大文件不会比两遍路径更差。
- */
-const DEFAULT_SINGLE_PASS_RETENTION_CAP_BYTES = 256 * 1024 * 1024;
 
 /** Full history boundary for consumers that must inspect every persisted branch. */
 export async function readBoundedTranscriptIndex<T>(
@@ -96,10 +113,10 @@ export async function readBoundedTranscriptIndex<T>(
   attempt: ResumeReadAttempt,
   scanner: EntryScanner,
   project: (index: TranscriptIndex) => Promise<T>,
+  committedEnd?: TranscriptFileSnapshot,
 ): Promise<T | null> {
   attempt.check();
   attempt.resetRetained();
-  attempt.resetStructure();
   let handle: FileHandle;
   try {
     handle = await fs.open(filePath, 'r');
@@ -108,32 +125,27 @@ export async function readBoundedTranscriptIndex<T>(
     throw error;
   }
   try {
-    const snapshot = snapshotFromStat(await handle.stat());
-    if (snapshot.size > attempt.limits.maxRetainedBytes)
-      throw new ResumeReadError('unsafe');
+    const stat = await handle.stat();
+    // An in-flight physical append may already have extended the file. Only
+    // bytes through the writer's last successful batch survive its rollback.
+    const trusted = committedEnd && matchesForkBoundary(committedEnd, stat);
+    const snapshot = trusted ? committedEnd : snapshotFromStat(stat);
+    const checkSnapshot = trusted ? assertForkSnapshot : assertSnapshot;
     const lines: ScannedTranscriptLine[] = [];
     await scanner.consume(
       filePath,
-      (line, validatedNestedItems) => {
+      (line) => {
         attempt.check();
         if (line.decoded.kind !== 'entry') return;
-        const entry = line.decoded.entry;
-        const nested = validatedNestedItems ?? attempt.validateValue(entry);
-        attempt.retain(
+        attempt.recordRetainedLine(
           line.byteLength + 1,
-          nested,
-          !isTranscriptMessage(entry),
+          !isTranscriptMessage(line.decoded.entry),
         );
-        // Reserve the index, compatibility graph and projection containers.
-        // 嵌套项数量已由 retain() 的 maxNestedItems 预算约束，不重复计入结构
-        // 条目预算；结构条目只统计解码后的物理记录数，避免嵌套密集的历史在
-        // 其余预算均满足时仍被双重计数拒绝。
-        attempt.addStructure(768 + nested * 24, 1);
         lines.push(line);
       },
       { attempt, handle, snapshot },
     );
-    await assertSnapshot(filePath, handle, snapshot);
+    await checkSnapshot(filePath, handle, snapshot);
     const index = await runTranscriptSteps(
       buildTranscriptIndexSteps({
         filePath,
@@ -149,7 +161,7 @@ export async function readBoundedTranscriptIndex<T>(
     const result = await project(index);
     await yieldToEventLoop();
     attempt.check();
-    await assertSnapshot(filePath, handle, snapshot);
+    await checkSnapshot(filePath, handle, snapshot);
     attempt.check();
     return result;
   } finally {
@@ -157,18 +169,21 @@ export async function readBoundedTranscriptIndex<T>(
   }
 }
 
-/** Repository 的内部恢复读取；借用一个 descriptor 和一个 attempt，不结束租约。 */
+/**
+ * Repository 的内部恢复读取；借用一个 descriptor 和一个 attempt，不结束租约。
+ * 读取方式取决于文件里有没有候选起点，与文件大小无关。候选起点是形式上能当读取
+ * 起点的压缩边界，不代表那次压缩已经写完。没有时单遍读完并复用解码结果；有时首遍
+ * 只记位置，读到文件尾确认读取起点，再补读必要的旧记录和起点之后的尾段。
+ */
 export async function readBoundedTranscript(
   filePath: string,
   options: ResumeTranscriptReadOptions,
   scanner: EntryScanner,
   project: ProjectResume,
-  singlePassRetentionCapBytes: number = DEFAULT_SINGLE_PASS_RETENTION_CAP_BYTES,
 ): Promise<ResumeTranscriptResult | null> {
   const { attempt, sessionId } = options;
   attempt.check();
   attempt.resetRetained();
-  attempt.resetStructure();
   let handle: FileHandle;
   try {
     handle = await fs.open(filePath, 'r');
@@ -180,90 +195,179 @@ export async function readBoundedTranscript(
     const snapshot = snapshotFromStat(await handle.stat());
     const historical =
       options.view === 'historical' || !!options.resumeSessionAt;
-    // historical / fork 必须完整保留正文；超过保留预算属于容量超限（budget），
-    // 不是不可信结构，不能报成 unsafe。
-    if (historical && snapshot.size > attempt.limits.maxRetainedBytes)
-      throw new ResumeReadError('budget');
+    // 关闭时禁用保留段裁剪与正文跳读，仍按候选起点决定是否释放正文。
+    const fastRead = await resolveTranscriptResumeFastRead();
     const structure: Structure = {
       messages: new Map(),
+      repeated: new Map(),
+      skipped: new Set(),
+      queued: new Set(),
       compacts: [],
       metadata: [],
       latestMetadata: new Map(),
+      plainLeaves: new Map(),
       snapshots: new Map(),
       replacements: [],
       commits: new Map(),
       mixedSession: false,
     };
     const diagnosticCounts = { malformed: 0, unknown: 0, 'invalid-shape': 0 };
-    // 默认无预算读取复用第一遍解码结果，避免对同一文件第二遍全量读取与解码；
-    // 显式传入任一有限预算的调用方保持两遍流式读取，内存峰值仍受预算约束。
-    // 保留量超过内部上限时中途降级回两遍，超大文件内存画像不劣于两遍路径。
-    let reuseFirstPass = Object.values(attempt.limits).every(
-      (value) => value === Infinity,
-    );
-    let firstPassBytes = 0;
-    const firstPassLines: ScannedTranscriptLine[] = [];
+    const lines: ScannedTranscriptLine[] = [];
+    const retain = (line: ScannedTranscriptLine) => {
+      attempt.check();
+      if (line.decoded.kind !== 'entry') return;
+      attempt.recordRetainedLine(
+        line.byteLength + 1,
+        !isTranscriptMessage(line.decoded.entry),
+      );
+      lines.push(line);
+    };
+    const prunable =
+      !historical && snapshot.size > COMPACT_TAIL_THRESHOLD_BYTES;
+    // 出现候选起点前保留全部已解码记录；从未压缩的文件直接用它们恢复。
+    // 出现之后不再保留正文，读完后按位置补读，解码结果随扫描即时释放。
+    let held: ScannedTranscriptLine[] | undefined = historical ? undefined : [];
+    // 出现压缩边界前不建位置表。
+    let indexed = false;
+    const onBoundary = async (boundary: {
+      parentUuid: string | null;
+      compactMetadata?: CompactMetadata;
+    }) => {
+      if (!indexed) {
+        const earlier = held ?? [];
+        for (let i = 0; i < earlier.length; i++) {
+          if (i > 0 && i % 256 === 0) {
+            await yieldToEventLoop();
+            attempt.check();
+          }
+          collectStructure(structure, earlier[i], sessionId);
+        }
+        indexed = true;
+      }
+      // 候选起点只按这一行自身能判断的条件认定，认定后释放旧记录；提交凭据、
+      // 活动叶等要到文件尾才能确认，届时若没有确认出读取起点，再从头读取。
+      const segment = boundary.compactMetadata?.preservedSegment;
+      if (
+        boundary.parentUuid === null &&
+        (!segment ||
+          (fastRead.enabled && Array.isArray(segment.messageUuids))) &&
+        !structure.mixedSession
+      ) {
+        held = undefined;
+      }
+    };
     await scanner.consume(
       filePath,
-      (line) => {
+      (line): void | Promise<void> => {
         attempt.check();
-        if (line.decoded.kind !== 'entry')
+        if (line.decoded.kind !== 'entry') {
           diagnosticCounts[line.decoded.kind]++;
-        collectStructure(structure, line, options);
-        if (reuseFirstPass && line.decoded.kind === 'entry') {
-          firstPassBytes += line.byteLength + 1;
-          if (firstPassBytes > singlePassRetentionCapBytes) {
-            reuseFirstPass = false;
-            firstPassLines.length = 0;
-          } else {
-            firstPassLines.push(line);
-          }
+          return;
         }
+        if (historical) {
+          retain(line);
+          return;
+        }
+        held?.push(line);
+        if (indexed) collectStructure(structure, line, sessionId);
+        const entry = line.decoded.entry;
+        if (prunable && entry.type === 'system' && isCompactBoundary(entry))
+          return onBoundary(entry);
       },
-      { attempt, handle, snapshot },
+      {
+        attempt,
+        handle,
+        snapshot,
+        // 不再保留正文后，用户和助手消息只需要 UUID 和会话归属，不必解码正文。
+        skim: {
+          wanted: () =>
+            fastRead.enabled && !historical && held === undefined,
+          take: ({ uuid, sessionId: owner, ...position }) => {
+            noteMessage(
+              structure,
+              uuid,
+              { ...position, sessionId: owner, skimmed: true },
+              sessionId,
+            );
+            structure.previousUuid = uuid;
+          },
+        },
+      },
     );
-    await assertSnapshot(filePath, handle, snapshot);
-    const boundary = historical
+    if (!historical) await assertSnapshot(filePath, handle, snapshot);
+    let safe = historical
       ? undefined
-      : selectSafeBoundary(structure, snapshot, sessionId, attempt);
-    const startOffset = boundary?.byteOffset;
+      : selectSafeBoundary(
+          structure,
+          snapshot,
+          sessionId,
+          attempt,
+          fastRead.enabled,
+        );
+    // 重复 UUID 的末次跳读记录必须有效，不能让坏行掩盖此前已落盘的消息。
     if (
-      startOffset === undefined &&
-      snapshot.size > attempt.limits.maxRetainedBytes
+      safe &&
+      !(await decodeAsMessages(
+        [
+          ...structure.repeated.keys(),
+          ...(safe.preserved
+            ? [...safe.preserved, safe.boundary.segment!.anchorUuid]
+            : []),
+        ],
+        structure,
+        { filePath, scanner, attempt, handle, snapshot },
+      ))
     ) {
-      throw new ResumeReadError('unsafe');
+      safe = undefined;
     }
-
-    // 全文件 UUID 的 Map 初次插入顺序与旧 index 保持一致，不使用局部索引的 keys。
-    attempt.addStructure(16 * structure.messages.size, structure.messages.size);
-    const messageUuids = Array.from(structure.messages.keys());
+    const boundary = safe?.boundary;
+    let startOffset = boundary?.byteOffset;
+    let start = startOffset ?? 0;
+    // 若裁剪正文，必须在释放位置表前取出全文件 UUID，供 writer 去重。边界之后的
+    // 消息是否有效以第二遍的完整解码为准。
+    let fileUuids =
+      startOffset !== undefined
+        ? Array.from(structure.messages, ([uuid, message]) => ({
+            uuid,
+            decodedLater: message.byteOffset >= start,
+          }))
+        : undefined;
     const selectedUuids = new Set<string>();
-    const start = startOffset ?? 0;
-    for (const [uuid, message] of structure.messages) {
-      attempt.check();
-      if (start > 0 && message.byteOffset >= start) {
-        attempt.addStructure(32);
-        selectedUuids.add(uuid);
-      }
-    }
     const prefix: Position[] = [];
-    const addPrefix = (position: Position) => {
-      attempt.addStructure(32);
-      prefix.push(position);
-    };
     if (start > 0) {
+      for (const [uuid, message] of structure.messages) {
+        attempt.check();
+        if (message.byteOffset >= start) {
+          selectedUuids.add(uuid);
+        }
+      }
+      // 保留段的原记录写在边界之前；它们的快照和内容替换同样需要补读。
+      for (const uuid of safe?.preserved ?? []) {
+        attempt.check();
+        const { byteOffset, byteLength, order, line } =
+          structure.messages.get(uuid)!;
+        selectedUuids.add(uuid);
+        if (byteOffset < start)
+          prefix.push({ byteOffset, byteLength, order, line });
+      }
+      for (const { first, last } of structure.plainLeaves.values()) {
+        attempt.check();
+        if (first.byteOffset < start) prefix.push(first);
+        // If the last value is in the tail, the tail read already includes it.
+        if (last !== first && last.byteOffset < start) prefix.push(last);
+      }
       for (const position of structure.metadata) {
         attempt.check();
-        if (position.byteOffset < start) addPrefix(position);
+        if (position.byteOffset < start) prefix.push(position);
       }
       for (const position of structure.latestMetadata.values()) {
         attempt.check();
-        if (position.byteOffset < start) addPrefix(position);
+        if (position.byteOffset < start) prefix.push(position);
       }
       for (const [uuid, position] of structure.snapshots) {
         attempt.check();
         if (selectedUuids.has(uuid) && position.byteOffset < start)
-          addPrefix(position);
+          prefix.push(position);
       }
       for (const position of structure.replacements) {
         attempt.check();
@@ -271,53 +375,35 @@ export async function readBoundedTranscript(
           position.byteOffset < start &&
           position.targets.some((uuid) => selectedUuids.has(uuid))
         ) {
-          addPrefix(position);
+          prefix.push(position);
         }
       }
       prefix.sort((left, right) => left.byteOffset - right.byteOffset);
     }
-    structure.messages.clear();
+    if (!safe?.preserved) {
+      structure.messages.clear();
+      structure.skipped.clear();
+    }
+    structure.repeated.clear();
+    structure.queued.clear();
     structure.compacts.length = 0;
     structure.metadata.length = 0;
     structure.latestMetadata.clear();
+    structure.plainLeaves.clear();
     structure.snapshots.clear();
     structure.replacements.length = 0;
     structure.commits.clear();
     selectedUuids.clear();
-    attempt.resetStructure();
-    for (const uuid of messageUuids)
-      attempt.addStructure(stringBytes(uuid) + 64);
-    attempt.addStructure(prefix.length * 64, prefix.length);
-    attempt.resetRetained();
 
-    const lines: ScannedTranscriptLine[] = [];
-    const retain = (
-      line: ScannedTranscriptLine,
-      validatedNestedItems?: number,
-    ) => {
-      attempt.check();
-      if (line.decoded.kind !== 'entry') return;
-      const entry = line.decoded.entry;
-      const nested = validatedNestedItems ?? attempt.validateValue(entry);
-      attempt.retain(line.byteLength + 1, nested, !isTranscriptMessage(entry));
-      // index、兼容图及投影只复制引用；在派生前为这些线性容器预留结构额度。
-      // 嵌套项数量由 retain() 的 maxNestedItems 预算约束，此处条目数只统计
-      // 物理记录，与 readBoundedTranscriptIndex 的口径保持一致。
-      attempt.addStructure(768 + nested * 24, 1);
-      lines.push(line);
-    };
-    if (reuseFirstPass) {
-      // 第一遍已解码全文件；按物理位置过滤尾段 + 前缀元数据直接复用。
-      // order/line 天然处于全文件域，与两遍重读拼回的结果一致。
-      const prefixOffsets = new Set(
-        prefix.map((position) => position.byteOffset),
-      );
-      for (const line of firstPassLines) {
-        if (line.byteOffset >= start || prefixOffsets.has(line.byteOffset))
-          retain(line);
-      }
-      firstPassLines.length = 0;
-    } else {
+    if (held && start === 0) {
+      // 没有出现候选起点，首遍的解码结果都还在：直接复用。
+      // order/line 来自首遍，天然处于全文件域。
+      for (const line of held) retain(line);
+      held = undefined;
+    } else if (!historical) {
+      // 正文已经释放：按位置补读边界前的必要记录，再读所选起点之后的全部记录。
+      // 没有确认出读取起点时起点为 0，即完整读取。
+      held = undefined;
       // 只合并相邻记录，避免为每条元数据重新分配扫描缓冲、发起 read。
       // 保留全文件 order；不能将范围内局部序号用于 compact 提交判定。
       for (let first = 0; first < prefix.length; ) {
@@ -331,7 +417,7 @@ export async function readBoundedTranscript(
         let current = first;
         await scanner.consume(
           filePath,
-          (line, nested) => retain({ ...line, ...prefix[current++] }, nested),
+          (line) => retain({ ...line, ...prefix[current++] }),
           {
             attempt,
             handle,
@@ -344,9 +430,9 @@ export async function readBoundedTranscript(
       }
       await scanner.consume(
         filePath,
-        (line, nested) => {
+        (line) => {
           // 前缀 commit 与尾段边界必须处于同一全文件 order 域。
-          retain({ ...line, order: line.order + (boundary?.order ?? 0) }, nested);
+          retain({ ...line, order: line.order + (boundary?.order ?? 0) });
         },
         {
           attempt,
@@ -360,21 +446,56 @@ export async function readBoundedTranscript(
     await assertSnapshot(filePath, handle, snapshot);
     await yieldToEventLoop();
     attempt.check();
-    const index = await runTranscriptSteps(
-      buildTranscriptIndexSteps({
-        filePath,
-        snapshot,
-        startOffset: start,
-        endOffset: snapshot.size,
-        lines,
-        diagnostics: [],
-        bytesRead: snapshot.size,
-      }),
-      attempt,
-    );
+    const buildIndex = () =>
+      runTranscriptSteps(
+        buildResumeIndexSteps({
+          filePath,
+          snapshot,
+          startOffset: start,
+          endOffset: snapshot.size,
+          lines,
+          diagnostics: [],
+          bytesRead: snapshot.size,
+        }),
+        attempt,
+      );
+    let index: ResumeTranscriptIndex | undefined = await buildIndex();
+    if (safe?.preserved) {
+      const parents = selectExternalParents(index, structure, safe.clearedBefore, attempt);
+      const independent = parents !== undefined &&
+        await decodeAsMessages([...parents], structure, {
+          filePath, scanner, attempt, handle, snapshot,
+        });
+      structure.messages.clear();
+      structure.skipped.clear();
+      if (!independent) {
+        // 先释放局部索引引用，避免全量扫描与尾段正文同时驻留内存。
+        index = undefined;
+        lines.length = 0;
+        attempt.resetRetained();
+        startOffset = undefined;
+        start = 0;
+        fileUuids = undefined;
+        await scanner.consume(filePath, retain, { attempt, handle, snapshot });
+        await assertSnapshot(filePath, handle, snapshot);
+        index = await buildIndex();
+      }
+    }
     await yieldToEventLoop();
     attempt.check();
-    const result = await project(index, messageUuids, lines.length);
+    const resolvedIndex = index;
+    const result = await project(
+      resolvedIndex,
+      fileUuids
+        ? fileUuids
+            .filter(
+              ({ uuid, decodedLater }) =>
+                !decodedLater || resolvedIndex.messagesByUuid.has(uuid),
+            )
+            .map(({ uuid }) => uuid)
+        : Array.from(resolvedIndex.messagesByUuid.keys()),
+      lines.length,
+    );
     await yieldToEventLoop();
     attempt.check();
     if (
@@ -392,6 +513,7 @@ export async function readBoundedTranscript(
       fileBytes: snapshot.size,
       ...attempt.stats,
       diagnosticCounts,
+      fastRead,
     });
     return result;
   } finally {
@@ -402,7 +524,7 @@ export async function readBoundedTranscript(
 function collectStructure(
   structure: Structure,
   line: ScannedTranscriptLine,
-  { attempt, sessionId }: ResumeTranscriptReadOptions,
+  sessionId: string,
 ): void {
   if (line.decoded.kind !== 'entry') return;
   const entry = line.decoded.entry;
@@ -413,60 +535,124 @@ function collectStructure(
     line: line.line,
   };
   if (isTranscriptMessage(entry)) {
-    attempt.addStructure(96 + stringBytes(entry.uuid, entry.sessionId));
-    structure.messages.set(entry.uuid, {
-      ...position,
-      sessionId: entry.sessionId,
-    });
+    noteMessage(
+      structure,
+      entry.uuid,
+      { ...position, sessionId: entry.sessionId },
+      sessionId,
+    );
     if (isCompactBoundary(entry)) {
-      attempt.addStructure(
-        128 + stringBytes(entry.uuid, entry.sessionId, entry.parentUuid),
-      );
+      const segment = entry.compactMetadata?.preservedSegment;
       structure.compacts.push({
         ...position,
         type: 'system',
         uuid: entry.uuid,
         sessionId: entry.sessionId,
         parentUuid: entry.parentUuid,
-        preserved: !!entry.compactMetadata?.preservedSegment,
+        preserved: !!segment,
+        ...(segment ? { segment } : {}),
+        previousUuid: structure.previousUuid,
         requiresActiveLeafCommit: entry.requiresActiveLeafCommit,
       });
     }
-    if (entry.sessionId !== sessionId) structure.mixedSession = true;
+    if (shouldSkipPersistedMessage(entry)) {
+      structure.skipped.add(entry.uuid);
+    } else {
+      structure.previousUuid = entry.uuid;
+      if (isQueuedCommandAttachment(entry)) structure.queued.add(entry.uuid);
+    }
   } else if (entry.type === 'file-history-snapshot') {
-    attempt.addStructure(80 + stringBytes(entry.messageId));
     structure.snapshots.set(entry.messageId, position);
   } else if (entry.type === 'content-replacement') {
     const targets: string[] = [];
-    attempt.addStructure(80);
     for (const replacement of entry.replacements) {
       if (!hasReplacementTarget(replacement)) continue;
-      attempt.addStructure(24 + stringBytes(replacement.messageUuid));
       targets.push(replacement.messageUuid);
     }
     structure.replacements.push({ ...position, targets });
+  } else if (entry.type === 'active-leaf') {
+    if (entry.sessionId === sessionId)
+      structure.marker = { leafUuid: entry.leafUuid };
+    if (
+      entry.explicit ||
+      entry.rewound ||
+      entry.compactBoundaryUuid !== undefined
+    ) {
+      structure.metadata.push(position);
+      recordCompactCommit(entry, line.order, structure.commits);
+    } else {
+      // 首条决定 activeLeaves 的迭代顺序，末条决定最终选中值。
+      const pair = structure.plainLeaves.get(entry.sessionId);
+      if (pair) {
+        pair.last = position;
+      } else {
+        structure.plainLeaves.set(entry.sessionId, {
+          first: position,
+          last: position,
+        });
+      }
+    }
+  } else if (entry.type === 'worktree-state') {
+    structure.metadata.push(position);
   } else {
-    // 只折叠 reducer 的 last-write-wins 标量；提交和 Worktree 历史事实不得折叠。
     const key =
       entry.type === 'summary'
         ? `summary:${entry.leafUuid}`
-        : entry.type !== 'active-leaf' && entry.type !== 'worktree-state'
-          ? `${entry.type}:${entry.sessionId}`
-          : undefined;
-    attempt.addStructure(64 + stringBytes(key));
-    if (key) structure.latestMetadata.set(key, position);
-    else structure.metadata.push(position);
-    if (entry.type === 'active-leaf') {
-      if (entry.sessionId === sessionId)
-        structure.marker = { leafUuid: entry.leafUuid };
-      if (!entry.explicit && entry.compactBoundaryUuid) {
-        attempt.addStructure(
-          80 + stringBytes(entry.compactBoundaryUuid, entry.sessionId),
-        );
-      }
-      recordCompactCommit(entry, line.order, structure.commits);
-    }
+        : `${entry.type}:${entry.sessionId}`;
+    structure.latestMetadata.set(key, position);
   }
+}
+
+function noteMessage(
+  structure: Structure,
+  uuid: string,
+  message: MessageDescriptor,
+  sessionId: string,
+): void {
+  const earlier = structure.messages.get(uuid);
+  if (earlier && !structure.repeated.has(uuid))
+    structure.repeated.set(uuid, earlier.byteOffset);
+  structure.messages.set(uuid, message);
+  if (message.sessionId !== sessionId) structure.mixedSession = true;
+}
+
+/** 只确认首遍未解码的行；已解码的行在首遍就校验过了。 */
+async function decodeAsMessages(
+  uuids: readonly string[],
+  structure: Structure,
+  source: {
+    filePath: string;
+    scanner: EntryScanner;
+    attempt: ResumeReadAttempt;
+    handle: FileHandle;
+    snapshot: TranscriptFileSnapshot;
+  },
+): Promise<boolean> {
+  const { filePath, scanner, ...read } = source;
+  for (const uuid of uuids) {
+    const row = structure.messages.get(uuid);
+    if (!row?.skimmed) continue;
+    let valid = false;
+    await scanner.consume(
+      filePath,
+      ({ decoded }) => {
+        valid =
+          decoded.kind === 'entry' &&
+          isTranscriptMessage(decoded.entry) &&
+          decoded.entry.uuid === uuid;
+      },
+      {
+        ...read,
+        startOffset: row.byteOffset,
+        endOffset: Math.min(
+          read.snapshot.size,
+          row.byteOffset + row.byteLength + 1,
+        ),
+      },
+    );
+    if (!valid) return false;
+  }
+  return true;
 }
 
 function selectSafeBoundary(
@@ -474,7 +660,14 @@ function selectSafeBoundary(
   snapshot: TranscriptFileSnapshot,
   sessionId: string,
   attempt: ResumeReadAttempt,
-): CompactDescriptor | undefined {
+  preservedTail: boolean,
+):
+  | {
+      boundary: CompactDescriptor;
+      preserved?: ReadonlySet<string>;
+      clearedBefore: number;
+    }
+  | undefined {
   if (snapshot.size <= COMPACT_TAIL_THRESHOLD_BYTES || structure.mixedSession)
     return undefined;
   let boundary: CompactDescriptor | undefined;
@@ -487,42 +680,147 @@ function selectSafeBoundary(
     )
       boundary = candidate;
   }
+  // 最新边界带保留段时，兼容层只留保留段的原记录和边界之后的内容；此前最近的
+  // 已提交普通边界仍会先清空它之前的记录，保留行必须位于其后。
+  const latest = structure.compacts.at(-1);
+  const clearedBefore = boundary?.byteOffset ?? -1;
+  let preserved: ReadonlySet<string> | undefined;
+  if (preservedTail && latest?.preserved) {
+    preserved = selectPreservedRows(
+      structure,
+      latest,
+      clearedBefore,
+    );
+    if (!preserved) return undefined;
+    boundary = latest;
+  }
   // Writer 每次 compact 都写物理根边界（parentUuid=null，旧父节点保存在
   // logicalParentUuid），多次 compact 的会话最新边界同样是根；带父节点的边界
-  // 不是可裁剪的独立起点，退回受限全读。
+  // 不能当读取起点，退回受限全读。
   if (!boundary || boundary.parentUuid !== null) return undefined;
   const start = boundary.byteOffset;
   for (const candidate of structure.compacts) {
     attempt.check();
-    if (candidate.byteOffset >= start && candidate.preserved) return undefined;
+    if (
+      candidate !== boundary &&
+      candidate.byteOffset >= start &&
+      candidate.preserved
+    )
+      return undefined;
   }
   // collectResumeMessages 在普通截点清空旧正文，parent/provider 修复只消费尾段；
   // 不在这里重新证明已经被兼容层裁掉的图，全文件 UUID 种子仍独立保留。
   const leaf = structure.marker?.leafUuid;
   if (leaf) {
     const target = structure.messages.get(leaf);
-    if (!target || target.byteOffset < start || target.sessionId !== sessionId)
+    if (
+      !target ||
+      target.sessionId !== sessionId ||
+      (target.byteOffset < start && !preserved?.has(leaf))
+    )
       return undefined;
   }
-  return boundary;
+  return { boundary, preserved, clearedBefore };
 }
 
-function stringBytes(...values: Array<string | null | undefined>): number {
-  let bytes = 0;
-  for (const value of values)
-    if (typeof value === 'string')
-      bytes += Buffer.byteLength(value, 'utf8') * 2;
-  return bytes;
-}
-
-function snapshotFromStat(stat: Stats): TranscriptFileSnapshot {
-  return {
-    device: stat.dev,
-    inode: stat.ino,
-    size: stat.size,
-    modifiedTimeMs: stat.mtimeMs,
-    changedTimeMs: stat.ctimeMs,
+/**
+ * 按兼容层重连保留段的同一组条件预检；任一条件无法由位置表证明时返回 undefined，
+ * 由调用方退回完整读取。
+ */
+function selectPreservedRows(
+  structure: Structure,
+  boundary: CompactDescriptor,
+  clearedBefore: number,
+): ReadonlySet<string> | undefined {
+  const segment = boundary.segment;
+  const ordered = segment?.messageUuids;
+  if (
+    !segment ||
+    !Array.isArray(ordered) ||
+    ordered[0] !== segment.headUuid ||
+    ordered.at(-1) !== segment.tailUuid ||
+    structure.repeated.has(boundary.uuid)
+  )
+    return undefined;
+  const start = boundary.byteOffset;
+  const find = (uuid: unknown) => {
+    if (typeof uuid !== 'string' || structure.skipped.has(uuid))
+      return undefined;
+    const row = structure.messages.get(uuid);
+    return row && row.byteOffset > clearedBefore ? row : undefined;
   };
+  const anchor = find(segment.anchorUuid);
+  if (!anchor || anchor.byteOffset < start) return undefined;
+  const preserved = new Set<string>();
+  let lastBefore: string | undefined;
+  let lastBeforeOffset = -1;
+  for (const uuid of ordered) {
+    const row = find(uuid);
+    if (
+      !row ||
+      preserved.has(uuid) ||
+      uuid === segment.anchorUuid ||
+      structure.repeated.has(uuid)
+    )
+      return undefined;
+    preserved.add(uuid);
+    if (row.byteOffset < start && row.byteOffset > lastBeforeOffset) {
+      lastBefore = uuid;
+      lastBeforeOffset = row.byteOffset;
+    }
+  }
+  // 完整读取按 UUID 首次出现的位置裁剪；跨边界重复的记录在两种读取中去留不同。
+  for (const [uuid, firstOffset] of structure.repeated) {
+    if (firstOffset < start && structure.messages.get(uuid)!.byteOffset >= start)
+      return undefined;
+  }
+  // 即使前驱 UUID 相同，排队附件仍可能依赖被裁掉的旧行修复父节点。
+  const before = boundary.previousUuid;
+  const isQueued = (uuid: string | undefined) =>
+    uuid !== undefined && structure.queued.has(uuid);
+  if (isQueued(before) || isQueued(lastBefore)) return undefined;
+  if (
+    before !== undefined &&
+    structure.repeated.has(before) &&
+    structure.queued.size > 0
+  )
+    return undefined;
+  return preserved;
+}
+
+function selectExternalParents(
+  index: ResumeTranscriptIndex,
+  structure: Structure,
+  clearedBefore: number,
+  attempt: ResumeReadAttempt,
+): ReadonlySet<string> | undefined {
+  const providerIds = new Set<string>();
+  for (const message of index.messagesByUuid.values()) {
+    attempt.check();
+    if (message.type !== 'user' && message.type !== 'assistant') continue;
+    const id = 'id' in message.message ? message.message.id : undefined;
+    if (typeof id === 'string' && id.length > 0) providerIds.add(id);
+  }
+  const parents = new Set<string>();
+  for (const message of index.messagesByUuid.values()) {
+    attempt.check();
+    if (shouldSkipPersistedMessage(message)) continue;
+    for (const parent of [message.parentUuid, message.logicalParentUuid]) {
+      if (!parent) continue;
+      const retained = index.messagesByUuid.get(parent);
+      if (retained && !shouldSkipPersistedMessage(retained)) continue;
+      const original = structure.messages.get(parent);
+      // 原 UUID 缺失或与 provider ID 冲突时，裁剪会改变旧父引用的修复结果。
+      if (
+        !original ||
+        original.byteOffset < clearedBefore ||
+        structure.skipped.has(parent) ||
+        providerIds.has(parent)
+      ) return undefined;
+      parents.add(parent);
+    }
+  }
+  return parents;
 }
 
 async function assertSnapshot(
@@ -535,5 +833,40 @@ async function assertSnapshot(
     !(await matchesTranscriptSnapshot(filePath, snapshot))
   ) {
     throw new ResumeReadError('snapshot');
+  }
+}
+
+function matchesForkBoundary(snapshot: TranscriptFileSnapshot, stat: Stats): boolean {
+  return sameTranscriptSnapshot(snapshot, stat) || (
+    stat.dev === snapshot.device && stat.ino === snapshot.inode && stat.size > snapshot.size
+  );
+}
+
+async function assertForkSnapshot(
+  filePath: string,
+  handle: FileHandle,
+  snapshot: TranscriptFileSnapshot,
+): Promise<void> {
+  function check(stat: Stats): void {
+    if (!matchesForkBoundary(snapshot, stat)) {
+      throw new ResumeReadError('snapshot');
+    }
+  }
+
+  check(await handle.stat());
+  // Reopen the path to detect replacement while the reader holds the original file.
+  let current: FileHandle;
+  try {
+    current = await fs.open(filePath, 'r');
+  } catch (error) {
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      throw new ResumeReadError('snapshot');
+    }
+    throw error;
+  }
+  try {
+    check(await current.stat());
+  } finally {
+    await current.close();
   }
 }

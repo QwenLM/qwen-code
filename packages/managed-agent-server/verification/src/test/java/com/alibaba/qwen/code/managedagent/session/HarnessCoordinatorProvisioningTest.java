@@ -332,6 +332,188 @@ class HarnessCoordinatorProvisioningTest {
         }
     }
 
+    // P5.6 barrier matrix (1): no demand recorded yet while warm is blocked must report preparation timeout.
+    @Test
+    void noDemandYetWithBlockedWarmFailsWithPreparationTimeout() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(30), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 150_000);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(null);
+            fixture.start();
+            fixture.join();
+
+            assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
+            assertThat(fixture.warming.isDone()).isFalse();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (2a): demand registered late and still within its own window must not misclassify.
+    @Test
+    void lateRegisteredDemandStillWithinItsWindowFailsWithPreparationTimeout() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(30), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 150_000);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(10_000L);
+            fixture.start();
+            fixture.join();
+
+            assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
+            assertThat(fixture.warming.isDone()).isFalse();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (2b): late demand within its window still proceeds once warm completes.
+    @Test
+    void lateRegisteredDemandStillWithinItsWindowProceedsWhenWarmCompletes() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 150_000);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(10_000L);
+            fixture.start();
+            fixture.awaitPreparation();
+            fixture.warming.complete(null);
+            fixture.join();
+
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    // P5.6 barrier matrix (3a): live holder suppresses unclaimed demand, so blocked warm reports preparation timeout.
+    @Test
+    void liveHolderWithBlockedWarmFailsWithPreparationTimeout() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(30), false)) {
+            fixture.session = workspaceSession("boot");
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 150_000);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(null);
+            fixture.start();
+            fixture.join();
+
+            assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
+            assertThat(fixture.warming.isDone()).isFalse();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (3b): a holder claiming mid-warm before the claim deadline prevents capacity failure.
+    @Test
+    void holderClaimingMidWarmPreventsCapacityFailure() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 200_000);
+            AtomicReference<Long> demandAge = new AtomicReference<>(119_950L);
+            CountDownLatch recheckedAfterClaim = new CountDownLatch(1);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenAnswer(invocation -> {
+                Long age = demandAge.get();
+                if (age == null) {
+                    recheckedAfterClaim.countDown();
+                }
+                return age;
+            });
+            fixture.start();
+            fixture.awaitPreparation();
+            demandAge.set(null);
+            assertTrue(recheckedAfterClaim.await(1, TimeUnit.SECONDS));
+            assertThat(fixture.drive.get().isDone()).isFalse();
+            fixture.warming.complete(null);
+            fixture.join();
+
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    // P5.6 barrier matrix (4a): actual unclaimed demand deadline fails promptly while warm stays blocked.
+    @Test
+    void unclaimedDemandDeadlineDuringBlockedWarmFailsWithCapacityUnavailable() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 200_000);
+            AtomicReference<Long> demandAge = new AtomicReference<>(119_950L);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenAnswer(invocation -> demandAge.get());
+            long started = System.nanoTime();
+            fixture.start();
+            fixture.awaitPreparation();
+            demandAge.set(120_000L);
+            fixture.join();
+
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+            assertThat(fixture.failureCode).isEqualTo("hosted_harness_capacity_unavailable");
+            assertThat(fixture.warming.isDone()).isFalse();
+            assertThat(fixture.warming.isCancelled()).isFalse();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (4b): Turn cancellation wins over capacity failure when rechecked at the claim deadline.
+    @Test
+    void cancellationAtClaimDeadlineCancelsBeforeCapacityFailure() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            long createdAt = System.currentTimeMillis() - 200_000;
+            fixture.current = turn(0, false, "RUNNING", null, createdAt);
+            AtomicReference<Long> demandAge = new AtomicReference<>(119_950L);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenAnswer(invocation -> demandAge.get());
+            fixture.start();
+            fixture.awaitPreparation();
+            fixture.current = turn(0, false, "CANCELLING", null, createdAt);
+            demandAge.set(120_000L);
+            fixture.join();
+
+            verify(fixture.store).cancelBeforeAdmission(eq("tenant"), eq("session"), eq("turn"), anyString());
+            assertThat(fixture.failureCode).isNull();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (4c): lost Turn ownership stops the drive instead of reporting capacity failure.
+    @Test
+    void lostOwnershipAtClaimDeadlineStopsBeforeCapacityFailure() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 200_000);
+            AtomicReference<Long> demandAge = new AtomicReference<>(119_950L);
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenAnswer(invocation -> demandAge.get());
+            fixture.start();
+            fixture.awaitPreparation();
+            fixture.currentOwner = "another-owner";
+            demandAge.set(120_000L);
+            fixture.join();
+
+            assertThat(fixture.failureCode).isNull();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (4d): unclaimed demand expiring during retryable warm backoff fails without another warm.
+    @Test
+    void unclaimedDemandDeadlineDuringRetryBackoffFailsWithoutAnotherWarm() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false, Duration.ofSeconds(4))) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis() - 200_000);
+            fixture.warming.completeExceptionally(new RuntimeBrokerException(503,
+                    "any_retryable_broker_error", "Try again", true));
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(119_950L, 120_000L);
+            long started = System.nanoTime();
+            fixture.start();
+            fixture.join();
+
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+            assertThat(fixture.failureCode).isEqualTo("hosted_harness_capacity_unavailable");
+            verify(fixture.warmer).warm("session");
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    // P5.6 barrier matrix (5): stale demand left by an earlier failed Turn does not shorten a new Turn's wait.
+    @Test
+    void staleDemandFromEarlierTurnDoesNotShortenNewTurnsPreparationWait() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(30), false)) {
+            fixture.current = turn(0, false, "RUNNING", null, System.currentTimeMillis());
+            when(fixture.harness.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(500_000L);
+            fixture.start();
+            fixture.join();
+
+            assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
+            assertThat(fixture.warming.isDone()).isFalse();
+            fixture.verifyNoLoadOrRetry();
+        }
+    }
+
     private static SessionRecord workspaceSession(String bootId) {
         return new SessionRecord("tenant", "session", "qwen-code", null, null, "ACTIVE", bootId, bootId == null ? null : "epoch",
                 0, 0, 0, 1, 1, null, 1,
@@ -340,10 +522,14 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     private static TurnRecord turn(int failures, boolean submitted, String status, String epoch) {
+        return turn(failures, submitted, status, epoch, 1);
+    }
+
+    private static TurnRecord turn(int failures, boolean submitted, String status, String epoch, long createdAt) {
         return new TurnRecord("tenant", "session", "turn", "prompt",
                 List.of(Map.of("type", "text", "text", "hello")), "sha256:" + "a".repeat(64),
                 status, submitted, epoch, 0L, null, Long.MAX_VALUE, failures, failures, 0,
-                null, null, null, 1, 1, null, 1);
+                null, null, null, createdAt, createdAt, null, 1);
     }
 
     private static final class Fixture implements AutoCloseable {
@@ -381,6 +567,7 @@ class HarnessCoordinatorProvisioningTest {
             when(warmer.warm("session")).thenReturn(warming);
             when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
             when(store.requireSession("tenant", "session")).thenAnswer(invocation -> session);
+            when(store.databaseNow()).thenAnswer(invocation -> System.currentTimeMillis());
             when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                     .thenAnswer(invocation -> {
                         currentOwner = invocation.getArgument(3);
