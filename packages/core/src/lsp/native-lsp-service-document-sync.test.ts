@@ -4371,6 +4371,52 @@ describe('NativeLspService disk document synchronization', () => {
       await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
     });
 
+    it('does not trust a push that lands after the no-open/close return', async () => {
+      const [, targetUri] = addFile('untrusted.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'textDocument/diagnostic') {
+          return [];
+        }
+        pushDiagnostics(target, targetUri, [
+          { range, severity: 1, message: 'Late unmanaged error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method textDocument/diagnostic',
+          -32601,
+        );
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('does not use an untrusted cached report for an excluded extension', async () => {
+      const [, targetUri] = addFile('untrusted.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'textDocument/diagnostic') {
+          return [];
+        }
+        pushDiagnostics(target, targetUri, [
+          { range, severity: 1, message: 'Late excluded error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method textDocument/diagnostic',
+          -32601,
+        );
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
     it('ignores a malformed publishDiagnostics notification', async () => {
       const [, targetUri] = addFile('malformed.ts', 'const x = 1;\n');
       const target = createConnection();
@@ -4663,7 +4709,7 @@ describe('NativeLspService disk document synchronization', () => {
       await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
     });
 
-    it('does not wait for a pushed report outside the workspace', async () => {
+    it('does not wait for or replay a pushed report outside the workspace', async () => {
       const outsideDirectory = `${directory}-outside-wait`;
       fs.mkdirSync(outsideDirectory, { recursive: true });
       const outsidePath = path.join(outsideDirectory, 'outside.ts');
@@ -4693,6 +4739,10 @@ describe('NativeLspService disk document synchronization', () => {
           'waitForPushedDiagnostics',
         );
 
+        await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+        pushDiagnostics(target, outsideUri, [
+          { range, severity: 1, message: 'Outside replay' },
+        ]);
         await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
         expect(wait).not.toHaveBeenCalled();
       } finally {
