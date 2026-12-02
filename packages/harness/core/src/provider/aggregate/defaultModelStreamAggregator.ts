@@ -31,6 +31,7 @@ interface BlockBuffer {
   reasoning?: ModelReasoningMetadata;
   data?: string;
   id?: string;
+  callId?: string;
   name?: string;
   inputJson?: string;
   thoughtSignature?: string;
@@ -68,6 +69,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         const buffer: BlockBuffer = { kind: event.contentBlock.type };
         if (event.contentBlock.type === 'tool_use') {
           buffer.id = event.contentBlock.id;
+          buffer.callId = event.contentBlock.callId;
           buffer.name = event.contentBlock.name;
           buffer.thoughtSignature = event.contentBlock.thoughtSignature;
         }
@@ -294,6 +296,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         return {
           type: 'tool_use',
           id: b.id ?? '',
+          ...(b.callId !== undefined ? { callId: b.callId } : {}),
           name: b.name ?? '',
           ...(b.inputJson !== undefined ? { inputJson: b.inputJson } : {}),
           ...(b.thoughtSignature !== undefined
@@ -341,6 +344,7 @@ export class DefaultModelStreamAggregator implements ModelStreamAggregator {
         return {
           type: 'tool_use',
           id: b.id ?? '',
+          ...(b.callId !== undefined ? { callId: b.callId } : {}),
           name: b.name ?? '',
           input,
           ...(inputJson !== undefined ? { inputJson } : {}),

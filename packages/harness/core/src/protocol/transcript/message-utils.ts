@@ -44,7 +44,16 @@ export function isWellFormedAttachmentPayload(
 ): value is TranscriptAttachment {
   if (value === null || typeof value !== 'object') return false;
   const attachment = value as Record<string, unknown>;
-  const { type, skills, content, names, hookEventName, output } = attachment;
+  const {
+    type,
+    skills,
+    content,
+    names,
+    removedNames,
+    hookEventName,
+    hookEvent,
+    output,
+  } = attachment;
   if (typeof type !== 'string') return false;
 
   switch (type) {
@@ -56,13 +65,18 @@ export function isWellFormedAttachmentPayload(
     case 'hook_success':
       return typeof content === 'string';
     case 'skill_listing':
-      return (
-        names === undefined ||
-        (Array.isArray(names) &&
-          names.every((name) => typeof name === 'string'))
+      return [names, removedNames].every(
+        (entries) =>
+          entries === undefined ||
+          (Array.isArray(entries) &&
+            entries.every((name) => typeof name === 'string')),
       );
     case 'hook_output':
       return typeof hookEventName === 'string' && typeof output === 'string';
+    case 'async_hook_response':
+      return typeof hookEvent === 'string';
+    case 'teammate_mailbox':
+      return typeof content === 'string';
     default:
       return true;
   }

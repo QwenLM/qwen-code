@@ -413,6 +413,10 @@ export class ModelProviderManager implements ModelProvider {
     return this.contextUsageSelectionRevision;
   }
 
+  getMainModelRevision(): number {
+    return this.mainModelAnchor.getRevision();
+  }
+
   /** 按 Model.source 精确读取所属 provider 的偏好，不依赖主模型锚点。 */
   getModelConfig(model: Model): ModelConfig | undefined {
     return this.getProvider(model.source).getModelConfig(model);

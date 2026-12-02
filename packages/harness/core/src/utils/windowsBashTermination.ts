@@ -118,7 +118,10 @@ export function selectMsysProcesses(
   return selected;
 }
 
+const STOPPED_MARKER = '#qoder-stop:stopped';
+
 const SNAPSHOT = String.raw`
+# qoder-stop:snapshot
 for entry in /proc/[0-9]*; do
   stat=$(< "$entry/stat") 2>/dev/null || continue
   winpid=$(< "$entry/winpid") 2>/dev/null || continue
@@ -126,10 +129,47 @@ for entry in /proc/[0-9]*; do
 done
 `;
 
+// The first probe also suspends the ownership anchor so the supervisor cannot
+// exit while its descendants are being reclaimed. Enumeration and suspension
+// share one MSYS process to avoid a second slow probe on the stop path. A
+// missing or recycled anchor prints no marker and exits successfully so the
+// caller can apply its own leader-exit policy from the snapshot.
+const SNAPSHOT_AND_STOP = String.raw`
+# qoder-stop:snapshot+stop
+for entry in /proc/[0-9]*; do
+  stat=$(< "$entry/stat") 2>/dev/null || continue
+  winpid=$(< "$entry/winpid") 2>/dev/null || continue
+  builtin printf '%s\t%s\n' "$winpid" "$stat"
+done
+pid=$1; started=$2; winpid=$3; shift 3
+stat=$(< "/proc/$pid/stat") 2>/dev/null || exit 0
+current=$(< "/proc/$pid/winpid") 2>/dev/null || exit 0
+fields=\${stat##*) }; builtin read -r -a fields <<< "$fields"
+[[ \${fields[19]} == "$started" && $current == "$winpid" ]] || exit 0
+builtin kill -STOP -- "$pid" 2>/dev/null && builtin printf '%s\n' ${STOPPED_MARKER} || { builtin echo 'Could not suspend Windows Bash ownership anchor' >&2; exit 1; }
+exit 0
+`.replaceAll('\\$', '$');
+
+// Targeted identity check for already known members. A full /proc rescan would
+// repeat the expensive enumeration only to answer whether these are alive.
+const VERIFY = String.raw`
+# qoder-stop:verify
+while (( $# )); do
+  pid=$1; started=$2; winpid=$3; shift 3
+  stat=$(< "/proc/$pid/stat") 2>/dev/null || continue
+  current=$(< "/proc/$pid/winpid") 2>/dev/null || continue
+  fields=\${stat##*) }; builtin read -r -a fields <<< "$fields"
+  [[ \${fields[19]} == "$started" && $current == "$winpid" ]] || continue
+  builtin printf '%s\t%s\t%s\n' "$pid" "$started" "$winpid"
+done
+exit 0
+`.replaceAll('\\$', '$');
+
 // Signal in the MSYS namespace after rechecking identity. Native descendants
 // are captured separately before this step, so losing their parent is harmless
 // for already observed children.
 const TERMINATE = String.raw`
+# qoder-stop:signal
 while (( $# )); do
   pid=$1; started=$2; winpid=$3; shift 3
   stat=$(< "/proc/$pid/stat") 2>/dev/null || continue
@@ -164,12 +204,11 @@ export function prepareWindowsBashTermination(shellPath: string) {
       { env, windowsHide: true, timeout: Math.min(5000, remainingMs) },
     );
   };
-  const snapshot = async (deadline: number) => {
-    const { stdout } = await run(SNAPSHOT, [], deadline);
-    return stdout
+  const parseSnapshot = (stdout: string) =>
+    stdout
       .trim()
       .split('\n')
-      .filter(Boolean)
+      .filter((line) => line && !line.startsWith('#'))
       .map((line) => {
         const separator = line.indexOf('\t');
         return parseMsysProcess(
@@ -177,24 +216,65 @@ export function prepareWindowsBashTermination(shellPath: string) {
           line.slice(0, separator),
         );
       });
+  const triples = (processes: MsysProcess[]) =>
+    processes.flatMap((process) => [
+      String(process.pid),
+      process.started,
+      String(process.windowsPid),
+    ]);
+  const snapshot = async (deadline: number) => {
+    const startedAt = performance.now();
+    const { stdout } = await run(SNAPSHOT, [], deadline);
+    const processes = parseSnapshot(stdout);
+    runLogger.debug(
+      `[WindowsBashStop] phase=msys-snapshot, count=${processes.length}, elapsedMs=${Math.round(performance.now() - startedAt)}`,
+    );
+    return processes;
   };
-  const signal = (
+  const snapshotAndStop = async (root: MsysProcess, deadline: number) => {
+    const startedAt = performance.now();
+    const { stdout } = await run(SNAPSHOT_AND_STOP, triples([root]), deadline);
+    const processes = parseSnapshot(stdout);
+    runLogger.debug(
+      `[WindowsBashStop] phase=msys-snapshot+stop, count=${processes.length}, elapsedMs=${Math.round(performance.now() - startedAt)}`,
+    );
+    return { processes, stopped: stdout.includes(STOPPED_MARKER) };
+  };
+  const verify = async (processes: MsysProcess[], deadline: number) => {
+    const startedAt = performance.now();
+    const { stdout } = await run(VERIFY, triples(processes), deadline);
+    const matched = new Set(
+      stdout
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.trim().split('\t'))
+        .filter((fields) => fields.length === 3)
+        .map((fields) => fields.join(':')),
+    );
+    runLogger.debug(
+      `[WindowsBashStop] phase=msys-verify, count=${processes.length}, matched=${matched.size}, elapsedMs=${Math.round(performance.now() - startedAt)}`,
+    );
+    return matched;
+  };
+  const signal = async (
     processes: MsysProcess[],
-    name: 'STOP' | 'CONT' | 'KILL',
+    name: 'CONT' | 'KILL',
     deadline: number,
-  ) =>
-    run(
+  ) => {
+    const startedAt = performance.now();
+    await run(
       TERMINATE.replace(
         'builtin kill -KILL -- "$pid" 2>/dev/null',
-        `builtin kill -${name} -- "$pid" 2>/dev/null${name === 'STOP' ? ' || exit 1' : ''}`,
+        `builtin kill -${name} -- "$pid" 2>/dev/null`,
       ),
-      processes.flatMap((process) => [
-        String(process.pid),
-        process.started,
-        String(process.windowsPid),
-      ]),
+      triples(processes),
       deadline,
     );
+    runLogger.debug(
+      `[WindowsBashStop] phase=msys-signal, signal=${name}, count=${processes.length}, elapsedMs=${Math.round(performance.now() - startedAt)}`,
+    );
+  };
   return {
     // Keep the owner alive even when user code replaces its own shell with exec.
     // Pass the provider's original argv through so only the user shell runs profiles.
@@ -210,7 +290,10 @@ exit $?`,
       ...args,
     ],
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
-    async kill(): Promise<void> {
+    async kill(
+      onLeaderSignaled?: () => void,
+      userStopLeaderExited?: () => boolean,
+    ): Promise<void> {
       const deadline = performance.now() + WINDOWS_BASH_STOP_TIMEOUT_MS;
       let root: MsysProcess | undefined;
       const readyDeadline = performance.now() + 2000;
@@ -232,22 +315,49 @@ exit $?`,
       let nativeKnown: WindowsProcessIdentity[] = [];
       let first = true;
       let ownerStopped = false;
+      let iteration = 0;
       try {
         while (true) {
-          const current = await snapshot(deadline);
+          iteration++;
+          let current: MsysProcess[];
+          if (first) {
+            // Keep the ownership anchor alive while descendants are being
+            // killed. Otherwise the supervisor exits as soon as its user shell
+            // exits. Count ownership as suspended until the probe reports
+            // otherwise so a lost probe result still gets a resume attempt.
+            ownerStopped = true;
+            const result = await snapshotAndStop(root, deadline);
+            current = result.processes;
+            ownerStopped = result.stopped;
+            if (result.stopped) onLeaderSignaled?.();
+          } else {
+            current = await snapshot(deadline);
+          }
           if (
             first &&
             !current.some((process) => identity(process) === identity(root))
           ) {
+            // Only the child handle can confirm that the original shell exited.
+            // A stale or reused PID is never sufficient authority to kill.
+            if (
+              userStopLeaderExited?.() &&
+              !current.some((process) =>
+                process.pid === root.pid ||
+                process.parent === root.pid ||
+                (root.group === root.pid && process.group === root.group),
+              )
+            ) {
+              const native = await readWindowsProcessSnapshot(deadline);
+              const nativeTreePresent = native.some(
+                (process) =>
+                  process.pid === root.windowsPid ||
+                  process.parent === root.windowsPid,
+              );
+              if (!nativeTreePresent) return;
+            }
             throw new Error(
               'Windows Bash leader exited before ownership could be confirmed',
             );
-          }
-          if (first) {
-            // Keep the ownership anchor alive while descendants are being killed.
-            // Otherwise the supervisor exits as soon as its user shell exits.
-            ownerStopped = true;
-            await signal([root], 'STOP', deadline);
           }
           first = false;
           known = selectMsysProcesses(current, root, known);
@@ -260,10 +370,19 @@ exit $?`,
               'Windows Bash group ownership changed; stop was not confirmed',
             );
           }
+          runLogger.debug(
+            `[WindowsBashStop] iteration=${iteration}, known=${known.length}, nativeKnown=${nativeKnown.length}`,
+          );
+          // With no MSYS identity to root it at, a full CIM query can only
+          // re-confirm an already empty native set.
+          if (!known.length && !nativeKnown.length) return;
           const nativeSnapshot = await readWindowsProcessSnapshot(deadline);
-          // CIM can be slow. Validate the MSYS identities again before treating
-          // Windows PIDs from the earlier snapshot as roots of native trees.
-          const confirmed = new Set((await snapshot(deadline)).map(identity));
+          // CIM can be slow. Re-validate the known MSYS identities before
+          // treating Windows PIDs from the earlier snapshot as roots of native
+          // trees; a full rescan would only repeat the expensive enumeration.
+          const confirmed = known.length
+            ? await verify(known, deadline)
+            : new Set<string>();
           const nativeRoots = known
             .filter((process) => confirmed.has(identity(process)))
             .map((process) => process.windowsPid);
@@ -287,11 +406,8 @@ exit $?`,
             (process) => process.pid !== root.windowsPid,
           );
           const releaseOwner = !descendants.length && !nativeDescendants.length;
-          await signal(
-            parentsFirst(releaseOwner ? known : descendants),
-            'KILL',
-            deadline,
-          );
+          const members = parentsFirst(releaseOwner ? known : descendants);
+          if (members.length) await signal(members, 'KILL', deadline);
           await terminateWindowsProcesses(
             releaseOwner ? nativeKnown : nativeDescendants,
             deadline,

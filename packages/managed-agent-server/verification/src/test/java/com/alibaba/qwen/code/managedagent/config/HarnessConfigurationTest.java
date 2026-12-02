@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.daemon.CreateHarnessSession;
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
@@ -102,7 +104,7 @@ class HarnessConfigurationTest {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                     sessions, mock(JdbcWorkspaceExecutionStore.class), actions, mock(JdbcManagedAgentDefinitionStore.class),
-                    resources, mock(JdbcSshWorkspaceStore.class), mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class), skills, json, extensions, false, false, false)) {
+                    resources, mock(JdbcSshWorkspaceStore.class), mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class), skills, json, extensions, noObjects(), "120s", false, false, false)) {
                 assertThat(connector.createOrLoad("tenant", sessionId, false).bootId()).isEqualTo(bootId);
                 var request = ArgumentCaptor.forClass(CreateHarnessSession.class);
                 verify(client).createSession(request.capture());
@@ -162,7 +164,7 @@ class HarnessConfigurationTest {
                         mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                         mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                         mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class), mock(JdbcManagedSessionSkills.class),
-                        new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), true, false, false)) {
+                        new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), noObjects(), "120s", true, false, false)) {
                     Object pool = ReflectionTestUtils.getField(connector, "delegate");
                     ReflectionTestUtils.invokeMethod(pool, "refresh");
                     int accepting = ((List<?>) ReflectionTestUtils.getField(pool, "accepting")).size();
@@ -194,7 +196,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class), mock(JdbcManagedSessionSkills.class),
-                new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), true, false, false))
+                new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), noObjects(), "120s", true, false, false))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("harness-pull.enabled")
                 .hasMessageContaining("harness.pool.enabled");
@@ -219,7 +221,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class), mock(JdbcManagedSessionSkills.class),
-                new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), false, false, false))
+                new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), noObjects(), "120s", false, false, false))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Harness pool discovery must be static");
     }
@@ -235,7 +237,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                workPull, firstPlacement, eventIngest);
+                noObjects(), "120s", workPull, firstPlacement, eventIngest);
         if (!starts) {
             assertThatThrownBy(start::get).isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("pool without instances");
@@ -257,7 +259,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                true, true, true))
+                noObjects(), "120s", true, true, true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Harness pool requires an enabled Session Store and binding key");
     }
@@ -274,5 +276,10 @@ class HarnessConfigurationTest {
         properties.getSessionStore().setWorkspaceId("workspace");
         properties.getSessionStore().setBindingKey("b".repeat(64));
         return properties;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<ToolPublicationObjectStore> noObjects() {
+        return mock(ObjectProvider.class);
     }
 }

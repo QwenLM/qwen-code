@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -162,6 +163,11 @@ class JdbcPlacementGuardTest {
         fixture.assertBlocked(externalExtensionRequest("unregistered", "/worker"));
         fixture.assertBlocked(externalExtensionRequest("durable", "/worker"));
         fixture.assertBlocked(externalExtensionRequest("retiring", "/worker"));
+        // The shared-cwd exemption is keyed on the full-execution profile only:
+        // a legacy files or foreground-Shell placement on the same registered
+        // ephemeral storage still counts the shared worker history against it.
+        fixture.assertBlocked(externalFilesRequest("independent", "/worker"));
+        fixture.assertBlocked(externalShellRequest("independent", "/worker"));
         assertNotNull(fixture.bindings.findOrCreate(externalExtensionRequest("independent", "/worker")));
     }
 
@@ -169,6 +175,18 @@ class JdbcPlacementGuardTest {
         var scope = new RuntimeScope("tenant", workspace, "1", cwd,
                 ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
         return new RuntimeProvisionRequest(scope, null, "external-workspace", workspace);
+    }
+
+    private static RuntimeProvisionRequest externalFilesRequest(String workspace, String cwd) {
+        var scope = new RuntimeScope("tenant", workspace, "1", cwd,
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        return new RuntimeProvisionRequest(scope, null, "external-workspace", workspace);
+    }
+
+    private static RuntimeProvisionRequest externalShellRequest(String workspace, String cwd) {
+        var scope = new RuntimeScope("tenant", workspace, "1", cwd,
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        return new RuntimeProvisionRequest(scope, "candidate-harness", "external-workspace", workspace);
     }
 
     private static void assertAdmissionMatches(Fixture fixture, RuntimeBindingRecord history,

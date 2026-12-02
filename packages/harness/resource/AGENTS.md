@@ -238,6 +238,7 @@ Skill/Command 监听请求复用 `skillLoader.ts` 中的 `node_modules`、`.git`
 
 - user/project Skill、Agent 和 Output Style 通过 `ResourceService.getUserResource()` / `getProjectResource(options)`（或直接构造两个 scope Resource）加载。
 - builtin、plugin、安装器和 session dynamic 等一次性 Skill/Agent I/O 直接用入口暴露的 loader 函数；不用它们重复扫描已由 scope Resource 管理的目录。
+- 无会话的技能管理命令通过 `loadStaticSkillCandidates()` 一次读取获准的用户和项目技能，复用内部 Provider 和作用域内去重。
 - 不凭内部文件中的 `export` 判断公共 API；必须同时检查 `src/index.ts`、`public-api.json`、`package.json#exports` 和构建后的声明。
 - 修改运行时公共导出时同步更新 `public-api.json`、`src/packageSurface.test.ts` 和本文件。
 
