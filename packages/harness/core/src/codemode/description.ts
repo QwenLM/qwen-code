@@ -87,7 +87,7 @@ export function buildCodeModeDescription(
 }
 
 export const CODE_MODE_WAIT_DESCRIPTION =
-  'Continue a CodeMode call that returned status=running. Pass its cell_id to receive new script output and the current status. Repeat while running; a final result closes the cell. Set cancel: true to stop the script and its child calls.';
+  'Continue a CodeMode call that returned status=running. Pass its cell_id to receive new script output and the current status. A wait returns as soon as the script finishes or the user sends input, so a shorter yield_time_ms does not deliver the final result sooner. Repeat while running; a final result closes the cell. Set cancel: true to stop the script and its child calls.';
 
 export const CODE_MODE_DESCRIPTION = buildCodeModeDescription({
   only: false,

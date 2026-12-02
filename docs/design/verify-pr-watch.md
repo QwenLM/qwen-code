@@ -213,7 +213,7 @@ them with the current skill and watch-state helper:
    without it means the task can never fire, and the skill must refuse rather
    than schedule a broken gate.
 3. **No model turn while quiet.** Silence from the gate skips the fire. This is
-   the whole point: the watch costs one `gh api` per tick, and the 110-minute
+   the whole point: the watch costs one `gh api` per tick, and the 250-minute
    round happens only when a head actually moved.
 4. **Stop on `merged`/`closed`.** A watch outliving its PR keeps probing a dead
    endpoint and can wake the model for nothing; `stop` deletes the task.

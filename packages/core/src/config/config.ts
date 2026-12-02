@@ -16,10 +16,11 @@ import { getInvocationContext } from '../utils/invocation-context.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
-  SUBSCRIPTION_MODELS_CACHED,
   subscriptionModelUnavailable,
+  type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
   getModelPreferenceKey,
@@ -1901,7 +1902,8 @@ export type TerminalImageRenderSupport =
 export interface ImageGenerationConfig {
   model: string;
   baseUrl: string;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
+  authType?: AuthType.QWEN_SUBSCRIPTION;
 }
 
 function normalizeConfigOutputFormat(
@@ -2642,6 +2644,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getCwd'
     | 'getWorkingDir'
     | 'getProjectRoot'
+    | 'requiresAgentToolSettlement'
     | 'getProjectMemoryOwner'
     | 'getPlanFilePath'
     | 'getWorkspaceContext'
@@ -2701,6 +2704,7 @@ export interface DerivedAgentConfigHandle {
 
 export interface DerivedWorktreeConfigOptions {
   customIgnoreFiles?: string[];
+  inheritAgentToolSettlement?: boolean;
 }
 
 /**
@@ -2830,6 +2834,8 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    // The in-process agent can dequeue another message as soon as a round ends.
+    requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -2869,7 +2875,7 @@ function getTrustedDerivedApprovalMode(
 }
 
 /**
- * Derives a Config whose workspace-bound state resolves to one worktree.
+ * Derives a Config whose workspace-bound state resolves to one directory.
  * Public getter overrides and Config's private field reads are rebound as a
  * single operation so callers cannot accidentally mix parent and child paths.
  */
@@ -2889,6 +2895,9 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    ...(!options.inheritAgentToolSettlement && {
+      requiresAgentToolSettlement: () => true,
+    }),
     getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
@@ -3079,7 +3088,6 @@ export class Config {
   private contentGeneratorConfigSources: ContentGeneratorConfigSources = {};
   private contentGenerator?: ContentGenerator;
   private subscriptionPlan?: 'plus' | 'pro';
-  private subscriptionModelIdentity?: string;
   private readonly initialAuthType?: AuthType;
   private initialResolvedAuthType?: AuthType;
   private readonly embeddingModel: string;
@@ -4471,6 +4479,7 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
       !this.executionEnvironment &&
@@ -4953,16 +4962,6 @@ export class Config {
       this.subagentManager.loadSessionSubagents(this.sessionSubagents);
     }
 
-    recordStartupEvent('config_initialize_extensions_final_start');
-    if (
-      !this.executionEnvironment &&
-      !this.shellExecutionSandbox &&
-      !this.getBareMode() &&
-      !this.isSafeMode()
-    ) {
-      await this.extensionManager.refreshCache();
-    }
-    recordStartupEvent('config_initialize_extensions_final_end');
     options?.signal?.throwIfAborted();
 
     if (!this.provisionalWorkspace) {
@@ -6105,7 +6104,6 @@ export class Config {
     this.contentGeneratorConfigSources = {};
     this.initialResolvedAuthType = undefined;
     this.subscriptionPlan = undefined;
-    this.subscriptionModelIdentity = undefined;
     this.modelsConfig.clearAuth();
     this.toolRegistry?.unregisterTool(ToolNames.WEB_SEARCH);
     this.notifyModelChangeListeners();
@@ -6274,21 +6272,82 @@ export class Config {
     this.initialResolvedAuthType = undefined;
   }
 
+  private refreshSubscriptionReasoningSnapshot(): boolean {
+    const current = this.getReasoningSnapshot();
+    const pending = this.latestReasoningSnapshot;
+    const subscription = captureReasoningSnapshot(
+      this.getAllConfiguredModels().filter(
+        (model) => model.authType === AuthType.QWEN_SUBSCRIPTION,
+      ),
+    );
+    const merge = (snapshot: ReasoningSnapshot): ReasoningSnapshot =>
+      Object.freeze([
+        ...snapshot.filter(
+          (row) => row.authType !== AuthType.QWEN_SUBSCRIPTION,
+        ),
+        ...subscription,
+      ]);
+    this.latestReasoningSnapshot = merge(current);
+    const changed = this.applyReasoningOverrides();
+    this.latestReasoningSnapshot = pending
+      ? merge(pending)
+      : this.reasoningSnapshot;
+    return changed;
+  }
+
+  invalidateSubscriptionModels(): void {
+    this.modelsConfig.invalidateSubscriptionModels();
+    this.notifyModelChangeListeners();
+  }
+
+  copySubscriptionModelsFrom(source: Config): void {
+    const models = source.getSubscriptionModelIds();
+    const metadata = source
+      .getAllConfiguredModels()
+      .filter(
+        (model) =>
+          !model.isRuntimeModel &&
+          model.authType === AuthType.QWEN_SUBSCRIPTION &&
+          models.includes(model.id),
+      )
+      .map((model) => ({
+        id: model.id,
+        name: model.label,
+        description: model.description,
+        modalities: model.modalities,
+        contextWindowSize: model.contextWindowSize,
+        thinkingStrength: model.thinkingStrength,
+      }));
+    this.modelsConfig.setSubscriptionModels(models, metadata);
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+  }
+
+  getSubscriptionModelIds(scene?: SubscriptionScene): string[] {
+    return this.modelsConfig.getSubscriptionModelIds(scene);
+  }
+
+  hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
+    return this.modelsConfig.hasSubscriptionCatalog(scene);
+  }
+
   async refreshSubscriptionModels(signal?: AbortSignal) {
-    const session = new QwenSubscriptionSession();
-    const identity = session.getIdentity();
-    this.subscriptionModelIdentity = undefined;
     const result = await this.modelsConfig.refreshSubscriptionModels(
       signal,
       this.getCliVersion(),
     );
-    if (identity && session.getIdentity() === identity) {
-      this.subscriptionModelIdentity = identity;
-    }
-    const previous = this.warnings.indexOf(SUBSCRIPTION_MODELS_CACHED);
-    if (previous !== -1) this.warnings.splice(previous, 1);
-    if (result.cached) this.warnings.push(SUBSCRIPTION_MODELS_CACHED);
-    this.notifyModelChangeListeners();
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+    return result;
+  }
+
+  async refreshSubscriptionScenes(signal?: AbortSignal) {
+    const result = await this.modelsConfig.refreshSubscriptionScenes(
+      signal,
+      this.getCliVersion(),
+    );
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
     return result;
   }
 
@@ -6304,7 +6363,6 @@ export class Config {
     return this.rebuildContentGenerator(
       authMethod,
       isInitialAuth,
-      true,
       subscriptionFallbackModel,
       allowUnlistedSubscriptionModel,
     );
@@ -6313,7 +6371,6 @@ export class Config {
   private async rebuildContentGenerator(
     authMethod: AuthType,
     isInitialAuth: boolean | undefined,
-    refreshSubscriptionModels: boolean,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
@@ -6344,13 +6401,10 @@ export class Config {
 
     let fallbackModel: string | undefined;
     if (authMethod === AuthType.QWEN_SUBSCRIPTION) {
-      const { models } = refreshSubscriptionModels
-        ? await this.refreshSubscriptionModels()
-        : {
-            models: this.modelsConfig
-              .getAvailableModelsForAuthType(authMethod)
-              .map((model) => model.id),
-          };
+      const models = this.modelsConfig
+        .getAvailableModelsForAuthType(authMethod)
+        .filter((model) => model.subscriptionChatModel !== false)
+        .map((model) => model.id);
       const selected = this.modelsConfig.getModel();
       if (selected && !models.includes(selected)) {
         if (
@@ -6360,9 +6414,9 @@ export class Config {
         ) {
           fallbackModel = subscriptionFallbackModel;
         } else if (
-          !isInitialAuth ||
-          !allowUnlistedSubscriptionModel ||
-          priorGeneration.authType !== authMethod
+          !isInitialAuth &&
+          (!allowUnlistedSubscriptionModel ||
+            priorGeneration.authType !== authMethod)
         ) {
           throw new Error(subscriptionModelUnavailable(selected));
         }
@@ -7296,10 +7350,22 @@ export class Config {
     return this.modelsConfig.getCurrentRegistryBaseUrl();
   }
 
-  getModelPreferenceKey(): string | undefined {
-    return this.workspaceModelPreferences
-      ? undefined
-      : this.modelPreferenceDefaults?.key;
+  getModelPreferenceKey({
+    includeInactive = false,
+  }: { includeInactive?: boolean } = {}): string | undefined {
+    if (!includeInactive) {
+      return this.workspaceModelPreferences
+        ? undefined
+        : this.modelPreferenceDefaults?.key;
+    }
+    if (this.modelPreferenceDefaults) return this.modelPreferenceDefaults.key;
+    const config = this.getContentGeneratorConfig();
+    return config
+      ? this.resolveModelPreferenceKey(
+          config,
+          this.getContentGeneratorConfigSources(),
+        )
+      : undefined;
   }
 
   usesWorkspaceModelPreferences(): boolean {
@@ -7372,12 +7438,23 @@ export class Config {
     config: ContentGeneratorConfig,
     sources: ContentGeneratorConfigSources,
   ): ModelPreferenceDefaults | undefined {
-    if (
-      this.modelPreferences === undefined ||
-      !config.authType ||
-      !config.model
-    )
-      return undefined;
+    if (this.modelPreferences === undefined) return undefined;
+    const key = this.resolveModelPreferenceKey(config, sources);
+    if (!key) return undefined;
+    return {
+      key,
+      reasoning: config.reasoning,
+      contextWindowSize: config.contextWindowSize,
+      reasoningSource: sources['reasoning'],
+      contextWindowSource: sources['contextWindowSize'],
+    };
+  }
+
+  private resolveModelPreferenceKey(
+    config: ContentGeneratorConfig,
+    sources: ContentGeneratorConfigSources,
+  ): string | undefined {
+    if (!config.authType || !config.model) return undefined;
     const registryEndpoint = this.getCurrentModelRegistryBaseUrl();
     const endpointSource = sources['baseUrl']?.kind;
     const endpoint =
@@ -7386,13 +7463,7 @@ export class Config {
       endpointSource === 'settings'
         ? config.baseUrl
         : (registryEndpoint ?? config.baseUrl);
-    return {
-      key: getModelPreferenceKey(config.authType, config.model, endpoint),
-      reasoning: config.reasoning,
-      contextWindowSize: config.contextWindowSize,
-      reasoningSource: sources['reasoning'],
-      contextWindowSource: sources['contextWindowSize'],
-    };
+    return getModelPreferenceKey(config.authType, config.model, endpoint);
   }
 
   private applyModelPreferences(
@@ -8343,17 +8414,7 @@ export class Config {
     // we captured off the still-intact live contentGeneratorConfig above. This is
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
-    const reuseSubscriptionModels =
-      authType === AuthType.QWEN_SUBSCRIPTION &&
-      this.contentGeneratorConfig.authType === authType &&
-      this.subscriptionModelIdentity !== undefined &&
-      new QwenSubscriptionSession().getIdentity() ===
-        this.subscriptionModelIdentity;
-    if (reuseSubscriptionModels) {
-      await this.rebuildContentGenerator(authType, undefined, false);
-    } else {
-      await this.refreshAuth(authType);
-    }
+    await this.refreshAuth(authType);
     if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
       this.setReasoningEffort(priorReasoningEffort);
     }
@@ -11299,6 +11360,11 @@ export class Config {
     });
   }
 
+  /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
+  requiresAgentToolSettlement(): boolean {
+    return false;
+  }
+
   /**
    * The loop path a surface runs: unified off -> legacy; otherwise the kernel
    * only when the event-bus switch is on AND the surface's execution branch
@@ -11531,6 +11597,19 @@ export class Config {
     }
     if (!selector) return undefined;
 
+    if (
+      selector.authType === AuthType.QWEN_SUBSCRIPTION &&
+      (!parsedSetting.baseUrl ||
+        parsedSetting.baseUrl === QWEN_SUBSCRIPTION_BASE_URL) &&
+      !new QwenSubscriptionSession().isSignedIn()
+    ) {
+      return {
+        model: selector.modelId,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
+
     const routeMatches = this.getAllConfiguredModels().filter(
       (model) =>
         isImageGenerationCapable(model) &&
@@ -11543,6 +11622,14 @@ export class Config {
     if (routeMatches.length !== 1) return undefined;
 
     const match = routeMatches[0]!;
+    if (match.authType === AuthType.QWEN_SUBSCRIPTION) {
+      if (!match.subscriptionScenes?.includes('image')) return undefined;
+      return {
+        model: match.id,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
     const apiKeyEnv = match.envKey?.trim();
     const configuredBaseUrl = match.registryBaseUrl?.trim();
     if (!apiKeyEnv || !configuredBaseUrl) return undefined;

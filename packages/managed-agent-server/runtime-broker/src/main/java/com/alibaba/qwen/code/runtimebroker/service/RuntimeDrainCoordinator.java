@@ -186,6 +186,7 @@ final class RuntimeDrainCoordinator {
             work = work.thenCompose(ignored -> {
                 bindingRepository.requireHarnessCleanup(binding.getRequest().getScope(), harnessSessionId, authority);
                 if (binding.getState() == RuntimeBindingRecord.State.RELEASED) {
+                    bindingRegistry.forgetBinding(binding);
                     if (binding.getDrainReceipt() == null || !binding.getDrainReceipt().matches(binding)) {
                         return failed(conflict("workspace_close_identity_unverified", "Original stop receipt is missing"));
                     }
@@ -264,6 +265,7 @@ final class RuntimeDrainCoordinator {
             return failed(conflict("migration_conflict", "Original storage retirement identity differs"));
         }
         if (saved.getState() == RuntimeBindingRecord.State.RELEASED) {
+            bindingRegistry.forgetBinding(saved);
             if (saved.getDrainReceipt() == null && !saved.hasStoppedWriters()) {
                 return failed(conflict("workspace_migration_stop_unverified", "Original worker stop is unproven"));
             }
@@ -279,6 +281,7 @@ final class RuntimeDrainCoordinator {
     private CompletionStage<Void> drainBinding(RuntimeBindingRecord saved,
             RuntimeRecoveryEvidence absence, RuntimeLifecycleAuthority authority, Runnable requireDrainFence) {
         if (saved.getState() == RuntimeBindingRecord.State.RELEASED) {
+            bindingRegistry.forgetBinding(saved);
             return saved.getDrainReceipt() != null || saved.hasStoppedWriters()
                     ? CompletableFuture.completedFuture(null)
                     : failed(conflict("workspace_close_identity_unverified", "Released binding has no original stop proof"));
@@ -344,6 +347,17 @@ final class RuntimeDrainCoordinator {
         }
         boolean activeExecutions = executionRepository.hasActiveByBinding(
                 claimed.getBindingId(), claimed.getGeneration());
+        if (RuntimeBrokerSupport.requiresExternalShellDrainProof(claimed)
+                && claimed.getDrainReceipt() == null
+                && (activeExecutions || lost || absence != null)) {
+            // A Shell in flight, a lost worker and a proven absence are all
+            // short of the one proof this lane accepts: the original worker's
+            // own drained stop. Keep the storage holder and ask for recovery.
+            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
+            return failed(activeExecutions
+                    ? conflict("workspace_close_execution_unsettled", "Original Shell resources are unsettled")
+                    : conflict("workspace_close_identity_unverified", "Original Shell worker needs recovery"));
+        }
         if ((lost || absence != null)
                 && !isLiveWorkerStopRecoverable(claimed, lost, absence, activeExecutions)
                 && (activeExecutions || absence == null && sessionRepository.countActiveByBinding(
@@ -406,12 +420,15 @@ final class RuntimeDrainCoordinator {
                             if (current == null || current.getDrainReceipt() == null
                                     || !current.getDrainReceipt().matches(current)
                                     || current.getOperationLeaseUntil() == null
-                                    || !current.getOperationLeaseUntil().isAfter(clock.instant())
-                                    || bindingRepository.compareAndSet(current,
-                                            current.withState(RuntimeBindingRecord.State.RELEASED, current.getLease(), clock.instant())) == null) {
+                                    || !current.getOperationLeaseUntil().isAfter(clock.instant())) {
                                 throw unavailable("runtime_close_claim_pending", "Drain completion was fenced");
                             }
-                            bindingRegistry.forgetBinding(draining.getBindingId());
+                            var released = bindingRepository.compareAndSet(current,
+                                    current.withState(RuntimeBindingRecord.State.RELEASED, current.getLease(), clock.instant()));
+                            if (released == null) {
+                                throw unavailable("runtime_close_claim_pending", "Drain completion was fenced");
+                            }
+                            bindingRegistry.forgetBinding(released);
                         });
         });
         return result.toCompletableFuture().orTimeout(bindingProvisioning.operationDeadlineMillis(), TimeUnit.MILLISECONDS)

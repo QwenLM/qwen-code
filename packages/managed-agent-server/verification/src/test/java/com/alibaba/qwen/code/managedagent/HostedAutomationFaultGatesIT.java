@@ -28,6 +28,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -1606,8 +1607,25 @@ class HostedAutomationFaultGatesIT {
         return () -> {
             awaitDecidedSlots(id, 2);
             List<Map<String, Object>> rows = decidedSlots(id);
-            assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
-                    .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
+            try {
+                assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
+                        .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
+            } catch (AssertionError failure) {
+                var replies = operations.stream()
+                        .filter(operation -> id.equals(operation.scheduleId()) && "fire_run".equals(operation.kind()))
+                        .limit(8).map(operation -> operation.occurrenceKey() + " HTTP " + operation.status()
+                                + (operation.dropped() ? " dropped" : "")).toList();
+                failure.addSuppressed(new AssertionError("Harness fire replies: " + replies));
+                try (var lines = Files.lines(temporary.resolve("harness.log"))) {
+                    var errors = lines
+                            .filter(line -> line.contains("automation operation fire_run") && line.contains(session))
+                            .limit(8).toList();
+                    failure.addSuppressed(new AssertionError("Harness fire errors: " + errors));
+                } catch (IOException | UncheckedIOException diagnosticFailure) {
+                    failure.addSuppressed(diagnosticFailure);
+                }
+                throw failure;
+            }
             assertThat(executions("fg11g-quiet")).as("one probe per slot").isEqualTo(rows.size());
             assertThat(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ?"
                     + " AND session_id = ? AND domain = 'automation_run'", String.class, tenant, session))
@@ -1984,6 +2002,9 @@ class HostedAutomationFaultGatesIT {
                 "fg11d-close-active");
         assertThat(refused.statusCode()).as("a close cannot cut an active turn").isEqualTo(409);
         assertThat(refused.body()).as("the refusal names the turn").contains("turn_active");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_kind = 'CLOSE'", Integer.class, tenant, session))
+                .as("the refusal leaves no close operation to deliver").isZero();
         heldModel.countDown();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-active-retire", 202);
     }

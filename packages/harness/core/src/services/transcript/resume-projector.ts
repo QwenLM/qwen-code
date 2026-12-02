@@ -29,11 +29,13 @@ import {
 } from './read-compatibility.js';
 import type { CompatibleTranscriptView } from './compatibility.js';
 import type { ResolvedTranscriptChain } from './graph-resolver.js';
-import type { TranscriptIndex } from './index.js';
+import type { ResumeTranscriptIndex, TranscriptIndex } from './index.js';
 
-export interface ProjectedTranscriptSession {
+export interface ProjectedTranscriptSession<
+  Index extends ResumeTranscriptIndex = TranscriptIndex,
+> {
   readonly resolved: ResolvedTranscriptChain;
-  readonly index: TranscriptIndex;
+  readonly index: Index;
   readonly compatible: CompatibleTranscriptView;
   readonly chain: readonly TranscriptMessage[];
   readonly messages: readonly Message[];
@@ -48,12 +50,12 @@ export interface ProjectedTranscriptSession {
 export type TranscriptProjectionView = 'runtime' | 'historical';
 
 /** Converts an immutable index and resolved chain into runtime resume state. */
-export function projectTranscriptSession(
-  index: TranscriptIndex,
+export function projectTranscriptSession<Index extends ResumeTranscriptIndex>(
+  index: Index,
   compatible: CompatibleTranscriptView,
   resolved: ResolvedTranscriptChain,
   projection: TranscriptProjectionView = 'runtime',
-): ProjectedTranscriptSession {
+): ProjectedTranscriptSession<Index> {
   const chain = dropMalformedAttachments(resolved.messages);
   return {
     index,
@@ -267,7 +269,7 @@ export function filterUnresolvedToolUses(
 }
 
 export function buildFileHistorySnapshotChain(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   chain: readonly TranscriptMessage[],
 ): FileHistorySnapshot[] {
   const entriesByMessageId = new Map(
@@ -308,7 +310,7 @@ export function buildFileHistorySnapshotChain(
 }
 
 export function projectContentReplacements(
-  index: TranscriptIndex,
+  index: ResumeTranscriptIndex,
   chain: readonly TranscriptMessage[],
 ): ReadonlyMap<
   string,

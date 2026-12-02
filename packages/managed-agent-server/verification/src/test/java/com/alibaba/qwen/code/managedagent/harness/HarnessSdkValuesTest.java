@@ -52,6 +52,29 @@ class HarnessSdkValuesTest {
         verify(delegate).supportsModelConfiguration();
     }
 
+    @Test
+    void boundaryForwardsSideQueriesAndConvertsTheTargetsFailures() throws Exception {
+        var delegate = mock(HarnessConnector.class);
+        var target = mock(HarnessConnector.SideQueryTarget.class);
+        when(delegate.supportsSideQueries()).thenReturn(true);
+        when(delegate.prepareSideQuery("tenant", "session")).thenReturn(target);
+        when(target.instanceId()).thenReturn("pod-a");
+        when(target.submit(Map.of("queryId", "q"))).thenReturn(Map.of("queryId", "q", "active", true));
+        var transport = sdk(DaemonTransportException.class, new Class<?>[] {String.class}, "reset");
+        when(target.status("q", Map.of())).thenThrow(transport);
+
+        var boundary = new SdkHarnessBoundary(delegate);
+        assertThat(boundary.supportsSideQueries()).isTrue();
+        var prepared = boundary.prepareSideQuery("tenant", "session");
+        assertThat(prepared.instanceId()).isEqualTo("pod-a");
+        assertThat(prepared.submit(Map.of("queryId", "q"))).containsEntry("active", true);
+        assertThatThrownBy(() -> prepared.status("q", Map.of())).isInstanceOf(HarnessTransportFailure.class);
+        prepared.cancel("q", Map.of());
+        prepared.close();
+        verify(target).cancel("q", Map.of());
+        verify(target).close();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void boundaryForwardsPersonalMemoryCapability(boolean supported) {
@@ -216,6 +239,14 @@ class HarnessSdkValuesTest {
         when(delegate.isAvailable()).thenThrow(invalid).thenThrow(fatal);
         assertThatThrownBy(boundary::isAvailable).isSameAs(invalid);
         assertThatThrownBy(boundary::isAvailable).isSameAs(fatal);
+    }
+
+    @Test
+    void boundaryForwardsUnclaimedDemandAge() {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(15_000L);
+        assertThat(new SdkHarnessBoundary(delegate).unclaimedDemandAgeMillis("tenant", "session"))
+                .isEqualTo(15_000L);
     }
 
     private static <T extends Throwable> T sdk(Class<T> type, Class<?>[] parameters, Object... arguments) throws Exception {
