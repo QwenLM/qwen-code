@@ -135,7 +135,11 @@ describe('Hosted Harness private contract', () => {
         'work-pull/1',
         'holder-channel/1',
         'first-placement/1',
+        'managed-package-preparation-link/1',
       ]),
+    );
+    expect(features('pod-a', false)).not.toContain(
+      'managed-package-preparation-link/1',
     );
     expect(features('pod-a', false)).not.toContain('work-pull/1');
     expect(features('pod-a', false)).not.toContain('holder-channel/1');

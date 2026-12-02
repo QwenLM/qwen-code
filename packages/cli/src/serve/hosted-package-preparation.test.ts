@@ -5,7 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import nodeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
@@ -49,6 +50,7 @@ const metadata = {
   },
 };
 let close: () => Promise<void>;
+let freeSlots: () => number;
 let app: express.Application;
 let accepting: boolean;
 let instance: HostedHarnessInstance;
@@ -77,10 +79,10 @@ beforeEach(() => {
     }),
   );
   instance.register(app);
-  close = registerHostedPackagePreparation(app, contract, {
+  ({ close, freeSlots } = registerHostedPackagePreparation(app, contract, {
     accepting: () => accepting && instance.accepting,
     beginOperation: instance.beginOperation,
-  });
+  }));
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -485,5 +487,186 @@ describe('Hosted process-global package preparation', () => {
         .get(`${base}/${result.body.preparationId}/archive`)
         .query({ scope: JSON.stringify(scope) }),
     ).expect(404);
+  });
+});
+
+describe('Hosted package preparation through signed links', () => {
+  const sourceDigest = createHash('sha256').update(document).digest('hex');
+  let storage: Server;
+  let origin: string;
+  let objects: Map<string, Buffer>;
+  let refuse: Set<string>;
+  let puts: Array<{
+    path: string;
+    type: string | undefined;
+    length: string | undefined;
+  }>;
+
+  beforeEach(async () => {
+    objects = new Map([['/source', document]]);
+    refuse = new Set();
+    puts = [];
+    storage = createServer(async (req, res) => {
+      const key = String(req.url);
+      if (refuse.has(key)) {
+        res.writeHead(403).end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const object = objects.get(key);
+        if (object) res.writeHead(200).end(object);
+        else res.writeHead(404).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      puts.push({
+        path: key,
+        type: req.headers['content-type'],
+        length: req.headers['content-length'],
+      });
+      objects.set(key, Buffer.concat(chunks));
+      res.writeHead(200).end();
+    });
+    await new Promise<void>((resolve) =>
+      storage.listen(0, '127.0.0.1', resolve),
+    );
+    origin = `http://127.0.0.1:${(storage.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((resolve) => storage.close(() => resolve()));
+  });
+
+  function linked(
+    mode: 'prepare' | 'preview' | 'inspect',
+    body: Record<string, unknown>,
+  ) {
+    return headers(supertest(app).post(`${base}/linked/${mode}`))
+      .set('Content-Type', 'application/json')
+      .send(body);
+  }
+  function source(overrides: Record<string, unknown> = {}) {
+    return {
+      byteLength: document.length,
+      sha256: sourceDigest,
+      url: `${origin}/source`,
+      ...overrides,
+    };
+  }
+
+  it('prepares from the source link, writes the archive through its link and retains nothing', async () => {
+    const result = await linked('prepare', {
+      metadata,
+      source: source(),
+      archive: { url: `${origin}/archive` },
+    }).expect(201);
+
+    expect(result.body.preparationId).toBeUndefined();
+    expect(result.body.manifest).toMatchObject({ name: 'sample' });
+    const archive = objects.get('/archive')!;
+    expect(createHash('sha256').update(archive).digest('hex')).toBe(
+      result.body.packageDigest,
+    );
+    expect(result.body.byteLength).toBe(archive.length);
+    // The link signs this content type, and the length goes up front.
+    expect(puts).toEqual([
+      {
+        path: '/archive',
+        type: 'application/octet-stream',
+        length: String(archive.length),
+      },
+    ]);
+    // The slot frees once the handler's cleanup ends, just after it answers.
+    await vi.waitFor(() => expect(freeSlots()).toBe(2));
+
+    objects.set('/package', archive);
+    const inspection = await linked('inspect', {
+      metadata: {
+        ...scope,
+        input: {
+          ...metadata.input,
+          sourceKind: 'extension',
+          sourceDigest: result.body.packageDigest,
+        },
+      },
+      source: {
+        byteLength: archive.length,
+        sha256: result.body.packageDigest,
+        url: `${origin}/package`,
+      },
+    }).expect(200);
+    expect(inspection.body).toEqual(result.body.inspection);
+  });
+
+  it('answers a link failure as such, so the preparation can run elsewhere', async () => {
+    await linked('preview', {
+      metadata,
+      source: source({ sha256: '0'.repeat(64) }),
+    }).expect(502, { code: 'managed_package_link_failed' });
+    await linked('preview', {
+      metadata,
+      source: source({ byteLength: document.length - 1 }),
+    }).expect(502, { code: 'managed_package_link_failed' });
+    refuse.add('/source');
+    await linked('preview', { metadata, source: source() }).expect(502, {
+      code: 'managed_package_link_failed',
+    });
+    refuse.clear();
+    refuse.add('/archive');
+    await linked('prepare', {
+      metadata,
+      source: source(),
+      archive: { url: `${origin}/archive` },
+    }).expect(502, { code: 'managed_package_link_failed' });
+    // A refused source is the package's own failure.
+    await linked('preview', {
+      metadata: {
+        ...metadata,
+        input: { ...metadata.input, sourceDigest: '0'.repeat(64) },
+      },
+      source: source(),
+    }).expect(400, {
+      code: 'managed_package_preparation_failed',
+      reasons: ['source digest or size mismatch'],
+    });
+  });
+
+  it('refuses links outside HTTPS or loopback and requests of the wrong shape', async () => {
+    for (const url of [
+      'http://storage.example/source',
+      'file:///etc/passwd',
+      `http://user:secret@127.0.0.1/source`,
+    ])
+      await linked('preview', { metadata, source: source({ url }) }).expect(
+        400,
+        { code: 'invalid_managed_package_input' },
+      );
+    await linked('prepare', { metadata, source: source() }).expect(400);
+    await linked('preview', {
+      metadata,
+      source: source(),
+      archive: { url: `${origin}/archive` },
+    }).expect(400);
+    await linked('preview', {
+      metadata,
+      source: source({ byteLength: 64 * 1024 + 1 }),
+    }).expect(400, { code: 'managed_package_preparation_failed' });
+    await headers(supertest(app).post(`${base}/linked/preview`))
+      .set(
+        HOSTED_HARNESS_BOOT_ID_HEADER,
+        '22222222-2222-4222-8222-222222222222',
+      )
+      .send({ metadata, source: source() })
+      .expect(409);
+    expect(puts).toEqual([]);
+  });
+
+  it('offers no slot while draining', async () => {
+    expect(freeSlots()).toBe(2);
+    accepting = false;
+    expect(freeSlots()).toBe(0);
+    await linked('preview', { metadata, source: source() }).expect(409, {
+      code: 'managed_package_preparation_draining',
+    });
   });
 });
