@@ -4411,6 +4411,26 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
+    it('requests recreation after removing a policy that blocked Generated UI at startup', async () => {
+      const config = await ready({ disabledTools: ['generated_ui_show'] });
+      expectUnavailable(config, 'policy-disabled');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      config.setDisabledTools(new Set());
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
+    });
+
     it.each([
       {
         reason: 'the tool is disabled',

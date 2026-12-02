@@ -9623,14 +9623,12 @@ export class Config {
     enabled: boolean,
   ): Promise<{ changed: boolean; restartRequired: boolean }> {
     if (!this.bundledGeneratedUiActive) {
-      // Nothing was prepared for a session that started with the setting
-      // off, so missing assets are the only gap a new session closes. One
-      // that cannot render cards or run the server would stay without it.
+      const reason = this.bundledGeneratedUiStatus.reason;
       return {
         changed: false,
         restartRequired:
           enabled &&
-          this.bundledGeneratedUiStatus.reason === 'setting-disabled' &&
+          (reason === 'setting-disabled' || reason === 'policy-disabled') &&
           this.generatedUiUnavailableReason({
             enabled,
             requireAssets: false,

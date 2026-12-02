@@ -56,22 +56,21 @@ directory; the setting becomes a live flag. Applying a new value:
   the bundled server leaves or rejoins the session's servers and its tool
   leaves or rejoins the tool registry. The server process can keep running;
   a late call fails because the tool is gone;
-- in a session that started with the status `setting-disabled`, changes
-  nothing. It reports that turning the feature on needs a new session only
-  when a new session would have it: the session renders cards and runs where
-  the bundled server can. An IM channel or headless session never asks for a
-  restart.
+- in a session that started with the feature off or blocked by policy,
+  turning it on asks for a new session only if the current client, runtime,
+  and tool policy allow the feature. An IM channel or headless session never
+  asks for a restart.
 
 ### ACP agent
 
 The workspace settings reload applies the setting to every live session, the
 way it already applies `tools.workflowsEnabled`. Each session reads the
 setting from its own workspace right before applying it, so the value a
-session ends with is the one the last reload read. Busy sessions are included:
-a running turn keeps its tool declarations, but a `generated_ui_show` call it
-makes afterwards fails as a tool error. When a session's status changes, the
-agent refreshes the model's tool declarations, sends the updated skills and
-commands, and notifies `mcp-changed`, as the MCP reload does.
+session ends with is the one the last reload read. Busy sessions are included.
+A `generated_ui_show` call started after disabling the setting fails as a
+tool error. When a session's status changes, the agent refreshes the model's
+tool declarations, sends the updated skills and commands, and notifies
+`mcp-changed`, as the MCP reload does.
 
 A reload flag, `generatedUiOnly`, limits the reload to this setting, following
 the `modelPreferencesOnly` precedent, and answers whether a session must be
@@ -116,9 +115,9 @@ when the route asks for it.
 
 ## Risks
 
-- A busy session keeps the tool declarations of its current turn until the
-  turn ends. Calls started after the switch are refused. A request already
-  sent to the MCP server can finish.
+- A model request already sent keeps its original tool declarations. Later
+  requests in the same turn use the updated list. Calls started after the
+  switch are refused. A request already sent to the MCP server can finish.
 - Re-adding the bundled server when turning the feature back on can fail like
   any MCP server start. The feature status reflects configuration and session
   eligibility. It can still report `enabled: true` while the tool is unavailable.

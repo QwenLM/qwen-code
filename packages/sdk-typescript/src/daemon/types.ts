@@ -4897,6 +4897,8 @@ export interface DaemonSettingUpdateResult {
   scope: 'workspace' | 'user';
   value: unknown;
   requiresRestart: boolean;
+  /** This Generated UI workspace write checked all local workspace runtimes. */
+  restartCheckCoversAllWorkspaces?: boolean;
 }
 
 export interface DaemonModelConfiguration {

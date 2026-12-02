@@ -476,7 +476,11 @@ interface GeneratedUiRuntime {
  */
 async function reloadLiveGeneratedUi(
   runtimes: readonly GeneratedUiRuntime[],
-): Promise<boolean> {
+  listAllRuntimes?: () => readonly GeneratedUiRuntime[],
+): Promise<{
+  requiresRestart: boolean;
+  restartCheckCoversAllWorkspaces?: boolean;
+}> {
   const restart = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
@@ -496,7 +500,20 @@ async function reloadLiveGeneratedUi(
       }
     }),
   );
-  return restart.includes(true);
+  const requiresRestart = restart.includes(true);
+  const restartCheckCoversAllWorkspaces =
+    !requiresRestart &&
+    listAllRuntimes?.().every((runtime) =>
+      runtimes.some(
+        (target) =>
+          target.bridge === runtime.bridge &&
+          target.workspaceCwd === runtime.workspaceCwd,
+      ),
+    );
+  return {
+    requiresRestart,
+    ...(restartCheckCoversAllWorkspaces && { restartCheckCoversAllWorkspaces }),
+  };
 }
 
 export interface WorkspaceSettingsRouteDeps {
@@ -853,10 +870,13 @@ export function registerWorkspaceSettingsRoutes(
       if (writeOutcome === 'unchanged_failure') return;
       // Once pushed to live sessions, their answer replaces the schema's
       // restart flag, which still applies to writes from other clients.
-      const generatedUiRestart =
-        key === 'experimental.generatedUi' && deps.generatedUiRuntimes
+      const { generatedUiRuntimes } = deps;
+      const userScope = settingScope === SettingScope.User;
+      const generatedUiReload =
+        key === 'experimental.generatedUi' && generatedUiRuntimes
           ? await reloadLiveGeneratedUi(
-              deps.generatedUiRuntimes(settingScope === SettingScope.User),
+              generatedUiRuntimes(userScope),
+              userScope ? undefined : () => generatedUiRuntimes(true),
             )
           : undefined;
       // Broadcast whenever the on-disk value changed — including the
@@ -896,7 +916,10 @@ export function registerWorkspaceSettingsRoutes(
         scope,
         value: publicValue,
         requiresRestart:
-          (generatedUiRestart ?? def.requiresRestart) || imageSyncFailed,
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
       });
     },
   );
@@ -1154,10 +1177,16 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
       // SSH workspaces never run Generated UI.
-      const generatedUiRestart =
+      const generatedUiReload =
         key === 'experimental.generatedUi'
           ? await reloadLiveGeneratedUi(
               runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
+              () =>
+                deps.workspaceRegistry
+                  .listAll()
+                  .filter(
+                    (entry) => !entry.routeFileSystemFactory?.sshWorkspace,
+                  ),
             )
           : undefined;
       // Notify whenever the on-disk value changed — including the push-failed
@@ -1196,7 +1225,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         scope,
         value: publicValue,
         requiresRestart:
-          (generatedUiRestart ?? def.requiresRestart) || imageSyncFailed,
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
       });
     },
   );

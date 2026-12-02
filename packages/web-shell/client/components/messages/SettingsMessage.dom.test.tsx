@@ -638,6 +638,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
     ['only Generated UI is pending', undefined],
     ['another setting is pending', 'another setting'],
     ['User scope still requires restart', 'user scope'],
+    ['a sole Workspace overrides the pending User value', 'sole workspace'],
   ] as const)(
     'updates the notice after reverting workspace Generated UI when %s',
     async (_name, otherPending) => {
@@ -653,11 +654,20 @@ describe('SettingsMessage Generated UI restart notice', () => {
           scope,
           value,
           requiresRestart: key !== generatedUiKey || value === true,
+          ...(otherPending === 'sole workspace' &&
+          scope === 'workspace' &&
+          key === generatedUiKey &&
+          value === false
+            ? { restartCheckCoversAllWorkspaces: true }
+            : {}),
         }),
       );
       function UpdatingPanel() {
-        const [enabled, setEnabled] = useState({
-          workspace: false,
+        const [enabled, setEnabled] = useState<{
+          workspace?: boolean;
+          user: boolean;
+        }>({
+          ...(otherPending === 'sole workspace' ? {} : { workspace: false }),
           user: false,
         });
         const settings: DaemonSettingDescriptor[] = [
@@ -668,7 +678,10 @@ describe('SettingsMessage Generated UI restart notice', () => {
             category: 'Experimental',
             requiresRestart: true,
             default: true,
-            values: { effective: enabled.workspace, ...enabled },
+            values: {
+              effective: enabled.workspace ?? enabled.user,
+              ...enabled,
+            },
           },
           {
             ...unsetBoolSetting(),
@@ -705,7 +718,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
         container.querySelector<HTMLButtonElement>(
           `button[role="switch"][aria-label="${label}"]`,
         )!;
-      if (otherPending === 'user scope') {
+      if (otherPending === 'user scope' || otherPending === 'sole workspace') {
         clickUserTab(container);
         await act(async () => getSwitch('Generated UI').click());
         expect(save).toHaveBeenLastCalledWith('user', generatedUiKey, true);
@@ -718,8 +731,18 @@ describe('SettingsMessage Generated UI restart notice', () => {
         expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
       }
 
-      await act(async () => getSwitch('Generated UI').click());
-      expect(save).toHaveBeenLastCalledWith('workspace', generatedUiKey, true);
+      if (otherPending === 'sole workspace') {
+        expect(getSwitch('Generated UI').getAttribute('aria-checked')).toBe(
+          'true',
+        );
+      } else {
+        await act(async () => getSwitch('Generated UI').click());
+        expect(save).toHaveBeenLastCalledWith(
+          'workspace',
+          generatedUiKey,
+          true,
+        );
+      }
       expect(container.textContent).toContain(restartNotice);
 
       await act(async () => {
@@ -737,7 +760,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
         );
       }
       expect(container.textContent?.includes(restartNotice)).toBe(
-        otherPending !== undefined,
+        otherPending === 'another setting' || otherPending === 'user scope',
       );
     },
   );

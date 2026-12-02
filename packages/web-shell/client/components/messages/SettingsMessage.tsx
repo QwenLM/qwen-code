@@ -970,10 +970,14 @@ export function SettingsMessage({
           ) {
             const restartKey = `${scope}:${key}`;
             setRestartPendingKeys((current) => {
-              if (current.has(restartKey) === requiresRestart) return current;
               const next = new Set(current);
               if (requiresRestart) next.add(restartKey);
-              else next.delete(restartKey);
+              else {
+                next.delete(restartKey);
+                if (result?.restartCheckCoversAllWorkspaces === true) {
+                  next.delete(`user:${key}`);
+                }
+              }
               return next;
             });
           }
