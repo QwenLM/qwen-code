@@ -549,6 +549,52 @@ class ManagedAgentAcpIntegrationTest {
         }
     }
 
+    @Test
+    void sessionLoadTransientErrorAfterFirstPagePreservesConnectionForLastEventIdResume() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        PublicItem first = item("item-1", "input_text", "Page 1", 1);
+        PublicItem second = item("item-2", "input_text", "Page 2", 2);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(first), true, "p2", 2));
+        AtomicInteger page2Attempts = new AtomicInteger();
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "p2", 0, 50)).thenAnswer(ignored -> {
+            if (page2Attempts.incrementAndGet() == 1) {
+                throw new ManagedAgentException(503, "storage_unavailable", "Transient projection error");
+            }
+            return new PublicItemList("list", List.of(second), false, null, 2);
+        });
+
+        String connection = initialize();
+        try {
+            String page1EventId;
+            try (BufferedReader control1 = stream(connection, null)) {
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                         "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                        """, 202);
+                SseFrame frame1 = nextEvent(control1);
+                assertThat(frame1.payload().at("/params/update/content/text").asText()).isEqualTo("Page 1");
+                page1EventId = frame1.id();
+                // Transient 503 closes only the current SSE response, NOT the connection.
+                assertThatThrownBy(() -> nextEvent(control1))
+                        .hasRootCauseMessage("ACP stream ended before the next frame.");
+            }
+            // Resuming with Last-Event-ID succeeds (200, not 404), skips Page 1, and finishes Page 2 + load result.
+            try (BufferedReader control2 = stream(connection, null, page1EventId)) {
+                assertThat(next(control2).at("/params/update/content/text").asText()).isEqualTo("Page 2");
+                JsonNode loadReply = next(control2);
+                assertThat(loadReply.path("id").asInt()).isEqualTo(2);
+                assertThat(loadReply.has("result")).isTrue();
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
     private JsonNode permissionNode(String actionId, String callId) throws IOException {
         return json.readTree("""
                 {"actionId":"%s","turnId":"turn-1","state":"requested","kind":"permission",

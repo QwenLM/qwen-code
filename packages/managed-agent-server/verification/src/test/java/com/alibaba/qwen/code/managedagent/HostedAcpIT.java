@@ -102,7 +102,7 @@ class HostedAcpIT {
     }
 
     @Test
-    @Timeout(240)
+    @Timeout(120)
     void realHostedHarnessExecutesToolApprovalsWithInGraceResumeAndNewConnectionTakeover() throws Exception {
         boot();
 

@@ -39,6 +39,7 @@ public final class ManagedAcpStore {
     static final int MAX_CONNECTIONS_PER_TENANT = 128;
     static final int MAX_SESSIONS = 16;
     static final int MAX_PENDING_APPROVALS = 32;
+    static final int MAX_ANSWERED_ACTION_HISTORY = 128;
     static final int MAX_CONTROL_REQUESTS = 256;
     static final long SESSION_STRIDE = 100L;
     static final long CONTROL_STRIDE = 1_000_000L;
@@ -220,11 +221,12 @@ public final class ManagedAcpStore {
                 connectionHash, generation);
     }
 
-    void recordControlEmittedId(String connectionHash, long emittedId) {
+    void recordControlEmittedId(String connectionHash, long generation, long emittedId) {
         jdbc.update("UPDATE ma_acp_connection SET control_last_emitted_id = CASE"
                         + " WHEN control_last_emitted_id < ? THEN ? ELSE control_last_emitted_id END,"
-                        + " gmt_modified = " + NOW + " WHERE connection_hash = ?",
-                emittedId, emittedId, connectionHash);
+                        + " gmt_modified = " + NOW
+                        + " WHERE connection_hash = ? AND control_stream_gen = ?",
+                emittedId, emittedId, connectionHash, generation);
     }
 
     SessionAttachment openSessionStream(TenantContext tenant, String connectionId, String sessionId,
@@ -330,18 +332,25 @@ public final class ManagedAcpStore {
                 connectionHash, sessionId, generation);
     }
 
-    void closeSessionStream(String connectionHash, String sessionId) {
+    void closeSessionStream(String connectionHash, String sessionId, long generation) {
         jdbc.update("UPDATE ma_acp_session_binding SET stream_closed_at = COALESCE(stream_closed_at, " + NOW + "),"
                         + " stream_lease_until = NULL, gmt_modified = " + NOW
-                        + " WHERE connection_hash = ? AND session_id = ?",
-                connectionHash, sessionId);
+                        + " WHERE connection_hash = ? AND session_id = ? AND stream_gen = ?",
+                connectionHash, sessionId, generation);
     }
 
-    void recordSessionEmittedId(String connectionHash, String sessionId, long emittedId) {
+    void recordSessionEmittedId(String connectionHash, String sessionId, long generation, long emittedId) {
         jdbc.update("UPDATE ma_acp_session_binding SET last_emitted_id = CASE"
                         + " WHEN last_emitted_id < ? THEN ? ELSE last_emitted_id END,"
-                        + " gmt_modified = " + NOW + " WHERE connection_hash = ? AND session_id = ?",
-                emittedId, emittedId, connectionHash, sessionId);
+                        + " gmt_modified = " + NOW
+                        + " WHERE connection_hash = ? AND session_id = ? AND stream_gen = ?",
+                emittedId, emittedId, connectionHash, sessionId, generation);
+    }
+
+    void unbindUnattachedSession(String connectionHash, String sessionId) {
+        jdbc.update("DELETE FROM ma_acp_session_binding"
+                        + " WHERE connection_hash = ? AND session_id = ? AND stream_gen = 0",
+                connectionHash, sessionId);
     }
 
     void requireSessionSpace(String connectionHash) {
@@ -534,10 +543,13 @@ public final class ManagedAcpStore {
             String currentJson = binding.promptAnsweredActionsJson() == null
                     ? "[]" : binding.promptAnsweredActionsJson();
             List<String> answered = readStringList(currentJson);
-            if (answered.contains(actionId) || answered.size() >= MAX_PENDING_APPROVALS) {
+            if (answered.contains(actionId)) {
                 return false;
             }
             List<String> next = new ArrayList<>(answered);
+            while (next.size() >= MAX_ANSWERED_ACTION_HISTORY) {
+                next.removeFirst();
+            }
             next.add(actionId);
             String nextJson = writeStringList(next);
             int updated = jdbc.update("UPDATE ma_acp_session_binding SET prompt_answered_actions_json = ?,"

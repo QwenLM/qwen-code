@@ -59,7 +59,7 @@ class ManagedAcpStoreTest {
 
         var first = store.openSessionStream(tenant, id, "s1", null, 0L);
         assertThat(first.generation()).isEqualTo(1L);
-        store.recordSessionEmittedId(hash, "s1", 201L);
+        store.recordSessionEmittedId(hash, "s1", first.generation(), 201L);
 
         // Second open without Last-Event-ID while lease is active returns 409.
         assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 2L))
@@ -82,7 +82,7 @@ class ManagedAcpStoreTest {
                 .isEqualTo(410);
 
         // Terminal session stream close rejects further opens with 410.
-        store.closeSessionStream(hash, "s1");
+        store.closeSessionStream(hash, "s1", second.generation());
         assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 2L))
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting("code")
@@ -188,8 +188,8 @@ class ManagedAcpStoreTest {
                 && error.getStatus() == 409).hasSize(5);
 
         store.bindSession(hash, "s1", 0L, null, 0L);
-        store.openSessionStream(tenant, id, "s1", null, 0L);
-        store.recordSessionEmittedId(hash, "s1", 100L);
+        var opened = store.openSessionStream(tenant, id, "s1", null, 0L);
+        store.recordSessionEmittedId(hash, "s1", opened.generation(), 100L);
 
         int callers = 6;
         CountDownLatch start = new CountDownLatch(1);
@@ -253,5 +253,48 @@ class ManagedAcpStoreTest {
         assertThat(store.requireBinding(hash, "s1").streamFloorSeq()).isEqualTo(5L);
         assertThat(store.bindSession(hash, "s1", 8L, null, 8L)).isTrue();
         assertThat(store.requireBinding(hash, "s1").streamFloorSeq()).isEqualTo(8L);
+    }
+
+    @Test
+    void fencesDurableCloseAndRecordWritesByGenerationAndAcceptsOver32SequentialActions() {
+        String id = store.createConnection(tenant, false);
+        var ctrl1 = store.openControlStream(tenant, id, null);
+        String hash = ctrl1.connection().hash();
+        store.recordControlEmittedId(hash, ctrl1.generation(), 5L);
+        var ctrl2 = store.openControlStream(tenant, id, 5L);
+        // Superseded control gen 1 cannot advance control_last_emitted_id.
+        store.recordControlEmittedId(hash, ctrl1.generation(), 999L);
+        assertThat(store.requireConnection(tenant, id).controlLastEmittedId()).isEqualTo(5L);
+        store.recordControlEmittedId(hash, ctrl2.generation(), 10L);
+        assertThat(store.requireConnection(tenant, id).controlLastEmittedId()).isEqualTo(10L);
+
+        // Unattached session binding can be cleaned up; attached binding is preserved.
+        store.bindSession(hash, "s-orphan", 0L, null, 0L);
+        store.unbindUnattachedSession(hash, "s-orphan");
+        assertThat(store.findBinding(hash, "s-orphan")).isEmpty();
+
+        store.bindSession(hash, "s1", 0L, null, 0L);
+        var sess1 = store.openSessionStream(tenant, id, "s1", null, 0L);
+        store.recordSessionEmittedId(hash, "s1", sess1.generation(), 100L);
+        var sess2 = store.openSessionStream(tenant, id, "s1", 100L, 1L);
+        // Superseded session gen 1 cannot close gen 2 or advance last_emitted_id.
+        store.closeSessionStream(hash, "s1", sess1.generation());
+        store.recordSessionEmittedId(hash, "s1", sess1.generation(), 999L);
+        assertThat(store.isSessionWriterActive(hash, "s1", sess2.generation())).isTrue();
+        assertThat(store.requireBinding(hash, "s1").streamClosedAt()).isNull();
+        assertThat(store.requireBinding(hash, "s1").lastEmittedId()).isEqualTo(100L);
+
+        // More than 32 sequential distinct permission approvals in a single Turn are all accepted.
+        String promptKey = store.reservePrompt(hash, "s1", "40");
+        store.markPromptTracking(hash, "s1", promptKey, "turn-long");
+        for (int index = 0; index < 40; index++) {
+            String actionId = "act-" + index;
+            assertThat(store.tryRecordAnsweredAction(hash, "s1", promptKey, actionId))
+                    .as("action %s should be admitted", actionId)
+                    .isTrue();
+            assertThat(store.tryRecordAnsweredAction(hash, "s1", promptKey, actionId)).isFalse();
+        }
+        store.removeAnsweredAction(hash, "s1", promptKey, "act-39");
+        assertThat(store.tryRecordAnsweredAction(hash, "s1", promptKey, "act-39")).isTrue();
     }
 }
