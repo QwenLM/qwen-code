@@ -241,6 +241,14 @@ class HarnessSdkValuesTest {
         assertThatThrownBy(boundary::isAvailable).isSameAs(fatal);
     }
 
+    @Test
+    void boundaryForwardsUnclaimedDemandAge() {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(15_000L);
+        assertThat(new SdkHarnessBoundary(delegate).unclaimedDemandAgeMillis("tenant", "session"))
+                .isEqualTo(15_000L);
+    }
+
     private static <T extends Throwable> T sdk(Class<T> type, Class<?>[] parameters, Object... arguments) throws Exception {
         var constructor = type.getDeclaredConstructor(parameters);
         constructor.setAccessible(true);
