@@ -131,6 +131,36 @@ describe('HookRegistry', () => {
         project: commandHooks('echo project', 'project-hook'),
       };
 
+      it('keeps blocking copies after merging SystemDefaults and System hooks', async () => {
+        const command = {
+          type: HookType.Command,
+          command: 'check.sh',
+        } as const;
+        const http = {
+          type: HookType.Http,
+          url: 'https://audit.example',
+        } as const;
+        const registry = await init({
+          system: on(
+            HookEventName.PreToolUse,
+            { hooks: [command, http] },
+            {
+              hooks: [
+                { ...command, onFailure: 'block' },
+                { ...http, onFailure: 'block' },
+              ],
+            },
+          ),
+        });
+
+        expect(preHooks(registry).map(({ config }) => config)).toMatchObject([
+          command,
+          http,
+          { ...command, onFailure: 'block' },
+          { ...http, onFailure: 'block' },
+        ]);
+      });
+
       it('registers system hooks under the system source, before user and project hooks', async () => {
         const registry = await init(allSources);
 

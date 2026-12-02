@@ -13,8 +13,9 @@ import {
   HOOKS_CONFIG_FIELDS,
   isCommandHookArgs,
   isNonBlankHookCommand,
+  onFailureNoEffectReason,
+  withOnFailure,
 } from './types.js';
-import { onFailureNoEffectReason } from './hook-on-failure.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -44,15 +45,24 @@ export function hasInvalidCommandHookArgs(
  * listing read straight from settings collapses the same entries the registry
  * would.
  */
-export function hookRegistryIdentity(config: HookConfig): string {
-  if (config.type === HookType.Command && isCommandHookArgs(config.args)) {
-    return getHookKey(config);
+export function hookRegistryIdentity(
+  config: HookConfig,
+  eventName?: HookEventName,
+): string {
+  if (config.type === HookType.Command) {
+    if (isCommandHookArgs(config.args)) return getHookKey(config, eventName);
+    const key = config.name || config.command || 'unknown-command';
+    return eventName === undefined
+      ? key
+      : withOnFailure(config, key, eventName);
+  }
+  if (config.type === HookType.Http) {
+    const key = config.name || config.url || 'unknown-url';
+    return eventName === undefined
+      ? key
+      : withOnFailure(config, key, eventName);
   }
   if (config.name) return config.name;
-  if (config.type === HookType.Command)
-    return config.command || 'unknown-command';
-  if (config.type === 'http')
-    return (config as { url?: string }).url || 'unknown-url';
   if (config.type === 'function')
     return (config as { id?: string }).id || 'unknown-function';
   if (config.type === 'prompt')
@@ -278,16 +288,6 @@ export class HookRegistry {
   }
 
   /**
-   * Get a stable unique identity for duplicate detection.
-   * Uses full values (not truncated) to ensure accurate duplicate detection.
-   */
-  private getHookIdentity(
-    entry: HookRegistryEntry | { config: HookConfig },
-  ): string {
-    return hookRegistryIdentity(entry.config);
-  }
-
-  /**
    * Get hook name for display purposes (may be truncated for readability).
    */
   private getHookName(
@@ -297,7 +297,7 @@ export class HookRegistry {
     if (config.type === HookType.Command) {
       return config.name || config.command || 'unknown-command';
     }
-    const identity = this.getHookIdentity(entry);
+    const identity = hookRegistryIdentity(config);
     // Truncate prompt identities for display
     if (!config.name && config.type === 'prompt') {
       return identity.length > 30 ? identity.slice(0, 30) + '...' : identity;
@@ -428,7 +428,7 @@ export class HookRegistry {
       }
       if (!this.validateHookConfig(hookConfig, eventName, where)) continue;
 
-      const hookIdentity = this.getHookIdentity({ config: hookConfig });
+      const hookIdentity = hookRegistryIdentity(hookConfig, eventName);
       const hookName = this.getHookName({ config: hookConfig });
 
       // Check for duplicate hooks. `agentScope` participates in the key so
@@ -440,7 +440,7 @@ export class HookRegistry {
           existing.eventName === eventName &&
           existing.source === source &&
           existing.agentScope === agentScope &&
-          this.getHookIdentity(existing) === hookIdentity &&
+          hookRegistryIdentity(existing.config, eventName) === hookIdentity &&
           existing.matcher === definition.matcher &&
           existing.sequential === definition.sequential,
       );

@@ -1852,6 +1852,29 @@ describe('SkillManager', () => {
       ]);
     });
 
+    it('does not enable blocking for a skill hook declared async', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with an async hook',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          async: true
+          onFailure: block`,
+      );
+
+      const hook = config.hooks?.PreToolUse?.[0]?.hooks[0];
+      expect(hook).toMatchObject({
+        type: 'command',
+        command: 'node',
+        args: ['check.js'],
+      });
+      expect(hook).not.toHaveProperty('async', true);
+      expect(hook).not.toHaveProperty('onFailure', 'block');
+    });
+
     it('should parse HTTP hooks with headers', () => {
       const config = parseHooks(
         'name: http-hook-skill\ndescription: Skill with HTTP hooks',

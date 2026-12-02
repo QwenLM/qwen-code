@@ -4,35 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { HookEventName, HookType } from './types.js';
-import type { HookConfig, HookExecutionResult, HookOutput } from './types.js';
-
-/**
- * Exit code 2 on these events sends the model back to work, and the model
- * cannot repair a hook that does not run.
- */
-const ON_FAILURE_EXEMPT_EVENTS: ReadonlySet<HookEventName> = new Set([
-  HookEventName.Stop,
-  HookEventName.SubagentStop,
-  HookEventName.TodoCompleted,
-]);
-
-/** Why `onFailure: "block"` does nothing on this hook, if it does nothing. */
-export function onFailureNoEffectReason(
-  config: HookConfig,
-  eventName: HookEventName,
-): string | undefined {
-  if (config.type !== HookType.Command && config.type !== HookType.Http) {
-    return `${config.type} hooks`;
-  }
-  if (config.type === HookType.Command && config.async === true) {
-    return 'async hooks';
-  }
-  if (ON_FAILURE_EXEMPT_EVENTS.has(eventName)) {
-    return `${eventName} hooks`;
-  }
-  return undefined;
-}
+import { HookEventName, HookType, onFailureNoEffectReason } from './types.js';
+import type { HookExecutionResult, HookOutput } from './types.js';
 
 /**
  * Turns a failed or timed-out hook with `onFailure: "block"` into the block

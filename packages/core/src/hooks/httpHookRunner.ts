@@ -12,7 +12,7 @@ import { isBlockedAddress, isMetadataAddress } from './ssrfGuard.js';
 import { lookup as dnsLookup } from 'dns';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_HTTP_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
-import { isBlockingHookOutput } from './types.js';
+import { isBlockingHookOutput, withOnFailure } from './types.js';
 import type {
   HttpHookConfig,
   HookInput,
@@ -169,7 +169,11 @@ export class HttpHookRunner {
 
     // Check once flag
     if (hookConfig.once) {
-      const onceKey = `${hookConfig.url}:${eventName}`;
+      const onceKey = withOnFailure(
+        hookConfig,
+        `${hookConfig.url}:${eventName}`,
+        eventName,
+      );
       if (this.executedOnceHooks.has(onceKey)) {
         debugLogger.debug(
           `Skipping once hook ${hookId} - already executed for ${eventName}`,
@@ -398,27 +402,29 @@ export class HttpHookRunner {
     const contentType = response.headers.get('content-type') || '';
     // Managed receipts require the body, not just headers. Keep transport
     // failures outside the native malformed-JSON fallback.
-    const body = onBodyReceived ? await response.text() : undefined;
+    const body = await response.text();
     onBodyReceived?.();
 
     // Try to parse as JSON
     if (contentType.includes('application/json')) {
+      let json: unknown;
       try {
-        const json =
-          body === undefined ? await response.json() : JSON.parse(body);
-        return this.normalizeOutput(json, eventName);
+        json = JSON.parse(body);
       } catch {
         debugLogger.warn('HTTP hook response is not valid JSON');
         return undefined;
       }
+      if (json === null || typeof json !== 'object') {
+        return { continue: true };
+      }
+      return this.normalizeOutput(json as Record<string, unknown>, eventName);
     }
 
     // For plain text responses, add as context (truncated if needed)
-    const text = body ?? (await response.text());
-    if (text.trim()) {
+    if (body.trim()) {
       return {
         continue: true,
-        systemMessage: this.truncateOutput(text.trim()),
+        systemMessage: this.truncateOutput(body.trim()),
       };
     }
 

@@ -45,6 +45,7 @@ const okJson = (body: unknown = { continue: true }) => ({
   ok: true,
   headers: new Headers({ 'content-type': 'application/json' }),
   json: async () => body,
+  text: async () => JSON.stringify(body),
 });
 
 const resolveTo = (address: string) => {
@@ -409,6 +410,20 @@ describe('HttpHookRunner', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1); // Still 1
     });
 
+    it('runs each once hook when the same URL has two failure settings', async () => {
+      mockFetch.mockResolvedValue(okJson());
+      const runRegularHook = () => run({ once: true });
+      const runPolicyHook = () => run({ once: true, onFailure: 'block' });
+
+      await runRegularHook();
+      await runPolicyHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      await runRegularHook();
+      await runPolicyHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('should parse JSON response with hook output', async () => {
       mockFetch.mockResolvedValueOnce(
         okJson({
@@ -429,12 +444,11 @@ describe('HttpHookRunner', () => {
     });
 
     it('reports a JSON response that does not parse as a failure', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ...okJson(),
-        json: async () => {
-          throw new SyntaxError('Unexpected token');
-        },
-      });
+      mockFetch.mockResolvedValueOnce(
+        new Response('{', {
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
 
       const result = await run();
 
@@ -578,6 +592,52 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(true);
     });
 
+    it.each(['cancelled', 'timeout'] as const)(
+      'reports %s while reading a JSON response body',
+      async (outcome) => {
+        vi.useFakeTimers();
+        const caller = new AbortController();
+        let startedReading!: () => void;
+        const reading = new Promise<void>((resolve) => {
+          startedReading = resolve;
+        });
+        mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                init.signal?.addEventListener('abort', () =>
+                  controller.error(init.signal?.reason),
+                );
+              },
+              pull() {
+                startedReading();
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+
+        try {
+          const pending = run(
+            { timeout: 1, onFailure: 'block' },
+            { signal: caller.signal },
+          );
+          await reading;
+          if (outcome === 'cancelled') {
+            caller.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(1000);
+          }
+          expect(await pending).toMatchObject({ outcome });
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('reports a connection failure as a non-blocking error carrying the fetch error', async () => {
       const connectionError = new TypeError('fetch failed');
       mockFetch.mockRejectedValueOnce(connectionError);
@@ -608,6 +668,19 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('success');
     });
+
+    it.each([null, true, 42, 'text'])(
+      'ignores a valid JSON value without hook output fields (%s)',
+      async (value) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(value));
+
+        const result = await run({ onFailure: 'block' });
+        expect(result).toMatchObject({ success: true, outcome: 'success' });
+        expect(result.error).toBeUndefined();
+        expect(result.output?.continue).not.toBe(false);
+        expect(result.output?.decision).toBeUndefined();
+      },
+    );
 
     it('lets a PreToolUse permission decision override the generic decision, as progress reporting does', async () => {
       mockFetch.mockResolvedValueOnce(

@@ -979,7 +979,11 @@ export class SkillManager {
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
-          onFailure: hook['onFailure'] as HookOnFailure | undefined,
+          // Skill hooks don't copy the async flag into the runtime config.
+          onFailure:
+            hook['async'] === true && hook['onFailure'] === 'block'
+              ? undefined
+              : (hook['onFailure'] as HookOnFailure | undefined),
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {

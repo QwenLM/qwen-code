@@ -237,6 +237,31 @@ describe('HookPlanner', () => {
       ]);
     });
 
+    it.each([
+      { eventName: HookEventName.Stop, async: false },
+      { eventName: PreToolUse, async: true },
+    ])(
+      'deduplicates $eventName command hooks when onFailure "block" has no effect (async: $async)',
+      ({ eventName, async }) => {
+        const config = {
+          type: HookType.Command,
+          command: 'echo test',
+          async,
+        } as const;
+        register(
+          entry(eventName, { config }),
+          entry(eventName, {
+            config: { ...config, onFailure: 'block' },
+            source: HooksConfigSource.User,
+          }),
+        );
+
+        expect(
+          planner.createExecutionPlan(eventName)?.hookConfigs,
+        ).toHaveLength(1);
+      },
+    );
+
     it('should not deduplicate prompt hooks that only share the first 50 characters', () => {
       const sharedPrefix = 'a'.repeat(50);
       const [entry1, entry2] = ['first', 'second'].map((which) =>

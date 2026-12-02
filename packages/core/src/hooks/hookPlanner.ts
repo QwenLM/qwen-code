@@ -212,7 +212,7 @@ export class HookPlanner {
     const deduplicated: HookRegistryEntry[] = [];
 
     for (const entry of entries) {
-      const key = getHookKey(entry.config);
+      const key = getHookKey(entry.config, entry.eventName);
 
       if (!seen.has(key)) {
         seen.add(key);

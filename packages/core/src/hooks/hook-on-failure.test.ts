@@ -5,8 +5,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { blockOnFailure, onFailureNoEffectReason } from './hook-on-failure.js';
-import { HookEventName, HookType } from './types.js';
+import { blockOnFailure } from './hook-on-failure.js';
+import { HookEventName, HookType, onFailureNoEffectReason } from './types.js';
 import type { HookConfig, HookExecutionResult } from './types.js';
 
 const guard: HookConfig = {

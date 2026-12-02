@@ -278,29 +278,63 @@ export function formatCommandHook(
     .join(' ');
 }
 
-/**
- * Copies that differ only in `onFailure: "block"` are kept apart, so a copy
- * from another settings file cannot drop the block.
- */
-function withOnFailure(
+// On these events exit code 2 sends the model back to work.
+const ON_FAILURE_EXEMPT_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.Stop,
+  HookEventName.SubagentStop,
+  HookEventName.TodoCompleted,
+]);
+
+export function onFailureNoEffectReason(
+  config: HookConfig,
+  eventName?: HookEventName,
+): string | undefined {
+  if (config.type !== HookType.Command && config.type !== HookType.Http) {
+    return `${config.type} hooks`;
+  }
+  if (config.type === HookType.Command && config.async === true) {
+    return 'async hooks';
+  }
+  if (eventName !== undefined && ON_FAILURE_EXEMPT_EVENTS.has(eventName)) {
+    return `${eventName} hooks`;
+  }
+  return undefined;
+}
+
+export function withOnFailure(
   hook: CommandHookConfig | HttpHookConfig,
   key: string,
+  eventName?: HookEventName,
 ): string {
-  return hook.onFailure === 'block' ? `${key}:onFailure=block` : key;
+  return hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName) === undefined
+    ? `${key}:onFailure=block`
+    : key;
 }
 
 /**
  * Generate a unique key for a hook configuration
  */
-export function getHookKey(hook: HookConfig): string {
+export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+): string {
   const name = hook.name ?? '';
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return withOnFailure(hook, name ? `${name}:${identity}` : identity);
+      return withOnFailure(
+        hook,
+        name ? `${name}:${identity}` : identity,
+        eventName,
+      );
     }
     case HookType.Http:
-      return withOnFailure(hook, name ? `${name}:${hook.url}` : hook.url);
+      return withOnFailure(
+        hook,
+        name ? `${name}:${hook.url}` : hook.url,
+        eventName,
+      );
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`
