@@ -306,7 +306,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           onFailure: {
             type: 'string',
             description:
-              'On command and HTTP hooks, "block" converts hook failures into blocking decisions where supported. Failures include startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output. On PermissionRequest, it denies the request. This setting has no effect on Stop, SubagentStop, TodoCompleted or async command hooks. Default "continue".',
+              'For synchronous command and HTTP hooks, "block" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and TodoCreated. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default "continue" behavior.',
             enum: ['continue', 'block'],
           },
         },

@@ -24,6 +24,8 @@ import {
   firePermissionRequestHook,
 } from './toolHookTriggers.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
+import { blockOnFailure } from '../hooks/hook-on-failure.js';
+import { HookAggregator } from '../hooks/hookAggregator.js';
 import { HookRunner } from '../hooks/hookRunner.js';
 import { HookSystem } from '../hooks/hookSystem.js';
 import {
@@ -1201,6 +1203,39 @@ describe('toolHookTriggers', () => {
           busWithOutput({ continue: false, stopReason: 'give up on this' }),
         ),
       ).toEqual({ endsTurn: true, stopReason: 'give up on this' });
+    });
+
+    it('preserves a turn stop when a separate failure notification exits 1', async () => {
+      const event = HookEventName.PostToolUseFailure;
+      const runner = new HookRunner();
+      const notification = runner.commandResult(
+        { type: HookType.Command, command: 'notify', onFailure: 'block' },
+        event,
+        '',
+        '',
+        1,
+        0,
+      );
+      const stop = runner.commandResult(
+        { type: HookType.Command, command: 'stop' },
+        event,
+        JSON.stringify({
+          continue: false,
+          stopReason: 'Stop after tool error',
+        }),
+        '',
+        0,
+        0,
+      );
+      const { finalOutput } = new HookAggregator().aggregateResults(
+        [blockOnFailure(notification), stop],
+        event,
+      );
+
+      expect(await failure(busWithOutput(finalOutput))).toEqual({
+        endsTurn: true,
+        stopReason: 'Stop after tool error',
+      });
     });
 
     it('ignores a blocking continue: false', async () => {

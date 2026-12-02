@@ -238,8 +238,23 @@ describe('HookPlanner', () => {
     });
 
     it.each([
-      { eventName: HookEventName.Stop, async: false },
-      { eventName: StopFailure, async: false },
+      ...[
+        HookEventName.FileChanged,
+        InstructionsLoaded,
+        MessageDisplay,
+        Notification,
+        PermissionDenied,
+        PostCompact,
+        HookEventName.PostToolUseFailure,
+        SessionDelete,
+        HookEventName.SessionEnd,
+        SessionStart,
+        HookEventName.Stop,
+        StopFailure,
+        SubagentStart,
+        SubagentStop,
+        HookEventName.TodoCompleted,
+      ].map((eventName) => ({ eventName, async: false })),
       { eventName: PreToolUse, async: true },
     ])(
       'deduplicates $eventName command hooks when onFailure "block" has no effect (async: $async)',
@@ -262,6 +277,24 @@ describe('HookPlanner', () => {
         ).toHaveLength(1);
       },
     );
+
+    it('plans one SessionDelete HTTP request across user and system settings', () => {
+      const config = {
+        type: HookType.Http,
+        url: 'http://127.0.0.1/session-deleted',
+      } as const;
+      register(
+        entry(SessionDelete, { config, source: HooksConfigSource.User }),
+        entry(SessionDelete, {
+          config: { ...config, onFailure: 'block' },
+          source: HooksConfigSource.System,
+        }),
+      );
+
+      expect(planner.createExecutionPlan(SessionDelete)?.hookConfigs).toEqual([
+        config,
+      ]);
+    });
 
     it('should not deduplicate prompt hooks that only share the first 50 characters', () => {
       const sharedPrefix = 'a'.repeat(50);

@@ -1782,13 +1782,13 @@ Each of these counts as a failure:
 
 Plain-text output, from a command's `stdout` or an HTTP response that is not `application/json`, is not a failure. Neither is a hook cancelled because the turn was interrupted.
 
-With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request. See [PostToolUse](#posttooluse) for the conditions that replace a successful tool result.
+On supported events, `"block"` converts a failure into a blocking decision with the reason above. A `PreToolUse` failure denies the tool call even when another hook allows it, a `UserPromptSubmit` failure blocks the prompt, and a `PermissionRequest` failure denies the request. See [PostToolUse](#posttooluse) for the conditions that replace a successful tool result.
 
 For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 seconds for the batch to finish. At that deadline, a matching `"block"` hook that still needs to run or finish causes a denial, even if its own timeout is longer. A denial already returned by a matching `"block"` hook still applies if another hook is pending.
 
-`onFailure` has no effect on `Stop`, `SubagentStop` and `TodoCompleted` hooks, where exit code 2 sends the model back to work and the model cannot repair a hook that does not run. It also has no effect on async command hooks and on prompt hooks. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect. Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
+`"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect. Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
 
-A hook that appears in several settings files runs once, but a copy with `"onFailure": "block"` is kept apart from a copy without it, so another file cannot drop the block.
+Identical hooks in several settings files run once. When `"block"` takes effect on the event, that copy runs separately from a copy with the default failure behavior, so another file cannot drop the block.
 
 ### Security Model
 

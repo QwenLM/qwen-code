@@ -278,12 +278,15 @@ export function formatCommandHook(
     .join(' ');
 }
 
-// These events use exit code 2 to resume work or ignore hook decisions.
-const ON_FAILURE_EXEMPT_EVENTS: ReadonlySet<HookEventName> = new Set([
-  HookEventName.Stop,
-  HookEventName.SubagentStop,
-  HookEventName.TodoCompleted,
-  HookEventName.StopFailure,
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
 ]);
 
 export function onFailureNoEffectReason(
@@ -296,7 +299,7 @@ export function onFailureNoEffectReason(
   if (config.type === HookType.Command && config.async === true) {
     return 'async hooks';
   }
-  if (eventName !== undefined && ON_FAILURE_EXEMPT_EVENTS.has(eventName)) {
+  if (eventName !== undefined && !ON_FAILURE_BLOCKING_EVENTS.has(eventName)) {
     return `${eventName} hooks`;
   }
   return undefined;
