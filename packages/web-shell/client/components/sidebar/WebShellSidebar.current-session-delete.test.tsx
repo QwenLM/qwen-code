@@ -44,7 +44,11 @@ const {
   loadSession,
 } = mocks;
 const archiveSelections = vi.fn();
-Object.assign(workspace.client, { archiveSessionsData: archiveSelections });
+const deleteSelections = vi.fn();
+Object.assign(workspace.client, {
+  archiveSessionsData: archiveSelections,
+  deleteSessionsData: deleteSelections,
+});
 // Stable identity across renders: the sidebar's useLayoutEffect depends on
 // the controller object, and a fresh literal per render re-runs the effect
 // (extra refreshQueries) on each render.
@@ -138,6 +142,9 @@ function renderSidebar(
     onCommit?: () => void;
     lockedWorkspaceCwd?: string;
     workspaces?: React.ComponentProps<typeof WebShellSidebar>['workspaces'];
+    sessionActions?: React.ComponentProps<
+      typeof WebShellSidebar
+    >['sessionActions'];
   } = {},
 ): void {
   const onError = props.onError ?? (() => {});
@@ -171,7 +178,9 @@ function renderSidebar(
               workspaces={props.workspaces}
               // Surface delete as an inline hover button so the row's disabled
               // state is directly assertable without opening the dropdown.
-              sessionActions={{ inlineItems: ['delete'] }}
+              sessionActions={
+                props.sessionActions ?? { inlineItems: ['delete'] }
+              }
             />
           </McpAppGeneratedUiOwnerContext.Provider>
         </I18nProvider>
@@ -289,9 +298,15 @@ beforeEach(() => {
     notFound: [],
     errors: [],
   }));
+  deleteSelections.mockReset().mockImplementation(async (ids: string[]) => ({
+    removed: ids,
+    notFound: [],
+    errors: [],
+  }));
   workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
     ...defaultWorkspaceByCwd(cwd),
     archiveSessionsData: archiveSelections,
+    deleteSessionsData: deleteSelections,
   }));
   active.sessions = [];
   active.data = active.sessions;
@@ -345,6 +360,7 @@ describe('sidebar session selection', () => {
         ...(connection.capabilities?.features ?? []),
         'session_archive',
         'session_archive_idle_guard',
+        'session_delete_idle_guard',
       ],
     };
     workspace.capabilities = connection.capabilities;
@@ -376,6 +392,16 @@ describe('sidebar session selection', () => {
     expect(option).toBeDefined();
     await act(async () => click(option!, true));
     await flushSidebar();
+  }
+
+  function dialogAction(label: string): HTMLButtonElement {
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const result = Array.from(dialog!.querySelectorAll('button')).find(
+      (item) => item.textContent?.trim() === label,
+    );
+    expect(result).toBeDefined();
+    return result!;
   }
 
   it('clears the selection when the workspace filter changes', async () => {
@@ -410,7 +436,6 @@ describe('sidebar session selection', () => {
     expect(archive.isConnected).toBe(false);
     expect(archiveSelections).not.toHaveBeenCalled();
   });
-
   it('counts selected sessions without navigating and clears them on exit', async () => {
     await enterSelection();
     expect(action('Pin').disabled).toBe(true);
@@ -554,6 +579,47 @@ describe('sidebar session selection', () => {
     expect(selection('Second session').getAttribute('aria-checked')).toBe(
       'true',
     );
+  });
+
+  it('skips a session that starts running while the delete confirmation dialog is open', async () => {
+    await enterSelection();
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    act(() => click(action('Delete')));
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // First session starts running before the user confirms deletion.
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'first'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(['second'], {
+      requireIdle: true,
+    });
+    expect(selection('First session').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(selection('Second session').getAttribute('aria-checked')).toBe(
+      'false',
+    );
+  });
+
+  it('disables bulk delete when the host hides delete from sessionActions', async () => {
+    await enterSelection();
+    renderSidebar({ sessionActions: { items: ['pin', 'archive'] } });
+    await flushSidebar();
+    act(() => click(selection('First session')));
+    expect(action('Archive').disabled).toBe(false);
+    expect(action('Delete').disabled).toBe(true);
+    expect(deleteSelections).not.toHaveBeenCalled();
   });
 
   it('pins unpinned selections without toggling already pinned sessions off', async () => {
@@ -712,6 +778,285 @@ describe('sidebar session selection', () => {
     expect(selection('First session').getAttribute('aria-checked')).toBe(
       'false',
     );
+  });
+
+  it('requires confirmation and idle guard before bulk deleting sessions', async () => {
+    const onSessionsDeleted = vi.fn();
+    const invalidate = vi.fn();
+    generatedUiOwner = deletionOwner(() => invalidate);
+    await enterSelection();
+    expect(action('Delete').disabled).toBe(true);
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    expect(action('Delete').disabled).toBe(false);
+
+    act(() => click(action('Delete')));
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain('Delete 2 sessions?');
+    expect(deleteSelections).not.toHaveBeenCalled();
+
+    // Escape while confirmation dialog is open must not exit selection mode.
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[role="checkbox"]')).not.toBeNull();
+    act(() => click(dialogAction('cancel')));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(deleteSelections).not.toHaveBeenCalled();
+
+    renderSidebar({ onSessionsDeleted });
+    await flushSidebar();
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(
+      ['first', 'second'],
+      { requireIdle: true },
+    );
+    expect(invalidate).toHaveBeenCalledWith(['first', 'second']);
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['first', 'second'], {
+      attachedSessionId: undefined,
+    });
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it('disables bulk delete when the daemon lacks session_delete_idle_guard', async () => {
+    await enterSelection();
+    act(() => click(selection('First session')));
+    connection.capabilities!.features = [
+      'session_archive',
+      'session_archive_idle_guard',
+    ];
+    renderSidebar();
+    await flushSidebar();
+    expect(action('Delete').disabled).toBe(true);
+    expect(deleteSelections).not.toHaveBeenCalled();
+  });
+
+  it('warns and forwards attachedSessionId when bulk delete includes an idle current session', async () => {
+    const onSessionsDeleted = vi.fn();
+    connection.sessionId = 'first';
+    await enterSelection();
+    renderSidebar({ onSessionsDeleted });
+    await flushSidebar();
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    act(() => click(action('Delete')));
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain(
+      'Includes the current conversation, which will be closed after deletion.',
+    );
+
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(
+      ['first', 'second'],
+      { requireIdle: true },
+    );
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['first', 'second'], {
+      attachedSessionId: 'first',
+    });
+  });
+
+  it('skips non-archivable and running sessions under scheme A while keeping them selected', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_organization',
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    connection.sessionId = 'current';
+    active.sessions = [
+      makeSession('current', { displayName: 'Current session' }),
+      makeSession('running', {
+        displayName: 'Running session',
+        hasActivePrompt: true,
+      }),
+      makeSession('idle', { displayName: 'Idle session' }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(button('Select sessions')));
+
+    act(() => click(selection('Current session')));
+    act(() => click(selection('Running session')));
+    act(() => click(selection('Idle session')));
+
+    // Archive is enabled because at least one selected session is archivable.
+    expect(action('Archive').disabled).toBe(false);
+    await act(async () => click(action('Archive')));
+    await flushSidebar();
+    expect(archiveSelections).toHaveBeenCalledExactlyOnceWith(['idle'], {
+      requireIdle: true,
+    });
+    // Skipped sessions remain selected so nothing appears silently archived.
+    expect(container.textContent).toContain('2 sessions selected');
+    expect(selection('Current session').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(selection('Running session').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+
+    // Delete skips the running session and discloses the skip in the dialog.
+    expect(action('Delete').disabled).toBe(false);
+    act(() => click(action('Delete')));
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Delete 1 session?');
+    expect(dialog?.textContent).toContain(
+      '1 selected session is running or cannot be deleted and will be skipped.',
+    );
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+    expect(deleteSelections).toHaveBeenCalledExactlyOnceWith(['current'], {
+      requireIdle: true,
+    });
+    expect(container.textContent).toContain('1 session selected');
+    expect(selection('Running session').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+  });
+
+  it('re-checks idle state on confirm and retains failed deletions for retry', async () => {
+    const onError = vi.fn();
+    deleteSelections.mockResolvedValueOnce({
+      removed: ['first'],
+      notFound: [],
+      errors: [{ sessionId: 'second', error: 'Session is busy' }],
+    });
+    await enterSelection();
+    renderSidebar({ onError });
+    await flushSidebar();
+    act(() => click(selection('First session')));
+    act(() => click(selection('Second session')));
+    act(() => click(action('Delete')));
+
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(onError).toHaveBeenCalled();
+    expect(selection('First session').getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    expect(selection('Second session').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(container.textContent).toContain('1 session selected');
+  });
+
+  it('routes bulk deletes across workspaces and chunks batches at 100 sessions', async () => {
+    const { deleteSessionsData: secondaryDelete, props } =
+      secondaryDeletion(false);
+    connection.capabilities!.features.push(
+      'session_archive',
+      'session_archive_idle_guard',
+      'session_delete_idle_guard',
+    );
+    const manyPrimary = Array.from({ length: 105 }, (_, index) =>
+      makeSession(`p-${index}`, { displayName: `Primary ${index}` }),
+    );
+    active.sessions = manyPrimary;
+    active.data = manyPrimary;
+    renderSidebar(props);
+    await expandSecondaryWorkspace();
+
+    // Expand all incremental preview pages so workspace Select all selects all 105.
+    while (true) {
+      const more = Array.from(container.querySelectorAll('button')).find(
+        (item) => /^Show \d+ more$/.test(item.textContent?.trim() ?? ''),
+      );
+      if (!more) break;
+      act(() => click(more));
+      await flushSidebar();
+    }
+    act(() => click(button('Select sessions')));
+    act(() => click(button('Select all sessions in project')));
+    act(() => click(button('Select all sessions in other')));
+    expect(container.textContent).toContain('106 sessions selected');
+
+    act(() => click(action('Delete')));
+    await act(async () => click(dialogAction('Delete')));
+    await flushSidebar();
+
+    expect(deleteSelections).toHaveBeenCalledTimes(2);
+    expect(deleteSelections.mock.calls[0]?.[0]).toHaveLength(100);
+    expect(deleteSelections.mock.calls[0]?.[1]).toEqual({ requireIdle: true });
+    expect(deleteSelections.mock.calls[1]?.[0]).toHaveLength(5);
+    expect(deleteSelections.mock.calls[1]?.[1]).toEqual({ requireIdle: true });
+    expect(secondaryDelete).toHaveBeenCalledExactlyOnceWith(['same'], {
+      requireIdle: true,
+    });
+  });
+
+  it('selects and deselects only currently visible sessions per workspace', async () => {
+    const { props } = secondaryDeletion(false);
+    connection.capabilities!.features.push(
+      'session_archive',
+      'session_archive_idle_guard',
+      'session_delete_idle_guard',
+      'session_organization',
+    );
+    const primarySessions = Array.from({ length: 7 }, (_, index) =>
+      makeSession(`s-${index}`, { displayName: `Session ${index}` }),
+    );
+    active.sessions = primarySessions;
+    active.data = primarySessions;
+    pinned.sessions = [
+      makeSession('pinned-1', { displayName: 'Pinned one', isPinned: true }),
+    ];
+    pinned.data = pinned.sessions;
+    renderSidebar(props);
+    await expandSecondaryWorkspace();
+
+    // Not shown outside selection mode.
+    expect(
+      container.querySelector(
+        'button[aria-label="Select all sessions in project"]',
+      ),
+    ).toBeNull();
+
+    act(() => click(button('Select sessions')));
+
+    // Primary preview shows only the first 5 sessions: Select all must not
+    // silently select the 2 hidden sessions or the lifted pinned session.
+    act(() => click(button('Select all sessions in project')));
+    expect(container.textContent).toContain('5 sessions selected');
+    expect(selection('Pinned one').getAttribute('aria-checked')).toBe('false');
+    expect(
+      container.querySelector(
+        'button[aria-label="Deselect all sessions in project"]',
+      ),
+    ).not.toBeNull();
+
+    // Select secondary workspace too, then deselect only secondary: primary stays selected.
+    act(() => click(button('Select all sessions in other')));
+    expect(container.textContent).toContain('6 sessions selected');
+    act(() => click(button('Deselect all sessions in other')));
+    expect(container.textContent).toContain('5 sessions selected');
+
+    // Expanding "Show 2 more" reveals 2 more sessions, flipping the toggle back to Select all.
+    act(() => click(action('Show 2 more')));
+    await flushSidebar();
+    act(() => click(button('Select all sessions in project')));
+    expect(container.textContent).toContain('7 sessions selected');
+
+    // Deselecting primary clears its 7 sessions without affecting pinned.
+    act(() => click(selection('Pinned one')));
+    expect(container.textContent).toContain('8 sessions selected');
+    act(() => click(button('Deselect all sessions in project')));
+    expect(container.textContent).toContain('1 session selected');
+    expect(selection('Pinned one').getAttribute('aria-checked')).toBe('true');
   });
 });
 

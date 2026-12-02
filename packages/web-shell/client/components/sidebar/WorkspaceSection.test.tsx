@@ -171,6 +171,9 @@ function renderSection(
     onOpenTerminalLocally: (cwd: string) => Promise<void>;
     onOpenGitDiff: (workspaceCwd: string) => void;
     onOpenCommit: (workspaceCwd: string) => void;
+    selectionToggle: React.ComponentProps<
+      typeof WorkspaceSection
+    >['selectionToggle'];
   }> = {},
   hoverSuppressed = false,
 ): void {
@@ -214,6 +217,7 @@ function renderSection(
             overviewMenuOpen={overrides.overviewMenuOpen}
             renderHeader={overrides.renderHeader}
             headerActions={overrides.headerActions}
+            selectionToggle={overrides.selectionToggle}
             sessionStats={overrides.sessionStats}
             renderSessions={overrides.renderSessions}
             gitBranchWanted={overrides.gitBranchWanted}
@@ -3187,5 +3191,184 @@ describe('WorkspaceSection session tree', () => {
     expect(rows()).toHaveLength(15);
     expect(container.querySelector('[data-session-id="s-13"]')).not.toBeNull();
     expect(expandButton()).toBeDefined();
+  });
+});
+
+describe('WorkspaceSection selectionToggle', () => {
+  it('hides toggle when collapsed and selects only currently visible rows', async () => {
+    const sessions = Array.from({ length: 7 }, (_, index) => ({
+      sessionId: `ws-${index}`,
+      displayName: `WS Session ${index}`,
+      updatedAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+    })) as DaemonSessionSummary[];
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    const headerActions = vi.fn(() => <span data-testid="header-actions" />);
+    const selected = new Set<string>();
+    const selectionToggle = {
+      isSelectable: () => true,
+      isSelected: (session: DaemonSessionSummary) =>
+        selected.has(session.sessionId),
+      onToggleAll,
+      selectAllLabel: 'Select all',
+      deselectAllLabel: 'Deselect all',
+      selectAllAriaLabel: 'Select all sessions in repo',
+      deselectAllAriaLabel: 'Deselect all sessions in repo',
+    };
+
+    // Collapsed: toggle is hidden so hidden sessions cannot be selected blindly.
+    renderSection({
+      client,
+      expanded: false,
+      headerActions,
+      selectionToggle,
+    });
+    await flush();
+    expect(
+      container.querySelector(
+        'button[aria-label="Select all sessions in repo"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="header-actions"]'),
+    ).toBeNull();
+
+    // Expanded with preview limit (5): toggle passes only the 5 rendered rows.
+    renderSection({
+      client,
+      expanded: true,
+      headerActions,
+      selectionToggle,
+    });
+    await flush();
+    const selectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select all sessions in repo"]',
+    );
+    expect(selectBtn).not.toBeNull();
+    act(() => {
+      selectBtn!.click();
+    });
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+    const [firstBatch, firstSelect] = onToggleAll.mock.calls[0]!;
+    expect(firstSelect).toBe(true);
+    expect(firstBatch.map((s: DaemonSessionSummary) => s.sessionId)).toEqual([
+      'ws-0',
+      'ws-1',
+      'ws-2',
+      'ws-3',
+      'ws-4',
+    ]);
+
+    // When all visible rows are selected, toggle switches to Deselect all.
+    firstBatch.forEach((s: DaemonSessionSummary) => selected.add(s.sessionId));
+    renderSection({
+      client,
+      expanded: true,
+      headerActions,
+      selectionToggle,
+    });
+    await flush();
+    const deselectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deselect all sessions in repo"]',
+    );
+    expect(deselectBtn).not.toBeNull();
+    act(() => {
+      deselectBtn!.click();
+    });
+    expect(onToggleAll).toHaveBeenCalledTimes(2);
+    expect(onToggleAll.mock.calls[1]![1]).toBe(false);
+
+    // Expanding "Show 2 more" reveals the remaining 2 rows and switches back to Select all.
+    const showMoreBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Show 2 more',
+    );
+    expect(showMoreBtn).toBeDefined();
+    act(() => {
+      showMoreBtn!.click();
+    });
+    await flush();
+    const selectAllSevenBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select all sessions in repo"]',
+    );
+    expect(selectAllSevenBtn).not.toBeNull();
+    act(() => {
+      selectAllSevenBtn!.click();
+    });
+    expect(
+      onToggleAll.mock.calls[2]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toHaveLength(7);
+  });
+
+  it('skips sessions inside a collapsed group when toggling workspace selection', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: [
+            {
+              sessionId: 'in-group',
+              displayName: 'Grouped session',
+              groupId: 'g-1',
+            },
+            {
+              sessionId: 'plain',
+              displayName: 'Plain session',
+              groupId: null,
+            },
+          ],
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({
+          groups: [{ id: 'g-1', name: 'Design', color: 'blue', sortOrder: 0 }],
+        }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+
+    // Collapse the "Design" group section so only "Ungrouped" stays visible.
+    const groupHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="Design"] button[aria-expanded="true"]',
+    );
+    expect(groupHeader).not.toBeNull();
+    act(() => {
+      groupHeader!.click();
+    });
+    await flush();
+
+    const selectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select all sessions in repo"]',
+    );
+    expect(selectBtn).not.toBeNull();
+    act(() => {
+      selectBtn!.click();
+    });
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['plain']);
   });
 });

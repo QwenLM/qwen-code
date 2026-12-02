@@ -50,6 +50,8 @@ export interface SessionGroupSectionProps {
   limitSessions?: boolean;
   isTouchActions?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
+  visibleCount?: number;
+  onVisibleCountChange?: (visibleCount: number) => void;
 }
 
 export function SessionGroupSection({
@@ -70,6 +72,8 @@ export function SessionGroupSection({
   limitSessions = true,
   isTouchActions = false,
   onMenuOpenChange,
+  visibleCount: controlledVisibleCount,
+  onVisibleCountChange,
 }: SessionGroupSectionProps) {
   const { t } = useI18n();
   const menuOpenRef = useRef(false);
@@ -84,14 +88,28 @@ export function SessionGroupSection({
     },
     [isTouchActions],
   );
-  const [visibleCount, setVisibleCount] = useState(
+  const [internalVisibleCount, setInternalVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const visibleCount = controlledVisibleCount ?? internalVisibleCount;
+  const onVisibleCountChangeRef = useRef(onVisibleCountChange);
+  onVisibleCountChangeRef.current = onVisibleCountChange;
+  const setVisibleCount = (updater: (count: number) => number) => {
+    const next = updater(visibleCount);
+    if (controlledVisibleCount === undefined) setInternalVisibleCount(next);
+    onVisibleCountChangeRef.current?.(next);
+  };
   const items = Children.toArray(children);
   const total = itemCount ?? items.length;
   useEffect(() => {
-    if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
-  }, [expanded]);
+    if (!expanded) {
+      if (controlledVisibleCount === undefined) {
+        setInternalVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      } else if (controlledVisibleCount !== SIDEBAR_SESSION_PREVIEW_LIMIT) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    }
+  }, [controlledVisibleCount, expanded]);
   const previewLimited = limitSessions && total > visibleCount;
   const colorClass = color?.startsWith('#')
     ? styles.groupColorCustom
