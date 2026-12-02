@@ -123,6 +123,8 @@ export interface AgentMeta {
   parentSessionId: string;
   /** Tool call in the parent session that launched this agent. */
   toolUseId?: string;
+  /** Root turn at launch, including when this agent was started by a child. */
+  rootPromptId?: string;
   /** AgentId of the launching subagent for nested forks; null for top-level. */
   parentAgentId: string | null;
   /** ISO 8601 creation time. */
@@ -450,6 +452,99 @@ export function readAgentMeta(metaPath: string): AgentMeta | undefined {
   }
 }
 
+export type RootAgentToolOwnerResolver = (
+  agentId: string,
+) =>
+  | { promptId?: string; callId?: string; legacyLaunchId?: string }
+  | undefined;
+
+function legacyRootAgentLaunch(meta: AgentMeta) {
+  // Older Workflow sidecars kept the launch call only in the agent ID.
+  const callId =
+    typeof meta.toolUseId === 'string'
+      ? meta.toolUseId
+      : meta.workflowOwner
+        ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(meta.agentId)?.[1]
+        : undefined;
+  if (!callId) return undefined;
+  const legacyLaunchId =
+    // Workflow sidecars record child dispatch time, not root launch time.
+    !meta.workflowOwner &&
+    typeof meta.createdAt === 'string' &&
+    Number.isFinite(Date.parse(meta.createdAt))
+      ? JSON.stringify([meta.agentId, meta.createdAt, callId])
+      : undefined;
+  return { callId, legacyLaunchId };
+}
+
+export function findDeletedLegacyAgentLaunchIds(
+  projectDir: string,
+  sessionId: string,
+  wasCallDeleted: (callId: string, createdAt: number) => boolean,
+): string[] {
+  const dir = getSubagentSessionDir(projectDir, sessionId);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      debugLogger.warn('Failed to read legacy agent launch metadata:', error);
+    }
+    return [];
+  }
+  const ids: string[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.meta.json')) continue;
+    const meta = readAgentMeta(path.join(dir, name));
+    if (
+      !meta ||
+      meta.parentSessionId !== sessionId ||
+      meta.parentAgentId !== null ||
+      meta.rootPromptId ||
+      typeof meta.agentId !== 'string' ||
+      path.basename(getAgentMetaPath(projectDir, sessionId, meta.agentId)) !==
+        name
+    )
+      continue;
+    const launch = legacyRootAgentLaunch(meta);
+    if (
+      launch?.legacyLaunchId &&
+      wasCallDeleted(launch.callId, Date.parse(meta.createdAt))
+    )
+      ids.push(launch.legacyLaunchId);
+  }
+  return ids;
+}
+
+export function createRootAgentToolOwnerResolver(
+  projectDir: string,
+  sessionId: string,
+): RootAgentToolOwnerResolver {
+  const sidecars = new Map<string, AgentMeta | undefined>();
+  return (agentId) => {
+    const visited = new Set<string>();
+    while (!visited.has(agentId)) {
+      visited.add(agentId);
+      if (!sidecars.has(agentId)) {
+        sidecars.set(
+          agentId,
+          readAgentMeta(getAgentMetaPath(projectDir, sessionId, agentId)),
+        );
+      }
+      const meta = sidecars.get(agentId);
+      if (meta?.agentId !== agentId || meta.parentSessionId !== sessionId)
+        return undefined;
+      if (typeof meta.rootPromptId === 'string' && meta.rootPromptId)
+        return { promptId: meta.rootPromptId };
+      if (meta.parentAgentId === null) return legacyRootAgentLaunch(meta);
+      if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId)
+        return undefined;
+      agentId = meta.parentAgentId;
+    }
+    return undefined;
+  };
+}
+
 export async function readAgentMetaAsync(
   metaPath: string,
   options?: { throwOnReadError?: boolean },
@@ -515,6 +610,7 @@ export function getAgentMetaTerminalSummary(
         (activity): activity is BackgroundActivity =>
           activity !== null &&
           typeof activity === 'object' &&
+          activity.pendingToolCallId === undefined &&
           typeof activity.name === 'string' &&
           typeof activity.description === 'string' &&
           Number.isFinite(activity.at),

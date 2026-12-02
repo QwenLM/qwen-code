@@ -263,6 +263,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:AUTOMATION_RUN,surface:STORE_AUTOMATION_CREATE,surface:STORE_AUTOMATION_LIST,surface:STORE_AUTOMATION_RETIRE',
   },
+  scheduled_task_owner_selection: NO_MANAGED_EQUIVALENT(
+    'Managed automations do not accept daemon session-owner selectors',
+  ),
   // Fixed-interval /loop: cron_create passes a gate through to the
   // definition, probed before each firing by the same gateCommandError the
   // daemon's scheduled-task gate uses, so a quiet watch spends no turn.
@@ -402,6 +405,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence: 'docs:packages/web-shell/README.md',
   },
   workspace_settings: NO_MANAGED_EQUIVALENT('no Managed settings route'),
+  workspace_model_preferences: NO_MANAGED_EQUIVALENT(
+    'no Managed model preferences route',
+  ),
   workspace_permissions: NO_MANAGED_EQUIVALENT('no Managed permissions route'),
   workspace_voice: NO_MANAGED_EQUIVALENT('no Managed voice route'),
   workspace_voice_transcription: NO_MANAGED_EQUIVALENT(
@@ -424,6 +430,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR files route',
   ),
+  workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR resolve route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
@@ -432,6 +441,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_git_check_ignore: NO_MANAGED_EQUIVALENT(
     'no Managed Git ignore query route',
+  ),
+  workspace_input_history: NO_MANAGED_EQUIVALENT(
+    'no Managed input history route',
   ),
   workspace_mcp_restart: {
     standing: 'managed',
@@ -613,13 +625,19 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_worktree_reset_v1: NO_MANAGED_EQUIVALENT(
     'Managed worktree inspect and cleanup do not transfer checkout ownership to a fresh replacement Session',
   ),
+  session_worktree_restore_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no retained-chat snapshot selector, Git reconstruction, and owner-attested restore session flow',
+  ),
   session_worktree_branch_v1: NO_MANAGED_EQUIVALENT(
     'Managed allocates an initial branch during worktree creation, but has no post-create create-branch-here operation',
   ),
   session_worktree_handoff_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session and its work between its worktree and the local checkout',
   ),
-  workspace_qualified_acp: LEGACY_ONLY('no ACP in Managed'),
+  session_move_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a Session into another Workspace',
+  ),
+  workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',
   ),
@@ -691,6 +709,13 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
+  // Internal work poll, request replies and claim refusals the Hosted Harness
+  // calls with its bearer token to claim released Sessions, answer requests
+  // for the ones it holds and give back a claim it refused, never a client
+  // capability.
+  'HARNESS_WORK_POLL',
+  'HARNESS_WORK_REPLY',
+  'HARNESS_WORK_ABANDON',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
@@ -710,6 +735,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_MODEL_CONFIG_QUERY',
   'STORE_MEMORY_QUERY',
   'STORE_USER_MESSAGE_CLAIM',
+  'STORE_EVENT_INGEST',
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
@@ -774,6 +800,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'EXTENSION_PUBLISH',
   'EXTENSION_SETTINGS_GET',
   'EXTENSION_SETTINGS_SET',
+  'MANAGED_ACP',
   'MEMORY_STORE_CREATE',
   'MEMORY_STORE_LIST',
   'RUNTIME_SKILL_IMPORT',
