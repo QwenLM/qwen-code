@@ -3,6 +3,18 @@
 Qwen Code Web Shell 是面向浏览器的 daemon 会话终端 UI，可以作为 React
 组件嵌入到其他项目中。
 
+## 场景推荐与输入历史
+
+欢迎页的场景推荐要替换输入时，宿主可通过 `composerRef` 先保存当前草稿，再填入推荐文本。
+已有文本会进入当前工作区的输入历史，可以按 Ctrl+R 搜索并恢复。空白草稿会被跳过，
+整个操作无需创建会话。
+
+```ts
+const composer = composerRef.current;
+composer?.saveCurrentDraftToHistory();
+composer?.setText(recommendation);
+```
+
 ## 宿主已有 Managed Session
 
 `ManagedAgentWebShell` 支持注入 `managedAgentProvider`；省略它时必须同时传 `baseUrl`，
@@ -191,6 +203,16 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
 
+`artifact.renderActions(info)` 可自定义消息末尾产物卡片右侧的操作区域（支持主会话、分屏、嵌套会话和 `WebShellTranscript`，不影响文件变更卡片、定时任务卡片及右侧面板）：
+
+- 返回 `undefined`：保持内置操作按钮；
+- 返回 `null` 或 `false`：显式隐藏右侧操作区；
+- 返回自定义 `ReactNode`：替换操作区内容。`info` 同时提供完整的 `defaultActions`、独立的内置节点 `defaultDownloadAction`（不可下载时为 `null`）与 `defaultOpenAction`，以及 `open()`、`download()`、`canOpen`、`openBlockedReason`、`isPreview`、`externalUrl`、`canDownload`、`isDownloading` 等上下文，方便按产物自由组合或接管。为避免列表不必要重渲染，建议保持 `renderActions` 函数引用稳定。
+
+`openBlockedReason` 在工作区产物不可用时提供本地化说明。
+
+使用只读 `WebShellTranscript` 时，通过 `turnArtifacts` 传入产物，键为开始该轮对话的 transcript block ID。产物未变化时复用同一个 map，更新时传入新的 map。只读组件提供外部链接打开能力，工作区或托管产物可由宿主通过自定义按钮处理。文档模式忽略 `turnArtifacts`。
+
 ```tsx
 <WebShell
   {...connectionProps}
@@ -200,6 +222,36 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
     return true;
   }}
   filterArtifact={(artifact) => artifact.id !== hiddenArtifactId}
+  artifact={{
+    renderActions: ({
+      artifact,
+      defaultActions,
+      defaultDownloadAction,
+      open,
+    }) => {
+      if (artifact.metadata?.['readonly']) return null;
+      if (artifact.kind === 'html') {
+        return (
+          <>
+            {defaultDownloadAction}
+            <button type="button" disabled={!open} onClick={open}>
+              Host Open
+            </button>
+          </>
+        );
+      }
+      if (artifact.storage === 'workspace') {
+        return (
+          <>
+            <button type="button" onClick={() => shareArtifact(artifact)}>
+              Share
+            </button>
+            {defaultActions}
+          </>
+        );
+      }
+    },
+  }}
 />
 ```
 
@@ -417,11 +469,7 @@ WebShell 提供两种接入形态：
 
 ### 1. 独立接入（自带 Provider）
 
-加载状态文案遵循有效设置 `ui.accessibility.enableLoadingPhrases`。设为
-`false` 时隐藏内置和宿主自定义文案，保留加载动画、计时和取消提示。设为
-`true` 或未配置时，可以通过 `loadingPhrases={() => ['自定义文案']}` 定制文案，
-或返回空数组隐藏文案；该属性适用于 `WebShell` 和 `WebShellWithProviders`。
-设置行的展示别名为 `setting:loading-phrases`。
+加载状态栏仅展示加载动画、计时、token 指标、取消提示及后台任务标签，不再显示轮换加载文案。`loadingPhrases` 属性已弃用并会被忽略。
 
 适合只需要嵌入一个终端视图的场景。组件内部自建
 `DaemonWorkspaceProvider` + `DaemonSessionProvider`。
@@ -448,6 +496,12 @@ export function QwenCodePanel() {
   );
 }
 ```
+
+嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
+提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
+daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 
@@ -727,7 +781,7 @@ daemon 参数的完整含义和配置方式见
 | `theme`                        | `'dark' \| 'light'`                                                                                                                   | UI 主题，默认 `dark`                                                                                                                                                         |
 | `onThemeChange`                | `(theme: WebShellTheme) => void`                                                                                                      | `/theme` 命令切换主题后触发                                                                                                                                                  |
 | `onThemeResolved`              | `(theme: WebShellTheme) => void`                                                                                                      | 未提供 `theme` 且 shell 从 daemon 设置解析出主题时触发；仅供宿主同步文档外观，不应持久化为宿主偏好                                                                           |
-| `language`                     | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru'`                      | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ru` 只覆盖 `goal.*`/`goals.*`。未覆盖的键回退英文                                                     |
+| `language`                     | `'en' \| 'zh-CN' \| 'zh' \| 'zh-cn' \| 'zh-TW' \| 'zh-tw' \| 'zh-HK' \| 'zh-Hant' \| 'zh-MO' \| 'ru' \| 'ru-ru' \| 'ar' \| 'ar-sa'`   | UI 语言；`zh-HK`/`zh-Hant`/`zh-MO` 及大小写变体共用 `zh-TW` 繁体目录；`ru` 只覆盖 `goal.*`/`goals.*`。`ar` 提供 RTL 布局与大部分翻译；未覆盖的键回退英文                     |
 | `onLanguageChange`             | `(language: WebShellLanguage) => void`                                                                                                | `/language ui` 切换 UI 语言后触发                                                                                                                                            |
 | `onLanguageResolved`           | `(language: WebShellLanguage) => void`                                                                                                | 未提供 `language` 时，有效 UI 语言在未成为宿主偏好时触发，包括设置解析、乐观切换与回滚；仅供同步文档外观                                                                     |
 | `brand`                        | `WebShellBrand`                                                                                                                       | 产品品牌（名称与 Logo，`logo` 为 React 节点）；提供时整体取代 daemon 解析出的品牌，见下方「品牌（白标）」                                                                    |
@@ -738,6 +792,7 @@ daemon 参数的完整含义和配置方式见
 | `onAssistantTurnSettled`       | `(event: WebShellAssistantTurnSettledEvent) => void`                                                                                  | daemon 权威终态提交后触发；多个 provider 可能重复上报，宿主按 `(sessionId, promptId)` 去重                                                                                   |
 | `settings`                     | `WebShellSettingsOptions`                                                                                                             | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                                                    |
 | `composerVariant`              | `'default' \| 'simple'`                                                                                                               | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                  |
+| `composerGlowEnabled`          | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认开启，传入 `false` 时关闭。                                                                                                                  |
 | `showToolCalls`                | `boolean`                                                                                                                             | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                      |
 | `modelManagement`              | `WebShellModelManagementOptions`                                                                                                      | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                      |
 | `unavailableModels`            | `readonly WebShellUnavailableModel[]`                                                                                                 | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                                               |
@@ -814,6 +869,16 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
+
+### 方向键历史寻回
+
+用户可在 **设置 → 界面** 中关闭**用上下键寻回历史消息**。浏览器会保存选择，默认开启。
+按 Ctrl+R 可搜索历史消息。
+
+嵌入宿主可向 `WebShell`、`WebShellWithProviders` 或独立的 `ManagedAgentWebShell`
+传入 `disableArrowKeyHistory={true}`，关闭对应实例的方向键寻回。设置面板显示该开关时，
+开关会显示为关闭且不可编辑，并注明由宿主控制。省略该属性或传入 `false` 时，使用浏览器
+已保存的偏好。属性变化立即生效，已保存的偏好会保留。
 
 ### 简洁输入框
 
@@ -1024,7 +1089,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:browser-notifications`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1136,8 +1201,9 @@ const modelPicker: WebShellModelPickerOptions = {
 ```
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
-`0.5×` 为虚构展示数据。头部位于模型搜索框上方，模型列表进入思考参数子菜单时，
-头部随列表进入；`currentModelId` 始终来自所属输入框实际选中的模型。
+`0.5×` 为虚构展示数据。桌面浮层中的头部位于搜索框上方，模型列表进入思考参数
+子菜单时，头部随列表进入。底部面板的搜索框固定在滚动区上方，头部放在模型列表
+的最前面，随模型行滚动。`currentModelId` 始终来自所属输入框实际选中的模型。
 
 map 的值是可重复挂载的工厂。同一个模型出现在不同输入框时会分别调用，不能共享
 一个 DOM 节点。key 必须与选择器的原始 id 完全一致；未知 key 不会增加模型条目。

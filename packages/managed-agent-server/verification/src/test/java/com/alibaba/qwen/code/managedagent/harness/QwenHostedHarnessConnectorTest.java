@@ -35,13 +35,18 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinition
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeStorage;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -50,7 +55,9 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,8 +65,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -92,6 +101,7 @@ class QwenHostedHarnessConnectorTest {
             "33333333-3333-4333-8333-333333333333";
     private static final String BOOT_ID =
             "11111111-1111-4111-8111-111111111111";
+    private static final String BOOT_ID_HEADER = "X-Qwen-Harness-Boot-Id";
     private static final String NEW_BOOT_ID =
             "55555555-5555-4555-8555-555555555555";
     private static final String SUBMIT_PROMPT_ID =
@@ -320,6 +330,28 @@ class QwenHostedHarnessConnectorTest {
         assertThat(connector.recheckRecoveryCleanup("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID)).isFalse();
         verify(client, never()).loadSession(any());
         verifyNoInteractions(execution);
+    }
+
+    @Test
+    void residentExternalRecoveryReadDoesNotAttach() {
+        var session = new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, "ACTIVE",
+                null, null, 0, 0, 1, 1, null, 1);
+        var execution = mock(WorkspaceExecutionStore.class);
+        var client = mock(HostedHarnessClient.class);
+        var connector = new QwenHostedHarnessConnector(properties(), sessions(), execution);
+        ReflectionTestUtils.setField(connector, "client", client);
+        assertThat(connector.inspectUnattachedRecovery(session, SUBMIT_PROMPT_ID)).isNull();
+        verifyNoInteractions(client);
+
+        when(execution.isExternal(session.workspace())).thenReturn(true);
+        var status = mock(HarnessSessionStatus.class);
+        var evidence = mock(HarnessRecoveryStatus.class);
+        when(client.getUnattachedStatus(SESSION_ID, SUBMIT_PROMPT_ID)).thenReturn(status);
+        when(status.getRecovery()).thenReturn(evidence);
+        when(evidence.getPromptId()).thenReturn(SUBMIT_PROMPT_ID);
+        assertThat(connector.inspectUnattachedRecovery(session, SUBMIT_PROMPT_ID).promptId()).isEqualTo(SUBMIT_PROMPT_ID);
+        assertThat(connector.cachedRecoveryAttachment("tenant-a", SESSION_ID)).isNull();
+        verify(client, never()).loadSession(any());
     }
 
     @ParameterizedTest
@@ -906,7 +938,8 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessClient client = mock(HostedHarnessClient.class);
         HostedHarnessCapabilities unsupported = mock(HostedHarnessCapabilities.class);
         HostedHarnessCapabilities supported = mock(HostedHarnessCapabilities.class);
-        when(supported.getLifecycleProtocolVersion()).thenReturn(1);
+        // D3: ordinary files negotiates lifecycle v2 through the profile list.
+        when(supported.getLifecycleV2Profiles()).thenReturn(List.of("hosted-workspace-files/1"));
         when(client.capabilities()).thenReturn(unsupported, supported)
                 .thenThrow(new IllegalStateException("HostedHarnessClient is closed"));
         ManagedAgentProperties properties = properties();
@@ -955,6 +988,72 @@ class QwenHostedHarnessConnectorTest {
         assertThat(connector.supportsSavedLifecycle(profile)).isFalse();
         verify(client, never()).createSession(any());
         verify(client, never()).loadSession(any());
+    }
+
+    @Test
+    void externalAttachAdmitsAPinnedSkillCatalogButStillRefusesAnInitialSelection() {
+        // Session skills are turn content, so a pinned catalog must reach the
+        // create request instead of failing the external guard. An initial
+        // selection still demands the extension/MCP lifecycle this profile never
+        // negotiates, so it stays refused.
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(capabilities.getLifecycleProtocolVersion()).thenReturn(1);
+        when(capabilities.getFeatures()).thenReturn(List.of(
+                "hosted-workspace-external-files/1", "session-skills/2"));
+        HarnessSessionRef attached = mock(HarnessSessionRef.class);
+        when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(attached.getApprovalMode()).thenReturn("default");
+        when(client.createSession(any())).thenReturn(attached);
+        var settings = properties();
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        settings.getSessionStore().setEnabled(true);
+        var session = new SessionRecord("tenant-a", SESSION_ID, "qwen-code",
+                null, null, "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                new ContextBinding("tenant-a", "workspace-a", 1, "storage-a", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1),
+                "default", "hosted-workspace-external-files/1", null, 0);
+        var sessions = sessions();
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(session);
+        var actions = mock(JdbcManagedActionStore.class);
+        when(actions.approvalMode("tenant-a", SESSION_ID)).thenReturn("default");
+        var execution = mock(JdbcWorkspaceExecutionStore.class);
+        when(execution.isExternal(any())).thenReturn(true);
+        var resources = mock(JdbcManagedSessionStore.class);
+        var skills = mock(ManagedSessionSkills.class);
+        List<Map<String, Object>> pinned =
+                List.of(Map.of("name", "review", "description", "d", "body", "b"));
+        when(skills.snapshot("tenant-a", SESSION_ID)).thenReturn(pinned);
+        when(skills.effective(session)).thenReturn(pinned);
+        when(skills.initialSelection("tenant-a", SESSION_ID)).thenReturn(null);
+        var connector = new QwenHostedHarnessConnector(settings, sessions, execution,
+                actions, mock(JdbcManagedAgentDefinitionStore.class), resources);
+        ReflectionTestUtils.setField(connector, "client", client);
+        ReflectionTestUtils.setField(connector, "sessionSkills", skills);
+
+        connector.createOrLoad("tenant-a", SESSION_ID, false);
+        ArgumentCaptor<CreateHarnessSession> create = ArgumentCaptor.forClass(CreateHarnessSession.class);
+        verify(client).createSession(create.capture());
+        var created = ReflectionTestUtils.<Map<String, Object>>invokeMethod(create.getValue(), "toJson");
+        @SuppressWarnings("unchecked")
+        var ref = (Map<String, Object>) created.get("sessionSkillsRef");
+        byte[] expected = com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions
+                .skillsBytes(pinned);
+        String digest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(expected);
+        assertThat(ref).containsEntry("digest", digest)
+                .containsEntry("byteLength", expected.length)
+                .containsEntry("resourceId", "agent-skills-" + digest);
+
+        when(skills.initialSelection("tenant-a", SESSION_ID))
+                .thenReturn(Map.of("skills", List.of("review")));
+        var refused = new QwenHostedHarnessConnector(settings, sessions, execution,
+                actions, mock(JdbcManagedAgentDefinitionStore.class), resources);
+        ReflectionTestUtils.setField(refused, "client", client);
+        ReflectionTestUtils.setField(refused, "sessionSkills", skills);
+        assertThatThrownBy(() -> refused.createOrLoad("tenant-a", SESSION_ID, false))
+                .hasMessage("External Workspace files profile is unavailable");
     }
 
     @Test
@@ -1371,12 +1470,96 @@ class QwenHostedHarnessConnectorTest {
         Map<String, Object> loaded = ReflectionTestUtils.invokeMethod(load.getValue(), "toJson");
         for (var wire : List.of(created, loaded)) {
             assertThat(wire).doesNotContainKeys("childWorkspaces", "childSnapshots");
-            if (enabled && contractVersion == 1) {
+            // D5′: the admitted capability, not the extension switches, keeps
+            // the SSH public child root's child lane; a version-0 Session stays
+            // foreground-only.
+            if (contractVersion == 1) {
                 assertThat(wire).containsEntry("publicChildAgentsVersion", 1).doesNotContainKey("foregroundOnly");
             } else {
                 assertThat(wire).containsEntry("foregroundOnly", true);
             }
         }
+    }
+
+    @Test
+    void sshPublicChildSurfaceSurvivesTheChildAgentsSwitchOff() {
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(capabilities.getFeatures()).thenReturn(List.of("public-child-agents/1", "approval-selection/1",
+                "session-extension-packages/1", "client-files/1"));
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of("hosted-workspace-shell/1"));
+        var attached = mock(HarnessSessionRef.class);
+        when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(attached.getApprovalMode()).thenReturn("default");
+        when(client.createSession(any())).thenReturn(attached);
+        when(client.loadSession(any())).thenReturn(attached);
+        var sessions = sessions();
+        var session = new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, null, "ACTIVE",
+                null, null, 0, 0, 0, 1, 1, null, 1,
+                new ContextBinding("tenant-a", "selected-workspace", 1, "storage", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", "hosted-workspace-shell/1", null, 1);
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(session);
+        var settings = properties();
+        settings.getExtensions().setEnabled(true);
+        settings.getManagedExtensions().setEnabled(true);
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        settings.getHarness().setWorkspaceShellEnabled(true);
+        // Every admission arm stays on except the mutable launch switch.
+        settings.getHarness().setWorkspaceChildAgentsEnabled(false);
+        settings.getRuntimeBroker().setDurableLocalProcess(true);
+        settings.getRuntimeBroker().setProvisioner(RuntimeProviderKinds.LOCAL_PROCESS);
+        var actions = mock(JdbcManagedActionStore.class);
+        when(actions.approvalMode("tenant-a", SESSION_ID)).thenReturn("default");
+        var ssh = mock(JdbcSshWorkspaceStore.class);
+        when(ssh.runtimeStorage("tenant-a", "storage")).thenReturn(new SshRuntimeStorage("node", "storage", "/remote",
+                Map.of("identity", Map.of("root", "/remote"), "marker", Map.of("root", "/remote", "storageId", "storage"),
+                        "qwenVersion", "0.25.1")));
+        for (boolean loadExisting : List.of(false, true)) {
+            var connector = new QwenHostedHarnessConnector(settings, sessions, mock(JdbcWorkspaceExecutionStore.class), actions, null, null, ssh);
+            ReflectionTestUtils.setField(connector, "client", client);
+            connector.createOrLoad("tenant-a", SESSION_ID, loadExisting);
+        }
+        var create = ArgumentCaptor.forClass(CreateHarnessSession.class);
+        var load = ArgumentCaptor.forClass(LoadHarnessSession.class);
+        verify(client).createSession(create.capture());
+        verify(client).loadSession(load.capture());
+        Map<String, Object> created = ReflectionTestUtils.invokeMethod(create.getValue(), "toJson");
+        Map<String, Object> loaded = ReflectionTestUtils.invokeMethod(load.getValue(), "toJson");
+        // The worker refuses a version-1 attach that carries foregroundOnly:true,
+        // so the surface follows the persisted capability, NOT the mutable
+        // workspace-child-agents-enabled switch: the switch gates new launches
+        // (suppressChildAgents) and must not strand an admitted Session's
+        // attach surface. Reading the switch in foregroundOnly reds this.
+        for (var wire : List.of(created, loaded)) {
+            assertThat(wire).containsEntry("publicChildAgentsVersion", 1)
+                    .containsEntry("suppressChildAgents", true)
+                    .doesNotContainKey("foregroundOnly");
+        }
+        var connector = new QwenHostedHarnessConnector(settings, sessions, mock(JdbcWorkspaceExecutionStore.class), actions, null, null, ssh);
+        ReflectionTestUtils.setField(connector, "client", client);
+        assertThat(ReflectionTestUtils.<Boolean>invokeMethod(connector, "publicChildLaunchAvailable", session)).isFalse();
+        assertThat(connector.supportsClientFiles(session)).isTrue();
+    }
+
+    @Test
+    void pooledEndpointAdmitsPublicChildrenWhenTheWorkerAdvertisesTheCapability() {
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(capabilities.getFeatures()).thenReturn(List.of("public-child-agents/1", "approval-selection/1"));
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of("hosted-workspace-shell/1"));
+        var connector = new QwenHostedHarnessConnector(properties(), sessions(),
+                mock(JdbcWorkspaceExecutionStore.class), mock(JdbcManagedActionStore.class), null, null, null);
+        connector.configurePool(new HarnessDiscovery.Endpoint("instance",
+                java.net.URI.create("http://127.0.0.1:1"), true), client, null, null);
+        // D5′: the deployment shape no longer gates; the negotiated capability
+        // does. A worker without the token keeps children refused.
+        assertThat(connector.supportsPublicChildAgents()).isTrue();
+        when(capabilities.getFeatures()).thenReturn(List.of("approval-selection/1"));
+        assertThat(connector.supportsPublicChildAgents()).isFalse();
     }
 
     @Test
@@ -1414,17 +1597,31 @@ class QwenHostedHarnessConnectorTest {
         ReflectionTestUtils.setField(sshForeground, "client", client);
         assertThat(sshForeground.supportsClientFiles(session)).isFalse();
 
-        // The same SSH Workspace with public child agents + extensions on is not
-        // foregroundOnly, so it is admitted.
+        // D5′: the same SSH Workspace with an admitted public child root
+        // (configuration + negotiated capability) is not foregroundOnly, so it
+        // is admitted — the extension switches no longer gate the exception.
+        when(capabilities.getFeatures()).thenReturn(List.of("client-files/1",
+                "public-child-agents/1", "approval-selection/1"));
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of("hosted-workspace-shell/1"));
         var childSettings = properties();
-        childSettings.getExtensions().setEnabled(true);
-        childSettings.getManagedExtensions().setEnabled(true);
+        childSettings.getHarness().setWorkspaceShellEnabled(true);
         var childSession = new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, null, "ACTIVE",
                 null, null, 0, 0, 0, 1, 1, null, 1, workspace, "default", "hosted-workspace-files/1", null, 1);
         var sshChild = new QwenHostedHarnessConnector(childSettings, sessions,
                 mock(JdbcWorkspaceExecutionStore.class), actions, null, null, ssh);
         ReflectionTestUtils.setField(sshChild, "client", client);
         assertThat(sshChild.supportsClientFiles(childSession)).isTrue();
+        // D5′: a depth-1 child keeps the admitted surface — the relaxation
+        // must not tighten an existing SSH child — while its launch gate stays
+        // closed through the lineage conjunct of publicChildLaunchAvailable.
+        // Assert the launch predicate itself so the comment's second half is
+        // load-bearing: a root may launch, a child with lineage may not.
+        assertThat(ReflectionTestUtils.<Boolean>invokeMethod(sshChild, "publicChildLaunchAvailable", childSession)).isTrue();
+        when(sessions.findChildLineage("tenant-a", SESSION_ID)).thenReturn(
+                new com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage(
+                        SESSION_ID, SESSION_ID, "run-1", 1));
+        assertThat(sshChild.supportsClientFiles(childSession)).isTrue();
+        assertThat(ReflectionTestUtils.<Boolean>invokeMethod(sshChild, "publicChildLaunchAvailable", childSession)).isFalse();
 
         // A profile-less Session is refused even when not foregroundOnly.
         var profileless = new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, null, "ACTIVE",
@@ -3008,6 +3205,135 @@ class QwenHostedHarnessConnectorTest {
         verify(oldClient, never()).createSession(any());
     }
 
+    @Test
+    void preparedPackageReleasesOnceWhenArchiveCloseFailsAndCloseRepeats() throws Exception {
+        HostedHarnessClient client = harnessClient();
+        QwenHostedHarnessConnector connector = connector(client);
+        Map<String, Object> metadata = Map.of("tenantId", "tenant", "workspaceId", "workspace",
+                "actorKey", "actor", "input", Map.of());
+        when(client.prepareManagedPackage(any(), any())).thenReturn(Map.of("preparationId", SESSION_ID));
+        java.io.InputStream archive = mock(java.io.InputStream.class);
+        java.io.IOException failure = new java.io.IOException("close failed");
+        doThrow(failure).when(archive).close();
+        when(client.managedPackageArchive(any(), any())).thenReturn(archive);
+        when(client.releaseManagedPackageAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        HarnessConnector.PreparedPackage prepared = connector.preparePackage(metadata,
+                java.io.InputStream.nullInputStream());
+
+        assertThatThrownBy(prepared::close).isSameAs(failure);
+        prepared.close();
+
+        verify(client).managedPackageArchive(SESSION_ID,
+                Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
+        verify(client).releaseManagedPackageAsync(SESSION_ID,
+                Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
+    }
+
+    @Test
+    @Timeout(25)
+    void preparedPackageSendsDeleteAfterClosingAnIncompleteHttpArchive() throws Exception {
+        ManagedAgentProperties properties = properties();
+        String digest = properties.getHarness().getCapabilityDigest();
+        String packages = "/internal/hosted-harness/v1/managed-packages";
+        String preparation = packages + "/" + SESSION_ID;
+        var archiveQuery = new AtomicReference<String>();
+        var releaseRequest = new AtomicReference<List<String>>();
+        var released = new CountDownLatch(1);
+        var allowReleaseResponse = new CountDownLatch(1);
+        var releasedWhileArchiveOpen = new CompletableFuture<Boolean>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/capabilities", exchange -> sendPackageJson(exchange, 200, """
+                {"v":1,"mode":"http-bridge","features":["hosted_harness_private_v1",
+                "managed_session_journal_delta_v1"],"transports":["rest"],"hostedHarness":{
+                "protocolVersions":{"current":1,"supported":[1]},"bootId":"%s",
+                "capabilityDigest":"%s","features":["managed-package-preparation/1"]}}
+                """.formatted(BOOT_ID, digest)));
+        server.createContext(packages + "/prepare", exchange -> sendPackageJson(exchange, 201, """
+                {"preparationId":"%s","packageDigest":"%s","byteLength":7}
+                """.formatted(SESSION_ID, "b".repeat(64))));
+        server.createContext(preparation + "/archive", exchange -> {
+            try (exchange) {
+                archiveQuery.set(exchange.getRequestURI().getRawQuery());
+                exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+                exchange.sendResponseHeaders(200, 7);
+                exchange.getResponseBody().write('a');
+                exchange.getResponseBody().flush();
+                // Keep the GET incomplete until the DELETE arrives on another exchange.
+                releasedWhileArchiveOpen.complete(released.await(15, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.createContext(preparation, exchange -> {
+            try (exchange) {
+                releaseRequest.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(),
+                        exchange.getRequestURI().getRawQuery(), exchange.getRequestHeaders().getFirst(BOOT_ID_HEADER)));
+                released.countDown();
+                if (allowReleaseResponse.await(8, TimeUnit.SECONDS)) {
+                    exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+                    exchange.sendResponseHeaders(204, -1);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        properties.getHarness().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        properties.getHarness().setHeartbeatInterval(Duration.ZERO);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setExecutor(executor);
+            server.start();
+            try (var connector = new QwenHostedHarnessConnector(properties, sessions(),
+                    mock(JdbcWorkspaceExecutionStore.class))) {
+                try (var prepared = connector.preparePackage(Map.of("tenantId", "tenant",
+                        "workspaceId", "workspace", "actorKey", "actor", "input", Map.of()),
+                        java.io.InputStream.nullInputStream())) {
+                    assertThat(prepared.archive().read()).isEqualTo((int) 'a');
+                    assertThat(releaseRequest.get()).isNull();
+                    var close = executor.submit(() -> {
+                        prepared.close();
+                        return null;
+                    });
+                    assertThat(released.await(5, TimeUnit.SECONDS)).isTrue();
+                    close.get(2, TimeUnit.SECONDS);
+                    allowReleaseResponse.countDown();
+                }
+                assertThat(archiveQuery.get()).startsWith("scope=");
+                assertThat(releaseRequest.get()).containsExactly("DELETE", preparation, archiveQuery.get(), BOOT_ID);
+                assertThat(releasedWhileArchiveOpen.get(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                allowReleaseResponse.countDown();
+                released.countDown();
+                server.stop(0);
+            }
+        }
+    }
+
+    private static void sendPackageJson(HttpExchange exchange, int status, String json) throws java.io.IOException {
+        try (exchange) {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+        }
+    }
+
+    @Test
+    void preparePackageReleasesWhenArchiveOpenFails() {
+        HostedHarnessClient client = harnessClient();
+        QwenHostedHarnessConnector connector = connector(client);
+        when(client.prepareManagedPackage(any(), any())).thenReturn(Map.of("preparationId", SESSION_ID));
+        IllegalStateException failure = new IllegalStateException("archive failed");
+        doThrow(failure).when(client).managedPackageArchive(any(), any());
+        when(client.releaseManagedPackageAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        assertThatThrownBy(() -> connector.preparePackage(Map.of("input", Map.of()),
+                java.io.InputStream.nullInputStream())).isSameAs(failure);
+
+        verify(client).releaseManagedPackageAsync(SESSION_ID, Map.of());
+    }
+
     // G3: a generation change adopts instead of pinning the Session. The
     // discovering call closes the pinned client and drops every cached
     // attachment, so the next call re-attaches on the rebuilt client.
@@ -3424,6 +3750,29 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @Test
+    void aPushFollowsTheAdmittingAttachmentAndNeverLoadsOne() {
+        Object[] fixture = refetchFixture();
+        QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
+        HostedHarnessClient original = (HostedHarnessClient) fixture[1];
+        HostedHarnessClient client = (HostedHarnessClient) fixture[2];
+        HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
+        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
+        for (HostedHarnessClient candidate : List.of(original, client)) {
+            verify(candidate, never()).loadSession(any());
+            verify(candidate, never()).pushEvents(any(), any(), any(), any(), anyLong());
+        }
+
+        connector.createOrLoad("tenant-a", SESSION_ID, true);
+        clearInvocations(original, client);
+        connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+
+        verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client, never()).loadSession(any());
+        verifyNoInteractions(original);
+    }
+
+    @Test
     void readOnlyObservationKeepsItsOriginalClientAndAttachment() {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
@@ -3465,6 +3814,7 @@ class QwenHostedHarnessConnectorTest {
                 (QwenHostedHarnessConnector) fixture[0];
         HostedHarnessClient dead = (HostedHarnessClient) fixture[1];
         HostedHarnessClient alive = (HostedHarnessClient) fixture[2];
+        HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
         doThrow(new IllegalStateException("HostedHarnessClient is closed"))
                 .when(dead).resolveAction(any(), any(), any(), anyLong(),
                         any());
@@ -3473,7 +3823,11 @@ class QwenHostedHarnessConnectorTest {
                 new ObjectMapper().readTree("{\"optionId\":\"o\","
                         + "\"inputRevision\":1,\"policyRevision\":\"p\"}"));
 
-        verify(alive).resolveAction(any(), any(), any(), anyLong(), any());
+        var load = ArgumentCaptor.forClass(LoadHarnessSession.class);
+        verify(dead).loadSession(load.capture());
+        Map<String, Object> request = ReflectionTestUtils.invokeMethod(load.getValue(), "toJson");
+        assertThat(request).containsEntry("passiveManagedRuntimeRecovery", true);
+        verify(alive).resolveAction(ref, "action-1", "o", 1L, "p");
     }
 
     @Test
@@ -3717,6 +4071,65 @@ class QwenHostedHarnessConnectorTest {
         // alone never forces one) and not one per worker.
         racingConnector.createOrLoad("tenant-a", SESSION_ID, true);
         assertThat(rebuilds.get()).isEqualTo(1);
+    }
+
+    // The adoption handoff must share the clientLock that client() and
+    // close() hand the client over under, or an adoption and a close can
+    // each take and close the same client.
+    @Test
+    void adoptionHandsTheClientOverUnderTheClientLock() throws Exception {
+        HostedHarnessClient oldClient = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities oldCapabilities =
+                mock(HostedHarnessCapabilities.class);
+        HarnessSessionRef attached = mock(HarnessSessionRef.class);
+        when(oldCapabilities.getBootId()).thenReturn(BOOT_ID);
+        when(oldClient.capabilities()).thenReturn(oldCapabilities);
+        when(oldClient.loadSession(any(LoadHarnessSession.class)))
+                .thenReturn(attached);
+        when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
+        HostedHarnessGenerationException mismatch =
+                mock(HostedHarnessGenerationException.class);
+        when(mismatch.getActualBootId()).thenReturn(NEW_BOOT_ID);
+        doThrow(mismatch).when(oldClient).submitTurn(any());
+        QwenHostedHarnessConnector connector =
+                new QwenHostedHarnessConnector(properties(), sessions(),
+                        mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(connector, "client", oldClient);
+        connector.createOrLoad("tenant-a", SESSION_ID, true);
+        ReentrantLock lock = (ReentrantLock) ReflectionTestUtils.getField(
+                connector, "clientLock");
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread adopter = new Thread(() -> {
+            try {
+                connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                        SUBMIT_CONTENT, SUBMIT_DIGEST);
+            } catch (RuntimeException error) {
+                failure.set(error);
+            }
+        });
+        adopter.setDaemon(true);
+
+        lock.lock();
+        try {
+            adopter.start();
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(10);
+            while (!lock.hasQueuedThread(adopter) && adopter.isAlive()
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(lock.hasQueuedThread(adopter)).isTrue();
+            verify(oldClient, never()).close();
+        } finally {
+            lock.unlock();
+        }
+        adopter.join(10_000);
+
+        assertThat(adopter.isAlive()).isFalse();
+        assertThat(failure.get()).isSameAs(mismatch);
+        verify(oldClient).close();
+        assertThat(ReflectionTestUtils.getField(connector, "client")).isNull();
     }
 
     // The one code-aware call site: a takeover refusal that cannot change
@@ -5089,10 +5502,14 @@ class QwenHostedHarnessConnectorTest {
                 "default", "hosted-workspace-mcp/1", "a".repeat(64));
         List<Map<String, Object>> skills = List.of(Map.of("name", "review", "description", "Review", "body", "Read the diff."));
         JdbcManagedAgentDefinitionStore definitions = mock(JdbcManagedAgentDefinitionStore.class);
-        when(definitions.pinnedContent(session)).thenReturn(Map.of("skills", skills,
+        when(definitions.pinnedContent(session)).thenReturn(Map.of(
+                "model", Map.of("id", "configured"),
+                "instructions", "Review carefully.", "skills", skills,
                 "mcp_servers", List.of(Map.of("server_id", "docs", "server_revision", 1, "definition_digest", "b".repeat(64))),
                 "hook_catalog", Map.of("catalog_id", "review", "catalog_revision", 2, "definition_digest", "c".repeat(64))));
         JdbcManagedSessionStore resources = mock(JdbcManagedSessionStore.class);
+        when(resources.publishAgentInstructions("tenant-a", "workspace-a", SESSION_ID, "Review carefully."))
+                .thenReturn(new ToolResultResourceRef("instructions", "managed-agent-instructions", 1, 100, "e".repeat(64)));
         when(resources.publishAgentSkills("tenant-a", "workspace-a", SESSION_ID, skills))
                 .thenReturn(new ToolResultResourceRef("skills", "managed-agent-skills", 1, 100, "d".repeat(64)));
         JdbcManagedActionStore actions = mock(JdbcManagedActionStore.class);
@@ -5121,7 +5538,13 @@ class QwenHostedHarnessConnectorTest {
                 .containsEntry("hookCatalog", created.get("hookCatalog"));
         assertThat(new ObjectMapper().valueToTree(created).at("/agentDefinition/skillsRef/kind").asText())
                 .isEqualTo("managed-agent-skills");
+        assertThat(new ObjectMapper().valueToTree(created).at("/agentDefinition/model/id").asText())
+                .isEqualTo("configured");
+        assertThat(new ObjectMapper().valueToTree(created).at("/agentDefinition/instructionsRef/kind").asText())
+                .isEqualTo("managed-agent-instructions");
+        verify(resources, times(1)).publishAgentInstructions("tenant-a", "workspace-a", SESSION_ID, "Review carefully.");
         verify(resources, times(1)).publishAgentSkills("tenant-a", "workspace-a", SESSION_ID, skills);
+        verify(definitions, times(2)).pinnedContent(session);
     }
 
     private static ManagedAgentProperties properties() {

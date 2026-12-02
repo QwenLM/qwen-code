@@ -222,7 +222,7 @@ describe('agent-transcript', () => {
       });
     });
 
-    it('caps the persisted terminal activity summary', () => {
+    it('caps persisted terminal activity and omits pending timeout notices', () => {
       const activities = Array.from({ length: 12 }, (_, index) => ({
         name: `tool-${index}`,
         description: `activity-${index}`,
@@ -230,7 +230,15 @@ describe('agent-transcript', () => {
       }));
       const summary = getAgentMetaTerminalSummary(
         { totalTokens: 12, outputTokens: 8, toolUses: 12, durationMs: 100 },
-        activities,
+        [
+          ...activities,
+          {
+            name: 'write_file',
+            description: 'Waiting for tool settlement',
+            at: 12,
+            pendingToolCallId: 'call-1',
+          },
+        ],
       );
 
       expect(summary.stats).toEqual({

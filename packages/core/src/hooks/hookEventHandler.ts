@@ -12,12 +12,13 @@ import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
-import { HookEventName } from './types.js';
+import { formatCommandHook, HookEventName } from './types.js';
 import type {
   HookConfig,
   HookInput,
   HookExecutionResult,
   UserPromptSubmitInput,
+  UserPromptSource,
   UserPromptExpansionInput,
   StopInput,
   MessageDisplayInput,
@@ -168,7 +169,7 @@ function getHookDisplayName(config: HookConfig): string {
   }
   switch (config.type) {
     case 'command':
-      return config.command || 'command hook';
+      return config.command ? formatCommandHook(config) : 'command hook';
     case 'http':
       return config.url || 'http hook';
     case 'function':
@@ -322,6 +323,7 @@ export class HookEventHandler {
     prompt: string,
     signal?: AbortSignal,
     submittedPrompt?: string,
+    source?: UserPromptSource,
   ): Promise<AggregatedHookResult> {
     const input: UserPromptSubmitInput = {
       ...this.createBaseInput(HookEventName.UserPromptSubmit),
@@ -330,6 +332,7 @@ export class HookEventHandler {
       submittedPrompt.trim().length > 0
         ? { submitted_prompt: submittedPrompt }
         : {}),
+      ...(source ? { source } : {}),
     };
 
     return this.executeHooks(
