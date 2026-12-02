@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -48,7 +49,9 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
         }
         if (harnessSessionId == null && isolationKey == null
                 && "workspace".equals(scope.getIsolationClass())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                && (WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                        || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                .equals(scope.getCapabilityDigest()))
                 && scope.getLifecycleAuthority() == null) {
             if (resolver == null) {
                 throw WorkspaceExecutionStore.unavailable();
