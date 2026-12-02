@@ -212,6 +212,17 @@ export class HttpHookRunner {
         parsed.hostname,
         this.allowPrivateNetworkHosts,
       );
+      if (signal?.aborted) {
+        return {
+          hookConfig,
+          eventName,
+          success: true,
+          outcome: 'cancelled',
+          error: new HookAbortError('HTTP hook execution aborted'),
+          output: { continue: true },
+          duration: Date.now() - startTime,
+        };
+      }
       if (!hostValidation.ok) {
         return {
           hookConfig,

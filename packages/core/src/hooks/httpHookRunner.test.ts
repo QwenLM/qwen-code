@@ -605,6 +605,27 @@ describe('HttpHookRunner', () => {
       },
     );
 
+    it.each([
+      { cancel: true, outcome: 'cancelled' },
+      { cancel: false, outcome: 'non_blocking_error' },
+    ])(
+      'does not send a request to a refused DNS address (cancel = $cancel)',
+      async ({ cancel, outcome }) => {
+        resolveTo('10.0.0.1');
+        const caller = new AbortController();
+        const execution = httpRunner.execute(
+          createMockConfig({ onFailure: 'block' }),
+          HookEventName.UserPromptSubmit,
+          createMockInput({ hook_event_name: HookEventName.UserPromptSubmit }),
+          caller.signal,
+        );
+        if (cancel) caller.abort('qwen:user-cancel');
+
+        expect(await execution).toMatchObject({ outcome });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['cancelled', 'timeout'] as const)(
       'reports %s while reading a JSON response body',
       async (outcome) => {
