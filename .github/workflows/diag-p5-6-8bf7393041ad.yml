@@ -1,0 +1,140 @@
+name: P5.6 Pull-only functional gate
+run-name: P5.6 Pull-only gate on 8bf7393041ad
+on:
+  push:
+    branches: [diag/p5-6-8bf7393041ad]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: 8bf7393041ada4b2547e6edf080865745eac790d
+  MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/hosted_harness_test?allowPublicKeyRetrieval=true&useSSL=false
+jobs:
+  verify:
+    name: P5.6 / ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: zero-member-baseline
+            selector: aPoolWithoutMembers*
+            cases: 3
+          - shard: lost-first-placement
+            selector: gateReoffersALostFirstPlacementClaim*
+            cases: 1
+          - shard: late-create-fence
+            selector: gateFencesALateCreateAtTheNextEpoch*
+            cases: 1
+          - shard: expired-suspension
+            selector: gateRecoversAnExpiredSuspensionThroughAClaim*
+            cases: 1
+          - shard: stop-during-claim-load
+            selector: gateLeavesARequestDeliveredDuringAStoppedClaimLoad*
+            cases: 1
+          - shard: stall-and-drain
+            selector: gateServesTheNextTurnThroughASuccessor*
+            cases: 2
+          - shard: startup-options
+            selector: gateReadsSessionOptionsAndCreatesAModelSelectedSessionAfterStartup*
+            cases: 1
+          - shard: lifecycle-claims
+            selector: gateArchivesAReleasedSessionWithLostClaimReplyAndLapsedOperationClaim*
+            cases: 1
+          - shard: side-query-after-release
+            selector: gateCompletesASideQueryWhenItsHolderReleasesTheSessionMidQuery*
+            cases: 1
+          - shard: placement-and-deadline-regression
+            cases: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Verify the actual checkout
+        run: |
+          git show -s --format='%H %s'
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: actions/setup-node@v4
+        if: matrix.cases > 0
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Start disposable MySQL 8.4.6
+        run: |
+          docker run -d --name mysql --mount type=tmpfs,destination=/var/lib/mysql \
+            -e MYSQL_DATABASE=hosted_harness_test -e MYSQL_ROOT_PASSWORD=hosted-fixture \
+            -p 127.0.0.1:3306:3306 mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
+          for _ in $(seq 1 90); do
+            if docker exec mysql mysql -uroot -phosted-fixture -h127.0.0.1 \
+              -e 'SELECT VERSION(), @@innodb_use_native_aio, @@log_bin' hosted_harness_test 2>/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 80 mysql
+          exit 1
+      - name: Install, build and bundle CLI
+        if: matrix.cases > 0
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+          test -f dist/cli.js
+      - name: Install the matching Java SDK
+        run: mvn -B -ntp -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
+      - name: Run targeted Hosted process cases
+        if: matrix.cases > 0
+        working-directory: packages/managed-agent-server
+        env:
+          P56_SELECTOR: ${{ matrix.selector }}
+        run: >-
+          mvn -B -ntp -Phosted-harness-mysql
+          "-Dit.test=HostedPublicWorkspaceIT#$P56_SELECTOR"
+          -Dfailsafe.failIfNoSpecifiedTests=false
+          -Dspotbugs.skip=true -Dcheckstyle.skip=true -Dqwen.p5.gate=true
+          -Djunit.jupiter.tempdir.cleanup.mode.default=NEVER
+          -Dnode.executable="$(command -v node)" -Dqwen.cli.entry="$GITHUB_WORKSPACE/dist/cli.js"
+          -Dmysql.url="$MYSQL_TEST_URL" -Dmysql.user=root -Dmysql.password=hosted-fixture verify
+      - name: Require the expected case count and zero skipped cases
+        if: matrix.cases > 0
+        env:
+          P56_EXPECTED: ${{ matrix.cases }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("packages/managed-agent-server/verification/target/failsafe-reports")
+          report, = reports.glob("TEST-*.HostedPublicWorkspaceIT.xml")
+          suite = ET.parse(report).getroot()
+          cases = suite.findall("testcase")
+          counts = {key: int(suite.attrib[key]) for key in ("failures", "errors", "skipped")}
+          print(f"{os.environ['CANDIDATE_SHA']} {report.name}: {len(cases)} cases, {counts}")
+          for case in cases:
+              print(f"{case.attrib['name']} {case.attrib['time']}s")
+          assert int(suite.attrib["tests"]) == len(cases) == int(os.environ["P56_EXPECTED"])
+          assert not any(counts.values()), counts
+          PY
+      - name: Run MySQL placement and Runtime deadline regressions
+        if: matrix.cases == 0
+        working-directory: packages/managed-agent-server
+        run: >-
+          mvn -B -ntp -Pmysql-integration
+          -Dtest=HarnessCoordinatorProvisioningTest -Dsurefire.failIfNoSpecifiedTests=false
+          -Dit.test=HarnessPlacementMySqlIT -Dfailsafe.failIfNoSpecifiedTests=false
+          -Dspotbugs.skip=true -Dcheckstyle.skip=true
+          -Dmysql.url="$MYSQL_TEST_URL" -Dmysql.user=root -Dmysql.password=hosted-fixture verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p56-${{ matrix.shard }}
+          if-no-files-found: error
+          path: |
+            packages/managed-agent-server/verification/target/failsafe-reports/
+            packages/managed-agent-server/verification/target/surefire-reports/
+            /tmp/junit*/*.log
