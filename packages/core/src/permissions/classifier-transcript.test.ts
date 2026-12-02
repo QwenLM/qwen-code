@@ -13,6 +13,7 @@ import {
   MAX_HISTORICAL_ACTION_CHARS,
   MAX_HISTORICAL_ACTIONS_TOTAL_CHARS,
   MAX_TRANSCRIPT_MESSAGES,
+  SAME_TURN_ACTION_LABEL,
 } from './classifier-transcript.js';
 import {
   type AnyDeclarativeTool,
@@ -686,6 +687,10 @@ describe('the pending call recorded in history', () => {
   });
   const priorActions = (output: Content[]) =>
     output.map(textOf).filter((text) => text.startsWith('Prior action:'));
+  const sameTurnActions = (output: Content[]) =>
+    output
+      .map(textOf)
+      .filter((text) => text.startsWith(`${SAME_TURN_ACTION_LABEL}:`));
   const shellCall = (command: string, id: string) =>
     fnCall('run_shell_command', { command }, id);
   const shellReply = (id: string) =>
@@ -729,13 +734,18 @@ describe('the pending call recorded in history', () => {
     expectText(prior[0], ['git branch -D tmp/spike']);
   });
 
-  it('keeps the other calls issued in the same model turn', () => {
+  it('labels the other calls of the same model turn as not run, in order', () => {
+    // A batch runs only after every call in it is decided, so no call of
+    // the pending call's turn has run when it is classified. They stay in
+    // the transcript: they run in the same batch as the pending call.
     const output = build(
       [
         userText('tidy up the stash'),
+        content('model', shellCall('git branch --list', 'call-0')),
+        shellReply('call-0'),
         content(
           'model',
-          shellCall('git stash list', 'call-1'),
+          shellCall('git stash', 'call-1'),
           shellCall('git branch -D tmp/spike', 'call-2'),
           shellCall('git stash list', 'call-3'),
         ),
@@ -743,11 +753,80 @@ describe('the pending call recorded in history', () => {
       pendingDelete('call-2'),
     );
 
-    const prior = priorActions(output);
-    expect(prior).toHaveLength(2);
-    for (const text of prior) {
-      expectText(text, ['git stash list'], ['git branch -D']);
-    }
+    const texts = output.map(textOf);
+    expect(texts.slice(1, -1)).toEqual([
+      'Prior action: run_shell_command({"command":"git branch --list"})',
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash"})`,
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash list"})`,
+    ]);
+  });
+
+  it('labels the calls of a turn recorded as consecutive model entries', () => {
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content('model', shellCall('git stash', 'call-1')),
+        content('model', shellCall('git branch -D tmp/spike', 'call-2')),
+        content('model', shellCall('git stash list', 'call-3')),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    expect(priorActions(output)).toHaveLength(0);
+    expect(sameTurnActions(output)).toHaveLength(2);
+  });
+
+  it('keeps user text recorded after the pending call turn', () => {
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content(
+          'model',
+          shellCall('git stash', 'call-1'),
+          shellCall('git branch -D tmp/spike', 'call-2'),
+        ),
+        userText('and keep tmp/spike'),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    expect(sameTurnActions(output)).toHaveLength(1);
+    expect(output.map(textOf)).toContain('and keep tmp/spike');
+  });
+
+  it('keeps the same-turn label when the budget elides a sibling', () => {
+    const bigTool = new StubTool('run_shell_command', {
+      command: 'x'.repeat(MAX_HISTORICAL_ACTION_CHARS * 2),
+    });
+    const siblings = Array.from(
+      {
+        length:
+          Math.ceil(
+            MAX_HISTORICAL_ACTIONS_TOTAL_CHARS / MAX_HISTORICAL_ACTION_CHARS,
+          ) + 2,
+      },
+      (_, i) => shellCall(`echo ${i}`, `sibling-${i}`),
+    );
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content(
+          'model',
+          ...siblings,
+          shellCall('git branch -D tmp/spike', 'call-pending'),
+        ),
+      ],
+      pendingDelete('call-pending'),
+      makeRegistry({ run_shell_command: bigTool }),
+    );
+
+    expect(priorActions(output)).toHaveLength(0);
+    const labelled = sameTurnActions(output);
+    expect(labelled).toHaveLength(siblings.length);
+    expect(labelled[0]).toBe(
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command([omitted: transcript budget exhausted])`,
+    );
+    expect(labelled.at(-1)).toContain('xxxx');
   });
 
   it('drops nothing when the call id is missing or not in history', () => {
