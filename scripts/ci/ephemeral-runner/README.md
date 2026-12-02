@@ -439,7 +439,7 @@ or other unsuitable scenario target stops that group with one warning rather
 than retrying a failed replacement. A compatible single-scenario backport keeps
 its own atomic sibling-copy replacement.
 
-The real Git regressions now cover 36 staging invocations, including these
+The real Git regressions now cover 37 staging invocations, including these
 failure paths, mixed-width and comment-only layouts, the historical 0.7
 spelling, supported/unknown helper changes, and the base-before selection with a
 missing output. They verify exact injected scenario/helper contents, the full

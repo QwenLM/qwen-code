@@ -1465,6 +1465,7 @@ describe('credential-free jobs on the disposable pool', () => {
       hasBaseFixture = true,
       usesRealFixture = false,
       baseHasCurrentContract = false,
+      singleSpecChange = false,
       fetchFails = false,
       compareFailure,
       layoutVariant = 'canonical',
@@ -1670,10 +1671,12 @@ describe('credential-free jobs on the disposable pool', () => {
         } else {
           write(fixture, scenarioContents);
         }
-        write(
-          execFixture,
-          readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
-        );
+        if (!singleSpecChange) {
+          write(
+            execFixture,
+            readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
+          );
+        }
         if (e2eSupportChange) {
           write(
             'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
@@ -1770,8 +1773,8 @@ describe('credential-free jobs on the disposable pool', () => {
         );
         assert.equal(
           existsSync(join(head, execFixture)),
-          true,
-          `${label}: the staged head contains the new exec scenario`,
+          !singleSpecChange,
+          `${label}: the head exec scenario must match the declared input`,
         );
         assert.equal(
           existsSync(join(base, helperRelative)),
@@ -2287,6 +2290,12 @@ describe('credential-free jobs on the disposable pool', () => {
       hasProductionDelta: true,
       baseHasCurrentContract: true,
       label: 'a production delta retains an already capability-aware fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      singleSpecChange: true,
+      label: 'a real single-spec e2e change reaches the compatible backport',
     });
     runStaging({
       hasActionSheet: true,
