@@ -13888,8 +13888,9 @@ describe('triage draft presence guard', () => {
   // upload-artifact only warned "No files were found" (if-no-files-found:
   // warn + continue-on-error), the triage job stayed green, and the red
   // landed in publish-triage — "succeeded but produced no drafts" — one job
-  // from the cause. The guard asserts the publisher's contract inside the
-  // triage job, before the lifecycle comment can claim "finished".
+  // from the cause. The guard asserts the file-level half of the publisher's
+  // validateDrafts contract inside the triage job, before the lifecycle
+  // comment can claim "finished"; action-level validation stays downstream.
   const doc = () => parse(workflow);
   const guard = () =>
     doc().jobs['triage'].steps.find((s) => s.name === 'Verify triage drafts');
@@ -13911,12 +13912,11 @@ describe('triage draft presence guard', () => {
       (s) => s.name === 'Upload triage drafts',
     );
     expect(upload.with.path).toBe('${{ runner.temp }}/triage-drafts/');
-    expect(guard().run).toContain(
-      'DRAFTS="${RUNNER_TEMP:?}/triage-drafts/actions.jsonl"',
-    );
+    expect(guard().run).toContain('DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"');
+    expect(guard().run).toContain('DRAFTS="$DRAFT_DIR/actions.jsonl"');
   });
 
-  it('mirrors the publisher fail-closed contract it moves upstream', () => {
+  it('the publisher still fails closed on missing drafts', () => {
     expect(step('Publish triage drafts')).toContain(
       'The triage agent succeeded but produced no drafts',
     );
@@ -13924,11 +13924,19 @@ describe('triage draft presence guard', () => {
 
   it('the skill tells the agent to copy the resolved path verbatim', () => {
     expect(triageSkillDoc).toContain('never retype the path');
+    // DRAFT_DIR is shell-local to the setup fence and every
+    // run_shell_command starts a fresh shell, so a separate
+    // `echo "$DRAFT_DIR"` prints empty. The setup command itself must
+    // print the resolved value the paragraph tells the agent to copy.
+    expect(triageSkillDoc).toContain('echo "DRAFT_DIR=$DRAFT_DIR"');
+    expect(triageSkillDoc).toContain('the setup command above prints');
   });
 
   // Replay the real step body. GitHub wraps `shell: bash` steps as
   // `bash --noprofile --norc -eo pipefail {0}`; the step self-arms
-  // set -euo pipefail on top.
+  // set -euo pipefail on top. jq is a hard dependency of the triage
+  // container ('Install triage tools' has no continue-on-error, so
+  // success() guarantees it ran).
   const replay = (prepare) => {
     const dir = mkdtempSync(join(tmpdir(), 'triage-drafts-'));
     try {
@@ -13943,15 +13951,30 @@ describe('triage draft presence guard', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  const draftsWith = (dir, actions, bodies = {}) => {
+    mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+    writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), actions);
+    for (const [name, content] of Object.entries(bodies)) {
+      writeFileSync(join(dir, 'triage-drafts', 'bodies', name), content);
+    }
+  };
 
-  it('passes when actions.jsonl is present and non-empty', () => {
-    const r = replay((dir) => {
-      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
-      writeFileSync(
-        join(dir, 'triage-drafts', 'actions.jsonl'),
+  it('passes when actions.jsonl and its bodies are present', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
         '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n',
-      );
-    });
+        { 'stage-1.md': '<!-- qwen-triage stage=1 -->\nbody\n' },
+      ),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('passes for body-less actions (labels, close-*) without false positives', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '{"action":"labels","add":["type/bug"]}\n'),
+    );
     expect(r.status).toBe(0);
     expect(r.out).toContain('Triage drafts present');
   });
@@ -13973,6 +13996,10 @@ describe('triage draft presence guard', () => {
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('Triage drafts missing');
     expect(r.out).toContain('QWEN_TRIAGE_DRAFT_DIR');
+    // The documented no-op exit (Duplicate Guard) is the second cause the
+    // message must name, and it must not prescribe a blind re-run.
+    expect(r.out).toContain('Duplicate Guard');
+    expect(r.out).not.toContain('Re-run triage.');
   });
 
   it('rejects an empty actions.jsonl', () => {
@@ -13982,6 +14009,147 @@ describe('triage draft presence guard', () => {
     });
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a whitespace-only actions.jsonl (0 actions publish silently)', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '\n \n\t\n', { 'stage-1.md': 'x' }),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a symlinked actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      writeFileSync(
+        join(dir, 'elsewhere.jsonl'),
+        '{"action":"labels","add":["type/bug"]}\n',
+      );
+      symlinkSync(
+        join(dir, 'elsewhere.jsonl'),
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a symlinked bodies/ directory', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      mkdirSync(join(dir, 'real-bodies'), { recursive: true });
+      writeFileSync(join(dir, 'real-bodies', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'real-bodies'),
+        join(dir, 'triage-drafts', 'bodies'),
+      );
+      writeFileSync(
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n',
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('not a real directory');
+  });
+
+  it('rejects a referenced body that was never written', () => {
+    // The mixed incident shape: the shell appended actions.jsonl through
+    // the variable, but write_file typed the body path wrong.
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("body file 'bodies/stage-1.md'");
+  });
+
+  it('rejects a body reference escaping bodies/', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/../outside.md"}\n',
+      );
+      writeFileSync(join(dir, 'triage-drafts', 'outside.md'), 'x');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes bodies/');
+  });
+
+  it('rejects a body reference outside bodies/ entirely', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"/etc/passwd"}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('does not point into bodies/');
+  });
+
+  it('rejects an empty body reference', () => {
+    // validateDrafts resolves "" to the draft root and rejects it; the
+    // line-based read must not skip it as a no-body artifact.
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":""}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('empty or spans lines');
+  });
+
+  it('rejects a body reference spanning lines', () => {
+    // jq -r would split one reference into two paths; if both happened to
+    // exist the line loop would pass it. The extraction must fail closed.
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/a.md\\nbodies/b.md"}\n',
+        { 'a.md': 'x', 'b.md': 'y' },
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('empty or spans lines');
+  });
+
+  it('rejects a symlinked body file', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n',
+      );
+      writeFileSync(join(dir, 'target.md'), 'x');
+      symlinkSync(
+        join(dir, 'target.md'),
+        join(dir, 'triage-drafts', 'bodies', 'stage-1.md'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("body path 'bodies/stage-1.md' crosses a symlink");
+  });
+
+  it('rejects a body path crossing a symlinked intermediate directory', () => {
+    // validateDrafts' realpath containment rejects this even though the
+    // final component is a regular file; the guard must walk every path
+    // component, not just lstat the leaf.
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/sub/stage-1.md"}\n',
+      );
+      mkdirSync(join(dir, 'outside'), { recursive: true });
+      writeFileSync(join(dir, 'outside', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'outside'),
+        join(dir, 'triage-drafts', 'bodies', 'sub'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('crosses a symlink');
   });
 
   it('fails closed when RUNNER_TEMP is unset', () => {

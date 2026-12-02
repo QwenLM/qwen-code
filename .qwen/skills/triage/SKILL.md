@@ -87,6 +87,7 @@ else
   DRAFT_DIR="${QWEN_TRIAGE_DRAFT_DIR:-$(mktemp -d /tmp/triage-drafts-XXXXXX)}"
 fi
 mkdir -p "$DRAFT_DIR/bodies"
+echo "DRAFT_DIR=$DRAFT_DIR"
 ```
 
 Run this setup verbatim with `run_shell_command`. Do **not** probe with
@@ -98,11 +99,11 @@ Every draft body and `actions.jsonl` line must go under `$DRAFT_DIR`; never
 substitute a different directory (e.g. a fresh `mktemp`) on your own.
 
 Tools that take an absolute path (`write_file`, `edit`) must carry the
-resolved `$DRAFT_DIR` value verbatim: print it once (`echo "$DRAFT_DIR"`)
-and copy that exact string into every `file_path` — never retype the path
-from memory. Run 46774186209 typed `/__w/temp` for `/__w/_temp`, so the
-drafts landed where upload-artifact never looks and the run failed with
-no drafts.
+resolved `$DRAFT_DIR` value verbatim: the setup command above prints
+`DRAFT_DIR=<path>` — copy that exact string into every `file_path`;
+never retype the path from memory. Run 46774186209 typed `/__w/temp`
+for `/__w/_temp`, so the drafts landed where upload-artifact never looks
+and the run failed with no drafts.
 
 Write each body as a file under `$DRAFT_DIR/bodies/`, then append one JSON
 action per line to `$DRAFT_DIR/actions.jsonl` (use `jq -cn` so names and

@@ -1549,26 +1549,66 @@ jobs:
           esac
           echo "Triage response received (${#RESPONSE} chars)."
 
-      # A green triage job that uploads no actions.jsonl reds publish-triage
-      # one job away from the cause: in run 46774186209 the agent typed
-      # /__w/temp for /__w/_temp, every draft landed outside
+      # A green triage job that uploads no usable actions.jsonl reds
+      # publish-triage one job away from the cause: in run 46774186209 the
+      # agent typed /__w/temp for /__w/_temp, every draft landed outside
       # QWEN_TRIAGE_DRAFT_DIR, upload-artifact only warned "No files were
       # found", and the publisher's fail-closed gate fired with nothing to
-      # point at. Assert the publisher's contract here instead. success()
-      # mirrors its TRIAGE_RESULT=success gate; a failed or timed-out agent
-      # still uploads whatever it drafted (the always() steps below). Before
-      # 'Finalize' so the lifecycle comment reads "ended early", not
-      # "finished", when this fires.
+      # point at. Assert the file-level half of the publisher's contract
+      # here (validateDrafts: regular files, a real bodies/, resolvable body
+      # references); action-level validation stays with the publisher.
+      # success() mirrors its TRIAGE_RESULT=success gate; a failed or
+      # timed-out agent still uploads whatever it drafted (the always()
+      # steps below). Before 'Finalize' so the lifecycle comment reads
+      # "ended early", not "finished", when this fires.
       - name: 'Verify triage drafts'
         if: 'success()'
         shell: 'bash'
         run: |-
           set -euo pipefail
-          DRAFTS="${RUNNER_TEMP:?}/triage-drafts/actions.jsonl"
-          if [ ! -s "$DRAFTS" ]; then
-            echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing or empty — nothing will be published. Usual cause: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against ${RUNNER_TEMP}/triage-drafts). Re-run triage."
+          DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"
+          DRAFTS="$DRAFT_DIR/actions.jsonl"
+          if [ -L "$DRAFTS" ] || [ ! -f "$DRAFTS" ] || ! grep -q '[^[:space:]]' "$DRAFTS"; then
+            echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing, empty, or not a regular file — nothing will be published. Two causes fit: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR), or a documented no-op exit (the skill's Duplicate Guard skips an already-triaged target on unattended events). Read the agent's response summary to tell them apart."
             exit 1
           fi
+          if [ -L "$DRAFT_DIR/bodies" ] || [ ! -d "$DRAFT_DIR/bodies" ]; then
+            echo "::error title=Triage drafts missing::$DRAFT_DIR/bodies is missing or not a real directory — the publisher rejects it and nothing will be published."
+            exit 1
+          fi
+          BODIES="$(jq -r 'select(.body | type == "string") | .body | if . == "" or test("\n") then error("empty or multi-line body reference") else . end' "$DRAFTS")" || {
+            echo "::error title=Triage drafts missing::actions.jsonl is not valid JSON, or a body reference is empty or spans lines — the publisher rejects it and nothing will be published."
+            exit 1
+          }
+          while IFS= read -r body; do
+            [ -n "$body" ] || continue
+            case "$body" in
+              bodies/*) ;;
+              *)
+                echo "::error title=Triage drafts missing::body reference '$body' does not point into bodies/ — the publisher rejects it."
+                exit 1
+                ;;
+            esac
+            case "/$body/" in
+              */../*)
+                echo "::error title=Triage drafts missing::body reference '$body' escapes bodies/ — the publisher rejects it."
+                exit 1
+                ;;
+            esac
+            target="$DRAFT_DIR"
+            IFS='/' read -r -a parts <<< "$body"
+            for part in "${parts[@]}"; do
+              target="$target/$part"
+              if [ -L "$target" ]; then
+                echo "::error title=Triage drafts missing::body path '$body' crosses a symlink — the publisher rejects it."
+                exit 1
+              fi
+            done
+            if [ ! -f "$target" ]; then
+              echo "::error title=Triage drafts missing::body file '$body' is missing or not a regular file — the drafts landed elsewhere or the reference is wrong; nothing will be published."
+              exit 1
+            fi
+          done <<< "$BODIES"
           echo "Triage drafts present: $DRAFTS"
 
       # Flip the early status comment to a terminal state so a lingering
