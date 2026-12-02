@@ -230,6 +230,16 @@ public class JdbcHarnessPlacementStore
         return Math.max(0, now - requestedAt);
     }
 
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        var rows = jdbc.query("SELECT m.harness_claim_requested_at, " + ManagedSchemaTime.SQL_NOW
+                + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?"
+                + " AND m.harness_claim_requested_at IS NOT NULL"
+                + " AND NOT (m.is_harness_pull_held = 1 AND m.harness_placement_state <> 'RELEASED'"
+                + " AND " + LIVE + " = 1)",
+                (row, index) -> Math.max(0L, row.getLong(2) - row.getLong(1)), tenant, session);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
     @Transactional
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld) {
