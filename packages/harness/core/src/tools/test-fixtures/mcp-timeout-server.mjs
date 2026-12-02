@@ -77,6 +77,17 @@ lines.on('line', (line) => {
       clearTimeout(timer);
       pendingCalls.delete(message.params.requestId);
     }
+    return;
+  }
+
+  // Answer other requests (e.g. the client's server/discover probe) like a
+  // server that does not implement them, so the client falls back promptly.
+  if (message.id !== undefined) {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      error: { code: -32601, message: 'Method not found' },
+    });
   }
 });
 
