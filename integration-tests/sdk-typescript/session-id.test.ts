@@ -5,13 +5,12 @@
  */
 
 /**
- * E2E tests for SDK session-id functionality:
- * - sessionId option: Allows users to specify a custom session ID
- * - Validation: Session ID must be a valid UUID
- * - Integration: Session ID is passed to CLI via --session-id flag
- * - Behavior: sessionId cannot be used with resume or continue
+ * End-to-end tests for SDK session ID validation, CLI argument forwarding,
+ * and session ID consistency. The CLI rejects --session-id with either
+ * --resume or --continue.
  */
 
+import { spawnSync } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { query, isSDKSystemMessage, type SDKMessage } from '@qwen-code/sdk';
 import {
@@ -24,6 +23,15 @@ import { fakeModelOptions, fakeServerHostOptions } from '../test-helper.js';
 
 const SHARED_TEST_OPTIONS = createSharedTestOptions();
 const FAKE_SERVER_OPTIONS = fakeServerHostOptions();
+
+async function readInitSessionId(messages: AsyncIterable<SDKMessage>) {
+  for await (const message of messages) {
+    if (isSDKSystemMessage(message) && message.subtype === 'init') {
+      return message.session_id;
+    }
+  }
+  throw new Error('Query ended before emitting a system init message');
+}
 
 describe('Session ID Support (E2E)', () => {
   let helper: SDKTestHelper;
@@ -98,18 +106,8 @@ describe('Session ID Support (E2E)', () => {
         },
       });
 
-      const messages: SDKMessage[] = [];
-
       try {
-        for await (const message of q) {
-          messages.push(message);
-
-          // Stop after we get the system init message
-          if (isSDKSystemMessage(message) && message.subtype === 'init') {
-            expect(message.session_id).toBe(customSessionId);
-            break;
-          }
-        }
+        expect(await readInitSessionId(q)).toBe(customSessionId);
       } finally {
         await q.close();
       }
@@ -187,6 +185,27 @@ describe('Session ID Support (E2E)', () => {
   });
 
   describe('Session ID Validation', () => {
+    it.each(['--resume', '--continue'])(
+      'CLI rejects --session-id with %s',
+      (flag) => {
+        const result = spawnSync(
+          process.execPath,
+          [
+            SHARED_TEST_OPTIONS.pathToQwenExecutable,
+            '--session-id',
+            '12345678-1234-4234-8234-123456789abc',
+            flag,
+          ],
+          { cwd: testDir, encoding: 'utf8', timeout: 30_000 },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          'Cannot use --session-id with --continue or --resume',
+        );
+      },
+    );
+
     it('should reject invalid sessionId format', async () => {
       const invalidSessionId = 'not-a-valid-uuid';
 
@@ -457,20 +476,6 @@ describe('Session ID Support (E2E)', () => {
     });
 
     it('should generate different session IDs for different queries', async () => {
-      // Read each query only up to its init system message, which echoes the
-      // session ID the CLI is running under. The init message arrives before
-      // any model call, so this test does not depend on a model completion.
-      const readInitSessionId = async (
-        q: ReturnType<typeof query>,
-      ): Promise<string | undefined> => {
-        for await (const message of q) {
-          if (isSDKSystemMessage(message) && message.subtype === 'init') {
-            return message.session_id;
-          }
-        }
-        return undefined;
-      };
-
       // The Query constructor starts the CLI initialize handshake eagerly, so
       // the two queries are started one after another: constructing both up
       // front spawns two CLI containers concurrently, whose handshakes have

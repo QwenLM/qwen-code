@@ -44,7 +44,7 @@ describe('document export budgets', () => {
     }
   });
 
-  it('uses both budget helpers in the same browser case', () => {
+  it('budgets the maximum document from loading through PDF export', () => {
     const file = new URL(
       '../../integration-tests/chat-transcript-document.test.ts',
       import.meta.url,
@@ -55,42 +55,41 @@ describe('document export budgets', () => {
       ts.ScriptTarget.Latest,
     );
 
-    // Witness the two executable call sites. The browser run covers control
-    // flow and the work between the two clock reads.
-    function calls(node: ts.Node | undefined, name: string, ...args: string[]) {
-      return (
-        node &&
-        ts.isCallExpression(node) &&
-        node.expression.getText(gate) === name &&
-        node.arguments.length === args.length &&
-        node.arguments.every((arg, index) => arg.getText(gate) === args[index])
-      );
-    }
-
-    function hasBudgetedCase(node: ts.Node): boolean {
+    const title =
+      'opens, searches, copies, and prints the maximum document with its pinned npm runtime';
+    function findCase(node: ts.Node): ts.CallExpression | undefined {
       if (ts.isCallExpression(node) && node.expression.getText(gate) === 'it') {
-        const [, body, timeout] = node.arguments;
-        if (
-          calls(timeout, 'documentCaseCeilingMs', 'process.env') &&
-          body &&
-          ts.isArrowFunction(body) &&
-          ts.isBlock(body.body)
-        ) {
-          return body.body.statements.some(
-            (statement) =>
-              ts.isExpressionStatement(statement) &&
-              calls(
-                statement.expression,
-                'assertDocumentBudget',
-                'durationMs',
-                'process.env',
-              ),
-          );
+        const name = node.arguments[0];
+        if (name && ts.isStringLiteral(name) && name.text === title) {
+          return node;
         }
       }
-      return ts.forEachChild(node, hasBudgetedCase) ?? false;
+      return ts.forEachChild(node, findCase);
     }
 
-    expect(hasBudgetedCase(gate)).toBe(true);
+    const [, body, timeout] = findCase(gate)?.arguments ?? [];
+    expect(timeout?.getText(gate)).toBe('documentCaseCeilingMs(process.env)');
+    if (!body || !ts.isArrowFunction(body) || !ts.isBlock(body.body)) {
+      throw new Error('Missing maximum-document browser case body');
+    }
+
+    // Check executable statements in order. The browser gate exercises the
+    // intervening interactions and control flow.
+    const printer = ts.createPrinter({ removeComments: true });
+    const statements = body.body.statements.map((statement) =>
+      printer.printNode(ts.EmitHint.Unspecified, statement, gate),
+    );
+    let previous = -1;
+    for (const checkpoint of [
+      'const startedAt = nodePerformance.now();',
+      'await page.setContent(',
+      'const pdf = await page.pdf(',
+      'const durationMs = nodePerformance.now() - startedAt;',
+      'assertDocumentBudget(durationMs, process.env);',
+    ]) {
+      const index = statements.findIndex((text) => text.startsWith(checkpoint));
+      expect(index, checkpoint).toBeGreaterThan(previous);
+      previous = index;
+    }
   });
 });
