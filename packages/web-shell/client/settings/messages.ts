@@ -351,9 +351,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在每条助手回复前显示 [HH:MM:SS] 时间戳。',
   'settings.label.review.sandbox': '沙箱隔离被评审代码：review',
   'settings.description.review.sandbox':
-    '在容器里运行被评审仓库自己的命令——带安装脚本的 `npm ci`、构建、测试套件以及每个变异探针——而不是直接以你的身份运行。评审会执行它所评审的代码，而今天这些命令继承评审进程的整个环境（在 CI 上包括模型和 GitHub 凭据）。“auto”在 docker 或 podman 可用时使用容器，两者都不可用时直接运行；“required”拒绝在非沙箱环境运行这些命令，此时依赖执行的证据（构建/测试发现、变异判定、`Source: [probe]`）在本次评审中不可用，而不是终止评审；“off”是今天的行为并保持默认，因为毫无预兆地把构建放进容器会改变原生模块的编译目标。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略，仓库无法关掉为约束它而存在的隔离。',
+    '在隔离边界内运行被评审仓库自己的命令——共享内核沙箱下采用两阶段依赖安装（联网 `--ignore-scripts` 获取 + 离线生命周期脚本重建）、构建、测试套件及变异探针——而不是直接以你的身份运行；非沙箱命令会继承评审进程的全部环境（在 CI 上含模型与 GitHub 凭据）。“auto”优先使用 docker/podman 硬化容器，Linux 无容器时回退到 `bwrap`，均不可用时直接运行；“required”拒绝在沙箱外执行，仅令依赖执行的证据不可用而不中止评审；“tiered”按信任分档（受信 PR 用容器/`bwrap`，不可信或高风险走硬件隔离，fail-closed）；“off”保持默认直接运行。仅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
   'settings.option.review.sandbox.off': '关闭（直接运行被评审代码）',
-  'settings.option.review.sandbox.auto': '自动（有可用容器时使用容器）',
+  'settings.option.review.sandbox.auto':
+    '自动（容器或 Linux bwrap 可用时使用）',
   'settings.option.review.sandbox.required': '强制（绝不在沙箱外运行）',
   'settings.label.review.approachRounds': '方向提示轮次阈值：review',
   'settings.description.review.approachRounds':
@@ -779,10 +780,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Показывать метку [HH:MM:SS] перед каждым ответом ассистента.',
   'settings.label.review.sandbox': 'Песочница для проверяемого кода: review',
   'settings.description.review.sandbox':
-    'Запускать команды самого проверяемого репозитория в контейнере — `npm ci` с установочными скриптами, сборку, тесты и каждый мутационный зонд — а не от вашего имени напрямую. Ревью исполняет проверяемый код, и сегодня эти команды наследуют всё окружение процесса ревью (в CI — в том числе модель и GitHub-учётные данные). «auto» использует контейнер, если доступны docker или podman, иначе запускает напрямую; «required» отказывается запускать эти команды вне песочницы — тогда доказательства, зависящие от исполнения (находки сборки/тестов, вердикт мутации, `Source: [probe]`), в этом ревью недоступны, а само ревью не прерывается; «off» — сегодняшнее поведение и значение по умолчанию, потому что внезапный перенос сборки в контейнер меняет цель компиляции нативных модулей. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не может выключить изоляцию, которая его ограничивает.',
+    'Запускать команды проверяемого репозитория в изолированной среде (в общих песочницах — двухфазная установка: онлайн-загрузка с `--ignore-scripts`, затем офлайн-выполнение хуков), а не напрямую: вне песочницы команды наследуют всё окружение ревью (в CI — ключи модели и GitHub). «auto» использует контейнер (docker/podman) или Linux `bwrap`, иначе запускает напрямую; «required» запрещает запуск вне песочницы (недоступны лишь доказательства от исполнения, само ревью продолжается); «tiered» делит PR на доверенные (контейнер/`bwrap`) и недоверенные (аппаратная изоляция, fail-closed); «off» — запуск напрямую по умолчанию. Действует только в User/System/SystemDefaults.',
   'settings.option.review.sandbox.off':
     'Выкл (запускать проверяемый код напрямую)',
-  'settings.option.review.sandbox.auto': 'Авто (контейнер, если он доступен)',
+  'settings.option.review.sandbox.auto':
+    'Авто (контейнер или Linux bwrap, если доступны)',
   'settings.option.review.sandbox.required':
     'Обязательно (никогда вне песочницы)',
   'settings.label.review.approachRounds':
@@ -1166,11 +1168,12 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض الطابع الزمني [HH:MM:SS] قبل كل رد من المساعد.',
   'settings.label.review.sandbox': 'عزل الكود المُراجَع في بيئة عزل: المراجعة',
   'settings.description.review.sandbox':
-    'تشغيل أوامر المستودع أثناء المراجعة داخل حاوية معزولة بدلاً من بيئتك المباشرة.',
+    'تشغيل أوامر المستودع أثناء المراجعة داخل حاوية أو Linux `bwrap` (جلب الحزم عبر الشبكة مع `--ignore-scripts` ثم تشغيل سكربتات التثبيت دون اتصال) بدلاً من بيئتك المباشرة التي تورّث بيانات اعتماد النموذج وGitHub.',
   'settings.option.review.sandbox.off': 'معطّل (تشغيل الكود مباشرة)',
-  'settings.option.review.sandbox.auto': 'تلقائي (استخدام حاوية عند توفرها)',
+  'settings.option.review.sandbox.auto':
+    'تلقائي (حاوية أو Linux bwrap عند توفرهما)',
   'settings.option.review.sandbox.required':
-    'إلزامي (عدم التشغيل خارج الحاوية)',
+    'إلزامي (عدم التشغيل خارج بيئة العزل)',
   'settings.label.review.approachRounds': 'عتبة جولات تلميح النهج: المراجعة',
   'settings.description.review.approachRounds':
     'عدد جولات المراجعة قبل السماح بإضافة ملاحظة حول اتجاه التغيير نفسه بدلاً من الرقعة الحالية.',
