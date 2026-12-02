@@ -13882,6 +13882,118 @@ describe('triage agent-state ownership hand-back (#16616)', () => {
   });
 });
 
+describe('triage draft presence guard', () => {
+  // Run 46774186209 (PR #18914): the agent wrote every draft to
+  // /__w/temp/triage-drafts instead of the injected /__w/_temp/triage-drafts.
+  // upload-artifact only warned "No files were found" (if-no-files-found:
+  // warn + continue-on-error), the triage job stayed green, and the red
+  // landed in publish-triage — "succeeded but produced no drafts" — one job
+  // from the cause. The guard asserts the publisher's contract inside the
+  // triage job, before the lifecycle comment can claim "finished".
+  const doc = () => parse(workflow);
+  const guard = () =>
+    doc().jobs['triage'].steps.find((s) => s.name === 'Verify triage drafts');
+
+  it('sits between the response check and finalize, on success() only', () => {
+    const names = doc().jobs['triage'].steps.map((s) => s.name);
+    const at = names.indexOf('Verify triage drafts');
+    expect(at).toBeGreaterThan(-1);
+    expect(names[at - 1]).toBe('Check triage response');
+    expect(names[at + 1]).toBe('Finalize triage status comment');
+    // success() mirrors the publisher's TRIAGE_RESULT=success gate: a
+    // failed or timed-out agent must still reach the always() upload with
+    // whatever it drafted, and the publisher's warning arm handles that.
+    expect(guard().if).toBe('success()');
+  });
+
+  it('asserts the exact file the upload step uploads', () => {
+    const upload = doc().jobs['triage'].steps.find(
+      (s) => s.name === 'Upload triage drafts',
+    );
+    expect(upload.with.path).toBe('${{ runner.temp }}/triage-drafts/');
+    expect(guard().run).toContain(
+      'DRAFTS="${RUNNER_TEMP:?}/triage-drafts/actions.jsonl"',
+    );
+  });
+
+  it('mirrors the publisher fail-closed contract it moves upstream', () => {
+    expect(step('Publish triage drafts')).toContain(
+      'The triage agent succeeded but produced no drafts',
+    );
+  });
+
+  it('the skill tells the agent to copy the resolved path verbatim', () => {
+    expect(triageSkillDoc).toContain('never retype the path');
+  });
+
+  // Replay the real step body. GitHub wraps `shell: bash` steps as
+  // `bash --noprofile --norc -eo pipefail {0}`; the step self-arms
+  // set -euo pipefail on top.
+  const replay = (prepare) => {
+    const dir = mkdtempSync(join(tmpdir(), 'triage-drafts-'));
+    try {
+      if (prepare) prepare(dir);
+      const proc = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guard().run],
+        { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: dir } },
+      );
+      return { status: proc.status, out: `${proc.stdout}${proc.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('passes when actions.jsonl is present and non-empty', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      writeFileSync(
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n',
+      );
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('reds the triage job when the drafts landed elsewhere', () => {
+    // The incident shape: the prepare step created triage-drafts/bodies,
+    // the agent wrote everything into a sibling typo directory, and the
+    // drop zone the upload reads stayed empty.
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      mkdirSync(join(dir, 'temp', 'triage-drafts', 'bodies'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(dir, 'temp', 'triage-drafts', 'actions.jsonl'),
+        '{"action":"defer","body":"bodies/defer.md"}\n',
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+    expect(r.out).toContain('QWEN_TRIAGE_DRAFT_DIR');
+  });
+
+  it('rejects an empty actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), '');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('fails closed when RUNNER_TEMP is unset', () => {
+    const proc = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guard().run],
+      { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: '' } },
+    );
+    expect(proc.status).not.toBe(0);
+  });
+});
+
 describe('qwen-triage automatic verify on push', () => {
   // The lane that runs /verify-pr on every push to a maintainer's PR. It
   // EXECUTES the author's code, so its gate is the AUTHOR's write permission

@@ -1549,6 +1549,28 @@ jobs:
           esac
           echo "Triage response received (${#RESPONSE} chars)."
 
+      # A green triage job that uploads no actions.jsonl reds publish-triage
+      # one job away from the cause: in run 46774186209 the agent typed
+      # /__w/temp for /__w/_temp, every draft landed outside
+      # QWEN_TRIAGE_DRAFT_DIR, upload-artifact only warned "No files were
+      # found", and the publisher's fail-closed gate fired with nothing to
+      # point at. Assert the publisher's contract here instead. success()
+      # mirrors its TRIAGE_RESULT=success gate; a failed or timed-out agent
+      # still uploads whatever it drafted (the always() steps below). Before
+      # 'Finalize' so the lifecycle comment reads "ended early", not
+      # "finished", when this fires.
+      - name: 'Verify triage drafts'
+        if: 'success()'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          DRAFTS="${RUNNER_TEMP:?}/triage-drafts/actions.jsonl"
+          if [ ! -s "$DRAFTS" ]; then
+            echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing or empty — nothing will be published. Usual cause: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against ${RUNNER_TEMP}/triage-drafts). Re-run triage."
+            exit 1
+          fi
+          echo "Triage drafts present: $DRAFTS"
+
       # Flip the early status comment to a terminal state so a lingering
       # "running" line doesn't outlive the run. Neutral wording — the verdict
       # lives in the stage comments above; this only records that the run ended
