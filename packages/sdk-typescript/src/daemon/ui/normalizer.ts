@@ -1068,6 +1068,19 @@ function normalizeSessionUpdate(
       const agent = extractAgentIdentity(update);
       const meta = extractUpdateMeta(update);
       if (
+        meta?.['source'] === 'stop_hook_notice' &&
+        typeof meta['stopReason'] === 'string'
+      ) {
+        return [
+          {
+            ...base,
+            type: 'status',
+            source: meta['source'],
+            text: meta['stopReason'],
+          },
+        ];
+      }
+      if (
         meta?.['source'] === 'background_task_completed' ||
         meta?.['source'] === 'background_notification_turn_started'
       ) {
@@ -1373,6 +1386,7 @@ function normalizeToolUpdate(
     extractToolLifecycle(update)?.toolName;
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
+  const titleIsMachine = metadata?.['titleIsMachine'];
   const title =
     explicitTitle ??
     (getString(update, 'sessionUpdate') === 'tool_call'
@@ -1449,6 +1463,9 @@ function normalizeToolUpdate(
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
+    ...(explicitTitle && typeof titleIsMachine === 'boolean'
+      ? { titleIsMachine }
+      : {}),
     ...(toolName ? { toolName } : {}),
     ...(toolKind ? { toolKind } : {}),
     ...(content !== undefined ? { content } : {}),

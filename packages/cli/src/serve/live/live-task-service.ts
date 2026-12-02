@@ -36,6 +36,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
   isCompatibleLiveSessionSource,
@@ -596,7 +597,13 @@ export class LiveTaskService {
                 group: 'all',
                 ...(cursor ? { cursor } : {}),
               },
-              { runtimeBaseDir: runtime.sessionRuntimeBaseDir },
+              {
+                runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                ...(runtime.trusted === false
+                  ? { allowSidecarWrite: false }
+                  : {}),
+              },
             );
       for (const session of result.sessions) {
         const pinned = session.isPinned === true;
@@ -1267,7 +1274,11 @@ export class LiveTaskService {
             size: 100,
             ...(cursor ? { cursor } : {}),
           },
-          { runtimeBaseDir: runtime.sessionRuntimeBaseDir },
+          {
+            runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+            worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+            ...(runtime.trusted === false ? { allowSidecarWrite: false } : {}),
+          },
         );
         found = listed.sessions.find((item) => item.sessionId === threadId);
         cursor = listed.nextCursor;

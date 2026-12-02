@@ -27,6 +27,9 @@ import {
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
 
 let root: string;
 let boot: ManagedExternalContextBoot;
@@ -144,6 +147,50 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     },
   );
 
+  it('admits an ephemeral boot without a registration journal and fences its identity', async () => {
+    boot = {
+      ...boot,
+      storage: {
+        kind: 'ephemeral',
+        workspaceId: 'workspace-a',
+        mountRoot: boot.mountRoot,
+        registrationRevision: 1,
+        provisionRequestId: 'provision-a',
+        runtimeIncarnation: 'incarnation-a',
+      },
+    } as ManagedExternalContextBoot;
+    await fs.writeFile(path.join(root, 'boot.json'), JSON.stringify(boot), {
+      mode: 0o600,
+    });
+    const parsed = await readManagedRuntimeContainerBoot(
+      path.join(root, 'boot.json'),
+    );
+    expect(parsed).toEqual(boot);
+    const mounted = await activateManagedExternalStorage(
+      parsed as ManagedExternalContextBoot,
+    );
+    await mounted.verify();
+    // Identity substitution against the trusted boot envelope is refused.
+    for (const drift of [
+      { workspaceId: 'workspace-b' },
+      { provisionRequestId: 'provision-b' },
+      { runtimeIncarnation: 'incarnation-b' },
+    ]) {
+      const drifted = {
+        ...boot,
+        storage: { ...boot.storage, ...drift },
+      };
+      await fs.writeFile(
+        path.join(root, 'boot.json'),
+        JSON.stringify(drifted),
+        { mode: 0o600 },
+      );
+      await expect(
+        readManagedRuntimeContainerBoot(path.join(root, 'boot.json')),
+      ).rejects.toThrow('boot payload is invalid');
+    }
+  });
+
   it.each(['/', '/a/../b', '/a//b', '/a/./b', '/a/', 'relative'])(
     'rejects noncanonical mount %s',
     async (mountRoot) => {
@@ -165,12 +212,16 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       readManagedExternalBoot(boot, path.join(root, 'boot.json')),
     ).rejects.toThrow('admission failed');
     await fs.chmod(path.join(root, 'registration.json'), 0o600);
+    const externalStorage = boot.storage;
+    if (externalStorage.kind !== 'external') {
+      throw new Error('expected an external storage boot');
+    }
     await fs.writeFile(
       path.join(root, 'registration.json'),
       JSON.stringify({
         providerId: 'external-a',
         physicalKey: 'physical-a',
-        aliasPath: boot.storage.aliasPath,
+        aliasPath: externalStorage.aliasPath,
         mountRoot: boot.mountRoot,
       }),
     );
@@ -247,6 +298,32 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     };
     return { worker, headers };
   }
+
+  it('registers Shell and Monitor for the external extension Worker', async () => {
+    boot = {
+      ...boot,
+      capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+      managedExtensions: {
+        enabled: true,
+        mode: 'developer-process-group',
+        cacheDirectory: path.join(root, 'extension-cache'),
+      },
+    };
+    const { worker, headers } = await startWorker();
+
+    for (const [route, code] of [
+      [MANAGED_SHELL_WORKER_ROUTE, 'managed_shell_invalid'],
+      [MANAGED_MONITOR_WORKER_ROUTE, 'managed_monitor_invalid'],
+    ] as const) {
+      const response = await fetch(worker.ready.url + route.path, {
+        method: 'POST',
+        headers,
+        body: '{}',
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ code });
+    }
+  });
 
   it('shares publication channels across main and legacy listeners with closed identity checks', async () => {
     const { worker, headers } = await startWorker();

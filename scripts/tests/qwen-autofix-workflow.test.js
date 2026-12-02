@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync,
   copyFileSync,
@@ -26,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
-import { getWorkflowJob } from './workflow-helpers.js';
+import { getWorkflowJob, isAlive, processState } from './workflow-helpers.js';
 import {
   count as countTestSurface,
   measure as measureTestSurface,
@@ -13517,9 +13518,31 @@ exit 1
     // loud before the first record. Probed on all five cases: restoring the
     // unguarded export makes each record a gh call and drop the ::error
     // abort — the command steps get as far as the PAT identity check.
-    const realMktemp = spawnSync('bash', ['-c', 'command -v mktemp'], {
-      encoding: 'utf8',
-    }).stdout.trim();
+    const startupDir = mkdtempSync(join(tmpdir(), 'autofix-startup-env-'));
+    const startupFile = join(startupDir, 'startup.sh');
+    writeFileSync(startupFile, "printf 'runner-startup-noise\\n'\n");
+    const previousBashEnv = process.env.BASH_ENV;
+    let realMktempProbe;
+    let realMktemp;
+    try {
+      process.env.BASH_ENV = startupFile;
+      // Keep startup-file environment out of the command lookup.
+      realMktempProbe = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', 'command -v mktemp'],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(realMktempProbe.status).toBe(0);
+      realMktemp = realMktempProbe.stdout.trim();
+      expect(realMktemp).not.toContain('\n');
+    } finally {
+      if (previousBashEnv === undefined) {
+        delete process.env.BASH_ENV;
+      } else {
+        process.env.BASH_ENV = previousBashEnv;
+      }
+      rmSync(startupDir, { recursive: true, force: true });
+    }
     const cases = [
       {
         name: 'route',
@@ -13568,48 +13591,34 @@ exit 1
       expect(block, name).toBeTruthy();
       const dir = mkdtempSync(join(tmpdir(), 'autofix-ghcfg-'));
       try {
-        const bin = join(dir, 'bin');
-        mkdirSync(bin);
-        writeFileSync(
-          join(bin, 'mktemp'),
-          [
-            '#!/bin/bash',
-            'for a in "$@"; do',
-            '  case "$a" in *autofix-gh-config*) echo "mktemp: simulated failure: $a" >&2; exit 1 ;; esac',
-            'done',
-            `exec '${realMktemp}' "$@"`,
-            '',
-          ].join('\n'),
-        );
         const callsFile = join(dir, 'gh-calls');
-        writeFileSync(
-          join(bin, 'gh'),
-          `#!/bin/bash\nprintf '%s\\n' "$*" >> '${callsFile}'\nexit 0\n`,
-        );
-        chmodSync(join(bin, 'mktemp'), 0o755);
-        chmodSync(join(bin, 'gh'), 0o755);
-        const proc = spawnSync(
-          'bash',
-          [
-            '-e',
-            '-o',
-            'pipefail',
-            '-c',
-            // The scan's forced-PR retry loop sleeps between attempts on the
-            // mutant path; keep the probe fast without touching the block.
-            `sleep() { :; }\n${block.replace(/^ {10}/gm, '')}`,
-          ],
-          {
-            env: {
-              PATH: `${bin}:${process.env.PATH}`,
-              RUNNER_TEMP: dir,
-              WORKDIR: join(dir, 'workdir'),
-              GITHUB_OUTPUT: join(dir, 'github-output'),
-              ...env,
-            },
-            encoding: 'utf8',
+        // Install the command overrides in this shell, so PATH resolution
+        // cannot select a real mktemp or gh before these fixtures.
+        const script = [
+          'mktemp() {',
+          '  for arg in "$@"; do',
+          '    case "${arg}" in *autofix-gh-config*) echo "mktemp: simulated failure: ${arg}" >&2; return 1 ;; esac',
+          '  done',
+          `  command '${realMktemp}' "$@"`,
+          '}',
+          'gh() {',
+          `  printf '%s\\n' "$*" >> '${callsFile}'`,
+          '}',
+          // The scan's forced-PR retry loop sleeps between attempts on the
+          // mutant path; keep the probe fast without touching the block.
+          'sleep() { :; }',
+          block.replace(/^ {10}/gm, ''),
+        ].join('\n');
+        const proc = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+          env: {
+            PATH: process.env.PATH,
+            RUNNER_TEMP: dir,
+            WORKDIR: join(dir, 'workdir'),
+            GITHUB_OUTPUT: join(dir, 'github-output'),
+            ...env,
           },
-        );
+          encoding: 'utf8',
+        });
         expect(proc.stdout, name).toContain(
           '::error::could not create gh config dir',
         );
@@ -19166,7 +19175,7 @@ exit 1
     );
   });
 
-  it('keeps the round status comment live with a heartbeat and a job deep link', () => {
+  it('keeps the round status comment live with a heartbeat and a job deep link', async () => {
     // A round can run for hours while the announcement freezes at
     // "working" — on the PR page a long round and a dead one look
     // identical (#9739). The heartbeat re-PATCHes the same comment every
@@ -19966,22 +19975,6 @@ exit 1
       // first arm — the exact defect the confirmation closes. The pid
       // and start time travel to the body through the step env, the
       // R16-1 shape pinned above.
-      // The victim's stdio must not hold spawnSync's pipe open, or the
-      // launch would block until the victim exits and the pid would be
-      // dead before the probe reads its stat.
-      const lifecycleVictim = spawnSync(
-        'bash',
-        ['-c', 'sleep 30 </dev/null >/dev/null 2>&1 & echo $!'],
-        { encoding: 'utf8' },
-      );
-      const victimPid = lifecycleVictim.stdout.trim();
-      expect(victimPid).toMatch(/^\d+$/);
-      const victimTicks = spawnSync(
-        'bash',
-        ['-c', `awk '{print $22}' /proc/${victimPid}/stat`],
-        { encoding: 'utf8' },
-      ).stdout.trim();
-      expect(victimTicks).toMatch(/^\d+$/);
       const lifecycleProbeDir = mkdtempSync(
         join(tmpdir(), 'autofix-finalize-lifecycle-'),
       );
@@ -20012,15 +20005,15 @@ exit 1
         REPO: 'octo/repo',
         PR: '77',
       };
-      const processIsAlive = (pid) => {
-        try {
-          process.kill(Number(pid), 0);
-          return true;
-        } catch {
-          return false;
-        }
-      };
+      // Keep the child in this worker. The synchronous probes below prevent
+      // libuv from reaping it until we yield in finally.
+      const victim = spawn('sleep', ['300'], { stdio: 'ignore' });
       try {
+        const victimPid = victim.pid;
+        expect(victimPid).toBeGreaterThan(0);
+        const stat = readFileSync(`/proc/${victimPid}/stat`, 'utf8');
+        const victimTicks = stat.split(' ')[21];
+        expect(victimTicks).toMatch(/^\d+$/);
         // Mismatch arm: the recorded start time is NOT the victim's (the
         // pid was reused) — every kill must be suppressed.
         const mismatch = spawnSync(
@@ -20030,13 +20023,13 @@ exit 1
             encoding: 'utf8',
             env: {
               ...lifecycleProbeEnv,
-              HB_PID: victimPid,
+              HB_PID: String(victimPid),
               HB_START_TICKS: '1',
             },
           },
         );
         expect(mismatch.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(true);
+        expect(isAlive(victimPid)).toBe(true);
         expect(readFileSync(lifecycleProbeOut, 'utf8')).toContain(
           'STUB_GH_RAN',
         );
@@ -20050,20 +20043,25 @@ exit 1
             encoding: 'utf8',
             env: {
               ...lifecycleProbeEnv,
-              HB_PID: victimPid,
+              HB_PID: String(victimPid),
               HB_START_TICKS: victimTicks,
             },
           },
         );
         expect(match.status).toBe(0);
-        expect(processIsAlive(victimPid)).toBe(false);
-      } finally {
-        try {
-          process.kill(Number(victimPid), 'SIGKILL');
-        } catch {
-          // already gone — the match arm killed it
+        // TERM can be delivered after the shell returns. Observe the zombie
+        // before testing isAlive so a missing PID cannot satisfy this arm.
+        const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + 5_000;
+        while (processState(victimPid) !== 'Z' && Date.now() < deadline) {
+          Atomics.wait(waitBuffer, 0, 0, 10);
         }
+        expect(processState(victimPid)).toBe('Z');
+        expect(isAlive(victimPid)).toBe(false);
+      } finally {
+        victim.kill('SIGKILL');
         rmSync(lifecycleProbeDir, { recursive: true, force: true });
+        await once(victim, 'close');
       }
       // Drain witness: the terminal PATCH waits the in-flight stamp out.
       // A near-fresh stamp (63–64s old) makes finalize wait its remaining
