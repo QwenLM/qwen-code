@@ -83,8 +83,10 @@ export const SCRIPT_LIMITS = Object.freeze({
   maxOutputTokens: 16000,
   /** Execution budget of every script, separate from polling. */
   cellTimeoutMs: 30 * 60_000,
-  defaultYieldMs: 10_000,
+  defaultYieldMs: 30_000,
   maxYieldMs: 60_000,
+  /** Shortest wait on a running cell; bounds how fast a model can poll. */
+  minWaitYieldMs: 10_000,
   /** Longest uninterrupted stretch of guest execution; catches loops that never await a tool call while the budget is paused. */
   maxSyncMs: 60_000,
   /** Per-script budget for searchTools, describeTool({format:"schema"}) and describeNamespace, all answered by the host. */
@@ -152,6 +154,13 @@ export interface ScriptResult {
   pendingCalls?: ScriptPendingCall[];
   /** Carried apart from `output` so a poll boundary cannot detach it from the completion. */
   returnValue?: string;
+}
+/** Running totals of one script, for telemetry. */
+export interface ScriptUsage {
+  /** Tool result bytes charged to the script, including rejected oversized results. */
+  resultBytes: number;
+  /** searchTools, describeTool and describeNamespace calls. */
+  lookups: number;
 }
 /** searchTools usage of one script, for evaluating discovery quality. */
 export interface ScriptSearchStats {
@@ -291,6 +300,7 @@ export interface ScriptRequest extends ScriptToolSet {
   timeoutMs: number;
   onOutput?(text: string): void;
   onImage?(image: ScriptImage): void;
+  onUsage?(usage: ScriptUsage): void;
 }
 export interface ScriptHost {
   call(name: string, args: JsonObject): Promise<JsonValue>;
@@ -300,8 +310,8 @@ export interface ScriptHost {
   discover?(request: ScriptDiscoveryRequest): ToolDiscoveryResult;
   /** Restore state inside the runtime's execution budget and cancellation boundary. */
   storeSnapshot?(): Promise<JsonObject>;
-  /** Host-only invalidation when a value never reaches the VM. */
-  discardResult?(value: JsonValue): void;
+  /** Host-only invalidation when a value never reaches the VM; returns the host call ID it belonged to. */
+  discardResult?(value: JsonValue, tooLarge?: boolean): string | undefined;
   /** Reports whether a child call is in its permission check, which may wait for a human. */
   subscribeApprovalWait?(listener: (waiting: boolean) => void): () => void;
 }

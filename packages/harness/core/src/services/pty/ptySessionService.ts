@@ -435,6 +435,7 @@ interface PtySession {
   writeQueue: Promise<void>;
   disposables: TerminalPtyDisposable[];
   idleTimer?: ReturnType<typeof setTimeout>;
+  onIdleTimeout?: () => Promise<void>;
   exitListeners: Set<(exitCode: number, signal?: number) => void>;
   dataListeners: Set<(data: string) => void>;
 }
@@ -1008,6 +1009,14 @@ export class PtySessionService {
     );
   }
 
+  setIdleTimeoutHandler(
+    config: Config,
+    pid: number,
+    handler: () => Promise<void>,
+  ): void {
+    this.requireSessionByPid(ownerKeyForConfig(config), pid).onIdleTimeout = handler;
+  }
+
   onExitByPid(
     config: Config,
     pid: number,
@@ -1335,7 +1344,13 @@ export class PtySessionService {
     if (session.idleTimer) clearTimeout(session.idleTimer);
     session.idleTimer = setTimeout(() => {
       if (!session.disposed) {
-        void this.disposeSession(session, { kill: true }).catch((error) => {
+        // For a live background task, let its owner settle the execution as well
+        // as the terminal. Naturally exited sessions only need disposal here.
+        const cleanup =
+          !session.closed && session.onIdleTimeout
+            ? session.onIdleTimeout()
+            : this.disposeSession(session, { kill: true });
+        void cleanup.catch((error) => {
           runLogger.warn(`[PTY] idle cleanup failed: ${getErrorMessage(error)}`);
         });
       }

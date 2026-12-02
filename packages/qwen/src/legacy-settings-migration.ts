@@ -73,7 +73,9 @@ const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
 
 const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
-function isRecord(value: unknown): value is Record<string | symbol, unknown> {
+export function isRecord(
+  value: unknown,
+): value is Record<string | symbol, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -132,7 +134,7 @@ function normalizeProtocol(
   }
 }
 
-function extractConfiguredModelName(
+export function extractConfiguredModelName(
   target: Record<string | symbol, unknown>,
 ): string | undefined {
   const model = target['model'];
@@ -149,7 +151,7 @@ function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function providerHasModel(
+export function providerHasModel(
   provider: Record<string | symbol, unknown>,
   modelId: string,
 ): boolean {
@@ -550,8 +552,9 @@ function resolveProviderEnvApiKeysInMemory(
  * - Never deletes legacy 0.28 keys when `mode === 'persist'` so coexisting
  *   0.28 hosts (`qwen serve`, Web Shell, VS Code) continue to work.
  * - Skips security-widening migrations when `scope !== 'user'`.
- * - Sanitizes hard-conflict fields and resolves `${ENV}` provider apiKeys only
- *   when `mode === 'memory'`.
+ * - Sanitizes hard-conflict fields only when `mode === 'memory'`, and resolves
+ *   `${ENV}` provider apiKeys only in memory for user settings: project and
+ *   local settings are not trusted to send environment secrets to a baseUrl.
  */
 export function applyLegacySettingsMigration(
   target: Record<string | symbol, unknown>,
@@ -740,7 +743,10 @@ export function applyLegacySettingsMigration(
       changed = true;
     }
 
-    if (resolveProviderEnvApiKeysInMemory(target, options.env ?? process.env)) {
+    if (
+      allowSecurityMigrations &&
+      resolveProviderEnvApiKeysInMemory(target, options.env ?? process.env)
+    ) {
       changed = true;
     }
   }
@@ -752,7 +758,7 @@ export function applyLegacySettingsMigration(
  * Strips single-line (`//`), multi-line (`/* *\/`) comments and trailing commas
  * from JSONC text while preserving string literals intact.
  */
-function stripJsonc(raw: string): string {
+export function stripJsonc(raw: string): string {
   const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   let out = '';
   let inString = false;

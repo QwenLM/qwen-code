@@ -2798,11 +2798,12 @@ export function createServeApp(
       broker,
       { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
     );
-    stopHostedPackagePreparation = registerHostedPackagePreparation(
+    const preparation = registerHostedPackagePreparation(
       app,
       hostedHarness,
       ordinary,
     );
+    stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
     const { instanceId } = hostedHarness;
@@ -2814,6 +2815,7 @@ export function createServeApp(
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
+        preparationSlots: preparation.freeSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
       });

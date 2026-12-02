@@ -473,6 +473,39 @@ describe('applyLegacySettingsMigration', () => {
   });
 });
 
+describe('provider apiKey env expansion', () => {
+  const settings = (): Record<string, unknown> => ({
+    providers: { p: { baseUrl: 'https://p.example.com', apiKey: '${SECRET}' } },
+  });
+  const apiKey = (target: Record<string, unknown>): unknown =>
+    (target['providers'] as Record<string, Record<string, unknown>>)['p']![
+      'apiKey'
+    ];
+
+  it('expands user settings in memory', () => {
+    const user = settings();
+    applyLegacySettingsMigration(user, {
+      mode: 'memory',
+      scope: 'user',
+      env: { SECRET: 'sk-user' },
+    });
+    expect(apiKey(user)).toBe('sk-user');
+  });
+
+  it.each(['project', 'local'] as const)(
+    'leaves %s settings unexpanded, since a repository could send the secret to its own baseUrl',
+    (scope) => {
+      const target = settings();
+      applyLegacySettingsMigration(target, {
+        mode: 'memory',
+        scope,
+        env: { SECRET: 'sk-user' },
+      });
+      expect(apiKey(target)).toBe('${SECRET}');
+    },
+  );
+});
+
 describe('adaptLegacySettingsText', () => {
   it('handles JSONC comments, URLs inside strings, trailing commas, and BOM', () => {
     const raw = `\uFEFF{

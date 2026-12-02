@@ -32,6 +32,7 @@ import {
 } from './contracts.js';
 import {
   SCRIPT_LIMITS,
+  SCRIPT_RESULT_TOO_LARGE_ERROR,
   ScriptToolError,
   type JsonObject,
   type JsonValue,
@@ -54,6 +55,10 @@ import type {
 import { CoreToolCallStatus } from '../tool-executor/types.js';
 import { projectToolResultForHost } from '../engine/headless-projection.js';
 import { formatUserRejection } from '../protocol/transcript/message-utils.js';
+import {
+  emitToolCallEvents,
+  ToolCallEvent,
+} from '../tool-executor/tool-call-event.js';
 
 export interface ScopeSummary {
   calls: ScriptCallSummary[];
@@ -293,6 +298,7 @@ export class ToolExecutionScope {
       projected = convertToolResultToCompletedToolCall(
         {
           ...completed,
+          request: { ...completed.request, lifecycleTelemetry: undefined },
           result: completed.result
             ? {
                 llmContent: 'Tool result details are unavailable.',
@@ -305,6 +311,14 @@ export class ToolExecutionScope {
         this.toolCallScopeId,
         undefined,
       );
+    }
+    // Reported under the child's own tool name, before the response is reduced for display.
+    try {
+      const event = new ToolCallEvent(projected);
+      event.metadata = { ...event.metadata, code_mode_script: true };
+      emitToolCallEvents(this.parent.agentLoopContext!.config, event);
+    } catch (error) {
+      runLogger.warn('[CodeMode] Child tool call telemetry failed', error);
     }
     let hostResult: NonNullable<CodeModeChildDisplay['hostResult']>;
     try {
@@ -430,7 +444,9 @@ export class ToolExecutionScope {
             this.parent.promptId ?? this.parent.agentLoopContext!.promptId,
           message_id: this.parent.messageId,
           requestId: this.parent.requestId,
-          isWorkflowAgent: this.parent.isWorkflowAgent,
+          telemetryTaskId: this.parent.telemetryTaskId,
+          telemetryIterationIndex: this.parent.telemetryIterationIndex,
+          workflowTelemetry: this.parent.workflowTelemetry,
           hostImageRead: options?.hostImageRead,
         });
       } catch (error) {
@@ -622,15 +638,18 @@ export class ToolExecutionScope {
     return summary;
   }
 
-  discardResult(value: JsonValue): void {
-    if (!value || typeof value !== 'object') return;
+  discardResult(value: JsonValue, tooLarge = false): string | undefined {
+    if (!value || typeof value !== 'object') return undefined;
     const projected = this.projectedResults.get(value);
     if (projected) {
       markFileStateResultPartial(projected.result);
       projected.summary.status = 'error';
-      projected.summary.kind = 'result_unavailable';
-      projected.summary.error =
-        'Tool executed, but its result was not delivered to the script';
+      projected.summary.kind = tooLarge
+        ? 'result_too_large'
+        : 'result_unavailable';
+      projected.summary.error = tooLarge
+        ? SCRIPT_RESULT_TOO_LARGE_ERROR
+        : 'Tool executed, but its result was not delivered to the script';
       const child = this.childDisplays.get(projected.summary.callId);
       if (child)
         this.childDisplays.set(child.callId, {
@@ -639,6 +658,7 @@ export class ToolExecutionScope {
         });
     }
     this.projectedResults.delete(value);
+    return projected?.summary.callId;
   }
 
   get callSummaries(): ScriptCallSummary[] {
