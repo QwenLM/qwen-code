@@ -16,6 +16,7 @@ import {
   createHostedExtensionsManager,
   registerHostedConfigurationRoutes,
 } from './hosted-harness-session/configuration-routes.js';
+import { registerHostedEventPushRoute } from './hosted-harness-session/event-ingest.js';
 import { registerHostedInteractionRoutes } from './hosted-harness-session/interaction-routes.js';
 import {
   registerHostedCloseRoutes,
@@ -64,7 +65,8 @@ export function registerHostedHarnessSessionRoutes(
 ): {
   owns: (id: string) => boolean;
   accepting: () => boolean;
-  freeColdOpenSlots: () => number;
+  freeClaimSlots: () => number;
+  stopWriterRenewal: (id: string) => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
 } {
@@ -321,6 +323,7 @@ export function registerHostedHarnessSessionRoutes(
     options,
     cleanupOriginalRecovery,
   });
+  registerHostedEventPushRoute(app, sessions, epoch);
   registerHostedCancellationRoutes(app, sessions);
   registerHostedFileAndTitleRoutes({ app, sessions, brokerOptions });
   registerHostedAutomationRoutes(app, sessions);
@@ -335,7 +338,16 @@ export function registerHostedHarnessSessionRoutes(
 
   return {
     accepting: acceptingWork,
-    freeColdOpenSlots: () => (acceptingWork() ? freeColdOpenSlots() : 0),
+    freeClaimSlots: () => {
+      if (!acceptingWork()) return 0;
+      const max = options?.maxSessions;
+      if (max === undefined) return freeColdOpenSlots();
+      // Counts only claims: a push create past the limit is still served.
+      // A reopening resident appears in both collections until its open finishes.
+      const held = new Set([...sessions.keys(), ...openings.inFlight]).size;
+      return Math.max(0, Math.min(freeColdOpenSlots(), max - held));
+    },
+    stopWriterRenewal: (id) => sessions.get(id)?.stores?.stopWriterRenewal(),
     beginOperation: instance?.beginOperation,
     owns: (id) =>
       [...sessions.keys(), ...openings.inFlight].some(

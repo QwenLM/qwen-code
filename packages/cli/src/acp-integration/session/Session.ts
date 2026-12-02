@@ -5,6 +5,7 @@
  */
 
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
+import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -16,6 +17,13 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  CodeModeToolTiming,
+  getToolApiDurationOverlap,
+  PermissionNotificationTiming,
+  runWithToolApiTiming,
+  type ToolTimeRange,
+} from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import {
   WorkflowKeywordEvent,
   LoopReason,
@@ -34,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
   runAgentLoop,
@@ -57,6 +66,10 @@ import {
 import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { codeModeToolResultStamp } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
+import {
+  createTextAttachmentReference,
+  TEXT_ATTACHMENT_METADATA,
+} from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
   buildSessionHistoryFromConversation,
   cloneApiHistory,
@@ -95,7 +108,9 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import lockfile from 'proper-lockfile';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
@@ -381,6 +396,7 @@ import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
@@ -394,6 +410,7 @@ import {
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
+import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import type { SessionAttachmentReference } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -1536,6 +1553,21 @@ function truncateTurnText(text: string): {
       ? TURN_RESULT_TEXT_MAX_CHARS - 1
       : TURN_RESULT_TEXT_MAX_CHARS;
   return { text: text.slice(0, end), truncated: true };
+}
+
+function storedTextAttachmentReferences(content: ContentBlock[]): Part[] {
+  return content.flatMap((block) => {
+    const absolutePath = block._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+    if (
+      block.type !== 'resource' ||
+      !('text' in block.resource) ||
+      typeof absolutePath !== 'string' ||
+      !path.isAbsolute(absolutePath)
+    ) {
+      return [];
+    }
+    return [createTextAttachmentReference(block.resource.uri, absolutePath)];
+  });
 }
 
 function stripReferencedAttachmentDataParts(
@@ -2699,6 +2731,9 @@ export class Session implements SessionContext {
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
   private sessionReasoningSelection?: ReasoningSelection;
+  private pendingWorkspaceModelPreferences?: NonNullable<
+    LoadedSettings['merged']['model']
+  >;
   private readonly restoredHistoryGaps?: HistoryGap[];
   private historySnapshotBoundary?: { hash: string; prefixLength: number };
   /**
@@ -2739,6 +2774,9 @@ export class Session implements SessionContext {
     ) => void,
     /** The Mod row sites the client draws. */
     private readonly modRowSites: readonly ModRenderSite[] = [],
+    private readonly setCommandReasoningEffort?: (
+      effort: ReasoningEffort,
+    ) => Promise<void>,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -3533,10 +3571,8 @@ export class Session implements SessionContext {
         : buildPermissionRequestContent(confirmationDetails);
     // Resolves against the parent session's registry; per-agent MCP tools
     // fall back to the bare tool name (the mcp details still carry serverName).
-    const { title, locations, kind } = this.toolCallEmitter.resolveToolMetadata(
-      approval.name,
-      rawArgs,
-    );
+    const { title, titleIsMachine, locations, kind } =
+      this.toolCallEmitter.resolveToolMetadata(approval.name, rawArgs);
     const params: RequestPermissionRequest = {
       sessionId: this.sessionId,
       options: permissionOptions,
@@ -3553,6 +3589,7 @@ export class Session implements SessionContext {
         rawInput: rawArgs,
         _meta: {
           toolName: approval.name,
+          ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
           workflowApproval: true,
           ...(isBackgrounded ? { backgroundWorkflowApproval: true } : {}),
           ...(isBackgrounded && channelWorkflowOrigin
@@ -6538,6 +6575,7 @@ export class Session implements SessionContext {
     let promptFailureMessage: string | undefined;
     if (turnRecording) turnRecording.startedAt = Date.now();
     try {
+      this.applyPendingWorkspaceModelPreferences();
       const reasoningMeta = (params as { _meta?: Record<string, unknown> })
         ._meta;
       if (
@@ -7492,14 +7530,19 @@ export class Session implements SessionContext {
               const resourceLinks = params.prompt
                 .filter((block) => block.type === 'resource_link')
                 .map((block) => structuredClone(block));
+              const storedReferences =
+                storedTextAttachmentReferences(modelPromptBlocks);
               recordUserTurn(this.config, {
                 kind: 'user',
-                message: promptText,
+                message: storedReferences.length
+                  ? [...storedReferences, { text: promptText }]
+                  : promptText,
                 goalPermit: goalTurn?.permit,
                 payload:
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
                   attachmentReferences ||
+                  storedReferences.length > 0 ||
                   resourceLinks.length > 0
                     ? {
                         displayText: promptDisplayText ?? promptText,
@@ -7560,6 +7603,9 @@ export class Session implements SessionContext {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
                   },
+                  ...(!channelTurn && this.setCommandReasoningEffort
+                    ? { setReasoningEffort: this.setCommandReasoningEffort }
+                    : {}),
                   ...(!isRetry &&
                   !channelTurn &&
                   modelPrompt === undefined &&
@@ -7611,12 +7657,18 @@ export class Session implements SessionContext {
                 goalTurn?.origin !== 'runtime' &&
                 !isRetry
               ) {
+                const storedReferences =
+                  storedTextAttachmentReferences(modelPromptBlocks);
                 recordUserTurn(this.config, {
                   kind: 'user',
-                  message: promptText,
+                  message: storedReferences.length
+                    ? [...storedReferences, { text: promptText }]
+                    : promptText,
                   goalPermit: goalTurn?.permit,
                   payload:
-                    promptDisplayText !== undefined || inputAnnotations
+                    promptDisplayText !== undefined ||
+                    inputAnnotations ||
+                    storedReferences.length > 0
                       ? {
                           displayText: promptDisplayText ?? promptText,
                           hookContext: '',
@@ -9976,8 +10028,9 @@ export class Session implements SessionContext {
           await this.messageEmitter.emitAgentMessage(stopOutput.systemMessage);
         }
 
-        if (stopOutput?.isBlockingDecision()) {
-          externalReason = stopOutput.getEffectiveReason();
+        const stopContinuation = stopOutput?.getContinuationReason();
+        if (stopContinuation !== undefined) {
+          externalReason = stopContinuation;
           stopHookIterationCount++;
           stopHookReasons = [...stopHookReasons, externalReason];
           stopHookCount = response.stopHookCount ?? 1;
@@ -12755,7 +12808,10 @@ export class Session implements SessionContext {
           ).length;
         if (everyAttachmentBlockHasAReference) {
           recorder?.recordMidTurnUserMessage(
-            stripReferencedAttachmentDataParts(built, message.content),
+            [
+              ...storedTextAttachmentReferences(message.content),
+              ...stripReferencedAttachmentDataParts(built, message.content),
+            ],
             displayText,
             undefined,
             message.attachmentReferences,
@@ -13813,6 +13869,9 @@ export class Session implements SessionContext {
       }
 
       const entry = monitorRegistry.get(meta.monitorId);
+      const monitorLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13826,10 +13885,11 @@ export class Session implements SessionContext {
             meta.ownerAgentId,
           ),
         toolUseId: meta.toolUseId,
+        label: monitorLabel,
         todoWorkChainId: meta.todoWorkChainId,
         structured: entry
           ? {
-              description: truncateNotificationLabel(entry.description),
+              description: monitorLabel,
               eventCount: meta.eventCount,
               droppedLines: entry.droppedLines || undefined,
             }
@@ -13844,6 +13904,9 @@ export class Session implements SessionContext {
     shellRegistry.setStatusChangeCallback(this.#shellStatusChangeCallback);
     shellRegistry.setNotificationCallback((displayText, modelText, meta) => {
       const entry = shellRegistry.get(meta.shellId);
+      const shellLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13853,10 +13916,10 @@ export class Session implements SessionContext {
         kind: 'shell',
         continuesTodoStopGuardWorkChain:
           !this.todoStopGuardBackgroundBaseline.shells.has(meta.shellId),
+        toolUseId: meta.toolUseId ?? entry?.toolUseId,
+        label: shellLabel,
         todoWorkChainId: meta.todoWorkChainId,
-        structured: entry
-          ? { commandLabel: truncateNotificationLabel(entry.description) }
-          : undefined,
+        structured: shellLabel ? { commandLabel: shellLabel } : undefined,
       });
     });
 
@@ -14616,13 +14679,14 @@ export class Session implements SessionContext {
           // leave the store, as #executePrompt does for every non-Goal turn,
           // or the notification's tool results would be stamped as evidence
           // for a turn that never made those calls.
+          const turnLabel = this.#backgroundNotificationLabel(item);
           const turn: BackgroundNotificationTurn = (item.turn ??= {
             turnId: `${this.sessionId}########notification${randomUUID()}`,
             taskId: item.taskId,
             kind: item.kind,
             ...(item.toolUseId ? { toolUseId: item.toolUseId } : {}),
             ...(item.sourceTurnId ? { sourceTurnId: item.sourceTurnId } : {}),
-            ...(item.label ? { label: item.label } : {}),
+            ...(turnLabel ? { label: turnLabel } : {}),
             startedAt: Date.now(),
           });
           const channelTask = item.todoWorkChainId
@@ -15249,6 +15313,12 @@ export class Session implements SessionContext {
     });
   }
 
+  #backgroundNotificationLabel(
+    item: Pick<QueuedBackgroundNotification, 'label'>,
+  ): string | undefined {
+    return item.label ? truncateNotificationLabel(item.label) : undefined;
+  }
+
   async #emitBackgroundNotificationResponse(
     item: QueuedBackgroundNotification,
     text: string,
@@ -15285,12 +15355,7 @@ export class Session implements SessionContext {
         channelTaskOutput = true;
       }
     }
-    const rawLabel =
-      item.label ??
-      (item.kind === 'agent'
-        ? undefined
-        : (item.structured?.description ?? item.structured?.commandLabel));
-    const label = rawLabel ? truncateNotificationLabel(rawLabel) : undefined;
+    const label = this.#backgroundNotificationLabel(item);
     if (text && !partial && !signal.aborted)
       this.mods?.rememberCompletedReply(text);
     const update: SessionUpdate = {
@@ -15861,6 +15926,26 @@ export class Session implements SessionContext {
     return getDefaultReasoningConfig(this.config, this.settings);
   }
 
+  reloadWorkspaceModelPreferences(
+    model: LoadedSettings['merged']['model'],
+  ): boolean {
+    this.pendingWorkspaceModelPreferences = model ?? {};
+    if (!this.isIdle()) return false;
+    this.applyPendingWorkspaceModelPreferences();
+    return true;
+  }
+
+  private applyPendingWorkspaceModelPreferences(): void {
+    const model = this.pendingWorkspaceModelPreferences;
+    if (!model) return;
+    this.pendingWorkspaceModelPreferences = undefined;
+    this.config.setWorkspaceModelPreferences?.(
+      copyModelPreferences(model.preferences),
+      model.reasoningEffort,
+      this.sessionReasoningSelection !== undefined,
+    );
+  }
+
   reloadReasoningSelection(): void {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
@@ -15877,6 +15962,54 @@ export class Session implements SessionContext {
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
     return this.sessionReasoningSelection;
+  }
+
+  seedReasoningDefault(effort: ReasoningEffort): boolean {
+    if (
+      this.requiresManagedConversationBinding ||
+      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
+      this.config.getExecutionEnvironment?.()
+    ) {
+      return false;
+    }
+
+    try {
+      const userSettingsPath = this.settings.user.path;
+      mkdirSync(path.dirname(userSettingsPath), { recursive: true });
+      // Workspace daemons may share the same user default across processes.
+      const unlock = lockfile.lockSync(userSettingsPath, { realpath: false });
+      try {
+        if (
+          !this.settings.reloadScopesFromDiskAtomically([
+            SettingScope.User,
+            SettingScope.Workspace,
+          ])
+        ) {
+          return false;
+        }
+        const model = this.settings.merged.model;
+        const modelKey = this.config.getModelPreferenceKey({
+          includeInactive: true,
+        });
+        if (
+          model?.reasoningEffort !== undefined ||
+          (model?.generationConfig && 'reasoning' in model.generationConfig) ||
+          (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
+        ) {
+          return false;
+        }
+        this.writeReasoningSelection(
+          getPersistScopeForModelSelection(this.settings),
+          effort,
+        );
+        return true;
+      } finally {
+        unlock();
+      }
+    } catch (error) {
+      debugLogger.debug('Could not initialize the reasoning default:', error);
+      return false;
+    }
   }
 
   persistReasoningSelection(selection: ReasoningSelection): void {
@@ -15936,7 +16069,11 @@ export class Session implements SessionContext {
     modelId: string,
     options: { persist: boolean },
   ): void {
-    const rawSelection = this.settings.merged.model?.reasoningEffort;
+    const hasWorkspacePreference =
+      this.config.hasWorkspaceModelReasoningPreference?.();
+    const rawSelection = hasWorkspacePreference
+      ? undefined
+      : this.settings.merged.model?.reasoningEffort;
     let hasSessionSelection = this.sessionReasoningSelection !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
@@ -15968,6 +16105,7 @@ export class Session implements SessionContext {
       hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
       this.sessionReasoningSelection = undefined;
+      if (hasWorkspacePreference) return;
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
       supported = supportsPreference(selection);
@@ -17342,6 +17480,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
+      parentTiming: CodeModeToolTiming;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17403,7 +17542,12 @@ export class Session implements SessionContext {
     let producerObserved = false;
     let terminalStatus: 'success' | 'error' | 'cancelled' | undefined;
     // Released when the call ends, however it ends, as the core scheduler does.
-    let builtInvocation: { release?: () => Promise<void> } | undefined;
+    let builtInvocation:
+      | Pick<
+          ToolInvocation<Record<string, unknown>, ToolResult>,
+          'release' | 'getAttributedDurationMs'
+        >
+      | undefined;
     let toolType: 'native' | 'mcp' = 'native';
     let mcpServerName: string | undefined = undefined;
     const guardContext: { policyToolName?: string } = {};
@@ -17465,6 +17609,45 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
+    const apiRanges: ToolTimeRange[] = [];
+    let permissionNotificationTiming: PermissionNotificationTiming | undefined;
+    let codeModeTiming:
+      | { execution: ToolTimeRange; children: CodeModeToolTiming }
+      | undefined;
+    const durationFields = (durationMs: number, name: string) => {
+      const call: ToolTimeRange = [startTime, startTime + durationMs];
+      codeModeContext?.parentTiming.recordChild(
+        durationMs > 0 ? call : undefined,
+        apiRanges,
+        permissionNotificationTiming,
+      );
+      const attributed = builtInvocation?.getAttributedDurationMs?.();
+      const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
+      permissionNotificationTiming?.finishTool(
+        name,
+        call,
+        apiRanges,
+        apiOverlap,
+      );
+      return {
+        duration_ms: durationMs,
+        started_at_ms: startTime,
+        ...(apiOverlap === undefined
+          ? {}
+          : { duration_overlap_ms: apiOverlap }),
+        ...(codeModeTiming
+          ? codeModeTiming.children.finish(
+              name,
+              call,
+              codeModeTiming.execution,
+              apiRanges,
+              permissionNotificationTiming,
+            )
+          : attributed === undefined
+            ? {}
+            : { duration_attributed_ms: attributed }),
+      };
+    };
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
@@ -17518,8 +17701,7 @@ export class Session implements SessionContext {
           prompt_id: promptId,
           function_name: toolName,
           function_args: args,
-          duration_ms: durationMs,
-          started_at_ms: startTime,
+          ...durationFields(durationMs, toolName),
           status,
           execution_status: executionStatus,
           success: false,
@@ -17810,8 +17992,19 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
+    const runInToolContext = <T>(
+      run: () => Promise<T>,
+      notification?: PermissionNotificationTiming,
+    ): Promise<T> =>
+      runWithToolApiTiming(
+        this.config.getSessionId(),
+        apiRanges,
+        { prompt_id: promptId, call_id: callId },
+        () => runInToolSpanContext(toolSpan, run),
+        notification,
+      );
     try {
-      return await runInToolSpanContext(toolSpan, async () => {
+      return await runInToolContext(async () => {
         const entryCancellation = cancelBeforeExecutionIfAborted(toolName);
         if (entryCancellation) return entryCancellation;
 
@@ -19110,12 +19303,18 @@ export class Session implements SessionContext {
               );
 
               if (hooksEnabled && messageBus) {
-                this.fireNotificationHookWithTerminalSequence(
-                  messageBus,
-                  `Qwen Code needs your permission to use ${toolName}`,
-                  NotificationType.PermissionPrompt,
-                  'Permission needed',
-                  hookOwner,
+                const notification = (permissionNotificationTiming ??=
+                  new PermissionNotificationTiming());
+                void runInToolContext(
+                  () =>
+                    this.fireNotificationHookWithTerminalSequence(
+                      messageBus,
+                      `Qwen Code needs your permission to use ${toolName}`,
+                      NotificationType.PermissionPrompt,
+                      'Permission needed',
+                      hookOwner,
+                    ),
+                  notification,
                 );
               }
 
@@ -19163,6 +19362,9 @@ export class Session implements SessionContext {
                   // frame already ships _meta.toolName; mirror it here.
                   _meta: {
                     toolName,
+                    ...(this.toolCallEmitter.isMachineTitleTool(toolName, args)
+                      ? { titleIsMachine: true }
+                      : {}),
                     ...interactionMetaFields(confirmationDetails),
                     ...(qwenTodoApproval ? { qwenTodoApproval } : {}),
                   },
@@ -19758,6 +19960,7 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
+                const childTimings = new CodeModeToolTiming();
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19806,7 +20009,11 @@ export class Session implements SessionContext {
                         queueToolResultRecord,
                         nestedCallId,
                         onFullTurnModel,
-                        { parentCallId: callId, source: 'code_mode' },
+                        {
+                          parentCallId: callId,
+                          source: 'code_mode',
+                          parentTiming: childTimings,
+                        },
                       ),
                     );
                     if (nested.stopAfterPermissionCancel) {
@@ -19894,6 +20101,7 @@ export class Session implements SessionContext {
                   admissionTail = admitted.catch(() => undefined);
                   return admitted.then(() => result);
                 };
+                const executionStart = Date.now();
                 try {
                   toolResult = await runWithToolCallRuntime(
                     {
@@ -19906,6 +20114,10 @@ export class Session implements SessionContext {
                   nestedAbortController.abort();
                   await admissionTail;
                   await Promise.all(executing);
+                  codeModeTiming = {
+                    execution: [executionStart, Date.now()],
+                    children: childTimings,
+                  };
                 }
               }
               executeReturned = true;
@@ -20385,8 +20597,7 @@ export class Session implements SessionContext {
                 : {}),
               function_name: toolName,
               function_args: args,
-              duration_ms: durationMs,
-              started_at_ms: startTime,
+              ...durationFields(durationMs, toolName),
               status,
               execution_status: executionStatus,
               success: succeeded,
@@ -20554,7 +20765,7 @@ export class Session implements SessionContext {
             },
           );
         }
-      }); // end runInToolSpanContext
+      }); // end runInToolContext
     } catch (e) {
       // A Managed Runtime call without a known outcome has no result to
       // report: the prompt fails, and the session refuses to continue.
@@ -20833,7 +21044,10 @@ export class Session implements SessionContext {
     const FILE_URI_SCHEME = 'file://';
     const sshWorkspace = Boolean(this.config.getExecutionEnvironment?.());
 
-    const embeddedContext: EmbeddedResourceResource[] = [];
+    const embeddedContext: Array<{
+      resource: EmbeddedResourceResource;
+      absolutePath?: string;
+    }> = [];
     const attachmentParts: Part[] = [];
     const extensionMentions = new Map<string, string>();
     const mcpServerMentions = new Map<string, string>();
@@ -20933,7 +21147,14 @@ export class Session implements SessionContext {
           }
         }
         case 'resource': {
-          embeddedContext.push(part.resource);
+          const absolutePath = part._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+          embeddedContext.push({
+            resource: part.resource,
+            ...(typeof absolutePath === 'string' &&
+            path.isAbsolute(absolutePath)
+              ? { absolutePath }
+              : {}),
+          });
           return { text: `@${part.resource.uri}` };
         }
         default: {
@@ -21091,11 +21312,21 @@ export class Session implements SessionContext {
     }
 
     // Process embedded context from resource blocks
-    for (const contextPart of embeddedContext) {
+    for (const { resource: contextPart, absolutePath } of embeddedContext) {
       // Type guard for text resources
       if ('text' in contextPart && contextPart.text) {
         referenceParts.push({
           text: `File: ${contextPart.uri}\n${contextPart.text}`,
+          ...(absolutePath
+            ? {
+                partMetadata: {
+                  [TEXT_ATTACHMENT_METADATA]: {
+                    uri: contextPart.uri,
+                    absolutePath,
+                  },
+                },
+              }
+            : {}),
         });
       }
       // Type guard for blob resources
@@ -21448,8 +21679,8 @@ export class Session implements SessionContext {
     notificationType: NotificationType,
     title?: string,
     owner?: HookExecutionOwner,
-  ): void {
-    void fireNotificationHook(
+  ): Promise<void> {
+    return fireNotificationHook(
       messageBus,
       message,
       notificationType,

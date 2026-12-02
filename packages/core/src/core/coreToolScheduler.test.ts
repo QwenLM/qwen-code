@@ -12,6 +12,11 @@ import { enforceFunctionResponseBudget } from '../tools/tool-response-finalizer.
 import { buildTranscriptMarker } from '../tools/agent/transcript-marker.js';
 import * as outputTruncation from '../tools/truncation.js';
 import * as sizeLoggers from '../telemetry/loggers.js';
+import {
+  PROMPT_HOOK_ID,
+  recordPromptHookTiming,
+  recordToolApiTiming,
+} from '../telemetry/tool-duration.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
 import { SpanStatusCode } from '@opentelemetry/api';
@@ -5311,6 +5316,55 @@ describe('CoreToolScheduler', () => {
     expectFailedToolSpan(ToolNames.SHELL, 'auto-denied', 'permission_denied');
   });
 
+  it('records API overlap for the AUTO classifier and PermissionDenied hook', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const logged = vi.spyOn(sizeLoggers, 'logToolCall');
+    const harness = hookedAutoScheduler(askingTool());
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        now += 1_000;
+        recordToolApiTiming('test-session-id', {
+          prompt_id: 'side-query:permission_classifier_stage1',
+          duration_ms: 1_000,
+        });
+        return { shouldBlock: true };
+      })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'blocked by classifier',
+        thinking: 'confirmed',
+      });
+    harness.hookSystem.firePermissionDeniedEvent.mockImplementationOnce(
+      async () => {
+        now += 2_000;
+        recordPromptHookTiming('test-session-id', {
+          prompt_id: PROMPT_HOOK_ID,
+          duration_ms: 2_000,
+        });
+      },
+    );
+
+    try {
+      await scheduleAndSettle(
+        harness,
+        shellRequest('denied-with-prompt-hook', 'touch review-fixture.txt'),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'denied-with-prompt-hook',
+          status: 'error',
+          duration_ms: 3_000,
+          duration_overlap_ms: 3_000,
+        }),
+      );
+    } finally {
+      logged.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it('routes only an exact blocked-action retry to one manual confirmation', async () => {
     queueClassifierBlocks(
       'dangerous shell command',
@@ -5498,6 +5552,101 @@ describe('CoreToolScheduler', () => {
     await vi.waitFor(() =>
       expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
     );
+  });
+
+  it('attributes late permission notification API time to the call and its queued sibling', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const logged = vi.spyOn(sizeLoggers, 'logToolCall');
+    const notification = deferred();
+    const adjustment = deferred<ReturnType<typeof recordPromptHookTiming>>();
+    const read = new MockTool({
+      name: ToolNames.READ_FILE,
+      kind: Kind.Read,
+      getDefaultPermission: async () => 'allow',
+      execute: async () => {
+        now += 20;
+        return textResult('read result');
+      },
+    });
+    const { scheduler, onToolCallsUpdate, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(read, askingTool()),
+        approvalMode: ApprovalMode.DEFAULT,
+        messageBus: hookBus(async (request) => {
+          if (request.eventName === 'Notification') {
+            now += 900;
+            await notification.promise;
+            now += 300;
+            adjustment.resolve(
+              recordPromptHookTiming('test-session-id', {
+                prompt_id: PROMPT_HOOK_ID,
+                duration_ms: 1_220,
+              }),
+            );
+          }
+          return hookResponse(`${request.eventName}-hook`, {});
+        }),
+        disableHooks: false,
+      });
+
+    try {
+      await scheduleBatch(
+        scheduler,
+        toolRequest(
+          'notification-sibling',
+          ToolNames.READ_FILE,
+          {},
+          'prompt-notification-timing',
+        ),
+        shellRequest('notification-timing', 'touch review-fixture.txt'),
+      );
+      const waiting = await waitForApproval(onToolCallsUpdate);
+      await waiting.confirmationDetails.onConfirm(
+        ToolConfirmationOutcome.ProceedOnce,
+      );
+      await vi.waitFor(() =>
+        expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-timing',
+          status: 'success',
+          duration_ms: 920,
+        }),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-sibling',
+          status: 'success',
+          duration_ms: 920,
+        }),
+      );
+      expect(
+        logged.mock.calls.map(([, event]) => event.duration_overlap_ms),
+      ).toEqual([undefined, undefined]);
+      notification.resolve();
+      await expect(adjustment.promise).resolves.toEqual({
+        functionName: ToolNames.SHELL,
+        promptId: 'prompt-notification-timing',
+        callId: 'notification-timing',
+        overlapMs: 920,
+        attributedDeltaMs: 0,
+        additional: [
+          {
+            functionName: ToolNames.READ_FILE,
+            overlapMs: 900,
+            attributedDeltaMs: 20,
+          },
+        ],
+      });
+    } finally {
+      notification.resolve();
+      logged.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('marks invalid PermissionRequest rewrites as pre-execution span failures', async () => {
@@ -11828,6 +11977,129 @@ describe('CoreToolScheduler telemetry spans', () => {
     );
     return { scheduler, onAllToolCallsComplete, onToolCallsUpdate, ensureTool };
   }
+
+  describe('parallel PreToolUse preparation', () => {
+    function prepareHooks(callIds: string[]) {
+      const started: string[] = [];
+      const responses = new Map(
+        callIds.map((id) => [id, deferred<HookExecutionResponse>()]),
+      );
+      const reply = (id: string, output: Record<string, unknown> = {}) => {
+        responses.get(id)!.resolve(hookResponse(id, output));
+      };
+      const hooks = hookBus((request) => {
+        const id = request.input?.['tool_call_id'];
+        if (request.eventName !== 'PreToolUse' || typeof id !== 'string')
+          return hookResponse('other', {});
+        started.push(id);
+        return responses.get(id)!.promise;
+      });
+      return { hooks, started, reply };
+    }
+
+    const read = (id: string) =>
+      toolRequest(id, ToolNames.READ_FILE, {}, 'parallel-hooks');
+
+    it('bounds parallel hooks and preserves call order across an exclusive tool', async () => {
+      vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+      const ids = ['read-a', 'read-b', 'read-c', 'shell', 'read-d'];
+      const { hooks, started, reply } = prepareHooks(ids);
+      const { scheduler, onAllToolCallsComplete } = buildScheduler({
+        hooks,
+        tools: [
+          new MockTool({ name: ToolNames.READ_FILE, kind: Kind.Read }),
+          new MockTool({ name: ToolNames.SHELL, kind: Kind.Execute }),
+        ],
+      });
+      const schedule = scheduler.schedule(
+        [
+          read('read-a'),
+          read('read-b'),
+          read('read-c'),
+          toolRequest(
+            'shell',
+            ToolNames.SHELL,
+            { command: 'pwd' },
+            'parallel-hooks',
+          ),
+          read('read-d'),
+        ],
+        new AbortController().signal,
+      );
+
+      try {
+        await vi.waitFor(() => expect(started).toEqual(['read-a', 'read-b']));
+        reply('read-b', { continue: false, stopReason: 'stop after tools' });
+        reply('read-a', {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            additionalContext: 'context for read-a',
+          },
+        });
+        await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 3)));
+        reply('read-c', { decision: 'deny', reason: 'decline read-c' });
+        await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 4)));
+        reply('shell');
+        await vi.waitFor(() => expect(started).toEqual(ids));
+        reply('read-d');
+        await schedule;
+        const calls = await settledLastBatch(onAllToolCallsComplete);
+        expect(calls.map(({ request }) => request.callId)).toEqual(ids);
+        expect(calls.map(({ status }) => status)).toEqual([
+          'success',
+          'error',
+          'error',
+          'success',
+          'success',
+        ]);
+        expect(partsJson(calls[0])).toContain('context for read-a');
+        expect(partsJson(calls[4])).not.toContain('context for read-a');
+        expectStatus(calls[1], 'error');
+        expect(calls[1].response.hookStopReason).toBe('stop after tools');
+        expectStatus(calls[2], 'error');
+        expect(calls[2].response.executionStatus).toBe('not_started');
+      } finally {
+        for (const id of ids) reply(id);
+        vi.unstubAllEnvs();
+        await schedule;
+      }
+    });
+
+    it('stops dispatching queued hooks when parallel preparation is cancelled', async () => {
+      vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', '2');
+      const ids = ['read-a', 'read-b', 'read-c'];
+      const { hooks, started, reply } = prepareHooks(ids);
+      const execute = vi.fn().mockResolvedValue(textResult('unexpected read'));
+      const { scheduler, onAllToolCallsComplete } = buildScheduler({
+        hooks,
+        tools: [
+          new MockTool({ name: ToolNames.READ_FILE, kind: Kind.Read, execute }),
+        ],
+      });
+      const controller = new AbortController();
+      const schedule = scheduler.schedule(ids.map(read), controller.signal);
+
+      try {
+        await vi.waitFor(() => expect(started).toEqual(['read-a', 'read-b']));
+        controller.abort();
+        reply('read-a');
+        reply('read-b');
+        await schedule;
+        const calls = await settledLastBatch(onAllToolCallsComplete);
+        expect(started).toEqual(['read-a', 'read-b']);
+        expect(execute).not.toHaveBeenCalled();
+        expect(calls.map(({ request }) => request.callId)).toEqual(ids);
+        for (const call of calls) {
+          expectStatus(call, 'cancelled');
+          expect(call.response.executionStatus).toBe('not_started');
+        }
+      } finally {
+        for (const id of ids) reply(id);
+        vi.unstubAllEnvs();
+        await schedule;
+      }
+    });
+  });
 
   type RunSingleToolOptions = SpanSchedulerOptions & {
     abortController?: AbortController;

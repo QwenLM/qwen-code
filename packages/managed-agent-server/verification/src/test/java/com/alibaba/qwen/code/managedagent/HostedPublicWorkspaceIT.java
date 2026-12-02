@@ -9,14 +9,19 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelRouteRepository;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -24,9 +29,11 @@ import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.CleanupMode;
@@ -41,9 +48,13 @@ import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -58,17 +69,23 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachmentsOf;
@@ -76,6 +93,7 @@ import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.connector
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.quote;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -93,6 +111,9 @@ class HostedPublicWorkspaceIT {
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRs8AAAAASUVORK5CYII=";
     private static final String PARK_INPUT = "G0_PARK_ACTION";
     private static final String WORK_POLL = "/internal/managed-harness-work/v1/poll";
+    private static final String WORK_REPLY = "/internal/managed-harness-work/v1/requests/";
+    private static final String WORK_ABANDON = "/internal/managed-harness-work/v1/claims:abandon";
+    private static final Duration PULL_ONLY_CLAIM_DEADLINE = Duration.ofSeconds(20);
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
     private final String tenant = UUID.randomUUID().toString();
@@ -110,11 +131,70 @@ class HostedPublicWorkspaceIT {
     private IsolatedManagedSchemaMySqlTestDatabase poolDatabase;
     private ServletWebServerApplicationContext pullReplica;
     private HostedEventStreamRelay pullSuccessorRelay;
+    private HostedEventStreamRelay pullPredecessorRelay;
     private boolean pullQuestion;
-    private boolean dropPullClaim;
+    private volatile boolean dropPullClaim;
+    // B polls without being in Java's pool configuration, so only its poll reaches it.
+    private boolean pullOutOfPool;
+    // New Sessions are placed by claim; B polls each Java replica in turn, so either can dispatch the first Turn.
+    private boolean firstPlacement;
+    // P5.1: Java configures no pool member, so both Harnesses reach it only through their polls.
+    private boolean pullOnly;
+    // A pull-only claim deadline shorter than the default, for a case that waits it out.
+    private Duration claimDeadline;
+    // P5.3: enable side queries, explicit model config and client-files relay in pull-only mode.
+    private boolean pullChannelExtras;
+    // P5.6: configure a two-model catalog in pull-only mode to verify startup options and initial model selection.
+    private boolean pullModelCatalog;
+    // P3.0 latency baseline: push with streams, push with ingest, or pull, on the same fixture and load.
+    private boolean latency;
+    private boolean latencyIngest;
+    // Keyed by prompt marker: a held model reply, and the model call that each marker's Turn made.
+    private final Map<String, CountDownLatch> latencyHolds = new ConcurrentHashMap<>();
+    private final Map<String, CountDownLatch> latencyCalls = new ConcurrentHashMap<>();
+    // Keyed by Session: when B's poll received its claim, and when B's writer acquisition succeeded.
+    private final Map<String, Long> latencyClaims = new ConcurrentHashMap<>();
+    private final Map<String, Long> latencyAcquires = new ConcurrentHashMap<>();
+    // B stays alive but its polls stop reaching Java; the last reply it received starts its stall.
+    private volatile boolean latencyPollsBlocked;
+    // P5.0 and P5.1: once B stops, A's polls report their real free slots, so A can claim a Session through its demand.
+    private volatile boolean recoveryClaimsByA;
+    private volatile long latencyLastPoll;
+    // P5.6: every writer acquisition per Session, as "writerId status".
+    private final Map<String, List<String>> storeAcquires = new ConcurrentHashMap<>();
+    // P5.6: B's polls report no free slot, so a lapsed reservation can go only to A.
+    private volatile boolean successorFull;
+    // P5.6: B was stopped on purpose, so a relay exchange it broke off is not a failure.
+    private volatile boolean successorStopped;
+    // P5.6: no create reaches B; the first copy B's poll was given is kept.
+    private volatile boolean withholdCreates;
+    private final AtomicReference<JsonNode> withheldCreate = new AtomicReference<>();
+    // P5.6: no lifecycle /load for this Session reaches B; the first copy B's poll was given is kept.
+    private volatile String withholdLifecycleLoadOf;
+    private final AtomicReference<JsonNode> withheldLifecycleLoad = new AtomicReference<>();
+    // P5.6: holds a side-query model reply so its holder can release the Session mid-query.
+    private volatile CountDownLatch holdSideQuery;
+    private final CountDownLatch sideQueryReached = new CountDownLatch(1);
+    // P5.6: a writer acquisition for this Session waits at the store relay until released.
+    private volatile String heldAcquireOf;
+    private final CountDownLatch acquireReached = new CountDownLatch(1);
+    private final CountDownLatch acquireReleased = new CountDownLatch(1);
+    // P5.6: the first request for heldAcquireOf that B's poll received.
+    private final AtomicReference<JsonNode> deliveredDuringLoad = new AtomicReference<>();
+    private final AtomicInteger successorPolls = new AtomicInteger();
+    // B's polls the relay has received and not yet answered, counted before the block is read.
+    private final AtomicInteger successorPollsInFlight = new AtomicInteger();
+    private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
     private final AtomicReference<JsonNode> reofferedPullClaim = new AtomicReference<>();
+    private final List<String> directPullSessionCalls = new CopyOnWriteArrayList<>();
+    private final AtomicReference<String> lostCancelPoll = new AtomicReference<>();
+    private final AtomicReference<String> lostCancelReply = new AtomicReference<>();
+    private final CountDownLatch cancelReplyRetried = new CountDownLatch(1);
+    private volatile String pullCancelTurn;
     private final AtomicReference<HttpRequest> predecessorCommit = new AtomicReference<>();
+    // The latest successful journal commit of each writer, for the late-writer control.
+    private final Map<String, HttpRequest> latestCommits = new ConcurrentHashMap<>();
     private JdbcTemplate jdbc;
     private int port;
     private Path decoy;
@@ -124,10 +204,15 @@ class HostedPublicWorkspaceIT {
     private String parkedShellOutcome;
     private String parkingSlice;
     private IsolatedManagedSchemaMySqlTestDatabase parkingDatabase;
+    private HostedLifecycleRelay parkingStore;
+    private Process parkingReplica;
+    private boolean parkingIngest;
+    private final AtomicInteger parkMarkers = new AtomicInteger();
     private Path hookRoot;
     private boolean definitionApproval;
     private String shellDecision = "allow";
     private boolean durableClose;
+    private boolean filesLifecycleV2;
     private boolean shellLifecycleV2;
     private boolean publicChildren;
     private boolean publicChildBackground;
@@ -145,10 +230,12 @@ class HostedPublicWorkspaceIT {
     private String shellFault;
     private HttpServer storeRelay;
     private ExecutorService relayExecutor;
+    private ExecutorService modelExecutor;
     private HostedShellOutputProbe shellProbe;
     private Map<String, Object> faultSession;
     private final List<byte[]> receiptRequests = new CopyOnWriteArrayList<>();
-    private final AtomicInteger receiptResponses = new AtomicInteger();
+    private final AtomicInteger validatedReceiptResponses = new AtomicInteger();
+    private final AtomicInteger receiptRestoreRefusals = new AtomicInteger();
     private final java.util.Set<String> answered = new java.util.HashSet<>();
     // Sessions whose first approval was answered by the operator who is not
     // the Session owner, proving R1's second-operator handoff.
@@ -310,6 +397,1648 @@ class HostedPublicWorkspaceIT {
                         null, "actor", 200).toString()).contains("G0_USER_QUESTION_DONE"));
         assertPoolMembersAccepting(harnessPort);
         assertThat(pullSuccessorRelay.faults()).isEmpty();
+    }
+
+    @Test
+    @Timeout(210)
+    void anOutOfPoolPollerServesTheParkedQuestionAndACancelOnlyThroughItsPollOnMySql() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        // The first claim reply is lost, so the claim is built twice: on each Java replica, for a poller neither knew.
+        dropPullClaim = true;
+        approvals = true;
+        shell = true;
+        definitionApproval = true;
+        boot();
+        register("workspace-0", "storage-0");
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "channel-question-session", "actor", 202).path("id").asText();
+        String route = "/v1/agents/sessions/" + session;
+        String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_USER_QUESTION"))),
+                "channel-question-turn", "actor", 202).path("turn_id").asText();
+
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var parkedAction = new AtomicReference<HostedParkedAction>();
+        await().atMost(Duration.ofSeconds(40)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    parkedAction.set(HostedParkedAction.read(jdbc, tenant, session, turn));
+                    assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED");
+                });
+        var original = placements.get(tenant, session);
+        var parked = parkedAction.get();
+        assertThat(original.instanceId()).isEqualTo("pool-a");
+        String eventsRoute = route + "/events";
+        long cursor = publicEvents(port, eventsRoute, 0, event -> turn.equals(event.path("turn_id").asText()))
+                .getLast().path("sequence").asLong();
+        assertThat(cursor).isPositive();
+
+        String actionRoute = route + "/actions/" + parked.actionId();
+        JsonNode action = request("GET", actionRoute, null, null, "actor", 200);
+        var answer = Map.of("kind", "question", "input_revision", action.path("input_revision").asLong(),
+                "policy_revision", action.path("policy_revision").asText(), "answers", List.of(
+                        Map.of("question_id", "q1", "option_ids", List.of("q1o2", "q1o1"), "text", "Custom 中😀")));
+        String operation = request("POST", actionRoute + "/responses", answer, "channel-question-answer", "actor", 202)
+                .path("id").asText();
+        int replicaPort = pullReplica.getWebServer().getPort();
+        await().atMost(Duration.ofSeconds(55)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(request(replicaPort, "GET", route + "/operations/" + operation, null, null, "actor", 200)
+                    .path("status").asText()).isEqualTo("completed");
+            parked.assertSettled(jdbc, tenant, session, turn, "COMPLETED", "turn.completed");
+        });
+        var successor = placements.get(tenant, session);
+        assertThat(successor.instanceId()).isEqualTo("pool-b");
+        assertThat(successor.epoch()).isEqualTo(original.epoch() + 1);
+        var resumed = publicEvents(replicaPort, eventsRoute, cursor, event -> event.path("terminal").asBoolean());
+        var terminal = resumed.getLast();
+        assertThat(terminal.path("type").asText()).isEqualTo("turn.completed");
+        assertThat(terminal.path("turn_id").asText()).isEqualTo(turn);
+        assertThat(resumed).extracting(event -> event.path("sequence").asLong()).containsExactlyElementsOf(
+                jdbc.queryForList("SELECT sequence_id FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                        + " AND sequence_id > ? AND sequence_id <= ? ORDER BY sequence_id",
+                        Long.class, tenant, session, cursor, terminal.path("sequence").asLong()));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(jdbc.queryForObject("SELECT is_harness_pull_held FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Integer.class, tenant, session)).isEqualTo(1);
+        JsonNode claim = firstPullClaim.get();
+        assertThat(claim).as("a claim for the poller Java was never configured with").isNotNull();
+        assertThat(claim.path("placementEpoch").asLong()).isEqualTo(successor.epoch());
+        assertThat(reofferedPullClaim.get()).as("a fresh poll recovered the lost reply").isNotNull();
+        assertThat(reofferedPullClaim.get().path("placementEpoch")).isEqualTo(claim.path("placementEpoch"));
+        assertThat(reofferedPullClaim.get().path("reservedUntil")).isEqualTo(claim.path("reservedUntil"));
+        // Java has no address for B: the decision and the Turn's events travelled through its poll.
+        var items = jdbc.queryForList("SELECT method, path, state, reply_status FROM ma_harness_request"
+                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
+        assertThat(items).anySatisfy(item -> {
+            assertThat(item).containsEntry("state", "ANSWERED")
+                    .containsEntry("path", "/session/" + session + "/events/push");
+            assertThat(((Number) item.get("reply_status")).intValue()).isEqualTo(202);
+        });
+        assertThat(items).allSatisfy(item -> assertThat((String) item.get("path")).doesNotEndWith("/events"));
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(request(replicaPort, "POST", "/api/agent/web-shell/v1/transcript/query", Map.of("sessionId", session),
+                        null, "actor", 200).toString()).contains("G0_USER_QUESTION_DONE"));
+
+        // Drop a cancel before it reaches B, then drop B's reply to the retried cancel.
+        int beforeCancel = modelRequests.size();
+        String heldTurn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_CANCEL"))),
+                "channel-cancel-turn", "actor", 202).path("turn_id").asText();
+        pullCancelTurn = heldTurn;
+        await().atMost(Duration.ofSeconds(60)).until(() -> modelRequests.size() > beforeCancel);
+        request("POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", heldTurn),
+                "channel-cancel", "actor", 202);
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(lostCancelPoll.get()).isNotNull();
+            assertThat(lostCancelReply.get()).isNotNull().isNotEqualTo(lostCancelPoll.get());
+            assertThat(cancelReplyRetried.getCount()).isZero();
+            assertThat(turnStatus(session, heldTurn)).isEqualTo("CANCELLED");
+        });
+        heldReply.countDown();
+        heldReply = new CountDownLatch(1);
+        assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-b");
+        assertThat(jdbc.queryForList("SELECT event_type FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ? AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')",
+                String.class, tenant, session, heldTurn)).containsExactly("turn.cancelled");
+        assertThat(jdbc.queryForList("SELECT request_id FROM ma_harness_request WHERE tenant_id = ?"
+                + " AND session_id = ? AND request_id IN (?, ?) AND reply_status IS NULL",
+                String.class, tenant, session, lostCancelPoll.get(), lostCancelReply.get()))
+                .containsExactlyInAnyOrder(lostCancelPoll.get(), lostCancelReply.get());
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(pullPredecessorRelay.faults()).isEmpty();
+        assertThat(pullSuccessorRelay.faults()).isEmpty();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(180)
+    void anOutOfPoolPollerPlacesANewSessionByClaimOnMySql() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        // A Java replica places a new Session by claim only once B, the one poller with a free slot, has polled it.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+        });
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "first-placement-session", "actor", 202).path("id").asText();
+        String route = "/v1/agents/sessions/" + session;
+        String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_FIRST_PLACEMENT"))),
+                "first-placement-turn", "actor", 202).path("turn_id").asText();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                });
+
+        var placement = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(placement.instanceId()).isEqualTo("pool-b");
+        assertThat(placement.epoch()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT is_harness_pull_held FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Integer.class, tenant, session)).isEqualTo(1);
+        JsonNode claim = firstPullClaim.get();
+        assertThat(claim).as("a placement-only claim for the poller Java was never configured with").isNotNull();
+        assertThat(claim.path("sessionId").asText()).isEqualTo(session);
+        assertThat(claim.path("placementEpoch").asLong()).isEqualTo(1);
+        assertThat(claim.path("load").isNull()).isTrue();
+        // The create reached B only through its poll, and the Turn's events came back through ingest.
+        assertThat(jdbc.queryForList("SELECT path FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
+                + " AND state = 'ANSWERED'", String.class, tenant, session)).contains("/session");
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(request("POST", "/api/agent/web-shell/v1/transcript/query", Map.of("sessionId", session),
+                        null, "actor", 200).toString()).contains("G0_DONE"));
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P5.1: with no pool member, both Java replicas take the feature contract from the pollers, B places and serves a
+     * new Session through its polls, and a Turn that no poller claims fails at the claim deadline until A frees a slot.
+     */
+    @Test
+    @Timeout(300)
+    void aPoolWithoutMembersServesThroughPollsAndBoundsAnUnclaimedWaitOnMySql() throws Exception {
+        claimDeadline = PULL_ONLY_CLAIM_DEADLINE;
+        bootPullOnly();
+
+        // A new Session is placed by B's claim, and its later Turn reaches B through its poll as well.
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "pull-only-session", "actor", 202).path("id").asText();
+        String route = "/v1/agents/sessions/" + session;
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        List<String> served = new ArrayList<>();
+        for (String marker : List.of("G0_PULL_ONLY_FIRST", "G0_PULL_ONLY_NEXT")) {
+            String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                    "input", List.of(Map.of("type", "input_text", "text", marker))),
+                    "pull-only-turn-" + served.size(), "actor", 202).path("turn_id").asText();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                    .untilAsserted(() -> {
+                        assertThat(modelFailure.get()).isNull();
+                        assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                    });
+            var placement = placements.get(tenant, session);
+            assertThat(placement.instanceId()).isEqualTo("pool-b");
+            assertThat(placement.epoch()).isEqualTo(1);
+            served.add(turn);
+        }
+        JsonNode claim = firstPullClaim.get();
+        assertThat(claim.path("sessionId").asText()).isEqualTo(session);
+        assertThat(claim.path("load").isNull()).isTrue();
+        assertThat(jdbc.queryForList("SELECT path FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
+                + " AND state = 'ANSWERED'", String.class, tenant, session)).contains("/session");
+        for (String turn : served) {
+            assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+        }
+
+        // No eligible poller: B's polls stop reaching Java, and A's report no free slot. A poll of B's already
+        // waiting in Java could still take the next claim, so it ends first.
+        latencyPollsBlocked = true;
+        await().atMost(Duration.ofSeconds(30)).until(() -> successorPollsInFlight.get() == 0);
+        String waiting = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "pull-only-waiting-session", "actor", 202).path("id").asText();
+        long accepted = System.nanoTime();
+        String unclaimed = request("POST", "/v1/agents/sessions/" + waiting + "/events",
+                Map.of("type", "agent.session.input.message",
+                        "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_UNCLAIMED"))),
+                "pull-only-unclaimed", "actor", 202).path("turn_id").asText();
+        await().atMost(Duration.ofSeconds(15)).until(() -> jdbc.queryForObject("SELECT COUNT(*) FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_claim_requested_at IS NOT NULL",
+                Long.class, tenant, waiting) == 1);
+        await().atMost(PULL_ONLY_CLAIM_DEADLINE.plusSeconds(30)).pollInterval(Duration.ofMillis(200))
+                .until(() -> "FAILED".equals(turnStatus(waiting, unclaimed)));
+        Duration waited = Duration.ofNanos(System.nanoTime() - accepted);
+        System.out.println("P5_1_NO_POLLER waitedMs=" + waited.toMillis());
+        assertThat(waited).isBetween(PULL_ONLY_CLAIM_DEADLINE.minusSeconds(1), PULL_ONLY_CLAIM_DEADLINE.plusSeconds(12));
+        assertThat(jdbc.queryForObject("SELECT error_code FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ?", String.class, tenant, waiting, unclaimed))
+                .isEqualTo("hosted_harness_capacity_unavailable");
+        assertThat(terminalEvents(waiting, unclaimed)).containsExactly("turn.failed");
+        assertThat(placements.get(tenant, waiting)).isNull();
+
+        // A poller that frees a slot claims the demand the failed Turn left, and the next Turn completes.
+        recoveryClaimsByA = true;
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(placements.get(tenant, waiting)).isNotNull()
+                    .extracting(HarnessPlacementStore.Placement::instanceId).isEqualTo("pool-a");
+        });
+        String recovered = request("POST", "/v1/agents/sessions/" + waiting + "/events",
+                Map.of("type", "agent.session.input.message",
+                        "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_RECOVERED"))),
+                "pull-only-recovered", "actor", 202).path("turn_id").asText();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(waiting, recovered)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(waiting, recovered)).isEqualTo("COMPLETED");
+                });
+        assertThat(placements.get(tenant, waiting).instanceId()).isEqualTo("pool-a");
+        assertThat(terminalEvents(waiting, recovered)).containsExactly("turn.completed");
+
+        // Java has no address for either Harness: no direct call and no private event stream reached them.
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(pullPredecessorRelay.faults()).isEmpty();
+        assertThat(pullSuccessorRelay.faults()).isEmpty();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P5.2: with no pool member, a Session no Harness holds is closed, and another deleted: a poller claims each
+     * under its operation's claim without loading it, and the operation's own calls reach the claimer through its poll.
+     */
+    @Test
+    @Timeout(300)
+    void aPoolWithoutMembersClosesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
+        // The Harness advertises its lifecycle v2 profiles, which the close of an active Session requires.
+        shellLifecycleV2 = true;
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, String> sessions = new LinkedHashMap<>();
+        for (String kind : List.of("CLOSE", "DELETE")) {
+            String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                    "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                    "pull-only-" + kind + "-session", "actor", 202).path("id").asText();
+            String turn = request("POST", "/v1/agents/sessions/" + session + "/events",
+                    Map.of("type", "agent.session.input.message",
+                            "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_" + kind))),
+                    "pull-only-" + kind + "-turn", "actor", 202).path("turn_id").asText();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                    .untilAsserted(() -> {
+                        assertThat(modelFailure.get()).isNull();
+                        assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                    });
+            sessions.put(kind, session);
+        }
+        // B suspends each idle Session after its 60-second idle timeout and releases it, so no Harness holds either
+        // Session when its operation starts.
+        await().atMost(Duration.ofSeconds(120)).until(() -> sessions.values().stream()
+                .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
+
+        for (var entry : sessions.entrySet()) {
+            String kind = entry.getKey();
+            String session = entry.getValue();
+            String route = "/v1/agents/sessions/" + session;
+            long released = placements.get(tenant, session).epoch();
+            String operation = ("CLOSE".equals(kind)
+                    ? request("POST", route + "/close", null, "pull-only-" + kind, "actor", 202)
+                    : request("DELETE", route, null, "pull-only-" + kind, "actor", 202)).path("id").asText();
+            await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(request("GET", route + "/operations/" + operation, null, null, "actor", 200)
+                        .path("status").asText()).isEqualTo("completed");
+            });
+            assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                    String.class, tenant, session)).isEqualTo("CLOSE".equals(kind) ? "CLOSED" : "DELETED");
+            assertThat(placements.get(tenant, session).epoch()).isGreaterThan(released);
+        }
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P5.3: with no pool member, side queries and client-files registration run through the holder channel on both
+     * held and released Sessions, and ma_harness_request stores none of their credentials.
+     */
+    @Test
+    @Timeout(300)
+    void aPoolWithoutMembersServesSideQueriesAndClientFilesWithoutStoringTokensOnMySql() throws Exception {
+        pullChannelExtras = true;
+        bootPullOnly();
+        for (var instance : List.of(spring, pullReplica)) {
+            var connector = instance.getBean(HarnessConnector.class);
+            assertThat(connector.supportsSideQueries()).isTrue();
+            assertThat(connector.supportsClientFiles()).isTrue();
+        }
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, Object> modelConfig = Map.of(
+                "protocol", "openai",
+                "model", "g0-fixture",
+                "base_url", "http://127.0.0.1:" + model.getAddress().getPort() + "/v1",
+                "api_key", "fake-local-key");
+        Map<String, String> sessions = new LinkedHashMap<>();
+        // Open the two Sessions that will age out first so HELD stays fresh while they approach B's 60-second idle limit.
+        for (String kind : List.of("RELEASED_QUERY", "RELEASED_FILES", "HELD")) {
+            String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                    "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child"),
+                    "model_config", modelConfig), "pull-only-p53-" + kind, "actor", 202).path("id").asText();
+            String turn = request("POST", "/v1/agents/sessions/" + session + "/events",
+                    Map.of("type", "agent.session.input.message",
+                            "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_P53_" + kind))),
+                    "pull-only-p53-turn-" + kind, "actor", 202).path("turn_id").asText();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                    .untilAsserted(() -> {
+                        assertThat(modelFailure.get()).isNull();
+                        assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                    });
+            sessions.put(kind, session);
+        }
+
+        // Held Session: both side query and client-files registration reach the live pull holder over its channel.
+        String held = sessions.get("HELD");
+        assertThat(request("GET", "/v1/agents/sessions/" + held + "/side-queries/context", null, null, "actor", 200)
+                .path("generation_available").asBoolean()).isTrue();
+        runPullSideQuery(held, "p53-sq-held", "P53 held question");
+        registerAndUnregisterPullClientFiles(held, "conn-p53-held");
+
+        // Wait once for B's 60-second idle timeout to release both remaining Sessions, then exercise claim-on-demand.
+        String releasedQuery = sessions.get("RELEASED_QUERY");
+        String releasedFiles = sessions.get("RELEASED_FILES");
+        await().atMost(Duration.ofSeconds(120)).until(() -> List.of(releasedQuery, releasedFiles).stream()
+                .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
+
+        long releasedQueryEpoch = placements.get(tenant, releasedQuery).epoch();
+        runPullSideQuery(releasedQuery, "p53-sq-released", "P53 released question");
+        assertThat(placements.get(tenant, releasedQuery).epoch()).isGreaterThan(releasedQueryEpoch);
+
+        long releasedFilesEpoch = placements.get(tenant, releasedFiles).epoch();
+        registerAndUnregisterPullClientFiles(releasedFiles, "conn-p53-released");
+        assertThat(placements.get(tenant, releasedFiles).epoch()).isGreaterThan(releasedFilesEpoch);
+
+        // Every stored holder-channel exchange must be free of writer, store, side-query claim and client-files tokens.
+        List<Map<String, Object>> stored = jdbc.queryForList(
+                "SELECT path, state, body FROM ma_harness_request WHERE tenant_id = ?", tenant);
+        List<String> answeredPaths = stored.stream()
+                .filter(row -> "ANSWERED".equals(row.get("state")))
+                .map(row -> (String) row.get("path")).toList();
+        assertThat(answeredPaths).contains("/side-queries", "/session/" + held + "/client-files",
+                "/session/" + releasedFiles + "/client-files");
+        for (Map<String, Object> row : stored) {
+            byte[] bytes = (byte[]) row.get("body");
+            if (bytes == null || bytes.length == 0) {
+                continue;
+            }
+            String path = (String) row.get("path");
+            String raw = new String(bytes, StandardCharsets.UTF_8);
+            assertThat(raw).as("stored body for %s must not contain Harness token", path).doesNotContain(TOKEN);
+            JsonNode body = json.readTree(bytes);
+            assertThat(body.path("managedSessionStore").has("writerToken"))
+                    .as("stored body for %s must not contain writerToken", path).isFalse();
+            if (path.startsWith("/side-queries")) {
+                assertThat(body.path("claim").has("token"))
+                        .as("stored body for %s must not contain claim.token", path).isFalse();
+                assertThat(body.path("store").has("token"))
+                        .as("stored body for %s must not contain store.token", path).isFalse();
+            } else if (path.endsWith("/client-files") && "register".equals(body.path("action").asText())) {
+                assertThat(body.has("token"))
+                        .as("stored body for %s must not contain client-files token", path).isFalse();
+                assertThat(body.path("tokenNonce").asText()).isNotBlank();
+            }
+        }
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private void runPullSideQuery(String session, String key, String question) throws Exception {
+        String queryId = request("POST", "/v1/agents/sessions/" + session + "/side-queries",
+                Map.of("kind", "btw", "question", question), key, "actor", 200).path("query_id").asText();
+        assertThat(queryId).isNotBlank();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> {
+            String status = request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                    null, null, "actor", 200).path("status").asText();
+            return "failed".equals(status) || "interrupted".equals(status);
+        }).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            JsonNode query = request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                    null, null, "actor", 200);
+            assertThat(query.path("status").asText()).isEqualTo("completed");
+            assertThat(query.path("text").asText()).isEqualTo("P53_SIDE_QUERY_ANSWER");
+        });
+    }
+
+    private void registerAndUnregisterPullClientFiles(String session, String connectionId) throws Exception {
+        var registering = http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/agent/web-shell/v1/client-files/register"))
+                .timeout(Duration.ofSeconds(60))
+                .header("X-Qwen-Tenant-Id", tenant)
+                .header("X-G0-Fixture-Actor", "actor")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        Map.of("sessionId", session, "connectionId", connectionId))))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        await().atMost(Duration.ofSeconds(30)).failFast(() -> {
+            if (registering.isDone()) {
+                var finished = registering.join();
+                if (finished.statusCode() != 200) {
+                    throw new AssertionError("register failed: " + finished.statusCode() + " " + finished.body());
+                }
+            }
+        }).until(() -> "active".equals(request("POST", "/api/agent/web-shell/v1/client-files/status",
+                Map.of("sessionId", session), null, "actor", 200).path("state").asText()));
+        var stream = http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/agent/web-shell/v1/client-files/requests/stream"))
+                .header("X-Qwen-Tenant-Id", tenant)
+                .header("X-G0-Fixture-Actor", "actor")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        Map.of("sessionId", session, "generation", 1L, "connectionId", connectionId))))
+                .build(), HttpResponse.BodyHandlers.ofInputStream());
+        AtomicReference<InputStream> streamBody = new AtomicReference<>();
+        Thread drainer = Thread.startVirtualThread(() -> {
+            try {
+                var streamResponse = stream.get(60, TimeUnit.SECONDS);
+                assertThat(streamResponse.statusCode()).isEqualTo(200);
+                streamBody.set(streamResponse.body());
+                drainClientFilesRequests(session, 1L, connectionId, streamResponse.body());
+            } catch (Exception ignored) {
+                // Closed when registration completes or fails.
+            }
+        });
+        try {
+            var registered = registering.get(60, TimeUnit.SECONDS);
+            assertThat(modelFailure.get()).isNull();
+            assertThat(registered.statusCode()).as("register response: %s", registered.body()).isEqualTo(200);
+            JsonNode payload = json.readTree(registered.body());
+            assertThat(payload.has("token")).isFalse();
+            assertThat(payload.path("generation").asLong()).isEqualTo(1L);
+            assertThat(payload.path("toolCount").asInt()).isEqualTo(1);
+            assertThat(request("POST", "/api/agent/web-shell/v1/client-files/unregister",
+                    Map.of("sessionId", session, "connectionId", connectionId), null, "actor", 200)
+                    .path("state").asText()).isEqualTo("closed");
+        } finally {
+            stream.cancel(true);
+            InputStream open = streamBody.get();
+            if (open != null) {
+                open.close();
+            }
+            drainer.interrupt();
+        }
+    }
+
+    private void drainClientFilesRequests(String session, long generation, String connectionId, InputStream source) {
+        try (var reader = new BufferedReader(new InputStreamReader(source, StandardCharsets.UTF_8))) {
+            String event = null;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith("event:")) {
+                    event = line.substring("event:".length()).trim();
+                } else if (line.startsWith("data:") && "request".equals(event)) {
+                    JsonNode request = json.readTree(line.substring("data:".length()).trim());
+                    JsonNode payload = json.readTree(request.path("payloadJson").asText());
+                    event = null;
+                    if (!payload.has("id") || payload.path("id").isNull()) {
+                        continue;
+                    }
+                    String method = payload.path("method").asText();
+                    JsonNode idNode = payload.get("id");
+                    Object result = "initialize".equals(method)
+                            ? Map.of("protocolVersion", "2024-11-05", "capabilities", Map.of("tools", Map.of()),
+                                    "serverInfo", Map.of("name", "pull-browser", "version", "1.0.0"))
+                            : Map.of("tools", List.of(Map.of("name", "read_file",
+                                    "description", "Read a client file", "inputSchema", Map.of("type", "object"))));
+                    ObjectNode response = json.createObjectNode().put("jsonrpc", "2.0");
+                    response.set("id", idNode);
+                    response.set("result", json.valueToTree(result));
+                    request("POST", "/api/agent/web-shell/v1/client-files/responses", Map.of(
+                            "sessionId", session, "generation", generation, "connectionId", connectionId,
+                            "rpcRequestId", idNode.asText(), "responseJson", json.writeValueAsString(response)),
+                            null, "actor", 200);
+                }
+            }
+        } catch (Exception ignored) {
+            // Stream closed once registration settled.
+        }
+    }
+
+    /** Boots both replicas with no pool member: B polls from outside the pool, and every pull flag is on. */
+    private void bootPullOnly() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        pullOnly = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            for (var instance : List.of(spring, pullReplica)) {
+                var connector = instance.getBean(HarnessConnector.class);
+                assertThat(connector.awaitsContract()).isFalse();
+                assertThat(connector.supportsEventIngest()).isTrue();
+            }
+        });
+    }
+
+    private List<String> terminalEvents(String session, String turn) {
+        return jdbc.queryForList("SELECT event_type FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ? AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')",
+                String.class, tenant, session, turn);
+    }
+
+    /**
+     * P5.6 gate: the reply carrying B's claim of a first placement is lost. B's next poll, on either replica, is
+     * re-offered the same epoch and deadline, B acquires the writer once, both Turns settle once, and the public
+     * stream resumes from the first Turn's cursor on the other replica. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateReoffersALostFirstPlacementClaimAndResumesThePublicStreamOnMySql() throws Exception {
+        dropPullClaim = true;
+        bootPullOnly();
+        String session = latencySession("gate-reoffer");
+        String route = "/v1/agents/sessions/" + session + "/events";
+        int replicaPort = pullReplica.getWebServer().getPort();
+        long cursor = 0;
+        for (String marker : List.of("G0_GATE_REOFFER_FIRST", "G0_GATE_REOFFER_NEXT")) {
+            String turn = latencyTurn(session, marker);
+            awaitCompleted(session, turn);
+            var events = publicEvents(cursor == 0 ? port : replicaPort, route, cursor,
+                    event -> turn.equals(event.path("turn_id").asText()) && event.path("terminal").asBoolean());
+            long terminal = events.getLast().path("sequence").asLong();
+            assertThat(events).extracting(event -> event.path("sequence").asLong()).containsExactlyElementsOf(
+                    jdbc.queryForList("SELECT sequence_id FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                            + " AND sequence_id > ? AND sequence_id <= ? ORDER BY sequence_id",
+                            Long.class, tenant, session, cursor, terminal));
+            assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+            cursor = terminal;
+        }
+        var placement = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(placement.instanceId()).isEqualTo("pool-b");
+        assertThat(placement.epoch()).isEqualTo(1);
+        JsonNode claim = firstPullClaim.get();
+        assertThat(claim.path("sessionId").asText()).isEqualTo(session);
+        assertThat(claim.path("load").isNull()).isTrue();
+        assertThat(reofferedPullClaim.get()).as("a later poll re-offered the lost claim").isNotNull();
+        assertThat(reofferedPullClaim.get().path("placementEpoch")).isEqualTo(claim.path("placementEpoch"));
+        assertThat(reofferedPullClaim.get().path("reservedUntil")).isEqualTo(claim.path("reservedUntil"));
+        assertThat(storeAcquires.get(session)).containsExactly(placement.bootId() + " 200");
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: the create of a first placement never reaches B, so B's reservation lapses without a writer. A
+     * claims the next epoch and serves the Turn; the withheld create, run on B afterwards, is refused at writer
+     * acquisition. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateFencesALateCreateAtTheNextEpochOnMySql() throws Exception {
+        bootPullOnly();
+        withholdCreates = true;
+        String session = latencySession("gate-late-create");
+        String turn = latencyTurn(session, "G0_GATE_LATE_CREATE");
+        awaitCompleted(session, turn);
+        assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+        var successor = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(successor.instanceId()).isEqualTo("pool-a");
+        assertThat(successor.epoch()).isEqualTo(2);
+
+        // B runs the create it was owed at epoch 1 only now, after A has taken epoch 2.
+        JsonNode create = withheldCreate.get();
+        assertThat(create.path("sessionId").asText()).isEqualTo(session);
+        var refused = sendDirectToSuccessor(create);
+        System.out.println("P5_6_LATE_CREATE status=" + refused.statusCode() + " acquires="
+                + storeAcquires.get(session) + " body=" + StringUtils.abbreviate(refused.body(), 400));
+        assertThat(refused.statusCode()).as(refused.body()).isGreaterThanOrEqualTo(400);
+        assertThat(storeAcquires.get(session)).filteredOn(acquire -> acquire.endsWith(" 200"))
+                .containsExactly(successor.bootId() + " 200");
+        assertThat(storeAcquires.get(session)).anyMatch(acquire -> acquire.endsWith(" 403"));
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: B departs leaving its clean suspension unreleased with a wake pending, as when it stops between
+     * sealing and releasing, and Java has no member to reap the placement to. Wake recovery records demand through
+     * the gate, A claims the next epoch, and B's grant is refused. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateRecoversAnExpiredSuspensionThroughAClaimOnMySql() throws Exception {
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        String session = latencySession("gate-suspension");
+        awaitCompleted(session, latencyTurn(session, "G0_GATE_SUSPENSION"));
+        var owner = placements.get(tenant, session);
+        assertThat(owner.instanceId()).isEqualTo("pool-b");
+        // A poll of B's already waiting in Java could take the claim for a departed B, so it ends first.
+        latencyPollsBlocked = true;
+        await().atMost(Duration.ofSeconds(30)).until(() -> successorPollsInFlight.get() == 0);
+        successorStopped = true;
+        poolSuccessor.destroyForcibly();
+        assertThat(poolSuccessor.waitFor(30, TimeUnit.SECONDS)).isTrue();
+        var head = jdbc.queryForMap("SELECT workspace_id, journal_revision, writer_generation FROM ma_session_head"
+                + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'", tenant, session);
+        String workspace = (String) head.get("workspace_id");
+        String grant = spring.getBean(WriterCredentialPolicy.class).issue(tenant, workspace, session,
+                owner.instanceId(), owner.bootId(), owner.epoch());
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0, activation_phase = 'released',"
+                + " activation_head_revision = journal_revision WHERE tenant_id = ? AND harness_session_id = ?"
+                + " AND head_kind = 'MANAGED_SESSION'", tenant, session);
+        spring.getBean(JdbcManagedSessionStore.class).sealWriter(tenant, session, grant,
+                new ManagedSessionStoreModels.SealWriterRequest(workspace, owner.bootId(),
+                        ((Number) head.get("writer_generation")).longValue(), new ManagedSessionStoreModels.WakeStamp(
+                                ((Number) head.get("journal_revision")).longValue(), true, 0)));
+        assertThat(placements.get(tenant, session).state()).isEqualTo("ACTIVE");
+
+        recoveryClaimsByA = true;
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            var claimed = placements.get(tenant, session);
+            assertThat(claimed.instanceId()).isEqualTo("pool-a");
+            assertThat(claimed.epoch()).isEqualTo(owner.epoch() + 1);
+            assertThat(storeAcquires.get(session)).contains(claimed.bootId() + " 200");
+        });
+        var stale = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/internal/managed-session-store/v1/sessions/" + session + "/writers:acquire"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .header("X-Qwen-Tenant-Id", tenant).header("X-Qwen-Managed-Writer-Token", grant)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                        "workspaceId", workspace, "writerId", owner.bootId(), "leaseMillis", 60_000)))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(stale.statusCode()).as(stale.body()).isEqualTo(403);
+        assertThat(json.readTree(stale.body()).at("/error/code").asText()).isEqualTo("writer_credential_invalid");
+        String next = latencyTurn(session, "G0_GATE_AFTER_WAKE");
+        awaitCompleted(session, next);
+        assertThat(terminalEvents(session, next)).containsExactly("turn.completed");
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: B is stopped while a request for the Session it is loading by claim waits for that load. Delivery
+     * does not prove dispatch: the request is neither run nor answered, its caller sees an unknown outcome, and A
+     * completes the Turn once (design §14). Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(420)
+    void gateLeavesARequestDeliveredDuringAStoppedClaimLoadUnansweredOnMySql() throws Exception {
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        String session = latencySession("gate-stop-load");
+        awaitCompleted(session, latencyTurn(session, "G0_GATE_STOP_FIRST"));
+        // B releases the idle Session after its 60-second idle timeout, so the next Turn's claim loads it.
+        await().atMost(Duration.ofSeconds(120)).until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
+        long released = placements.get(tenant, session).epoch();
+        heldAcquireOf = session;
+        String marker = "G0_GATE_STOP_NEXT";
+        String turn = latencyTurn(session, marker);
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(acquireReached.getCount()).isZero();
+            assertThat(deliveredDuringLoad.get()).isNotNull();
+        });
+        JsonNode delivered = deliveredDuringLoad.get();
+        // B's close aborts its work poll before its listener stops accepting connections.
+        successorStopped = true;
+        long stopped = System.nanoTime();
+        poolSuccessor.destroy();
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            try (var probe = new Socket("127.0.0.1", poolSuccessorPort)) {
+                return false;
+            } catch (IOException closed) {
+                return true;
+            }
+        });
+        acquireReleased.countDown();
+        if (!poolSuccessor.waitFor(60, TimeUnit.SECONDS)) {
+            poolSuccessor.destroyForcibly();
+            assertThat(poolSuccessor.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        }
+        recoveryClaimsByA = true;
+        awaitCompleted(session, turn);
+        var item = jdbc.queryForMap("SELECT path, state, delivered_at, reply_status FROM ma_harness_request"
+                + " WHERE tenant_id = ? AND request_id = ?", tenant, delivered.path("requestId").asText());
+        System.out.println("P5_6_STOPPED_LOAD " + json.writeValueAsString(Map.of("request", item,
+                "stopToCompletedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stopped),
+                "acquires", storeAcquires.get(session))));
+        assertThat(item).containsEntry("state", "EXPIRED").containsEntry("reply_status", null);
+        assertThat(item.get("delivered_at")).isNotNull();
+        assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+        // A model call that starts the Turn carries its prompt as the latest fixture prompt and no tool result yet.
+        assertThat(modelRequests).as("model calls that start the Turn").filteredOn(body -> {
+            boolean starts = false;
+            for (JsonNode message : body.path("messages")) {
+                String content = message.path("content").toString();
+                if ("user".equals(message.path("role").asText()) && content.contains("G0_")) {
+                    starts = content.contains(marker);
+                } else if ("tool".equals(message.path("role").asText())) {
+                    starts = false;
+                }
+            }
+            return starts;
+        }).hasSize(1);
+        var successor = placements.get(tenant, session);
+        assertThat(successor.instanceId()).isEqualTo("pool-a");
+        assertThat(successor.epoch()).isGreaterThan(released + 1);
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: right after startup with zero Push members, both Java replicas expose Session options from the
+     * negotiated poller contract before any Session exists, and creating a bound Session with an initial model
+     * selection runs its first Turn on the chosen model. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateReadsSessionOptionsAndCreatesAModelSelectedSessionAfterStartupOnMySql() throws Exception {
+        pullModelCatalog = true;
+        bootPullOnly();
+        int replicaPort = pullReplica.getWebServer().getPort();
+        for (int targetPort : List.of(port, replicaPort)) {
+            JsonNode options = request(targetPort, "POST", "/api/agent/web-shell/v1/session-options/query",
+                    Map.of("agentId", "qwen-code"), null, "actor", 200);
+            assertThat(options.path("modelSelectionSupported").asBoolean()).isTrue();
+            assertThat(options.path("inputAttachments").asBoolean()).isTrue();
+            assertThat(options.path("skillsSupported").asBoolean()).isTrue();
+            assertThat(options.path("availableApprovalModes")).isNotEmpty();
+        }
+        JsonNode created = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
+                "idempotencyKey", "gate-model-select",
+                "agentId", "qwen-code",
+                "workspace", Map.of("workspaceId", "workspace-0", "cwdRelative", "child"),
+                "modelId", "g0-selected",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_GATE_MODEL_SELECT"))),
+                "gate-model-select", "actor", 202);
+        String session = created.path("sessionId").asText();
+        String turn = created.path("turnId").asText();
+        awaitCompleted(session, turn);
+        assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+        var placement = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(placement.instanceId()).isEqualTo("pool-b");
+        assertThat(placement.epoch()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT CAST(model_id AS CHAR) FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session))
+                .isEqualTo("g0-selected");
+        for (int targetPort : List.of(port, replicaPort)) {
+            JsonNode models = request(targetPort, "POST", "/api/agent/web-shell/v1/session-models/query",
+                    Map.of("sessionId", session), null, "actor", 200);
+            assertThat(models.path("supported").asBoolean()).isTrue();
+            assertThat(models.path("modelSelection").path("modelId").asText()).isEqualTo("g0-selected");
+        }
+        assertThat(modelRequests).anyMatch(body -> "g0-selected".equals(body.path("model").asText()));
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: closing a released bound Session recovers a lost lifecycle claim reply through re-offer on the next
+     * poll and the closed Session then archives cleanly; when a delete operation's claim lapses before its load lands,
+     * the stale operation claim is fenced with {@code workspace_lifecycle_claim_fenced}, a successor claims the next
+     * epoch under the renewed operation claim to complete delete, and replaying the withheld stale lifecycle load is
+     * refused. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateArchivesAReleasedSessionWithLostClaimReplyAndLapsedOperationClaimOnMySql() throws Exception {
+        shellLifecycleV2 = true;
+        bootPullOnly();
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, String> sessions = new LinkedHashMap<>();
+        for (String kind : List.of("CLOSE_ARCHIVE", "DELETE_LAPSED")) {
+            String session = latencySession("gate-" + kind);
+            awaitCompleted(session, latencyTurn(session, "G0_GATE_" + kind));
+            sessions.put(kind, session);
+        }
+        await().atMost(Duration.ofSeconds(120)).until(() -> sessions.values().stream()
+                .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
+
+        // Part 1: close a released Session when B's lifecycle claim reply is dropped and re-offered, then archive it.
+        String archived = sessions.get("CLOSE_ARCHIVE");
+        long releasedArchive = placements.get(tenant, archived).epoch();
+        firstPullClaim.set(null);
+        reofferedPullClaim.set(null);
+        dropPullClaim = true;
+        String archiveRoute = "/v1/agents/sessions/" + archived;
+        String closeOp = request("POST", archiveRoute + "/close", null,
+                "gate-close-reoffer", "actor", 202).path("id").asText();
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(request("GET", archiveRoute + "/operations/" + closeOp, null, null, "actor", 200)
+                    .path("status").asText()).isEqualTo("completed");
+        });
+        dropPullClaim = false;
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, archived)).isEqualTo("CLOSED");
+        long closedEpoch = placements.get(tenant, archived).epoch();
+        assertThat(closedEpoch).isEqualTo(releasedArchive + 1);
+        JsonNode lifecycleClaim = firstPullClaim.get();
+        assertThat(lifecycleClaim).isNotNull();
+        assertThat(lifecycleClaim.path("sessionId").asText()).isEqualTo(archived);
+        assertThat(lifecycleClaim.path("load").isNull()).isTrue();
+        assertThat(reofferedPullClaim.get()).as("a later poll re-offered the lost lifecycle claim").isNotNull();
+        assertThat(reofferedPullClaim.get().path("placementEpoch")).isEqualTo(lifecycleClaim.path("placementEpoch"));
+        assertThat(reofferedPullClaim.get().path("reservedUntil")).isEqualTo(lifecycleClaim.path("reservedUntil"));
+        assertThat(reofferedPullClaim.get().path("load").isNull()).isTrue();
+
+        JsonNode archiveOp = request("POST", archiveRoute + "/archive", null,
+                "gate-archive-closed", "actor", 202);
+        assertThat(archiveOp.path("status").asText()).isEqualTo("completed");
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, archived)).isEqualTo("ARCHIVED");
+        assertThat(placements.get(tenant, archived).epoch()).isEqualTo(closedEpoch);
+
+        // Part 2: withhold B's lifecycle load on delete, lapse the operation's claim, verify fencing, and let A finish.
+        String lapsed = sessions.get("DELETE_LAPSED");
+        long releasedLapsed = placements.get(tenant, lapsed).epoch();
+        int acquiresBeforeLapsed = storeAcquires.getOrDefault(lapsed, List.of()).size();
+        withholdLifecycleLoadOf = lapsed;
+        String lapsedRoute = "/v1/agents/sessions/" + lapsed;
+        String lapsedOp = request("DELETE", lapsedRoute, null,
+                "gate-delete-lapsed", "actor", 202).path("id").asText();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(withheldLifecycleLoad.get()).isNotNull();
+        });
+        var opRow = jdbc.queryForMap("SELECT claim_generation, claim_owner, lifecycle_protocol_version"
+                + " FROM ma_operation WHERE tenant_id = ? AND session_id = ? AND operation_id = ?",
+                tenant, lapsed, lapsedOp);
+        long gen1 = ((Number) opRow.get("claim_generation")).longValue();
+        String owner1 = (String) opRow.get("claim_owner");
+        int protocolVersion = ((Number) opRow.get("lifecycle_protocol_version")).intValue();
+        assertThat(jdbc.update("UPDATE ma_operation SET claim_until = 1, claim_owner = 'departed-coordinator'"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_id = ? AND claim_generation = ?",
+                tenant, lapsed, lapsedOp, gen1)).isEqualTo(1);
+        assertThatThrownBy(() -> placements.claimForLifecycle(placements.get(tenant, lapsed),
+                new HarnessPlacementStore.LifecycleClaim(lapsedOp, "DELETE", gen1, owner1, protocolVersion),
+                "pool-a", "boot-stale"))
+                .isInstanceOf(ManagedAgentException.class).extracting("code")
+                .isEqualTo("workspace_lifecycle_claim_fenced");
+
+        await().atMost(Duration.ofSeconds(120)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(request("GET", lapsedRoute + "/operations/" + lapsedOp, null, null, "actor", 200)
+                    .path("status").asText()).isEqualTo("completed");
+        });
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, lapsed)).isEqualTo("DELETED");
+        assertThat(jdbc.queryForObject("SELECT claim_generation FROM ma_operation"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_id = ?",
+                Long.class, tenant, lapsed, lapsedOp)).isGreaterThan(gen1);
+        var successor = placements.get(tenant, lapsed);
+        assertThat(successor.instanceId()).isEqualTo("pool-a");
+        assertThat(successor.epoch()).isGreaterThanOrEqualTo(releasedLapsed + 2);
+
+        JsonNode staleLoad = withheldLifecycleLoad.get();
+        assertThat(staleLoad.path("sessionId").asText()).isEqualTo(lapsed);
+        var refused = sendDirectToSuccessor(staleLoad);
+        List<String> afterLapsedAcquires = storeAcquires.getOrDefault(lapsed, List.of());
+        List<String> lifecycleAcquires = afterLapsedAcquires.subList(acquiresBeforeLapsed, afterLapsedAcquires.size());
+        System.out.println("P5_6_LAPSED_LIFECYCLE status=" + refused.statusCode() + " acquires="
+                + lifecycleAcquires + " body=" + StringUtils.abbreviate(refused.body(), 400));
+        assertThat(refused.statusCode()).as(refused.body()).isGreaterThanOrEqualTo(400);
+        assertThat(lifecycleAcquires).filteredOn(acquire -> acquire.endsWith(" 200"))
+                .containsExactly(successor.bootId() + " 200");
+        assertThat(lifecycleAcquires).anyMatch(acquire -> acquire.endsWith(" 403") || acquire.endsWith(" 409"));
+        assertOnlyPolled();
+    }
+
+    /**
+     * P5.6 gate: a side query's holder releases the Session mid-query (via idle suspension). Status probes fail at
+     * enqueue without interrupting the query, and the holder still writes the completed result through its claim while
+     * the Session remains released. Run with -Dqwen.p5.gate=true.
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(300)
+    void gateCompletesASideQueryWhenItsHolderReleasesTheSessionMidQueryOnMySql() throws Exception {
+        pullChannelExtras = true;
+        bootPullOnly();
+        // Route this Session to A, whose 3-second idle timeout releases it while the side query's model call is held.
+        latencyPollsBlocked = true;
+        await().atMost(Duration.ofSeconds(30)).until(() -> successorPollsInFlight.get() == 0);
+        recoveryClaimsByA = true;
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        Map<String, Object> modelConfig = Map.of(
+                "protocol", "openai",
+                "model", "g0-fixture",
+                "base_url", "http://127.0.0.1:" + model.getAddress().getPort() + "/v1",
+                "api_key", "fake-local-key");
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child"),
+                "model_config", modelConfig), "gate-sq-release-session", "actor", 202).path("id").asText();
+        awaitCompleted(session, request("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.input.message",
+                        "input", List.of(Map.of("type", "input_text", "text", "G0_GATE_SQ_RELEASE"))),
+                "gate-sq-release-turn", "actor", 202).path("turn_id").asText());
+        assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
+        // Wait for A's 3-second idle release first so the side query triggers a fresh claim load on A, eliminating
+        // any race between prepareSideQuery and A's idle release before submit enqueues.
+        await().atMost(Duration.ofSeconds(30)).until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
+        long firstReleased = placements.get(tenant, session).epoch();
+
+        CountDownLatch releaseModel = new CountDownLatch(1);
+        holdSideQuery = releaseModel;
+        try {
+            String queryId = request("POST", "/v1/agents/sessions/" + session + "/side-queries",
+                    Map.of("kind", "btw", "question", "P56 holder release mid-query"),
+                    "gate-sq-release-query", "actor", 200).path("query_id").asText();
+            assertThat(queryId).isNotBlank();
+            await().atMost(Duration.ofSeconds(90)).failFast(() -> {
+                String status = request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                        null, null, "actor", 200).path("status").asText();
+                return "failed".equals(status) || "interrupted".equals(status);
+            }).until(() -> sideQueryReached.getCount() == 0);
+
+            // A idle-suspends and releases the newly claimed epoch while the side query is still waiting on the model.
+            await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                var current = placements.get(tenant, session);
+                assertThat(current.instanceId()).isEqualTo("pool-a");
+                assertThat(current.state()).isEqualTo("RELEASED");
+                assertThat(current.epoch()).isGreaterThan(firstReleased);
+            });
+            long releasedEpoch = placements.get(tenant, session).epoch();
+
+            // Let at least two 1-second reconcile status probes run against the released placement.
+            TimeUnit.MILLISECONDS.sleep(2_500);
+            assertThat(request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                    null, null, "actor", 200).path("status").asText()).isEqualTo("running");
+
+            releaseModel.countDown();
+            await().atMost(Duration.ofSeconds(60)).failFast(() -> {
+                String status = request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                        null, null, "actor", 200).path("status").asText();
+                return "failed".equals(status) || "interrupted".equals(status);
+            }).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                JsonNode query = request("GET", "/v1/agents/sessions/" + session + "/side-queries/" + queryId,
+                        null, null, "actor", 200);
+                assertThat(query.path("status").asText()).isEqualTo("completed");
+                assertThat(query.path("text").asText()).isEqualTo("P53_SIDE_QUERY_ANSWER");
+            });
+            var after = placements.get(tenant, session);
+            assertThat(after.state()).isEqualTo("RELEASED");
+            assertThat(after.epoch()).isEqualTo(releasedEpoch);
+        } finally {
+            releaseModel.countDown();
+        }
+        assertOnlyPolled();
+    }
+
+    private HttpResponse<String> sendDirectToSuccessor(JsonNode item) throws Exception {
+        var replay = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + poolSuccessorPort
+                        + item.path("path").asText()))
+                .timeout(Duration.ofSeconds(30)).header("Authorization", "Bearer " + TOKEN)
+                .method(item.path("method").asText(), HttpRequest.BodyPublishers.ofByteArray(
+                        Base64.getDecoder().decode(item.path("body").asText())));
+        item.path("headers").properties().forEach(header -> {
+            if (!Set.of("authorization", "host", "content-length", "connection", "expect", "upgrade")
+                    .contains(header.getKey().toLowerCase(java.util.Locale.ROOT))) {
+                replay.header(header.getKey(), header.getValue().asText());
+            }
+        });
+        return http.send(replay.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void awaitCompleted(String session, String turn) {
+        await().atMost(Duration.ofSeconds(180)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                });
+    }
+
+    /** Java has no address for either Harness, so no direct call and no private event stream reached them. */
+    private void assertOnlyPolled() {
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullPredecessorRelay.eventStreams()).isZero();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(pullPredecessorRelay.faults()).isEmpty();
+        assertThat(pullSuccessorRelay.faults()).isEmpty();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P3.0 baseline: the same load on push with streams, push with ingest, and pull on Sessions an out-of-pool poller
+     * holds, then new Sessions placed by its claims. Prints one P3_LATENCY line per mode; opt in with
+     * -Dqwen.p3.measure=true.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"stream", "ingest", "pull", "first-placement"})
+    @EnabledIfSystemProperty(named = "qwen.p3.measure", matches = "true")
+    @Timeout(900)
+    void measuresTurnAndSignalLatencyUnderTheSameLoadOnMySql(String mode) throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        latency = true;
+        approvals = true;
+        latencyIngest = "ingest".equals(mode);
+        firstPlacement = "first-placement".equals(mode);
+        pullQuestion = firstPlacement || "pull".equals(mode);
+        pullOutOfPool = pullQuestion;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        if (firstPlacement) {
+            // Either replica may dispatch a first Turn, so both must have seen B with a free slot.
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            });
+        }
+        int concurrency = 4;
+        int rounds = 10;
+        var samples = new ConcurrentHashMap<String, List<Long>>();
+        var sessions = new ArrayList<String>();
+        for (int index = 0; index < (firstPlacement ? 0 : concurrency); index++) {
+            sessions.add(latencySession("s" + index));
+        }
+        var streams = new ArrayList<LatencyEvents>();
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            // Writes go to the Java whose embedded Runtime Broker both Harnesses use; events are read from the other.
+            for (String session : sessions) {
+                streams.add(new LatencyEvents(replicaPort, session));
+            }
+            // A failed operation is counted with its cause, and its Session takes no further part.
+            var errors = new CopyOnWriteArrayList<String>();
+            var setup = new ArrayList<Future<?>>();
+            for (int index = 0; index < sessions.size(); index++) {
+                String session = sessions.get(index);
+                LatencyEvents events = streams.get(index);
+                String name = "s" + index;
+                setup.add(workers.submit(() -> {
+                    try {
+                        if (pullQuestion) {
+                            holdByClaim(session, samples);
+                        } else {
+                            latencyText(events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                        }
+                        return true;
+                    } catch (Exception | AssertionError failure) {
+                        errors.add(name + " setup: " + summary(failure));
+                        return false;
+                    }
+                }));
+            }
+            var ready = new ArrayList<Integer>();
+            for (int index = 0; index < setup.size(); index++) {
+                if (Boolean.TRUE.equals(setup.get(index).get(180, TimeUnit.SECONDS))) {
+                    ready.add(index);
+                }
+            }
+            if (pullOutOfPool) {
+                for (int index : ready) {
+                    assertThat(spring.getBean(HarnessPlacementStore.class).get(tenant, sessions.get(index)).instanceId())
+                            .isEqualTo("pool-b");
+                }
+            }
+            long questions = mysqlCounter("Questions");
+            long lockWaits = mysqlCounter("Innodb_row_lock_waits");
+            long lockMillis = mysqlCounter("Innodb_row_lock_time");
+            long started = System.nanoTime();
+            var load = new ArrayList<Future<?>>();
+            for (int index : ready) {
+                String session = sessions.get(index);
+                LatencyEvents events = streams.get(index);
+                String name = "s" + index;
+                load.add(workers.submit(() -> {
+                    for (int round = 0; round < rounds; round++) {
+                        try {
+                            latencyRound(events, session, "_" + name + "r" + round, samples);
+                        } catch (Exception | AssertionError failure) {
+                            errors.add(name + " round " + round + ": " + summary(failure));
+                            return null;
+                        }
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> session : load) {
+                session.get(600, TimeUnit.SECONDS);
+            }
+            if (!"pull".equals(mode)) {
+                // A first Turn of a new Session: placed by push, or by B's placement-only claim.
+                for (int wave = 0; wave < rounds; wave++) {
+                    var created = new ArrayList<Future<?>>();
+                    for (int index = 0; index < concurrency; index++) {
+                        String name = "n" + wave + "x" + index;
+                        created.add(workers.submit(() -> {
+                            try {
+                                String session = latencySession(name);
+                                try (var events = new LatencyEvents(replicaPort, session)) {
+                                    long accepted = latencyText(events, session, "P3_TEXT_" + name, samples);
+                                    if (firstPlacement) {
+                                        assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
+                                                "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
+                                                        + " harness_claim_requested_at FROM ma_session WHERE session_id = ?",
+                                                session)).containsKey(session);
+                                        assertThat(latencyAcquires).containsKey(session);
+                                        sample(samples, "demandToClaim", accepted, latencyClaims.get(session));
+                                        sample(samples, "claimToAcquire", latencyClaims.get(session),
+                                                latencyAcquires.get(session));
+                                    }
+                                }
+                            } catch (Exception | AssertionError failure) {
+                                errors.add(name + ": " + summary(failure));
+                            }
+                            return null;
+                        }));
+                    }
+                    for (Future<?> session : created) {
+                        session.get(180, TimeUnit.SECONDS);
+                    }
+                }
+            }
+            double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
+            long queries = mysqlCounter("Questions") - questions;
+            long waits = mysqlCounter("Innodb_row_lock_waits") - lockWaits;
+            long waitMillis = mysqlCounter("Innodb_row_lock_time") - lockMillis;
+            var metrics = new LinkedHashMap<String, Object>();
+            metrics.put("mode", mode);
+            metrics.put("concurrency", concurrency);
+            metrics.put("measuredSeconds", seconds);
+            metrics.put("mysqlQueriesPerSecond", queries / seconds);
+            metrics.put("rowLockWaits", waits);
+            metrics.put("rowLockWaitMillis", waitMillis);
+            metrics.put("errors", List.copyOf(errors));
+            for (var signal : new java.util.TreeMap<>(samples).entrySet()) {
+                var sorted = signal.getValue().stream().sorted().toList();
+                metrics.put(signal.getKey(), Map.of("samples", sorted.size(),
+                        "p50Millis", sorted.get((int) Math.ceil(sorted.size() * .50) - 1),
+                        "p95Millis", sorted.get((int) Math.ceil(sorted.size() * .95) - 1),
+                        "samplesMillis", sorted));
+            }
+            System.out.println("P3_LATENCY " + json.writeValueAsString(metrics));
+            if ("pull".equals(mode) && !ready.isEmpty()) {
+                int index = ready.getFirst();
+                var stall = new ConcurrentHashMap<String, List<Long>>();
+                try {
+                    stallRecovery(streams.get(index), sessions.get(index), stall);
+                } catch (Exception | AssertionError failure) {
+                    errors.add("stall: " + summary(failure));
+                }
+                System.out.println("P3_STALL " + json.writeValueAsString(stall));
+                samples.putAll(stall);
+            }
+            assertThat(modelFailure.get()).isNull();
+            if (pullOutOfPool) {
+                assertThat(directPullSessionCalls).isEmpty();
+                assertThat(pullSuccessorRelay.eventStreams()).isZero();
+            }
+            assertThat(errors).as("failed operations").isEmpty();
+            var signals = new ArrayList<String>();
+            if (!firstPlacement) {
+                signals.addAll(List.of("turnStart", "firstTextHeld", "cancel", "approval", "message"));
+            }
+            if (!"pull".equals(mode)) {
+                signals.addAll(List.of("turnStartNew", "firstTextNew"));
+            }
+            if (firstPlacement) {
+                signals.addAll(List.of("demandToClaim", "claimToAcquire"));
+            }
+            for (String signal : signals) {
+                assertThat(samples.get(signal)).as(signal).hasSizeGreaterThanOrEqualTo(concurrency * rounds);
+            }
+            if ("pull".equals(mode)) {
+                assertThat(samples.get("stallToTakeoverEligible")).hasSize(1);
+                assertThat(samples.get("stallToServed")).hasSize(1);
+            }
+        } finally {
+            for (LatencyEvents events : streams) {
+                events.close();
+            }
+        }
+    }
+
+    private String latencySession(String key) throws Exception {
+        return request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "p3-session-" + key, "actor", 202).path("id").asText();
+    }
+
+    private String latencyTurn(String session, String marker) throws Exception {
+        return request("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.input.message", "input", List.of(Map.of("type", "input_text", "text", marker))),
+                marker, "actor", 202).path("turn_id").asText();
+    }
+
+    /** A question parks on A and is answered, so B claims the released Session and holds it from then on. */
+    private void holdByClaim(String session, Map<String, List<Long>> samples) throws Exception {
+        String route = "/v1/agents/sessions/" + session;
+        String turn = latencyTurn(session, "P3_PARK_" + session.substring(0, 8));
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        await().atMost(Duration.ofSeconds(60)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(placements.get(tenant, session)).isNotNull()
+                            .extracting(HarnessPlacementStore.Placement::state).isEqualTo("RELEASED");
+                });
+        JsonNode action = latencyAction(route, turn);
+        request("POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+                "kind", "question", "input_revision", action.path("input_revision").asLong(),
+                "policy_revision", action.path("policy_revision").asText(),
+                "answers", List.of(Map.of("question_id", "q1", "option_ids", List.of("q1o1")))),
+                "p3-park-answer-" + session, "actor", 202);
+        long answered = System.nanoTime();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                });
+        assertThat(latencyClaims).containsKey(session);
+        assertThat(latencyAcquires).containsKey(session);
+        long claimed = latencyClaims.get(session);
+        long acquired = latencyAcquires.get(session);
+        sample(samples, "demandToClaim", answered, claimed);
+        sample(samples, "claimToAcquire", claimed, acquired);
+    }
+
+    private JsonNode latencyAction(String route, String turn) throws Exception {
+        try {
+            return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(20)).until(() -> {
+                assertThat(modelFailure.get()).isNull();
+                for (JsonNode action : request("GET", route + "/actions", null, null, "actor", 200).path("data")) {
+                    if (turn.equals(action.path("turn_id").asText())) {
+                        return action;
+                    }
+                }
+                return null;
+            }, Objects::nonNull);
+        } catch (org.awaitility.core.ConditionTimeoutException timeout) {
+            throw new AssertionError("No Action for " + turn + " (" + jdbc.queryForObject(
+                    "SELECT status FROM ma_turn WHERE turn_id = ?", String.class, turn) + "): "
+                    + request("GET", route + "/actions", null, null, "actor", 200), timeout);
+        }
+    }
+
+    /** Turn start and first text; a null sink only waits for the Turn to settle. Returns when it was accepted. */
+    private long latencyText(LatencyEvents events, String session, String marker,
+            Map<String, List<Long>> samples) throws Exception {
+        long sent = System.nanoTime();
+        String turn = latencyTurn(session, marker);
+        long accepted = System.nanoTime();
+        long start = events.arrival(sent, event -> isEvent(event, turn, "turn.started"));
+        long text = events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta"));
+        events.arrival(sent, event -> turn.equals(event.path("turn_id").asText()) && event.path("terminal").asBoolean());
+        if (samples != null) {
+            boolean fresh = marker.startsWith("P3_TEXT_n");
+            sample(samples, fresh ? "turnStartNew" : "turnStart", accepted, start);
+            sample(samples, fresh ? "firstTextNew" : "firstTextHeld", accepted, text);
+        }
+        return accepted;
+    }
+
+    /**
+     * One sample of P1's stall rule: B stays alive but its polls stop reaching Java. Its writer leases lapse once it
+     * stops renewing them, and with no other out-of-pool poller, A takes the Session over through the push fallback.
+     */
+    private void stallRecovery(LatencyEvents events, String session, Map<String, List<Long>> samples)
+            throws Exception {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        latencyPollsBlocked = true;
+        await().atMost(Duration.ofSeconds(180)).pollInterval(Duration.ofMillis(100))
+                .until(() -> !placements.holder(tenant, session).live());
+        long eligible = System.nanoTime();
+        long stalled = latencyLastPoll;
+        sample(samples, "stallToTakeoverEligible", stalled, eligible);
+        long sent = System.nanoTime();
+        String turn = latencyTurn(session, "P3_TEXT_stall");
+        sample(samples, "stallToServed", stalled,
+                events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta")));
+        assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
+    }
+
+    /**
+     * P5.0: where recovery stops once the pull holder of a Session stops serving it. B holds the Session by claim
+     * and runs one round of Turns that use its Runtime. In the stalled arm B stays alive and only its work polls
+     * stop reaching Java, as in P3.0's stall sample; in the drained arm B drains through its own route, which
+     * releases the Session and its Runtime. From then on A's polls offer their free slots, so A can claim the
+     * Session through the next Turn's demand, as a second puller would. Each checkpoint prints both placements,
+     * the writer, the Session's Runtime Sessions and bindings, both Harnesses' own counts and the next Turn.
+     * It asserts only the safety controls: B's late commit is refused, and the next Turn ends at most once.
+     * With zero members (P5.4), A is a poller like B and Java has no member to fall back to.
+     * Run with -Dqwen.p5.recovery=true.
+     */
+    @ParameterizedTest
+    @CsvSource({"stalled,false", "drained,false", "stalled,true", "drained,true"})
+    @EnabledIfSystemProperty(named = "qwen.p5.recovery", matches = "true")
+    @Timeout(900)
+    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String mode, boolean withoutMembers)
+            throws Exception {
+        recoverAfterThePullHolderStops(mode, withoutMembers);
+    }
+
+    /** P5.6 gate: P5.0's zero-member arms, held to P5.4's outcome. Run with -Dqwen.p5.gate=true. */
+    @ParameterizedTest
+    @ValueSource(strings = {"stalled", "drained"})
+    @EnabledIfSystemProperty(named = "qwen.p5.gate", matches = "true")
+    @Timeout(900)
+    void gateServesTheNextTurnThroughASuccessorAfterThePullHolderStallsOrDrainsOnMySql(String mode)
+            throws Exception {
+        recoverAfterThePullHolderStops(mode, true);
+    }
+
+    private void recoverAfterThePullHolderStops(String mode, boolean withoutMembers) throws Exception {
+        String arm = withoutMembers ? mode + "/zero-members" : mode;
+        firstPlacement = withoutMembers;
+        pullOnly = withoutMembers;
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        latency = true;
+        approvals = true;
+        pullQuestion = true;
+        pullOutOfPool = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
+        boot();
+        register("workspace-0", "storage-0");
+        if (withoutMembers) {
+            // Either replica may dispatch the first Turn, so both must have seen B with a free slot.
+            int replicaPort = pullReplica.getWebServer().getPort();
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            });
+        }
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var timings = new ConcurrentHashMap<String, List<Long>>();
+        String session = latencySession("p5");
+        try (var events = new LatencyEvents(pullReplica.getWebServer().getPort(), session)) {
+            // Without members, B places the Session by its first claim and keeps it, parked questions included.
+            if (!withoutMembers) {
+                holdByClaim(session, timings);
+            }
+            latencyRound(events, session, "_p5", timings);
+            assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-b");
+            String holder = placements.get(tenant, session).bootId();
+            recoveryCheckpoint(arm, "held", session, null);
+            if ("stalled".equals(mode)) {
+                latencyPollsBlocked = true;
+                await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
+                        .until(() -> !placements.holder(tenant, session).live());
+            } else {
+                try (var b = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + poolSuccessorPort))
+                        .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+                    b.capabilities();
+                    b.drainInstance(UUID.randomUUID().toString());
+                }
+                await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
+                        .until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
+            }
+            recoveryCheckpoint(arm, "stopped", session, null);
+            recoveryClaimsByA = true;
+
+            String turn = latencyTurn(session, "P3_TEXT_p5next");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(240);
+            long next = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!Set.of("COMPLETED", "FAILED", "CANCELLED").contains(turnStatus(session, turn))
+                    && System.nanoTime() < deadline) {
+                if (System.nanoTime() >= next) {
+                    recoveryCheckpoint(arm, "waiting", session, turn);
+                    next += TimeUnit.SECONDS.toNanos(30);
+                }
+                Thread.sleep(500);
+            }
+            recoveryCheckpoint(arm, "ended", session, turn);
+
+            assertThat(latestCommits).as("B's last successful journal commit").containsKey(holder);
+            var late = http.send(latestCommits.get(holder), HttpResponse.BodyHandlers.ofString());
+            System.out.println("P5_RECOVERY " + json.writeValueAsString(Map.of("arm", arm, "checkpoint", "lateWriter",
+                    "status", late.statusCode(), "body", StringUtils.abbreviate(late.body(), 400),
+                    "workload", timings)));
+            assertThat(late.statusCode()).as("B's late commit: %s", late.body()).isGreaterThanOrEqualTo(400);
+            assertThat(events.received.stream().filter(entry -> turn.equals(entry.getValue().path("turn_id").asText())
+                    && entry.getValue().path("terminal").asBoolean())).as("terminal events of the next Turn").hasSizeLessThanOrEqualTo(1);
+            if (withoutMembers) {
+                // P5.4: with no member to fall back to, A claims the Session as a poller and serves the next Turn.
+                assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+                assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
+                assertThat(late.statusCode()).isEqualTo(403);
+                assertThat(json.readTree(late.body()).at("/error/code").asText()).isEqualTo("writer_credential_invalid");
+                // The checkpoints read A's instance through its relay; Java itself made no Session call.
+                assertThat(directPullSessionCalls).noneMatch(call -> call.split(" ")[1].startsWith("/session"));
+                assertThat(pullPredecessorRelay.eventStreams()).isZero();
+                assertThat(pullSuccessorRelay.eventStreams()).isZero();
+            }
+        }
+    }
+
+    /** One line of P5.0's record: what each side holds for the Session, and the next Turn's progress. */
+    private void recoveryCheckpoint(String arm, String checkpoint, String session, String turn) throws Exception {
+        var record = new LinkedHashMap<String, Object>();
+        record.put("arm", arm);
+        record.put("checkpoint", checkpoint);
+        record.put("at", jdbc.queryForObject("SELECT "
+                + com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime.SQL_NOW, Long.class));
+        record.put("placement", jdbc.queryForMap("SELECT harness_instance_id, harness_owner_boot_id,"
+                + " harness_placement_epoch, harness_placement_state, is_harness_pull_held, harness_claim_requested_at,"
+                + " harness_claim_reserved_until FROM ma_session WHERE tenant_id = ? AND session_id = ?", tenant, session));
+        record.put("writer", jdbc.queryForList("SELECT state, writer_id, writer_generation, writer_lease_until,"
+                + " activation_phase, activation_epoch, journal_revision FROM ma_session_head WHERE tenant_id = ?"
+                + " AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'", tenant, session));
+        record.put("runtimeSessions", jdbc.queryForList("SELECT runtime_session_id, binding_id, runtime_generation,"
+                + " session_state, turn_kind, last_active_at FROM ma_runtime_session WHERE tenant_id = ?"
+                + " AND harness_session_id = ?", tenant, session));
+        record.put("bindings", jdbc.queryForList("SELECT binding_id, runtime_generation, binding_state,"
+                + " is_drain_requested, operation_owner, operation_lease_until, operation_generation, runtime_instance_id,"
+                + " runtime_lease_id, runtime_epoch, attestation_generation, record_version, last_health_at,"
+                + " last_reconciled_at, last_active_at FROM ma_runtime_binding WHERE binding_id IN (SELECT binding_id"
+                + " FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?)", tenant, session));
+        // Which Java instance's dispatcher holds the next Turn, and so whose embedded Broker warms its Runtime.
+        record.put("dispatchers", Map.of(
+                "primary", ReflectionTestUtils.getField(spring.getBean(HarnessCoordinator.class), "owner"),
+                "replica", ReflectionTestUtils.getField(pullReplica.getBean(HarnessCoordinator.class), "owner")));
+        int harnessPort = URI.create(spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class)
+                .getHarness().getBaseUrl()).getPort();
+        record.put("harnesses", Map.of("pool-a", harnessInstance(harnessPort), "pool-b", harnessInstance(poolSuccessorPort)));
+        if (turn != null) {
+            record.put("turn", jdbc.queryForMap("SELECT status, error_code, error_message, dispatch_owner,"
+                    + " dispatch_lease_until, retry_count, consecutive_failures, gmt_create, completed_at FROM ma_turn"
+                    + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", tenant, session, turn));
+            record.put("events", jdbc.queryForList("SELECT event_type, gmt_create,"
+                    + " CASE WHEN event_type LIKE 'environment.%' OR event_type = 'turn.failed' THEN data_json END AS data"
+                    + " FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND turn_id = ? ORDER BY sequence_id",
+                    tenant, session, turn));
+        }
+        System.out.println("P5_RECOVERY " + json.writeValueAsString(record));
+    }
+
+    private Object harnessInstance(int port) {
+        try (var client = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + port))
+                .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+            client.capabilities();
+            return client.readInstance();
+        } catch (RuntimeException unavailable) {
+            return String.valueOf(unavailable);
+        }
+    }
+
+    private void latencyRound(LatencyEvents events, String session, String suffix,
+            Map<String, List<Long>> samples) throws Exception {
+        String route = "/v1/agents/sessions/" + session;
+        latencyText(events, session, "P3_TEXT" + suffix, samples);
+
+        String cancel = "P3_CANCEL" + suffix;
+        String cancelled = latencyTurn(session, cancel);
+        assertThat(latencyCalls.computeIfAbsent(cancel, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
+        long sent = System.nanoTime();
+        request("POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", cancelled),
+                cancel + "-cancel", "actor", 202);
+        long accepted = System.nanoTime();
+        sample(samples, "cancel", accepted, events.arrival(sent, event -> isEvent(event, cancelled, "turn.cancelled")));
+        latencyHolds.computeIfAbsent(cancel, key -> new CountDownLatch(1)).countDown();
+
+        String approve = "P3_APPROVE" + suffix;
+        String approved = latencyTurn(session, approve);
+        JsonNode action = latencyAction(route, approved);
+        sent = System.nanoTime();
+        request("POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+                "kind", "permission", "option_id", "allow", "input_revision", action.path("input_revision").asLong(),
+                "policy_revision", action.path("policy_revision").asText()), approve + "-decision", "actor", 202);
+        accepted = System.nanoTime();
+        sample(samples, "approval", accepted, events.arrival(sent, event -> isEvent(event, approved, "item.tool_call.updated")));
+        events.arrival(sent, event -> isEvent(event, approved, "turn.completed"));
+
+        // The Harness reads a queued message between two model calls of the running Turn.
+        String message = "P3_MESSAGE" + suffix;
+        String messaged = latencyTurn(session, message);
+        assertThat(latencyCalls.computeIfAbsent(message, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
+        String text = "P3_MSG" + suffix;
+        sent = System.nanoTime();
+        request("POST", route + "/user-messages", Map.of("action", "submit",
+                "input", List.of(Map.of("type", "input_text", "text", text))), text, "actor", 200);
+        accepted = System.nanoTime();
+        latencyHolds.computeIfAbsent(message, key -> new CountDownLatch(1)).countDown();
+        sample(samples, "message", accepted, events.arrival(sent, event -> "item.input.added".equals(event.path("type").asText())
+                && event.toString().contains(text)));
+        events.arrival(sent, event -> isEvent(event, messaged, "turn.completed"));
+    }
+
+    private static String summary(Throwable failure) {
+        String at = java.util.Arrays.stream(failure.getStackTrace())
+                .filter(frame -> frame.getClassName().startsWith(HostedPublicWorkspaceIT.class.getName()))
+                .findFirst().map(frame -> " at " + frame.getMethodName() + ":" + frame.getLineNumber()).orElse("");
+        return StringUtils.abbreviate(String.valueOf(failure).replaceAll("\\s+", " "), 400) + at;
+    }
+
+    private static boolean isEvent(JsonNode event, String turn, String type) {
+        return turn.equals(event.path("turn_id").asText()) && type.equals(event.path("type").asText());
+    }
+
+    private static void sample(Map<String, List<Long>> samples, String signal, long from, long to) {
+        samples.computeIfAbsent(signal, key -> new CopyOnWriteArrayList<>()).add(Math.max(0, to - from) / 1_000_000);
+    }
+
+    private long mysqlCounter(String name) {
+        return jdbc.queryForObject("SHOW GLOBAL STATUS LIKE '" + name + "'", (row, index) -> row.getLong(2));
+    }
+
+    /** One Session's public events, each stamped when this test received it. */
+    private final class LatencyEvents implements AutoCloseable {
+        private final List<Map.Entry<Long, JsonNode>> received = new CopyOnWriteArrayList<>();
+        private final Thread reader;
+        private volatile java.util.stream.Stream<String> lines;
+        private volatile boolean closed;
+
+        private LatencyEvents(int replica, String session) {
+            URI route = URI.create("http://127.0.0.1:" + replica + "/v1/agents/sessions/" + session + "/events");
+            reader = Thread.ofVirtual().start(() -> {
+                long cursor = 0;
+                while (!closed) {
+                    try {
+                        var response = http.send(HttpRequest.newBuilder(route).header("Accept", "text/event-stream")
+                                .header("X-Qwen-Tenant-Id", tenant).header("X-G0-Fixture-Actor", "actor")
+                                .header("Last-Event-ID", Long.toString(cursor)).build(), HttpResponse.BodyHandlers.ofLines());
+                        lines = response.body();
+                        for (String line : (Iterable<String>) lines::iterator) {
+                            if (line.startsWith("data:")) {
+                                JsonNode event = json.readTree(line.substring(5));
+                                received.add(Map.entry(System.nanoTime(), event));
+                                cursor = event.path("sequence").asLong();
+                            }
+                        }
+                    } catch (Exception failure) {
+                        if (!closed) {
+                            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+                        }
+                    }
+                }
+            });
+        }
+
+        /** When the first matching event that arrived at or after {@code after} was received. */
+        private long arrival(long after, Predicate<JsonNode> match) {
+            try {
+                return await().atMost(Duration.ofSeconds(120)).pollInterval(Duration.ofMillis(5)).until(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    for (var event : received) {
+                        if (event.getKey() >= after && match.test(event.getValue())) {
+                            return event.getKey();
+                        }
+                    }
+                    return null;
+                }, Objects::nonNull);
+            } catch (org.awaitility.core.ConditionTimeoutException timeout) {
+                var recent = received.stream().filter(event -> event.getKey() >= after)
+                        .map(event -> event.getValue().path("type").asText() + "@" + event.getValue().path("turn_id").asText())
+                        .toList();
+                throw new AssertionError("No matching event; received since: " + recent, timeout);
+            }
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            closed = true;
+            var open = lines;
+            if (open != null) {
+                open.close();
+            }
+            reader.interrupt();
+            reader.join(Duration.ofSeconds(5));
+        }
+    }
+
+    private List<JsonNode> publicEvents(int replica, String route, long cursor, Predicate<JsonNode> stop)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + replica + route))
+                .timeout(Duration.ofSeconds(20)).header("Accept", "text/event-stream")
+                .header("X-Qwen-Tenant-Id", tenant).header("X-G0-Fixture-Actor", "actor")
+                .header("Last-Event-ID", Long.toString(cursor)).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofLines());
+        try (var lines = response.body()) {
+            assertThat(response.statusCode()).isEqualTo(200);
+            var events = new ArrayList<JsonNode>();
+            var iterator = lines.iterator();
+            String id = "";
+            while (iterator.hasNext()) {
+                String line = iterator.next();
+                if (line.startsWith("id:")) {
+                    id = line.substring(3).strip();
+                } else if (line.startsWith("data:")) {
+                    JsonNode event = json.readTree(line.substring(5));
+                    assertThat(event.path("sequence").asText()).isEqualTo(id);
+                    events.add(event);
+                    if (stop.test(event)) {
+                        return events;
+                    }
+                }
+            }
+            throw new AssertionError("Public SSE ended before the expected event: " + events);
+        }
     }
 
     @Test
@@ -1582,7 +3311,40 @@ class HostedPublicWorkspaceIT {
         shellApprovalSettlesAfterParking(outcome, true, true);
     }
 
-    private void shellApprovalSettlesAfterParking(String outcome, boolean children, boolean publication) throws Exception {
+    @Test
+    @Timeout(200)
+    void parkedToolApprovalHasTheSamePublicEventsWithIngestAndStreamOnMySql() throws Exception {
+        Path root = temporary;
+        var stream = new HostedPublicWorkspaceIT();
+        stream.temporary = Files.createDirectory(root.resolve("stream"));
+        List<JsonNode> expected;
+        try {
+            expected = stream.runParkingParity(false);
+        } finally {
+            stream.stop();
+        }
+        temporary = Files.createDirectory(root.resolve("ingest"));
+        assertThat(runParkingParity(true)).containsExactlyElementsOf(expected);
+    }
+
+    private List<JsonNode> runParkingParity(boolean ingest) throws Exception {
+        parkingDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        parkingIngest = ingest;
+        parkingStore = new HostedLifecycleRelay();
+        parkingStore.fault(new HostedLifecycleRelay.Fault() {
+            @Override
+            public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                if (request.path().endsWith("/events:ingest") && "parked".equals(json.readTree(request.body()).path("end").asText())) {
+                    assertThat(status).as("parked marker accepted by the Store").isEqualTo(200);
+                    parkMarkers.incrementAndGet();
+                }
+                return true;
+            }
+        });
+        return shellApprovalSettlesAfterParking("allow", false, false);
+    }
+
+    private List<JsonNode> shellApprovalSettlesAfterParking(String outcome, boolean children, boolean publication) throws Exception {
         assertThat(System.getProperty("mysql.url")).startsWith("jdbc:mysql:");
         parkedShellOutcome = outcome;
         shell = true;
@@ -1650,13 +3412,20 @@ class HostedPublicWorkspaceIT {
             assertThat(harness.pid()).isNotEqualTo(oldPid);
         }
 
+        int decisionPort = port;
+        if (parkingStore != null) {
+            assertThat(parkMarkers).hasValue(parkingIngest ? 1 : 0);
+            decisionPort = startParkingReplica(roots, harnessPort);
+            parkingStore.backend(URI.create("http://127.0.0.1:" + decisionPort));
+        }
+        final int actionPort = decisionPort;
         String actionRoute = route + "/actions/" + parked.actionId();
         switch (outcome) {
             case "allow", "deny" -> {
-                JsonNode action = request("GET", actionRoute, null, null, "actor", 200);
+                JsonNode action = request(actionPort, "GET", actionRoute, null, null, "actor", 200);
                 assertThat(action.path("tool_name").asText()).isEqualTo("run_shell_command");
                 var decision = parked.response(action, outcome);
-                String operation = request("POST", actionRoute + "/responses", decision, "decision", "actor", 202)
+                String operation = request(actionPort, "POST", actionRoute + "/responses", decision, "decision", "actor", 202)
                         .path("id").asText();
                 if (placements != null) {
                     await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
@@ -1666,10 +3435,10 @@ class HostedPublicWorkspaceIT {
                     });
                     assertThat(oldLease).isGreaterThan(System.currentTimeMillis());
                 }
-                assertThat(request("POST", actionRoute + "/responses", decision, "decision", "actor", 202)
+                assertThat(request(actionPort, "POST", actionRoute + "/responses", decision, "decision", "actor", 202)
                         .path("id").asText()).isEqualTo(operation);
                 await().atMost(Duration.ofSeconds(40)).untilAsserted(() ->
-                        assertThat(request("GET", route + "/operations/" + operation, null, null, "actor", 200)
+                        assertThat(request(actionPort, "GET", route + "/operations/" + operation, null, null, "actor", 200)
                                 .at("/action_resolution/outcome").asText()).isEqualTo("decided"));
             }
             case "mode-change" -> request("POST", "/api/agent/web-shell/v1/session-approval/change",
@@ -1710,6 +3479,39 @@ class HostedPublicWorkspaceIT {
         if (placements != null) {
             assertPoolMembersAccepting(harnessPort);
         }
+        if (parkingStore == null) {
+            return List.of();
+        }
+        assertThat(parkingStore.failure()).isNull();
+        assertThat(parkingReplica.isAlive()).isTrue();
+        var events = request(actionPort, "GET", route + "/events", null, null, "actor", 200).path("data");
+        assertThat(events.valueStream().filter(event -> "item.tool_call.updated".equals(event.path("type").asText())).toList())
+                .isNotEmpty();
+        return HostedGateTestSupport.comparablePublicEvents(events.valueStream().toList());
+    }
+
+    private int startParkingReplica(List<Path> roots, int harnessPort) throws Exception {
+        Path ready = temporary.resolve("parking-replica-ready.json");
+        Path log = temporary.resolve("parking-replica.log");
+        Path config = temporary.resolve("parking-replica.json");
+        Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
+        var properties = new LinkedHashMap<String, String>();
+        for (String argument : controlPlaneArguments(cli, roots, harnessPort, 0, temporary.resolve("broker"), null)) {
+            int separator = argument.indexOf('=');
+            properties.put(argument.substring(2, separator), argument.substring(separator + 1));
+        }
+        Files.createFile(config, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        json.writeValue(config.toFile(), Map.of("tenant", tenant, "properties", properties,
+                "ready", ready.toString(), "objects", temporary.resolve("unused-replica-objects").toString()));
+        parkingReplica = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                HostedShellLifecycleFixtureMain.class.getName(), config.toString())
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        await().atMost(Duration.ofSeconds(30)).until(() -> Files.exists(ready) || !parkingReplica.isAlive());
+        assertThat(parkingReplica.isAlive()).as("second Java: %s", Files.readString(log)).isTrue();
+        JsonNode address = json.readTree(Files.readString(ready));
+        assertThat(address.path("pid").asLong()).isEqualTo(parkingReplica.pid()).isNotEqualTo(ProcessHandle.current().pid());
+        return address.path("port").asInt();
     }
 
     private void assertPoolMembersAccepting(int harnessPort) {
@@ -1834,9 +3636,8 @@ class HostedPublicWorkspaceIT {
             assertThat(attached).as("Spring's attachment to %s", session).isNotNull();
             var client = (HostedHarnessClient) ReflectionTestUtils.getField(
                     connectorOwning(connector), "client");
-            // The third request is counted before its handler finishes; wait for the
-            // producer's prompt and all receipt handlers before taking final evidence.
-            await().atMost(Duration.ofSeconds(15)).failFast(() -> {
+            // Wait for the producer's prompt to stop after the receipt and restore faults.
+            await().atMost(Duration.ofSeconds(45)).failFast(() -> {
                 if (modelFailure.get() != null) {
                     throw new AssertionError("Fault fixture failed", modelFailure.get());
                 }
@@ -1844,7 +3645,8 @@ class HostedPublicWorkspaceIT {
                 var status = client.getStatus(attached);
                 assertThat(status.hasActivePrompt()).isFalse();
                 assertThat(status.getRaw().get("recoveryBlocked")).isEqualTo(true);
-                assertThat(receiptResponses.get()).isEqualTo(3);
+                assertThat(validatedReceiptResponses.get()).isEqualTo(3);
+                assertThat(receiptRestoreRefusals.get()).isPositive();
             });
             assertThat(receiptRequests).hasSize(3);
             assertThat(answered).hasSize(1);
@@ -1885,6 +3687,7 @@ class HostedPublicWorkspaceIT {
     @EnabledOnOs(OS.LINUX)
     @Timeout(150)
     void durableCloseStopsOriginalWorkersAndRetainsHistoryAndFiles(boolean crash) throws Exception {
+        filesLifecycleV2 = true;
         runDurableClose(crash);
     }
 
@@ -2108,6 +3911,11 @@ class HostedPublicWorkspaceIT {
             harnessPort = harnessSocket.getLocalPort();
             brokerPort = port;
             model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            if (latency) {
+                // Held model calls must not queue the other Sessions' calls behind them.
+                modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
+                model.setExecutor(modelExecutor);
+            }
             model.createContext("/v1/chat/completions", this::modelReply);
             if (personalMemory) {
                 model.createContext("/v1/memories/", this::memoryReply);
@@ -2121,24 +3929,51 @@ class HostedPublicWorkspaceIT {
                 storeRelay.createContext("/internal/managed-session-store/", this::relayStore);
                 if (pullQuestion) {
                     storeRelay.createContext(WORK_POLL, this::relayWorkPoll);
+                    // A holder answers the requests its poll delivered on the same work URL.
+                    storeRelay.createContext(WORK_REPLY, this::relayWorkReply);
+                    // A draining Harness gives back a claim it refused there as well.
+                    storeRelay.createContext(WORK_ABANDON, this::relayWorkAbandon);
                 }
                 storeRelay.start();
             }
         }
         if (pullQuestion) {
-            pullSuccessorRelay = new HostedEventStreamRelay(poolSuccessorPort, this::waitForPullWriterBeforePushLoad);
+            pullSuccessorRelay = new HostedEventStreamRelay(poolSuccessorPort, pullOutOfPool
+                    ? directPullSessionCalls::add : this::waitForPullWriterBeforePushLoad);
         }
-        startSpring(cli, roots, harnessPort);
-        if (pullQuestion) {
+        if (pullOutOfPool) {
+            // Without members, Java has no address for A either, so any request through A's relay is a direct call.
+            pullPredecessorRelay = new HostedEventStreamRelay(harnessPort, pullOnly ? directPullSessionCalls::add : request -> {
+                JsonNode claim = firstPullClaim.get();
+                if (claim != null) {
+                    String sessionPath = "/session/" + claim.path("sessionId").asText();
+                    String path = request.split(" ", 3)[1].split("\\?", 2)[0];
+                    if (path.equals(sessionPath) || path.startsWith(sessionPath + "/")) {
+                        directPullSessionCalls.add(request);
+                    }
+                }
+            });
+        }
+        if (parkingStore != null) {
+            parkingStore.backend(URI.create("http://127.0.0.1:" + port));
+        }
+        int pushPort = pullPredecessorRelay == null ? harnessPort : pullPredecessorRelay.port();
+        startSpring(cli, roots, pushPort);
+        if (pullQuestion || latency) {
             // Both embedded Brokers run on this host and recover the same local Worker.
-            pullReplica = startControlPlane(cli, roots, harnessPort, 0, temporary.resolve("broker"), null);
+            pullReplica = startControlPlane(cli, roots, pushPort, 0, temporary.resolve("broker"), null);
+        }
+        if (pullOnly) {
+            // No Harness has polled yet, so neither instance knows the feature contract.
+            assertThat(spring.getBean(HarnessConnector.class).awaitsContract()).isTrue();
+            assertThat(pullReplica.getBean(HarnessConnector.class).awaitsContract()).isTrue();
         }
         startHarness(cli, harnessPort, brokerPort);
         if (poolDatabase != null) {
             startHarness(cli, poolSuccessorPort, brokerPort, "pool-b");
             assertPoolMembersAccepting(harnessPort);
             ReflectionTestUtils.invokeMethod(connectorOwning(spring.getBean(HarnessConnector.class)), "refresh");
-            if (pullQuestion) {
+            if (pullQuestion || latency) {
                 ReflectionTestUtils.invokeMethod(connectorOwning(pullReplica.getBean(HarnessConnector.class)), "refresh");
             }
         }
@@ -2474,7 +4309,7 @@ class HostedPublicWorkspaceIT {
         spring = startControlPlane(cli, roots, harnessPort, port, temporary.resolve("broker"),
                 coldApprovalReplica ? "120s" : null);
         jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
-        if (!restarted && (holdRuntimeStartup || definitionApproval || personalMemory || "Linux".equals(System.getProperty("os.name")))) {
+        if (!restarted && (holdRuntimeStartup || durableClose || definitionApproval || personalMemory || "Linux".equals(System.getProperty("os.name")))) {
             var guard = spring.getBean(com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard.class);
             for (int index = 0; index < roots.size(); index++) {
                 WorkspaceTestStorage.prepareNativeRoot(roots.get(index));
@@ -2484,6 +4319,22 @@ class HostedPublicWorkspaceIT {
     }
 
     private ServletWebServerApplicationContext startControlPlane(Path cli, List<Path> roots, int harnessPort,
+            int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
+        return (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .initializers(context -> {
+                    context.getBeanFactory().registerSingleton("g0Authentication", authentication());
+                    if (shellLifecycleV2) {
+                        if (publicationObjects == null) {
+                            publicationObjects = new java.util.concurrent.ConcurrentHashMap<>();
+                        }
+                        HostedGateTestSupport.stubPublicationOss(context,
+                                publicationObjects, "publication-oss-fixture");
+                    }
+                })
+                .run(controlPlaneArguments(cli, roots, harnessPort, httpPort, brokerDirectory, scanDelay).toArray(String[]::new));
+    }
+
+    private List<String> controlPlaneArguments(Path cli, List<Path> roots, int harnessPort,
             int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
         boolean mysql = System.getProperty("mysql.url") != null;
         var isolatedDatabase = parkingDatabase == null ? poolDatabase : parkingDatabase;
@@ -2505,8 +4356,8 @@ class HostedPublicWorkspaceIT {
                 "--spring.datasource.username=" + System.getProperty("mysql.user", "sa"),
                 "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
-                "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
-                        + (storeRelay == null ? port : storeRelay.getAddress().getPort()),
+                "--qwen.managed-agent.session-store.base-url=" + (parkingStore != null ? parkingStore.uri()
+                        : "http://127.0.0.1:" + (storeRelay == null ? port : storeRelay.getAddress().getPort())),
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
@@ -2523,16 +4374,24 @@ class HostedPublicWorkspaceIT {
                 "--qwen.managed-agent.runtime-broker.node-executable="
                         + (holdRuntimeStartup ? temporary.resolve("worker-barrier-node") : node),
                 "--qwen.managed-agent.runtime-broker.worker-entry=" + worker));
+        if (parkingStore != null) {
+            arguments.addAll(List.of("--qwen.managed-agent.event-ingest.enabled=" + parkingIngest,
+                    "--qwen.managed-agent.event-transport.enabled=false"));
+        }
         if (poolDatabase != null) {
             int successorAddress = pullSuccessorRelay == null ? poolSuccessorPort : pullSuccessorRelay.port();
             arguments.addAll(List.of(
                     "--qwen.managed-agent.session-store.binding-key=pool-binding-key-0123456789abcdef0123456789abcdef",
                     "--qwen.managed-agent.harness.heartbeat-interval=PT0S",
-                    "--qwen.managed-agent.harness.pool.enabled=true",
-                    "--qwen.managed-agent.harness.pool.instances[0].instance-id=pool-a",
-                    "--qwen.managed-agent.harness.pool.instances[0].base-url=http://127.0.0.1:" + harnessPort,
-                    "--qwen.managed-agent.harness.pool.instances[1].instance-id=pool-b",
-                    "--qwen.managed-agent.harness.pool.instances[1].base-url=http://127.0.0.1:" + successorAddress));
+                    "--qwen.managed-agent.harness.pool.enabled=true"));
+            if (!pullOnly) {
+                arguments.addAll(List.of("--qwen.managed-agent.harness.pool.instances[0].instance-id=pool-a",
+                        "--qwen.managed-agent.harness.pool.instances[0].base-url=http://127.0.0.1:" + harnessPort));
+            }
+            if (!pullOutOfPool) {
+                arguments.addAll(List.of("--qwen.managed-agent.harness.pool.instances[1].instance-id=pool-b",
+                        "--qwen.managed-agent.harness.pool.instances[1].base-url=http://127.0.0.1:" + successorAddress));
+            }
         }
         if (holdRuntimeStartup) {
             arguments.addAll(List.of("--qwen.managed-agent.dispatch.scan-delay=10ms",
@@ -2574,8 +4433,32 @@ class HostedPublicWorkspaceIT {
         }
         if (pullQuestion) {
             arguments.addAll(List.of("--qwen.managed-agent.harness-pull.enabled=true",
-                    "--qwen.managed-agent.event-ingest.enabled=false",
+                    "--qwen.managed-agent.harness-pull.first-placement.enabled=" + firstPlacement,
+                    "--qwen.managed-agent.event-ingest.enabled=" + pullOutOfPool,
                     "--server.shutdown=immediate",
+                    "--qwen.managed-agent.event-transport.enabled=false"));
+            if (claimDeadline != null) {
+                arguments.add("--qwen.managed-agent.harness-pull.claim-deadline=" + claimDeadline.toSeconds() + "s");
+            }
+            if (pullChannelExtras) {
+                arguments.addAll(List.of(
+                        "--qwen.managed-agent.side-queries-enabled=true",
+                        "--qwen.managed-agent.model-config-base-urls[0]=http://127.0.0.1:"
+                                + model.getAddress().getPort() + "/v1",
+                        "--qwen.managed-agent.client-files.enabled=true",
+                        "--qwen.managed-agent.client-files.relay-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.client-files.request-ttl=5s"));
+            }
+            if (pullModelCatalog) {
+                arguments.addAll(List.of(
+                        "--qwen.managed-agent.model-catalog[0].model-id=g0-fixture",
+                        "--qwen.managed-agent.model-catalog[0].label=Fixture Model",
+                        "--qwen.managed-agent.model-catalog[1].model-id=g0-selected",
+                        "--qwen.managed-agent.model-catalog[1].label=Selected Model"));
+            }
+        }
+        if (latency && !pullQuestion) {
+            arguments.addAll(List.of("--qwen.managed-agent.event-ingest.enabled=" + latencyIngest,
                     "--qwen.managed-agent.event-transport.enabled=false"));
         }
         if (detachedParking) {
@@ -2596,25 +4479,14 @@ class HostedPublicWorkspaceIT {
         }
         arguments.add("--qwen.managed-agent.runtime-broker.durable-local-process=" + (durableClose || definitionApproval || personalMemory));
         arguments.add("--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled="
-                + (holdRuntimeStartup || definitionApproval || personalMemory || "Linux".equals(System.getProperty("os.name"))));
+                + (holdRuntimeStartup || durableClose || definitionApproval || personalMemory || "Linux".equals(System.getProperty("os.name"))));
         for (int i = 0; i < roots.size(); i++) {
             String prefix = "--qwen.managed-agent.runtime-broker.workspace-mounts[" + i + "].";
             arguments.add(prefix + "tenant-id=" + tenant);
             arguments.add(prefix + "storage-id=storage-" + i);
             arguments.add(prefix + "root=" + roots.get(i));
         }
-        return (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
-                .initializers(context -> {
-                    context.getBeanFactory().registerSingleton("g0Authentication", authentication());
-                    if (shellLifecycleV2) {
-                        if (publicationObjects == null) {
-                            publicationObjects = new java.util.concurrent.ConcurrentHashMap<>();
-                        }
-                        HostedGateTestSupport.stubPublicationOss(context,
-                                publicationObjects, "publication-oss-fixture");
-                    }
-                })
-                .run(arguments.toArray(String[]::new));
+        return arguments;
     }
 
     private FilterRegistrationBean<Filter> authentication() {
@@ -2732,6 +4604,9 @@ class HostedPublicWorkspaceIT {
                     "generationConfig", Map.of("contextWindowSize", 100000, "samplingParams", Map.of("temperature", 0.2),
                             "maxRetries", 0, "retryInitialDelayMs", 1, "retryMaxDelayMs", 1)));
         }
+        if (pullModelCatalog) {
+            models.add(Map.of("id", "g0-selected", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl));
+        }
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(settings));
         Path log = temporary.resolve(successor ? "pool-b.log" : "harness.log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
@@ -2763,7 +4638,7 @@ class HostedPublicWorkspaceIT {
         if (shellLifecycleV2) {
             environment.remove("QWEN_HOSTED_LIFECYCLE_V2_PROFILES");
         } else {
-            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", "");
+            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", filesLifecycleV2 ? "hosted-workspace-files/1" : "");
         }
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
@@ -2791,6 +4666,10 @@ class HostedPublicWorkspaceIT {
     private void modelReply(HttpExchange exchange) throws IOException {
         try {
             JsonNode body = json.readTree(exchange.getRequestBody());
+            if (latency) {
+                latencyModelReply(exchange, body);
+                return;
+            }
             modelRequests.add(body);
             if (parkingSlice != null) {
                 parkingModelReply(exchange, body);
@@ -2802,6 +4681,27 @@ class HostedPublicWorkspaceIT {
             }
             if (personalMemory) {
                 memoryModelReply(exchange, body);
+                return;
+            }
+            if (pullChannelExtras && (!body.has("tools") || body.path("tools").isEmpty())) {
+                CountDownLatch hold = holdSideQuery;
+                if (hold != null) {
+                    sideQueryReached.countDown();
+                    assertThat(hold.await(60, TimeUnit.SECONDS)).isTrue();
+                }
+                var chunk = json.createObjectNode().put("id", "p53-sq").put("object", "chat.completion.chunk")
+                        .put("created", 0).put("model", "g0-fixture");
+                var choice = chunk.putArray("choices").addObject().put("index", 0);
+                choice.putObject("delta").put("role", "assistant").put("content", "P53_SIDE_QUERY_ANSWER");
+                choice.putNull("finish_reason");
+                String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
+                choice.putObject("delta");
+                choice.put("finish_reason", "stop");
+                byte[] response = (first + "data: " + json.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
                 return;
             }
             if (publicChildFallback && "g0-source".equals(body.path("model").asText())) {
@@ -2957,6 +4857,68 @@ class HostedPublicWorkspaceIT {
         } finally {
             exchange.close();
         }
+    }
+
+    /**
+     * P3.0 model: P3_CANCEL and P3_MESSAGE hold their first call for the test, P3_APPROVE writes a file that needs a
+     * decision, P3_MESSAGE then globs so a queued message lands before the next call, and P3_PARK asks a question.
+     */
+    private void latencyModelReply(HttpExchange exchange, JsonNode body) throws Exception {
+        String prompt = "";
+        boolean toolResult = false;
+        for (JsonNode message : body.path("messages")) {
+            String content = message.path("content").toString();
+            if ("user".equals(message.path("role").asText()) && content.contains("P3_")) {
+                prompt = content.substring(content.lastIndexOf("P3_")).split("[^A-Za-z0-9_]", 2)[0];
+                toolResult = false;
+            } else if ("tool".equals(message.path("role").asText())) {
+                toolResult = true;
+            }
+        }
+        if (!toolResult) {
+            latencyCalls.computeIfAbsent(prompt, key -> new CountDownLatch(1)).countDown();
+            if (prompt.startsWith("P3_CANCEL") || prompt.startsWith("P3_MESSAGE")) {
+                // An operation that failed before releasing its hold is already counted; the call then just ends.
+                latencyHolds.computeIfAbsent(prompt, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS);
+            }
+            if (prompt.startsWith("P3_CANCEL")) {
+                // The Harness aborted this call when the Turn was cancelled.
+                return;
+            }
+        }
+        String tool = null;
+        Map<String, Object> arguments = Map.of();
+        if (!toolResult && prompt.startsWith("P3_APPROVE")) {
+            tool = "write_file";
+            arguments = Map.of("file_path", prompt + ".txt", "content", "approved");
+        } else if (!toolResult && prompt.startsWith("P3_MESSAGE")) {
+            tool = "glob";
+            arguments = Map.of("pattern", "*.txt");
+        } else if (!toolResult && prompt.startsWith("P3_PARK")) {
+            tool = "ask_user_question";
+            arguments = Map.of("questions", List.of(Map.of("question", "Which target?", "header", "Target",
+                    "multiSelect", false, "options", List.of(Map.of("label", "A", "description", "First"),
+                            Map.of("label", "B", "description", "Second")))));
+        }
+        var chunk = json.createObjectNode().put("id", "p3").put("object", "chat.completion.chunk")
+                .put("created", 0).put("model", "g0-fixture");
+        var choice = chunk.putArray("choices").addObject().put("index", 0);
+        var delta = choice.putObject("delta").put("role", "assistant");
+        if (tool == null) {
+            delta.put("content", "P3_DONE");
+        } else {
+            delta.putArray("tool_calls").addObject().put("index", 0).put("id", "p3-" + prompt).put("type", "function")
+                    .putObject("function").put("name", tool).put("arguments", json.writeValueAsString(arguments));
+        }
+        choice.putNull("finish_reason");
+        String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
+        choice.putObject("delta");
+        choice.put("finish_reason", tool == null ? "stop" : "tool_calls");
+        byte[] response = (first + "data: " + json.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.sendResponseHeaders(200, response.length);
+        exchange.getResponseBody().write(response);
     }
 
     private void parkingModelReply(HttpExchange exchange, JsonNode request) throws IOException {
@@ -3145,26 +5107,49 @@ class HostedPublicWorkspaceIT {
     }
 
     private void relayWorkPoll(HttpExchange exchange) {
+        boolean counted = false;
         try (exchange) {
             var poll = (ObjectNode) json.readTree(exchange.getRequestBody());
             boolean successor = "pool-b".equals(poll.path("instanceId").asText());
+            if (successor) {
+                successorPollsInFlight.incrementAndGet();
+                counted = true;
+            }
+            if (successor && latencyPollsBlocked) {
+                return;
+            }
             if (!successor) {
                 // Keep A accepting push calls while making B the only poller with a free slot.
                 assertThat(poll.path("instanceId").asText()).isEqualTo("pool-a");
+                if (!recoveryClaimsByA) {
+                    poll.put("freeSlots", 0);
+                }
+            } else if (successorFull) {
                 poll.put("freeSlots", 0);
             }
             // After dropping B's reply, send its retry to the other Java replica.
             boolean retryLostClaim = dropPullClaim && firstPullClaim.get() != null;
-            int targetPort = successor && !retryLostClaim ? pullReplica.getWebServer().getPort() : port;
+            int replicaPort = pullReplica.getWebServer().getPort();
+            int targetPort = !successor ? port : firstPlacement
+                    ? successorPolls.getAndIncrement() % 2 == 0 ? replicaPort : port
+                    : retryLostClaim ? port : replicaPort;
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + targetPort + WORK_POLL))
                     .timeout(Duration.ofSeconds(25))
                     .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(poll))).build();
+            // Java records a poller that can take a new Session when this poll arrives, but only with its
+            // capabilities document and a free slot; B's first poll may precede reading its own document.
+            if (successor && poll.has("capabilities") && poll.path("freeSlots").asInt() > 0) {
+                successorPollTargets.add(targetPort);
+            }
             var reply = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             assertThat(reply.statusCode()).isEqualTo(200);
-            var claims = json.readTree(reply.body()).path("claims");
-            if (successor && !claims.isEmpty()) {
+            JsonNode payload = json.readTree(reply.body());
+            var claims = payload.path("claims");
+            if (successor && latency) {
+                claims.forEach(claim -> latencyClaims.putIfAbsent(claim.path("sessionId").asText(), System.nanoTime()));
+            } else if (successor && !claims.isEmpty()) {
                 assertThat(claims.size()).isEqualTo(1);
                 JsonNode claim = claims.get(0);
                 if (firstPullClaim.compareAndSet(null, claim)) {
@@ -3181,22 +5166,161 @@ class HostedPublicWorkspaceIT {
                     reofferedPullClaim.compareAndSet(null, claim);
                 }
             }
+            if (pullOutOfPool && successor && lostCancelPoll.get() == null && !latency) {
+                for (JsonNode item : payload.path("requests")) {
+                    String itemPath = item.path("path").asText();
+                    if (itemPath.startsWith("/session/") && itemPath.endsWith("/cancel")) {
+                        String id = item.path("requestId").asText();
+                        assertThat(jdbc.queryForObject("SELECT state FROM ma_harness_request"
+                                + " WHERE tenant_id = ? AND request_id = ?", String.class, tenant, id))
+                                .isEqualTo("DELIVERED");
+                        assertThat(jdbc.queryForList("SELECT status FROM ma_turn WHERE tenant_id = ?"
+                                + " AND session_id = ? AND status = 'CANCELLING'",
+                                String.class, tenant, item.path("sessionId").asText())).containsExactly("CANCELLING");
+                        lostCancelPoll.set(id);
+                        return;
+                    }
+                }
+            }
+            if (successor && latency) {
+                if (latencyPollsBlocked) {
+                    return;
+                }
+                latencyLastPoll = System.nanoTime();
+            }
+            byte[] forwarded = reply.body();
+            if (successor && payload.get("requests") instanceof ArrayNode requests) {
+                for (int index = requests.size() - 1; index >= 0; index--) {
+                    JsonNode item = requests.get(index);
+                    String itemSession = item.path("sessionId").asText();
+                    if (itemSession.equals(heldAcquireOf)) {
+                        deliveredDuringLoad.compareAndSet(null, item);
+                    }
+                    if (withholdCreates && "/session".equals(item.path("path").asText())) {
+                        // B reports no free slot from now on, so its reservation lapses to A.
+                        withheldCreate.compareAndSet(null, item);
+                        successorFull = true;
+                        recoveryClaimsByA = true;
+                        requests.remove(index);
+                        forwarded = json.writeValueAsBytes(payload);
+                    } else if (itemSession.equals(withholdLifecycleLoadOf)
+                            && ("/session/" + withholdLifecycleLoadOf + "/load").equals(item.path("path").asText())) {
+                        withheldLifecycleLoad.compareAndSet(null, item);
+                        successorFull = true;
+                        recoveryClaimsByA = true;
+                        requests.remove(index);
+                        forwarded = json.writeValueAsBytes(payload);
+                    }
+                }
+            }
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, reply.body().length);
-            exchange.getResponseBody().write(reply.body());
+            exchange.sendResponseHeaders(200, forwarded.length);
+            exchange.getResponseBody().write(forwarded);
+        } catch (IOException failure) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency && !successorStopped) {
+                modelFailure.compareAndSet(null, failure);
+            }
+        } catch (Exception | AssertionError failure) {
+            modelFailure.compareAndSet(null, failure);
+        } finally {
+            if (counted) {
+                successorPollsInFlight.decrementAndGet();
+            }
+        }
+    }
+
+    private void relayWorkReply(HttpExchange exchange) {
+        try (exchange) {
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            String path = exchange.getRequestURI().getRawPath();
+            boolean retry = false;
+            if (pullOutOfPool && lostCancelPoll.get() != null) {
+                String id = path.substring(WORK_REPLY.length(), path.length() - ":reply".length());
+                String holderRoute = jdbc.queryForObject("SELECT path FROM ma_harness_request"
+                        + " WHERE tenant_id = ? AND request_id = ?", String.class, tenant, id);
+                if (holderRoute.startsWith("/session/") && holderRoute.endsWith("/cancel")) {
+                    assertThat(id).isNotEqualTo(lostCancelPoll.get());
+                    assertThat(json.readTree(body).path("status").asInt()).isEqualTo(204);
+                    if (lostCancelReply.compareAndSet(null, id)) {
+                        return;
+                    }
+                    assertThat(id).isNotEqualTo(lostCancelReply.get());
+                    retry = true;
+                }
+            }
+            var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + path))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            if (retry) {
+                assertThat(reply.statusCode()).isEqualTo(204);
+                cancelReplyRetried.countDown();
+            }
+            exchange.sendResponseHeaders(reply.statusCode(), reply.body().length == 0 ? -1 : reply.body().length);
+            if (reply.body().length > 0) {
+                exchange.getResponseBody().write(reply.body());
+            }
+        } catch (IOException failure) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency && !successorStopped) {
+                modelFailure.compareAndSet(null, failure);
+            }
+        } catch (Exception | AssertionError failure) {
+            modelFailure.compareAndSet(null, failure);
+        }
+    }
+
+    /** Any Java instance can lapse a refused claim; the record shows each one the relay passed on. */
+    private void relayWorkAbandon(HttpExchange exchange) {
+        try (exchange) {
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + WORK_ABANDON))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
+                    HttpResponse.BodyHandlers.discarding());
+            System.out.println("P5_ABANDON status=" + reply.statusCode() + " "
+                    + new String(body, StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(reply.statusCode(), -1);
+        } catch (IOException failure) {
+            if (!latency) {
+                modelFailure.compareAndSet(null, failure);
+            }
         } catch (Exception | AssertionError failure) {
             modelFailure.compareAndSet(null, failure);
         }
     }
 
     private void relayStore(HttpExchange exchange) throws IOException {
-        boolean receipt = false;
         try {
+            String storePath = exchange.getRequestURI().getPath();
+            // The hot Harness must still lack durable proof after the receipt fault.
+            if (validatedReceiptResponses.get() == 3 && "GET".equals(exchange.getRequestMethod())
+                    && storePath.endsWith("/sessions/" + faultSession.get("sessionId") + "/restore")) {
+                exchange.sendResponseHeaders(503, -1);
+                receiptRestoreRefusals.incrementAndGet();
+                return;
+            }
             byte[] body = exchange.getRequestBody().readAllBytes();
             JsonNode fields = body.length == 0 ? json.createObjectNode() : json.readTree(body);
+            if (exchange.getRequestURI().getPath().endsWith("/events:ingest")
+                    && Objects.equals(pullCancelTurn, fields.path("turnId").asText())) {
+                for (JsonNode event : fields.path("events")) {
+                    if ("turn_complete".equals(event.path("type").asText())) {
+                        // Withhold the terminal so Java retries the cancel despite the lost route reply.
+                        assertThat(cancelReplyRetried.await(15, TimeUnit.SECONDS)).isTrue();
+                        break;
+                    }
+                }
+            }
             String records = fields.has("recordBytesBase64")
                     ? new String(Base64.getDecoder().decode(fields.path("recordBytesBase64").asText()), StandardCharsets.UTF_8) : "";
-            receipt = shellFault != null && records.lines().anyMatch(line -> {
+            boolean receipt = shellFault != null && records.lines().anyMatch(line -> {
                 try {
                     return "tool.receipt".equals(json.readTree(line).path("managedSession").path("kind").asText());
                 } catch (IOException error) {
@@ -3216,13 +5340,31 @@ class HostedPublicWorkspaceIT {
                 }
             });
             var request = forwarded.build();
+            String acquired = storePath.endsWith("/writers:acquire")
+                    ? storePath.substring(storePath.indexOf("/sessions/") + "/sessions/".length(),
+                            storePath.length() - "/writers:acquire".length()) : null;
+            if (acquired != null && acquired.equals(heldAcquireOf) && acquireReleased.getCount() > 0) {
+                acquireReached.countDown();
+                assertThat(acquireReleased.await(60, TimeUnit.SECONDS)).isTrue();
+            }
             var response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (pullQuestion && response.statusCode() == 200
                     && exchange.getRequestURI().getPath().contains("/transactions:commit")) {
                 predecessorCommit.compareAndSet(null, request);
+                latestCommits.put(fields.path("writerId").asText(), request);
+            }
+            if (acquired != null) {
+                storeAcquires.computeIfAbsent(acquired, key -> new CopyOnWriteArrayList<>())
+                        .add(fields.path("writerId").asText() + " " + response.statusCode());
+            }
+            // Only B's acquisition follows a claim; A's create acquired before any.
+            if (latency && acquired != null && response.statusCode() == 200 && latencyClaims.containsKey(acquired)) {
+                latencyAcquires.putIfAbsent(acquired, System.nanoTime());
             }
             if (receipt) {
                 assertThat(response.statusCode()).isEqualTo("receipt-failure".equals(shellFault) ? 500 : 200);
+                // Arm the restore fault before forwarding or dropping the last validated response.
+                validatedReceiptResponses.incrementAndGet();
                 if ("receipt-reply".equals(shellFault)) {
                     return;
                 }
@@ -3238,13 +5380,15 @@ class HostedPublicWorkspaceIT {
             });
             exchange.sendResponseHeaders(response.statusCode(), response.body().length);
             exchange.getResponseBody().write(response.body());
+        } catch (IOException error) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency && !successorStopped) {
+                modelFailure.compareAndSet(null, error);
+            }
         } catch (Exception | AssertionError error) {
             modelFailure.compareAndSet(null, error);
         } finally {
             exchange.close();
-            if (receipt) {
-                receiptResponses.incrementAndGet();
-            }
         }
     }
 
@@ -3312,6 +5456,13 @@ class HostedPublicWorkspaceIT {
                 () -> { if (shellProbe != null) {
                     shellProbe.close();
                 } },
+                () -> { if (parkingReplica != null) {
+                    parkingReplica.destroyForcibly();
+                    assertThat(parkingReplica.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                } },
+                () -> { if (parkingStore != null) {
+                    parkingStore.close();
+                } },
                 () -> { if (spring != null) {
                     spring.close();
                 } },
@@ -3320,6 +5471,9 @@ class HostedPublicWorkspaceIT {
                 } },
                 () -> { if (pullSuccessorRelay != null) {
                     pullSuccessorRelay.close();
+                } },
+                () -> { if (pullPredecessorRelay != null) {
+                    pullPredecessorRelay.close();
                 } },
                 () -> { if (storeRelay != null) {
                     storeRelay.stop(0);
@@ -3340,6 +5494,9 @@ class HostedPublicWorkspaceIT {
                 } },
                 () -> { if (model != null) {
                     model.stop(0);
+                } },
+                () -> { if (modelExecutor != null) {
+                    modelExecutor.shutdownNow();
                 } },
                 () -> { if (parkingDatabase != null) {
                     parkingDatabase.close();

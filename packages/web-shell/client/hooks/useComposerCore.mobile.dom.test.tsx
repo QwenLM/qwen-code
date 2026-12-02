@@ -2087,6 +2087,31 @@ describe('touch editing-row keys', () => {
     expect(latest!.mobileComposer!.value).toBe('');
   });
 
+  it('restores draft top tags when paging back down to the shell draft', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['git status']),
+    );
+    await mount({ shellModeEnabled: true });
+    act(() => latest!.setShellMode(true));
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    typeText('ls -la');
+    act(() => latest!.addTags([draftTag]));
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('git status');
+    expect(latest!.composerTags).toEqual([]);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('ls -la');
+    expect(latest!.composerTags).toEqual([draftTag]);
+  });
+
   it('respects arrowKeyHistoryEnabled on touch up/down and restores draft if disabled mid-browse', async () => {
     mockTouchDevice();
     localStorage.setItem(
@@ -2513,5 +2538,109 @@ describe('mobile composer slash completion', () => {
     act(() => latest!.pressEditingKey('up'));
     expect(latest!.slashMenu!.selectedIndex).toBe(0);
     expect(latest!.getText()).toBe('/');
+  });
+});
+
+describe('mobile textarea height resync', () => {
+  it('resyncs multiline textarea height when returning from display:none without field-sizing support', async () => {
+    mockTouchDevice();
+    const originalCss = globalThis.CSS;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const observerCallbacks: Array<() => void> = [];
+    let observerCreations = 0;
+    const disconnectSpy = vi.fn();
+    Object.defineProperty(globalThis, 'CSS', {
+      value: { supports: () => false },
+      configurable: true,
+    });
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        observerCreations += 1;
+        observerCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        disconnectSpy();
+      }
+    }
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      value: FakeResizeObserver,
+      configurable: true,
+    });
+
+    try {
+      await mount();
+      const el = container!.querySelector('textarea')!;
+      let clientWidth = 0;
+      let scrollHeight = 0;
+      Object.defineProperty(el, 'clientWidth', {
+        get: () => clientWidth,
+        configurable: true,
+      });
+      Object.defineProperty(el, 'scrollHeight', {
+        get: () => scrollHeight,
+        configurable: true,
+      });
+
+      // Multiline draft arrives while composer is collapsed (display:none).
+      // Subsequent text edits reuse the single ResizeObserver per element.
+      act(() => latest!.setText('line 1\nline 2\nline 3\nline 4'));
+      act(() => latest!.setText('line 1\nline 2\nline 3\nline 4\nline 5'));
+      expect(observerCreations).toBe(1);
+      expect(el.style.height).toBe('');
+
+      // Composer expands back into layout: width transitions 0 -> 360 and
+      // ResizeObserver triggers a height sync to the real multiline height.
+      clientWidth = 360;
+      scrollHeight = 144;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('144px');
+
+      // Re-collapsing (width -> 0) and expanding back at the SAME width (360)
+      // after a taller draft arrives must still resync (pins lastWidth = 0).
+      clientWidth = 0;
+      scrollHeight = 0;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      clientWidth = 360;
+      scrollHeight = 168;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('168px');
+
+      // Re-collapsing (width -> 0) and expanding at a narrower orientation
+      // (width -> 280) recalculates the taller wrapped height.
+      clientWidth = 0;
+      scrollHeight = 0;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      clientWidth = 280;
+      scrollHeight = 180;
+      act(() => {
+        for (const cb of observerCallbacks) cb();
+      });
+      expect(el.style.height).toBe('180px');
+
+      // Unmounting disconnects the ResizeObserver cleanly.
+      act(() => {
+        root?.unmount();
+        root = null;
+      });
+      expect(disconnectSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'CSS', {
+        value: originalCss,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'ResizeObserver', {
+        value: originalResizeObserver,
+        configurable: true,
+      });
+    }
   });
 });

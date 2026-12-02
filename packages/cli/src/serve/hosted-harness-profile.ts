@@ -13,6 +13,18 @@ import {
 import { resolveHostedHarnessWorkUrl } from './hosted-harness-work-poll.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
+const HOSTED_HARNESS_MAX_SESSIONS_ENV = 'QWEN_HOSTED_HARNESS_MAX_SESSIONS';
+
+export function hostedHarnessMaxSessions(): number | undefined {
+  const value = process.env[HOSTED_HARNESS_MAX_SESSIONS_ENV];
+  if (value === undefined) return undefined;
+  if (!/^[1-9][0-9]{0,8}$/u.test(value))
+    throw new Error(
+      `${HOSTED_HARNESS_MAX_SESSIONS_ENV} must be a positive integer.`,
+    );
+  return Number(value);
+}
+
 export function validateHostedHarnessProfile(
   opts: Omit<ServeOptions, 'workspace'>,
 ): void {
@@ -101,4 +113,5 @@ export function validateHostedHarnessProfile(
     if (opts.tlsCert !== undefined)
       throw new Error(`${HOSTED_HARNESS_WORK_URL_ENV} does not support TLS.`);
   }
+  hostedHarnessMaxSessions();
 }

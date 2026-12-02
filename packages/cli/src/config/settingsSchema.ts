@@ -231,7 +231,13 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           command: {
             type: 'string',
             description:
-              'The command to execute when the hook is triggered. Required for "command" type.',
+              'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
+          },
+          args: {
+            type: 'array',
+            description:
+              'Arguments for a "command" hook. When set, "command" is run directly as an executable with these arguments and no shell, and "shell" is ignored.',
+            items: { type: 'string' },
           },
           url: {
             type: 'string',
@@ -1117,6 +1123,48 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      sidebar: {
+        type: 'object',
+        label: 'Web Shell Sidebar',
+        category: 'UI',
+        requiresRestart: false,
+        default: {},
+        description:
+          'Which entries the Web Shell sidebar lists. Each switch hides only the sidebar button; the feature keeps running and its own commands and links still open the page.',
+        showInDialog: false,
+        properties: {
+          showPrWatches: {
+            type: 'boolean',
+            label: 'Show PR Watches Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the PR watches entry in the Web Shell sidebar. Turning it off hides the button only — the watches keep running and /autofix-pr still opens the page.',
+            showInDialog: true,
+          },
+          showGoals: {
+            type: 'boolean',
+            label: 'Show Goals Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the Goals entry in the Web Shell sidebar. Turning it off hides the button only — goals keep running and /goal still opens the page.',
+            showInDialog: true,
+          },
+          showArtifacts: {
+            type: 'boolean',
+            label: 'Show Artifacts Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
+            showInDialog: true,
+          },
+        },
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
@@ -1954,6 +2002,7 @@ const SETTINGS_SCHEMA = {
               reasoning: {
                 type: 'object',
                 properties: {
+                  enabled: { type: 'boolean' },
                   effort: { type: 'string', enum: REASONING_EFFORT_TIERS },
                 },
               },
@@ -4707,7 +4756,7 @@ const SETTINGS_SCHEMA = {
         default: undefined as boolean | undefined,
         unsetToggleValue: true,
         description:
-          'Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions and the Ink TUI run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for headless and the Ink TUI. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
+          'Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those three. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
         showInDialog: true,
       },
       modelAvailabilityTracking: {

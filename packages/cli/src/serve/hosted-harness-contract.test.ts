@@ -123,7 +123,7 @@ describe('Hosted Harness private contract', () => {
     ).toThrow('once');
   });
 
-  it('advertises work pull only for a pool member with a work URL', () => {
+  it('advertises work pull and the holder channel only for a pool member with a work URL', () => {
     vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', undefined);
     const features = (instanceId?: string, workPull?: boolean) =>
       createHostedHarnessContract(DIGEST, BOOT_ID, [], instanceId, workPull)
@@ -133,10 +133,15 @@ describe('Hosted Harness private contract', () => {
         'harness-pool-owner/1',
         'harness-instance-lifecycle/1',
         'work-pull/1',
+        'holder-channel/1',
+        'first-placement/1',
       ]),
     );
     expect(features('pod-a', false)).not.toContain('work-pull/1');
+    expect(features('pod-a', false)).not.toContain('holder-channel/1');
+    expect(features('pod-a', false)).not.toContain('first-placement/1');
     expect(features(undefined, true)).not.toContain('work-pull/1');
+    expect(features(undefined, true)).not.toContain('holder-channel/1');
     vi.stubEnv(HOSTED_HARNESS_WORK_URL_ENV, 'http://127.0.0.1:8081');
     expect(features('pod-a')).toContain('work-pull/1');
   });
