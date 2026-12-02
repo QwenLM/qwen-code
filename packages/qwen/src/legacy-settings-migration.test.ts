@@ -506,6 +506,77 @@ describe('provider apiKey env expansion', () => {
   );
 });
 
+describe('OPENAI_* environment auth', () => {
+  const env = {
+    OPENAI_API_KEY: 'sk-env',
+    OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+    OPENAI_MODEL: 'env-model',
+  };
+  const migrate = (
+    target: Record<string, unknown>,
+    options: Partial<Parameters<typeof applyLegacySettingsMigration>[1]> = {},
+  ): Record<string, unknown> => {
+    applyLegacySettingsMigration(target, {
+      mode: 'memory',
+      scope: 'user',
+      envAuth: true,
+      env,
+      ...options,
+    });
+    return target;
+  };
+
+  it('declares an openai provider and selects its model', () => {
+    expect(migrate({})).toEqual({
+      providers: {
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'http://127.0.0.1:1/v1',
+          apiKey: 'sk-env',
+          model: 'env-model',
+          models: [{ model: 'env-model' }],
+        },
+      },
+      model: { name: 'openai/env-model' },
+    });
+  });
+
+  it('prefers settings model.name over OPENAI_MODEL, and OPENAI_MODEL over QWEN_MODEL', () => {
+    const fromSettings = migrate({ model: { name: 'settings-model' } });
+    expect(fromSettings['model']).toEqual({ name: 'settings-model' });
+    expect(fromSettings['providers']).toMatchObject({
+      openai: { model: 'settings-model' },
+    });
+
+    const fromQwenModel = migrate(
+      {},
+      { env: { ...env, OPENAI_MODEL: undefined, QWEN_MODEL: 'qwen-model' } },
+    );
+    expect(fromQwenModel['model']).toEqual({ name: 'openai/qwen-model' });
+    expect(
+      migrate({}, { env: { ...env, QWEN_MODEL: 'qwen-model' } })['model'],
+    ).toEqual({ name: 'openai/env-model' });
+  });
+
+  it.each(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL'])(
+    'needs %s, as 0.28 did',
+    (name) => {
+      expect(migrate({}, { env: { ...env, [name]: undefined } })).toEqual({});
+    },
+  );
+
+  it('keeps providers the settings already declare', () => {
+    const providers = { mine: { baseUrl: 'http://x', model: 'm' } };
+    expect(migrate({ providers })['providers']).toBe(providers);
+  });
+
+  it('applies only to user settings in memory when asked', () => {
+    expect(migrate({}, { envAuth: false })).toEqual({});
+    expect(migrate({}, { mode: 'persist' })).toEqual({});
+    expect(migrate({}, { scope: 'project' })).toEqual({});
+  });
+});
+
 describe('adaptLegacySettingsText', () => {
   it('handles JSONC comments, URLs inside strings, trailing commas, and BOM', () => {
     const raw = `\uFEFF{
@@ -532,5 +603,20 @@ describe('adaptLegacySettingsText', () => {
     const broken = '{ not valid json';
     expect(adaptLegacySettingsText(broken)).toBe(broken);
     expect(adaptLegacySettingsText(undefined)).toBeUndefined();
+  });
+
+  it('reads a missing file as {} for environment auth only', () => {
+    const env = {
+      OPENAI_API_KEY: 'sk-env',
+      OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+      OPENAI_MODEL: 'env-model',
+    };
+    const adapted = adaptLegacySettingsText(undefined, { envAuth: true, env });
+    expect(JSON.parse(adapted!)).toMatchObject({
+      model: { name: 'openai/env-model' },
+    });
+    expect(
+      adaptLegacySettingsText(undefined, { envAuth: true, env: {} }),
+    ).toBeUndefined();
   });
 });
