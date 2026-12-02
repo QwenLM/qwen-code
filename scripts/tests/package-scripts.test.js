@@ -1120,14 +1120,19 @@ describe('package scripts', () => {
     );
     const needle = buildScript.match(
       /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
-  )?.[1];
+    )?.[1];
     expect(needle).toBeDefined();
 
     // Unlike the ink sentinel, the chokidar patch edits an existing file, so
     // the needle only proves the patch is applied while it is an added line.
     // Deriving it from the patch would not help: the preflight must not read
     // patches/, which CI build caches and fixture repositories lack.
-    const addedLines = readFileSync(path.join(root, 'patches/chokidar+4.0.3.patch'), 'utf8').split('');
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
     expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
   });
 

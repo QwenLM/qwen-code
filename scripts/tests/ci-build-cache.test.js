@@ -306,15 +306,6 @@ describe('ci-build-cache CLI', () => {
           'if (closer && !initialAdd && !target && !tracked) {}\n',
         );
       }
-      mkdirSync(join(fixture.repo, 'node_modules/chokidar/esm'), {
-        recursive: true,
-      });
-      for (const file of ['handler.js', 'esm/handler.js']) {
-        writeFileSync(
-          join(fixture.repo, 'node_modules/chokidar', file),
-          'if (closer && !initialAdd && !target && !tracked) {}\n',
-        );
-      }
       writeFileSync(fixture.calls, '');
 
       // The cached branch of ci-build-cache.mjs depends on this exact
