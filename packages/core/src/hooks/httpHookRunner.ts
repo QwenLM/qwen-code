@@ -405,8 +405,13 @@ export class HttpHookRunner {
     const body = await response.text();
     onBodyReceived?.();
 
+    if (response.status === 204 || response.status === 205) {
+      return { continue: true };
+    }
+
     // Try to parse as JSON
-    if (contentType.includes('application/json')) {
+    const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase();
+    if (mediaType === 'application/json') {
       let json: unknown;
       try {
         json = JSON.parse(body);

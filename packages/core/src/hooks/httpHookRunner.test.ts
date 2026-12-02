@@ -669,6 +669,51 @@ describe('HttpHookRunner', () => {
       expect(result.outcome).toBe('success');
     });
 
+    it('decodes a JSON media type with mixed case and a parameter', async () => {
+      const systemMessage = 'Hook completed';
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ systemMessage }), {
+          headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+        }),
+      );
+
+      expect(await run({ onFailure: 'block' })).toMatchObject({
+        outcome: 'success',
+        output: { systemMessage },
+      });
+    });
+
+    it('treats an HTTP JSON text sequence as a system message', async () => {
+      const sequence = '\u001e{"status":"ok"}\n';
+      mockFetch.mockResolvedValueOnce(
+        new Response(sequence, {
+          headers: { 'content-type': 'application/json-seq' },
+        }),
+      );
+
+      expect(await run({ onFailure: 'block' })).toMatchObject({
+        outcome: 'success',
+        output: { continue: true, systemMessage: sequence.trim() },
+      });
+    });
+
+    it.each([204, 205])(
+      'accepts a JSON-tagged %s response without content',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+
+        expect(await run({ onFailure: 'block' })).toMatchObject({
+          outcome: 'success',
+          output: { continue: true },
+        });
+      },
+    );
+
     it.each([null, true, 42, 'text'])(
       'ignores a valid JSON value without hook output fields (%s)',
       async (value) => {
