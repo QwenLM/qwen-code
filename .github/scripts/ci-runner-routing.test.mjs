@@ -1432,6 +1432,8 @@ describe('credential-free jobs on the disposable pool', () => {
     );
     const fixture =
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
+    const execFixture =
+      'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts';
     const runStaging = ({
       hasActionSheet,
       hasTouchHook,
@@ -1607,6 +1609,10 @@ describe('credential-free jobs on the disposable pool', () => {
         } else {
           write(fixture, scenarioContents);
         }
+        write(
+          execFixture,
+          readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
+        );
         if (e2eSupportChange) {
           write(
             'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
@@ -1665,6 +1671,11 @@ describe('credential-free jobs on the disposable pool', () => {
           existsSync(join(head, helperRelative)),
           true,
           `${label}: the staged head contains the real helper`,
+        );
+        assert.equal(
+          existsSync(join(head, execFixture)),
+          true,
+          `${label}: the staged head contains the new exec scenario`,
         );
         assert.equal(
           existsSync(join(base, helperRelative)),
@@ -1775,6 +1786,16 @@ describe('credential-free jobs on the disposable pool', () => {
             `${label}: failed copy must clean the scenario temporary file`,
           );
           assert.equal(
+            existsSync(join(base, execFixture)),
+            false,
+            `${label}: a failed exec injection must not leave a partial scenario`,
+          );
+          assert.equal(
+            existsSync(join(base, `${execFixture}.staging-tmp`)),
+            false,
+            `${label}: failed exec injection must clean its temporary file`,
+          );
+          assert.equal(
             existsSync(
               join(
                 base,
@@ -1795,6 +1816,13 @@ describe('credential-free jobs on the disposable pool', () => {
             /File size limit exceeded/,
             `${label}: the real copy must reach its injected write limit`,
           );
+          if (hasBaseFixture && !legacyLayout && !inlinePin) {
+            assert.match(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: the compatible backport must also fail while preserving its base fixture`,
+            );
+          }
         } else if (hasBaseFixture && !directoryTarget) {
           assert.equal(
             stagedContents,
@@ -1821,6 +1849,14 @@ describe('credential-free jobs on the disposable pool', () => {
                 'utf8',
               ),
               `${label}: scenario injection must include the matching density helper`,
+            );
+            assert.equal(
+              readFileSync(join(base, execFixture), 'utf8'),
+              readFileSync(
+                join(workflowsDir, '..', '..', execFixture),
+                'utf8',
+              ),
+              `${label}: the new exec scenario must be injected with its exact head contents`,
             );
           }
           assert.equal(stagedContents, scenarioContents, label);

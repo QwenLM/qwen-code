@@ -407,9 +407,11 @@ is not mistaken for a production no-delta. Its staging helper executes from the
 head checkout, not from the older base checkout. Except for the capture recipe, its
 meta-test and accompanying docs, every other repository input must match the
 base, including aliased runtime dependencies in other packages. A compatible
-backport copies only the corrected spec when that is the sole e2e change;
-coupled helper changes preserve the base files, and a head deletion preserves
-the historical fixture.
+backport updates only the corrected spec. The new upstream
+exec-tool-code-view.spec.ts is injected only when missing, and is the one
+additional scenario accepted alongside that correction; any other coupled
+helper changes preserve the base files. A head deletion still preserves the
+historical fixture.
 
 The staging step publishes layout and touch-menu signatures separately. A base
 with the current layout but without the action sheet keeps its legacy menu and

@@ -18,6 +18,7 @@ fi
 
 for scenario in \
   'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
+  'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts' \
   'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'; do
   if [ -f "../${scenario}" ] && [ ! -f "${scenario}" ]; then
     temporary="${scenario}.staging-tmp"
@@ -57,7 +58,8 @@ if [ -f '../packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]
   e2e_delta="$(git diff --name-only HEAD "$(git -C .. rev-parse HEAD)" -- packages/web-shell/client/e2e)" || e2e_diff_status=$?
   if [ "${e2e_diff_status}" -ne 0 ]; then
     echo "::warning::could not compare e2e inputs (status ${e2e_diff_status}); preserving the base scenario."
-  elif [ "${e2e_delta}" = 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
+  elif [ "${e2e_delta}" = 'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] || \
+    [ "${e2e_delta}" = $'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\npackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ]; then
     repo_diff_status=0
     git diff --quiet HEAD "$(git -C .. rev-parse HEAD)" -- . \
       ':!packages/web-shell/client/e2e' \

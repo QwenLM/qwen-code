@@ -514,9 +514,13 @@ delta outside this capture recipe, its meta-test and the accompanying
 runner-design notes and README. Runtime aliases can cross package boundaries,
 so every other repository input must match the installed base. Otherwise,
 the original before-side fixture stays untouched, and injection of missing
-scenarios is unchanged. The target spec must be the only e2e change; staging
-copies only that spec, so coupled helper revisions stay out of the base. A
-deleted head scenario leaves the historical base fixture intact. This is a narrow
+scenarios is unchanged. The backport correction itself remains limited to that one scenario; coupled
+helper revisions stay out of the base. The upstream
+`exec-tool-code-view.spec.ts` is injected only when it is missing from this
+base, matching main's before-capture command. The compatible path accepts
+that correction alone, or paired with this named new scenario—not other
+coupled e2e changes. A deleted head scenario leaves the historical base fixture
+intact. This is a narrow
 compatibility backport verified with 22 real cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every

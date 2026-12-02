@@ -391,8 +391,7 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 其元测试和配套 runner 设计说明、README 之外没有生产或
 运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
 否则仍保留原始 before
-场景。缺失场景的注入规则不变。e2e 差异必须只有目标 spec，staging 也只复制
-该文件；联动 helper 修订仍留在 head，head 删除该场景时保留 base 中的历史场景。
+场景。缺失场景的注入规则不变。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
 这是经过 22 个使用独立浅克隆 base 的用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
 capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
