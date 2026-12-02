@@ -762,6 +762,7 @@ export class HookRunner {
         contextOrSignal,
         options,
       ),
+      input,
     );
   }
 

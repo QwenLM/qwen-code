@@ -8,13 +8,23 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { TodoWriteParams } from './todoWrite.js';
 import { TodoWriteTool, listTodoSessions } from './todoWrite.js';
 import type { ToolResult } from './tools.js';
-import { DefaultHookOutput, HookPhase, type TodoItem } from '../hooks/types.js';
+import {
+  DefaultHookOutput,
+  HookEventName,
+  HookPhase,
+  HookType,
+  type TodoItem,
+} from '../hooks/types.js';
+import { blockOnFailure } from '../hooks/hook-on-failure.js';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
-import type { AggregatedHookResult } from '../hooks/hookAggregator.js';
+import {
+  HookAggregator,
+  type AggregatedHookResult,
+} from '../hooks/hookAggregator.js';
 import { Storage } from '../config/storage.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
@@ -754,6 +764,32 @@ describe('TodoWriteTool', () => {
       expect(result.llmContent).toContain(message);
       expect(result.returnDisplay).toBe(message);
     }
+
+    it('does not write a todo when its only TodoCreated policy hook fails', async () => {
+      const failed = blockOnFailure({
+        hookConfig: {
+          type: HookType.Command,
+          command: 'guard',
+          onFailure: 'block',
+        },
+        eventName: HookEventName.TodoCreated,
+        success: false,
+        outcome: 'non_blocking_error',
+        exitCode: 1,
+        duration: 1,
+      });
+      const result = new HookAggregator().aggregateResults(
+        [failed],
+        HookEventName.TodoCreated,
+      );
+      withHooks(vi.fn().mockResolvedValue(result));
+      noTodoFile();
+
+      expectBlocked(
+        await run({ todos: [todo('1', 'Task 1', 'pending')] }),
+        'Todo creation blocked: Command hook failed; blocking because onFailure is "block"\nExit code 1',
+      );
+    });
 
     it('should block todo creation when validation hook returns block', async () => {
       const hooks = withHooks(

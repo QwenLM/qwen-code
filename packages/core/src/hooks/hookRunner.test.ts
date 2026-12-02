@@ -19,6 +19,7 @@ import { HookRunner } from './hookRunner.js';
 import { HookCommandCgroup } from './hook-command-cgroup.js';
 import {
   HookEventName,
+  HookPhase,
   HookType,
   HooksConfigSource,
   MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH,
@@ -1092,6 +1093,21 @@ describe('HookRunner', () => {
         hookEventName: 'PreToolUse',
         permissionDecision: 'allow',
       },
+    });
+
+    it('leaves a TodoCreated failure nonblocking after the todo has already been saved', async () => {
+      scriptSpawn(1);
+      const event = HookEventName.TodoCreated;
+      const input = {
+        ...createMockInput({ hook_event_name: event }),
+        phase: HookPhase.PostWrite,
+      };
+      const result = await hookRunner.executeHook(
+        cmd('guard', { onFailure: 'block' }),
+        event,
+        input,
+      );
+      expect(result.outcome).toBe('non_blocking_error');
     });
 
     it('denies a PreToolUse call when a block hook exits 1, even after printing allow', async () => {

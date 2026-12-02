@@ -14,7 +14,10 @@ import {
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from './types.js';
-import { onFailureNoEffectReason } from './hook-on-failure.js';
+import {
+  blocksOnHookFailure,
+  onFailureNoEffectReason,
+} from './hook-on-failure.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -429,6 +432,7 @@ export class HookRegistry {
       if (!this.validateHookConfig(hookConfig, eventName, where)) continue;
 
       const hookIdentity = this.getHookIdentity({ config: hookConfig });
+      const blocksOnFailure = blocksOnHookFailure(hookConfig, eventName);
       const hookName = this.getHookName({ config: hookConfig });
 
       // Check for duplicate hooks. `agentScope` participates in the key so
@@ -441,6 +445,7 @@ export class HookRegistry {
           existing.source === source &&
           existing.agentScope === agentScope &&
           this.getHookIdentity(existing) === hookIdentity &&
+          blocksOnHookFailure(existing.config, eventName) === blocksOnFailure &&
           existing.matcher === definition.matcher &&
           existing.sequential === definition.sequential,
       );

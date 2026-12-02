@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { HookExecutionOwner } from './hook-execution-context.js';
 import type { HookExecutionPlan } from './types.js';
 import { getHookKey, HookEventName } from './types.js';
+import { blocksOnHookFailure } from './hook-on-failure.js';
 import { getAliasSetForTool } from '../tools/tool-utils.js';
 import { getToolNameAliases } from '../permissions/rule-parser.js';
 import { matchesHookPattern } from './hook-matcher.js';
@@ -212,7 +213,10 @@ export class HookPlanner {
     const deduplicated: HookRegistryEntry[] = [];
 
     for (const entry of entries) {
-      const key = getHookKey(entry.config);
+      const key = JSON.stringify([
+        getHookKey(entry.config),
+        blocksOnHookFailure(entry.config, entry.eventName),
+      ]);
 
       if (!seen.has(key)) {
         seen.add(key);

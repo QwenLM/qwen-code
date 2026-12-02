@@ -62,6 +62,13 @@ describe('blockOnFailure', () => {
     });
   });
 
+  it('replaces the result of a successful tool when its PostToolUse guard fails', () => {
+    const result = blockOnFailure(
+      failed({ eventName: HookEventName.PostToolUse }),
+    );
+    expect(result.output).toMatchObject({ decision: 'deny', continue: false });
+  });
+
   it('says the hook timed out, and names it when it has a name', () => {
     const result = blockOnFailure(
       failed({
@@ -101,12 +108,27 @@ describe('blockOnFailure', () => {
   });
 
   it.each([
+    HookEventName.PostToolUseFailure,
+    HookEventName.Notification,
+    HookEventName.SessionStart,
+    HookEventName.MessageDisplay,
+    HookEventName.SubagentStart,
+    HookEventName.PostCompact,
+    HookEventName.SessionEnd,
+    HookEventName.SessionDelete,
+    HookEventName.PermissionDenied,
+    HookEventName.StopFailure,
+    HookEventName.InstructionsLoaded,
+    HookEventName.FileChanged,
     HookEventName.Stop,
     HookEventName.SubagentStop,
     HookEventName.TodoCompleted,
   ])('leaves a %s failure non-blocking', (eventName) => {
     const result = failed({ eventName });
 
+    expect(onFailureNoEffectReason(guard, eventName)).toBe(
+      `${eventName} hooks`,
+    );
     expect(blockOnFailure(result)).toBe(result);
   });
 

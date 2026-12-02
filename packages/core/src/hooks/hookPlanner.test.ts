@@ -237,6 +237,52 @@ describe('HookPlanner', () => {
       ]);
     });
 
+    it('keeps a sync guard beside an async copy and deduplicates ignored policies', () => {
+      const guard = {
+        type: HookType.Command,
+        command: 'guard',
+        onFailure: 'block',
+      } as const;
+      const asyncHook = { ...guard, async: true };
+      register(
+        entry(PreToolUse, { config: asyncHook }),
+        entry(PreToolUse, { config: { ...asyncHook, onFailure: 'continue' } }),
+        entry(PreToolUse, { config: guard }),
+      );
+      expect(planner.createExecutionPlan(PreToolUse)!.hookConfigs).toEqual([
+        asyncHook,
+        guard,
+      ]);
+
+      register(
+        entry(SubagentStop, { config: guard }),
+        entry(SubagentStop, { config: { ...guard, onFailure: 'continue' } }),
+      );
+      expect(planner.createExecutionPlan(SubagentStop)!.hookConfigs).toEqual([
+        guard,
+      ]);
+    });
+
+    it('keeps the failure policy distinct from the invocation text', () => {
+      const first = {
+        type: HookType.Command,
+        command: 'guard',
+        onFailure: 'block',
+      } as const;
+      const second = {
+        type: HookType.Command,
+        command: 'guard:onFailure=block',
+      } as const;
+      register(
+        entry(PreToolUse, { config: first }),
+        entry(PreToolUse, { config: second }),
+      );
+      expect(planner.createExecutionPlan(PreToolUse)!.hookConfigs).toEqual([
+        first,
+        second,
+      ]);
+    });
+
     it('should not deduplicate prompt hooks that only share the first 50 characters', () => {
       const sharedPrefix = 'a'.repeat(50);
       const [entry1, entry2] = ['first', 'second'].map((which) =>

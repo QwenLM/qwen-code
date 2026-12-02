@@ -135,8 +135,8 @@ export interface HttpHookConfig {
 }
 
 /**
- * What happens to the action when a command or HTTP hook fails: `block`
- * treats the failure as the hook's exit code 2.
+ * Applies the event's blocking decision when a synchronous command or HTTP
+ * hook fails. Defaults to `continue`.
  */
 export type HookOnFailure = 'continue' | 'block';
 
@@ -279,17 +279,6 @@ export function formatCommandHook(
 }
 
 /**
- * Copies that differ only in `onFailure: "block"` are kept apart, so a copy
- * from another settings file cannot drop the block.
- */
-function withOnFailure(
-  hook: CommandHookConfig | HttpHookConfig,
-  key: string,
-): string {
-  return hook.onFailure === 'block' ? `${key}:onFailure=block` : key;
-}
-
-/**
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(hook: HookConfig): string {
@@ -297,10 +286,10 @@ export function getHookKey(hook: HookConfig): string {
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return withOnFailure(hook, name ? `${name}:${identity}` : identity);
+      return name ? `${name}:${identity}` : identity;
     }
     case HookType.Http:
-      return withOnFailure(hook, name ? `${name}:${hook.url}` : hook.url);
+      return name ? `${name}:${hook.url}` : hook.url;
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`

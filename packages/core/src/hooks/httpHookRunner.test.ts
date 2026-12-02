@@ -41,11 +41,7 @@ vi.mock('dns', () => ({
 }));
 
 /** A 2xx JSON fetch response whose body is `body`. */
-const okJson = (body: unknown = { continue: true }) => ({
-  ok: true,
-  headers: new Headers({ 'content-type': 'application/json' }),
-  json: async () => body,
-});
+const okJson = (body: unknown = { continue: true }) => Response.json(body);
 
 const resolveTo = (address: string) => {
   mockDns.addresses = [{ address, family: 4 }];
@@ -390,6 +386,19 @@ describe('HttpHookRunner', () => {
       expectContinued(await run({ timeout: 1 }));
     });
 
+    it('executes each effective failure policy once for the same URL', async () => {
+      mockFetch.mockRejectedValue(new Error('network unavailable'));
+      const once = { once: true };
+      expect((await run(once)).outcome).toBe('non_blocking_error');
+      expect((await run({ ...once, onFailure: 'continue' })).outcome).toBe(
+        'success',
+      );
+      const strict = { ...once, onFailure: 'block' } as const;
+      expect((await run(strict)).outcome).toBe('non_blocking_error');
+      expect((await run(strict)).outcome).toBe('success');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('should skip once hook on second execution', async () => {
       mockFetch.mockResolvedValue(okJson());
       const config = createMockConfig({ once: true });
@@ -429,12 +438,9 @@ describe('HttpHookRunner', () => {
     });
 
     it('reports a JSON response that does not parse as a failure', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ...okJson(),
-        json: async () => {
-          throw new SyntaxError('Unexpected token');
-        },
-      });
+      mockFetch.mockResolvedValueOnce(
+        new Response('{', { headers: { 'content-type': 'application/json' } }),
+      );
 
       const result = await run();
 
@@ -444,6 +450,38 @@ describe('HttpHookRunner', () => {
       );
       expect(result.output).toEqual({ continue: true });
     });
+
+    it.each(['cancelled', 'timeout'] as const)(
+      'preserves %s when reading a native JSON response body',
+      async (outcome) => {
+        const caller = new AbortController();
+        mockFetch.mockImplementationOnce((_url, options: RequestInit) => {
+          const signal = options.signal!;
+          const body = new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                signal.addEventListener('abort', () =>
+                  controller.error(signal.reason),
+                );
+              },
+              pull() {
+                if (outcome === 'cancelled') caller.abort();
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+
+        const result = await run(
+          { onFailure: 'block', timeout: outcome === 'timeout' ? 0.02 : 60 },
+          { signal: caller.signal },
+        );
+        expect(result.outcome).toBe(outcome);
+      },
+    );
 
     it('should handle aborted signal', async () => {
       const controller = new AbortController();
@@ -721,7 +759,7 @@ describe('HttpHookRunner', () => {
 
   describe('resetOnceHooks', () => {
     it('should allow once hooks to execute again after reset', async () => {
-      mockFetch.mockResolvedValue(okJson());
+      mockFetch.mockImplementation(() => okJson());
       const config = createMockConfig({ once: true });
       const input = createMockInput();
 

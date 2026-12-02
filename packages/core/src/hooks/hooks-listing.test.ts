@@ -668,6 +668,12 @@ describe('buildHooksListing', () => {
             hooks: [
               { type: 'command', command: './b.sh', name: 'guard' },
               { type: 'command', command: './c.sh', name: 'guard' },
+              {
+                type: 'command',
+                command: './d.sh',
+                name: 'guard',
+                onFailure: 'block',
+              },
             ],
           },
         ],
@@ -679,7 +685,7 @@ describe('buildHooksListing', () => {
       const kept = registry
         .getAllHooks()
         .map((e) => (e.config as { command: string }).command);
-      expect(kept).toEqual(['./a.sh', './b.sh']);
+      expect(kept).toEqual(['./a.sh', './b.sh', './d.sh']);
       expect(listed.map((row) => row.commandText)).toEqual(kept);
     });
 

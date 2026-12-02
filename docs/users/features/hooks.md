@@ -1780,11 +1780,19 @@ Each of these counts as a failure:
 
 Plain-text output, from a command's `stdout` or an HTTP response that is not `application/json`, is not a failure. Neither is a hook cancelled because the turn was interrupted.
 
-With `"block"`, a failure does what exit code 2 does on that event, with the reason above: a `PreToolUse` failure denies the tool call, even when another hook allows it, and a `UserPromptSubmit` failure blocks the prompt. On `PermissionRequest`, a failure denies the request.
+| Event                                     | Effect of a blocking failure                                                                        |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `PreToolUse`, `PermissionRequest`         | Denies the tool call or permission request, even if another matching hook allows it.                |
+| `UserPromptSubmit`, `UserPromptExpansion` | Blocks the prompt or slash-command expansion.                                                       |
+| `PostToolUse`, `PostToolBatch`            | Replaces the tool result, or the last result in the batch, with an error that explains the failure. |
+| `PreCompact`                              | Cancels compaction.                                                                                 |
+| `TodoCreated`                             | Prevents the write during validation. The post-write phase is observational.                        |
 
-`onFailure` has no effect on `Stop`, `SubagentStop` and `TodoCompleted` hooks, where exit code 2 sends the model back to work and the model cannot repair a hook that does not run. It also has no effect on async command hooks and on prompt hooks. Qwen Code warns when a hook sets `"onFailure": "block"` where it has no effect, or sets a value other than `"continue"` or `"block"`.
+Other events, async command hooks and prompt hooks keep their existing failure behavior. Qwen Code warns when settings specify `"block"` where it has no effect, or a value other than `"continue"` or `"block"`.
 
-A hook that appears in several settings files runs once, but a copy with `"onFailure": "block"` is kept apart from a copy without it, so another file cannot drop the block.
+Command hooks in `SKILL.md` frontmatter now honor `async: true` even when `onFailure` is unset. They run in the background. For a skill hook that must deny an action, omit `async` or set it to `false`.
+
+Across settings files, copies of the same hook with different effective failure policies run separately. An HTTP hook with `once: true` tracks its first execution separately for each effective policy.
 
 ### Security Model
 

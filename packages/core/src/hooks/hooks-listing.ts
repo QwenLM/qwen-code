@@ -6,6 +6,7 @@
 
 import type { Config } from '../config/config.js';
 import type { HookConfig } from './types.js';
+import { blocksOnHookFailure } from './hook-on-failure.js';
 import {
   hasInvalidCommandHookArgs,
   hookRegistryIdentity,
@@ -343,9 +344,8 @@ function settingsRows(
   trustGated = false,
 ): HooksListingRow[] {
   const rows: HooksListingRow[] = [];
-  // The registry drops a hook whose source, event, identity, matcher and
-  // `sequential` all equal an earlier entry's, comparing the raw values with
-  // `===`. Mirror that so this listing shows the rows the registry would keep.
+  // Mirror registry deduplication, including its raw `===` comparisons for
+  // identity, matcher and `sequential`.
   // A value `===` cannot match (an object or array) never collapses.
   const seen = new Set<string>();
   const keyPart = (value: unknown): string | undefined =>
@@ -358,13 +358,19 @@ function settingsRows(
     raw: unknown,
     definition: Record<string, unknown>,
   ): boolean => {
+    const hook = raw as HookConfig;
     const parts = [
-      keyPart(hookRegistryIdentity(raw as HookConfig)),
+      keyPart(hookRegistryIdentity(hook)),
       keyPart(definition['matcher']),
       keyPart(definition['sequential']),
     ];
     if (parts.some((part) => part === undefined)) return false;
-    const key = JSON.stringify([eventName, source, ...parts]);
+    const key = JSON.stringify([
+      eventName,
+      source,
+      blocksOnHookFailure(hook, eventName as HookEventName),
+      ...parts,
+    ]);
     if (seen.has(key)) return true;
     seen.add(key);
     return false;

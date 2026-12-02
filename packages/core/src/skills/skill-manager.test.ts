@@ -1828,7 +1828,7 @@ describe('SkillManager', () => {
       ]);
     });
 
-    it('keeps onFailure on command and HTTP hooks', () => {
+    it('keeps onFailure and the async exemption on skill hooks', () => {
       const config = parseHooks(
         'name: guard-skill\ndescription: Skill with blocking hooks',
         `  PreToolUse:
@@ -1837,6 +1837,7 @@ describe('SkillManager', () => {
         - type: command
           command: node
           args: ['check.js']
+          async: true
           onFailure: block
         - type: http
           url: 'https://example.com/hook'
@@ -1844,7 +1845,11 @@ describe('SkillManager', () => {
       );
 
       expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
-        expect.objectContaining({ command: 'node', onFailure: 'block' }),
+        expect.objectContaining({
+          command: 'node',
+          async: true,
+          onFailure: 'block',
+        }),
         expect.objectContaining({
           url: 'https://example.com/hook',
           onFailure: 'block',

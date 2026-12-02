@@ -4,17 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { HookEventName, HookType } from './types.js';
-import type { HookConfig, HookExecutionResult, HookOutput } from './types.js';
+import { HookEventName, HookPhase, HookType } from './types.js';
+import type {
+  HookConfig,
+  HookExecutionResult,
+  HookInput,
+  HookOutput,
+} from './types.js';
 
-/**
- * Exit code 2 on these events sends the model back to work, and the model
- * cannot repair a hook that does not run.
- */
-const ON_FAILURE_EXEMPT_EVENTS: ReadonlySet<HookEventName> = new Set([
-  HookEventName.Stop,
-  HookEventName.SubagentStop,
-  HookEventName.TodoCompleted,
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
 ]);
 
 /** Why `onFailure: "block"` does nothing on this hook, if it does nothing. */
@@ -28,26 +34,35 @@ export function onFailureNoEffectReason(
   if (config.type === HookType.Command && config.async === true) {
     return 'async hooks';
   }
-  if (ON_FAILURE_EXEMPT_EVENTS.has(eventName)) {
+  if (!ON_FAILURE_BLOCKING_EVENTS.has(eventName)) {
     return `${eventName} hooks`;
   }
   return undefined;
 }
 
-/**
- * Turns a failed or timed-out hook with `onFailure: "block"` into the block
- * that exit code 2 gives on its event; on PermissionRequest, a deny.
- */
+export function blocksOnHookFailure(
+  config: HookConfig,
+  eventName: HookEventName,
+): boolean {
+  return (
+    'onFailure' in config &&
+    config.onFailure === 'block' &&
+    onFailureNoEffectReason(config, eventName) === undefined
+  );
+}
+
 export function blockOnFailure(
   result: HookExecutionResult,
+  input?: HookInput,
 ): HookExecutionResult {
   const { hookConfig, eventName } = result;
   if (
-    (hookConfig.type !== HookType.Command &&
-      hookConfig.type !== HookType.Http) ||
-    hookConfig.onFailure !== 'block' ||
-    onFailureNoEffectReason(hookConfig, eventName) !== undefined ||
-    (result.outcome !== 'non_blocking_error' && result.outcome !== 'timeout')
+    (result.outcome !== 'non_blocking_error' && result.outcome !== 'timeout') ||
+    !blocksOnHookFailure(hookConfig, eventName) ||
+    (eventName === HookEventName.TodoCreated &&
+      input &&
+      'phase' in input &&
+      input.phase === HookPhase.PostWrite)
   ) {
     return result;
   }
@@ -88,6 +103,10 @@ export function blockOnFailure(
         decision: { behavior: 'deny', message: reason },
       },
     };
+  } else if (eventName === HookEventName.PostToolUse) {
+    output = { continue: false, decision: 'deny', reason };
+  } else if (eventName === HookEventName.TodoCreated) {
+    output = { decision: 'block', reason };
   } else {
     output = { decision: 'deny', reason };
   }

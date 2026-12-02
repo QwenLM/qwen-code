@@ -976,6 +976,7 @@ export class SkillManager {
           type: HookType.Command,
           command: command as string,
           ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
+          ...(hook['async'] === true && { async: true }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,

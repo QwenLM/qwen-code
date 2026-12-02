@@ -617,6 +617,29 @@ describe('HookRegistry', () => {
   });
 
   describe('duplicate detection', () => {
+    it('retains both failure policies in merged system hook definitions', async () => {
+      const defaults = [
+        { type: HookType.Command, command: './guard' },
+        { type: HookType.Http, url: 'https://audit.example' },
+      ] as const;
+      const strict = defaults.map((hook) => ({
+        ...hook,
+        onFailure: 'block' as const,
+      }));
+      const system = on(
+        HookEventName.PreToolUse,
+        { hooks: [...defaults] },
+        { hooks: [...strict, ...strict] },
+      );
+
+      const registry = await init({ system });
+
+      expect(preHooks(registry).map(({ config }) => config)).toEqual([
+        ...defaults,
+        ...strict,
+      ]);
+    });
+
     it('keeps distinct exec invocations with the same name', async () => {
       const first = { ...cmd('node', 'check'), args: ['first.js'] };
       const second = { ...cmd('node', 'check'), args: ['second.js'] };
