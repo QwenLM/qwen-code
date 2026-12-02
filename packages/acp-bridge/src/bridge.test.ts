@@ -36654,6 +36654,61 @@ describe('createAcpSessionBridge', () => {
       }
     });
 
+    it('throws SessionBusyError and keeps session live when forDeletion and requireIdle are refused by child', async () => {
+      let allowClose = false;
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            return { closed: allowClose, holds: [] };
+          }
+          return { closed: true };
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const { sessionId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        await sendActiveWorkSnapshot(handle, 1, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).rejects.toBeInstanceOf(SessionBusyError);
+        expect(handle.agent.extMethodCalls).toHaveLength(1);
+        expect(handle.agent.extMethodCalls[0]).toMatchObject({
+          method: SERVE_CONTROL_EXT_METHODS.sessionClose,
+          params: {
+            sessionId,
+            requireFlush: true,
+            [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          },
+        });
+        expect(bridge.sessionCount).toBe(1);
+        expect(handle.killed).toBe(false);
+
+        allowClose = true;
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).resolves.toBeUndefined();
+        expect(handle.agent.extMethodCalls).toHaveLength(2);
+        expect(bridge.sessionCount).toBe(0);
+      } finally {
+        await bridge.shutdown();
+      }
+    });
+
     it('publishes session_closed and removes session from maps', async () => {
       const handles: Array<{ killed: boolean }> = [];
       const factory: ChannelFactory = async () => {
