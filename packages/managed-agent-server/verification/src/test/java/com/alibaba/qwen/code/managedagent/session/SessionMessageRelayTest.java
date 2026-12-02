@@ -941,6 +941,21 @@ class SessionMessageRelayTest {
     }
 
     @Test
+    void classifiesACommandCancelledAfterDiscovery() {
+        pending.set(commandPending("planned"));
+        commandBody("board_write", null);
+        when(store.currentRecord(TENANT, PARENT, "session_command", MESSAGE))
+                .thenReturn(new JdbcSessionMessageRelayStore.CurrentRecord("cancelled", "resource-message"));
+
+        relay.scan();
+
+        assertThat(row.get().state()).isEqualTo("done");
+        assertThat(row.get().lastError()).isEqualTo("command is already cancelled");
+        assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
+    }
+
+    @Test
     void cancelsACommandWhoseParentClosedBeforeTheHandover() {
         pending.set(commandPending("planned"));
         commandBody("board_write", null);
