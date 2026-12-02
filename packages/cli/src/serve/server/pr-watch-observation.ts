@@ -465,6 +465,11 @@ export interface ObserveWorkspacePrBindingsOptions {
   listedKeys?: ReadonlySet<string>;
   /** PR keys already viewed this tick, for cross-workspace dedup. */
   viewedThisTick?: Set<string>;
+  /**
+   * Suppress transition detection while still refreshing persisted baselines
+   * (used on the first tick after this daemon switches watch directories).
+   */
+  suppressTransitions?: boolean;
 }
 
 export interface ObserveWorkspacePrBindingsResult {
@@ -705,7 +710,7 @@ export async function observeWorkspacePrBindings(
           previous,
           observationFromView(result.view, latestComment),
           detectedAt,
-          target.events,
+          options.suppressTransitions ? new Set() : target.events,
           deps.language,
         );
         if (
@@ -778,6 +783,18 @@ export interface PrWatchObservationTickOptions {
    * guard so observation-only pruning never deletes another workspace's files.
    */
   coveragePartial?: boolean;
+  /**
+   * True on the first tick after this daemon switches watch directories so
+   * stale baselines in the newly selected directory are refreshed silently
+   * without replaying changes that occurred while the directory was inactive.
+   */
+  suppressTransitions?: boolean;
+  /**
+   * Invoked synchronously once ownership of `deps.watchDir` is claimed (before
+   * any async view runs), so callers know this process owns the directory
+   * while the tick is in flight without recording a `blocked` directory.
+   */
+  onClaimed?: () => void;
 }
 
 /**
@@ -801,6 +818,7 @@ export async function runPrWatchObservationTick(
     // A non-owner views, writes, drains and deletes nothing.
     return { claimed: false, observed: 0 };
   }
+  options.onClaimed?.();
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
   const activeStateFiles = new Set<string>();
@@ -858,6 +876,7 @@ export async function runPrWatchObservationTick(
         deadline,
         viewedThisTick,
         listedKeys: options.listedKeysByWorkspace?.get(runtime.workspaceCwd),
+        ...(options.suppressTransitions ? { suppressTransitions: true } : {}),
       },
     );
     options.sweepOffsets.set(

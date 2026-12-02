@@ -18,7 +18,11 @@ interface PrAttentionAck {
   headSha?: string;
   commentId?: string;
   commentCreatedAt?: string;
-  /** False when the initial baseline saw no fresh comment observation. */
+  /**
+   * False while no fresh comment baseline watermark has been established (either
+   * the initial read was stale/failed, or recovery only saw post-view comments
+   * without establishing a pre-view watermark yet).
+   */
   commentBaselined?: boolean;
   /** Immutable timestamp of first sight, decoupled from LRU `updatedAt`. */
   firstSightAt?: number;
@@ -117,37 +121,16 @@ export function canonicalPrAckKey(sessionId: string, url: string): string {
   return `${sessionId}|${normalizedUrl}`;
 }
 
-function readStore(): Record<string, PrAttentionAck> {
-  if (cachedStore !== null && cachedVersion === ackVersion) {
-    return cachedStore;
-  }
-  if (storageBroken) {
-    cachedStore = { ...memoryFallbackStore };
-    cachedVersion = ackVersion;
-    return cachedStore;
-  }
+function parseRawStore(raw: string | null): Record<string, PrAttentionAck> {
+  if (!raw) return {};
   try {
-    const storage = globalThis.localStorage;
-    if (!storage || typeof storage.getItem !== 'function') {
-      cachedStore = { ...memoryFallbackStore };
-      cachedVersion = ackVersion;
-      return cachedStore;
-    }
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) {
-      cachedStore = {};
-      cachedVersion = ackVersion;
-      return cachedStore;
-    }
     const parsed = JSON.parse(raw) as unknown;
     if (
       parsed === null ||
       typeof parsed !== 'object' ||
       Array.isArray(parsed)
     ) {
-      cachedStore = {};
-      cachedVersion = ackVersion;
-      return cachedStore;
+      return {};
     }
     const result: Record<string, PrAttentionAck> = {};
     for (const [key, value] of Object.entries(parsed)) {
@@ -177,6 +160,76 @@ function readStore(): Record<string, PrAttentionAck> {
         updatedAt: typeof v['updatedAt'] === 'number' ? v['updatedAt'] : 0,
       };
     }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function mergeAckRecord(
+  disk: PrAttentionAck,
+  local: PrAttentionAck,
+): PrAttentionAck {
+  const newer = local.updatedAt >= disk.updatedAt ? local : disk;
+  const older = newer === local ? disk : local;
+  // Preserve the earliest positive firstSightAt and the highest comment
+  // watermark across concurrent tabs so a stale or malformed tab write never
+  // regresses another tab's ack.
+  const diskCutoff = firstSightCutoff(disk);
+  const localCutoff = firstSightCutoff(local);
+  const firstSightAt =
+    diskCutoff > 0 && localCutoff > 0
+      ? Math.min(diskCutoff, localCutoff)
+      : Math.max(diskCutoff, localCutoff);
+  let commentId = newer.commentId;
+  let commentCreatedAt = newer.commentCreatedAt;
+  if (
+    older.commentId &&
+    older.commentCreatedAt &&
+    (!commentId ||
+      !commentCreatedAt ||
+      commentOrder(
+        older.commentCreatedAt,
+        older.commentId,
+        commentCreatedAt,
+        commentId,
+      ) > 0)
+  ) {
+    commentId = older.commentId;
+    commentCreatedAt = older.commentCreatedAt;
+  }
+  const commentBaselined =
+    disk.commentBaselined === true || local.commentBaselined === true;
+  return {
+    ...(newer.headSha
+      ? { headSha: newer.headSha }
+      : older.headSha
+        ? { headSha: older.headSha }
+        : {}),
+    ...(commentId && commentCreatedAt ? { commentId, commentCreatedAt } : {}),
+    commentBaselined,
+    firstSightAt,
+    updatedAt: newer.updatedAt,
+  };
+}
+
+function readStore(): Record<string, PrAttentionAck> {
+  if (cachedStore !== null && cachedVersion === ackVersion) {
+    return cachedStore;
+  }
+  if (storageBroken) {
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+    return cachedStore;
+  }
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage || typeof storage.getItem !== 'function') {
+      cachedStore = { ...memoryFallbackStore };
+      cachedVersion = ackVersion;
+      return cachedStore;
+    }
+    const result = parseRawStore(storage.getItem(STORAGE_KEY));
     cachedStore = result;
     cachedVersion = ackVersion;
     return cachedStore;
@@ -202,7 +255,28 @@ function evictOverflow(
 function flushStoreSync(store: Record<string, PrAttentionAck>): void {
   pendingFlushStore = null;
   flushGeneration += 1;
-  const bounded = evictOverflow(store);
+  let merged = store;
+  if (!storageBroken) {
+    try {
+      const storage = globalThis.localStorage;
+      if (storage && typeof storage.getItem === 'function') {
+        const onDisk = parseRawStore(storage.getItem(STORAGE_KEY));
+        if (Object.keys(onDisk).length > 0) {
+          const combined: Record<string, PrAttentionAck> = { ...onDisk };
+          for (const [key, localEntry] of Object.entries(store)) {
+            const diskEntry = combined[key];
+            combined[key] = diskEntry
+              ? mergeAckRecord(diskEntry, localEntry)
+              : localEntry;
+          }
+          merged = combined;
+        }
+      }
+    } catch {
+      // Ignore read failures before attempting the write below.
+    }
+  }
+  const bounded = evictOverflow(merged);
   memoryFallbackStore = { ...bounded };
   cachedStore = { ...bounded };
   cachedVersion = ackVersion;
@@ -313,15 +387,16 @@ export function ensurePrAttentionBaseline(
             next.commentCreatedAt,
             next.commentId,
           ) > 0);
-      next = {
-        ...next,
-        ...(advancesWatermark && latest
-          ? { commentId: latest.id, commentCreatedAt: latest.createdAt }
-          : {}),
-        commentBaselined: true,
-        firstSightAt: firstSightCutoff(existing),
-      };
-      changed = true;
+      if (advancesWatermark && latest) {
+        next = {
+          ...next,
+          commentId: latest.id,
+          commentCreatedAt: latest.createdAt,
+          commentBaselined: true,
+          firstSightAt: firstSightCutoff(existing),
+        };
+        changed = true;
+      }
     }
     if (changed) {
       store[key] = next;

@@ -15,7 +15,10 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import * as refreshModule from './server/session-pr-refresh.js';
-import { claimPrWatchOwnershipSync } from './server/pr-watch-store.js';
+import {
+  claimPrWatchOwnershipSync,
+  releaseOwnedPrWatchSync,
+} from './server/pr-watch-store.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
@@ -607,6 +610,11 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     // drain keep sharing one lock registry.
     expect(timerOptions?.getPrWatchDeps?.()).toBe(first);
 
+    // Claim the directory before rebuilding into the same watchDir so we prove
+    // a same-directory rebuild does NOT release owner.pid (R4-5).
+    const sameDirClaim = claimPrWatchOwnershipSync(first!.watchDir);
+    expect(sameDirClaim.kind).toBe('claimed');
+
     // A channel committing later must reach the allowed set — the deps are
     // built before the channels commit at listen, so a one-shot build would
     // freeze the set empty.
@@ -622,6 +630,8 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       { timeout: 15_000 },
     );
     expect(rebuilt).not.toBe(first);
+    expect(rebuilt?.watchDir).toBe(first?.watchDir);
+    expect(fs.existsSync(path.join(first!.watchDir, 'owner.pid'))).toBe(true);
     // Replace, not accumulate: the channel that left the settings must leave
     // the allowed set too. Accumulating is tempting precisely because `locks`
     // IS carried over, and it would keep a decommissioned workspace's GHE host
@@ -653,6 +663,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       },
       { timeout: 15_000 },
     );
+    releaseOwnedPrWatchSync(first!.watchDir);
   });
 
   it('releases the previous pr-watch owner.pid when subscription drops to empty (R3-4)', async () => {

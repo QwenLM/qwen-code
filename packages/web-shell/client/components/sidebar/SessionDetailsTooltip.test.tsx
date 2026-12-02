@@ -536,8 +536,9 @@ describe('SessionDetailsTooltip', () => {
       const prALink = details.querySelector(
         'a[href="https://github.com/QwenLM/qwen-code/pull/101"]',
       );
+      expect(prALink).not.toBeNull();
       expect(
-        prALink?.querySelector('[data-pr-signal="comment"]'),
+        prALink!.querySelector('[data-pr-signal="comment"]'),
       ).not.toBeNull();
     } finally {
       act(() => root.unmount());

@@ -920,9 +920,14 @@ export function startSessionPrRefreshTimer(deps: {
   // drain, kept across ticks (master §4/§5).
   const prDrainState = createPrWatchDrainState();
   // Set only once a gated path actually claimed the watch — the tick's
-  // observation block or an on-demand drain — so shutdown never reads a watch
-  // seam while no deps are provisioned (unprovisioned parity).
+  // observation block (when `claimed === true`) or an on-demand drain — so
+  // shutdown and dir-switch cleanup never target a directory owned by another
+  // daemon or touch a watch seam while no deps are provisioned.
   let activeWatchDir: string | undefined;
+  let lastWatchDir: string | undefined;
+  // Directory waiting for its first claimed observation tick after a runtime
+  // switch so frozen baselines refresh without replaying gap transitions (R4-8).
+  let pendingSwitchSuppressDir: string | undefined;
   let running = false;
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
@@ -965,13 +970,19 @@ export function startSessionPrRefreshTimer(deps: {
       if (deps.observationEnabled !== false) {
         const watchDeps = deps.getPrWatchDeps?.();
         if (watchDeps) {
-          if (
-            activeWatchDir !== undefined &&
-            activeWatchDir !== watchDeps.watchDir
-          ) {
-            releaseOwnedPrWatchSync(activeWatchDir);
+          const dirSwitched =
+            lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir;
+          if (dirSwitched) {
+            if (
+              activeWatchDir !== undefined &&
+              activeWatchDir !== watchDeps.watchDir
+            ) {
+              releaseOwnedPrWatchSync(activeWatchDir);
+              activeWatchDir = undefined;
+            }
+            pendingSwitchSuppressDir = watchDeps.watchDir;
           }
-          activeWatchDir = watchDeps.watchDir;
+          lastWatchDir = watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
@@ -998,15 +1009,31 @@ export function startSessionPrRefreshTimer(deps: {
             ...watchWorkspaces.slice(0, rotation),
           ];
           watchTickCount += 1;
+          const suppressTransitions =
+            pendingSwitchSuppressDir === watchDeps.watchDir;
           try {
-            await runPrWatchObservationTick(ordered, watchDeps, {
-              intervalMs,
-              sweepOffsets: githubSweepOffsets,
-              listedKeysByWorkspace,
-              viewFailures: prWatchViewFailures,
-              deadline: tickStart + intervalMs / 2,
-              coveragePartial,
-            });
+            const tickResult = await runPrWatchObservationTick(
+              ordered,
+              watchDeps,
+              {
+                intervalMs,
+                sweepOffsets: githubSweepOffsets,
+                listedKeysByWorkspace,
+                viewFailures: prWatchViewFailures,
+                deadline: tickStart + intervalMs / 2,
+                coveragePartial,
+                ...(suppressTransitions ? { suppressTransitions: true } : {}),
+                onClaimed: () => {
+                  activeWatchDir = watchDeps.watchDir;
+                },
+              },
+            );
+            if (
+              tickResult.claimed &&
+              pendingSwitchSuppressDir === watchDeps.watchDir
+            ) {
+              pendingSwitchSuppressDir = undefined;
+            }
           } catch (error) {
             if (error instanceof DaemonDrainingError) return;
             // A failed observation tick must not starve the state refresh,

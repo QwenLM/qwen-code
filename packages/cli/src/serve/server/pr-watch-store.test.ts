@@ -34,6 +34,7 @@ import {
   prWatchFilePath,
   prWatchOwnerPath,
   readPrWatchStateSync,
+  releaseOwnedPrWatchSync,
   releasePrWatchOwnershipSync,
   sweepPrWatchTempFilesSync,
   writePrWatchStateSync,
@@ -279,11 +280,60 @@ describe('pr-watch-store', () => {
     expect(third.kind).toBe('claimed');
   });
 
-  it('rejects timestamps longer than 64 characters in parsePrWatchState', () => {
-    const overlong = minimalState({
-      observedAt: `2026-12-01T10:00:00Z${' '.repeat(50)}`,
-    });
-    expect(parsePrWatchState(overlong, identity)).toBeNull();
+  it('rejects parseable timestamps longer than 64 characters and comment ids longer than 256 characters (R4-1)', () => {
+    const overlongTs = `2026-12-01T10:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongTs))).toBe(true);
+    expect(
+      parsePrWatchState(minimalState({ observedAt: overlongTs }), identity),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({
+          observedAt: '2026-12-01T10:00:00Z',
+          latestComment: {
+            id: 'x'.repeat(257),
+            createdAt: '2026-12-01T10:00:00Z',
+          },
+        }),
+        identity,
+      ),
+    ).toBeNull();
+  });
+
+  it('releaseOwnedPrWatchSync refuses to remove a live foreign owner record and releases its own (P2)', () => {
+    expect(releaseOwnedPrWatchSync(dir)).toBe('absent');
+
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      { stdio: 'ignore' },
+    );
+    try {
+      const childPid = sleeper.pid!;
+      const childToken = readPidfileProcessToken(childPid);
+      const foreignRecord = {
+        ...buildPrWatchOwnerRecord(),
+        pid: childPid,
+        procStart: childToken,
+      };
+      writeFileSync(prWatchOwnerPath(dir), JSON.stringify(foreignRecord));
+      expect(releaseOwnedPrWatchSync(dir)).toBe('foreign');
+      expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+      expect(JSON.parse(readFileSync(prWatchOwnerPath(dir), 'utf8')).pid).toBe(
+        childPid,
+      );
+    } finally {
+      sleeper.kill('SIGTERM');
+    }
+
+    // Replace with this process's own record and verify releaseOwnedPrWatchSync removes it.
+    writeFileSync(
+      prWatchOwnerPath(dir),
+      JSON.stringify(buildPrWatchOwnerRecord()),
+    );
+    expect(releaseOwnedPrWatchSync(dir)).toBe('released');
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(false);
   });
 
   it('keeps an unverifiable owner record and names it on every attempt', () => {

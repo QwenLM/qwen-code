@@ -35,7 +35,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
 
-提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为避免共享同一 `HOME` 的多个未配置 daemon 之间或与已配置订阅的 daemon 发生锁竞争，无订阅 daemon 将 UI 观察写入按主工作区隔离的目录（`serve/pr-watch-ui/<hash>`），且仅在覆盖完整时（工作区非空、无 draining/transitioning 条目、无 partial 绑定扫描）清理已解绑的过期 watch 文件；已配置订阅的 daemon 继续共享 `serve/pr-watch`。运行期在有订阅与无订阅之间切换目录时，daemon 立即释放旧目录的 `owner.pid`。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
+提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为避免共享同一 `HOME` 的多个未配置 daemon 之间或与已配置订阅的 daemon 发生锁竞争，无订阅 daemon 将 UI 观察写入按主工作区 cwd 哈希隔离的目录（`serve/pr-watch-ui/<hash of primary cwd>`），且仅在覆盖完整时（工作区非空、无 draining/transitioning 条目、无 partial 绑定扫描）清理已解绑的过期 watch 文件；已配置订阅的 daemon 继续共享 `serve/pr-watch`。运行期在有订阅与无订阅之间切换目录时，daemon 立即释放旧目录中本进程已持有的 `owner.pid`，并在新目录首个成功 claim 的 tick 中静默刷新基线而不重放空档期变化。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
 
 ### 2. 扩展按 PR 观察快照
 

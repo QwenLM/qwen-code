@@ -120,6 +120,8 @@ describe('isDaemonSessionPrInfo', () => {
         activity: { ...activity, reviewDecision: 'commented' },
       }),
     ).toBe(false);
+    // Pin the literal cap value mirrored by the daemon-side watch store (5).
+    expect(MAX_SESSION_PR_FAILING_CHECKS).toBe(5);
     expect(
       isDaemonSessionPrInfo({
         ...valid,

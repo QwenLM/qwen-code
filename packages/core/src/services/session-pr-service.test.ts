@@ -911,14 +911,31 @@ describe('updateSessionPrStates', () => {
 
   it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {
     await seed({ ...entry(100), state: 'open' });
+    const overlongParseableTs = `2026-12-01T10:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
     const badActivity = {
-      observedAt: `2026-12-01T10:00:00Z${' '.repeat(50)}`,
+      observedAt: overlongParseableTs,
       checks: 'failing' as const,
     };
     expect(
       await update([
         100,
         { url: entry(100).url, state: 'open', activity: badActivity },
+      ]),
+    ).toBe(0);
+    const overlongIdActivity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+      latestComment: {
+        id: 'x'.repeat(257),
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: overlongIdActivity },
       ]),
     ).toBe(0);
     expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);

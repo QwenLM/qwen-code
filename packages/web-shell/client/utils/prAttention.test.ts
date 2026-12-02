@@ -186,7 +186,7 @@ describe('prAttention', () => {
       expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
 
       // Invalidate the warm cache via a storage event to prove the fallback
-      // survives via the `storageBroken` latch rather than the warm cache (R3-6).
+      // survives via the `storageBroken` latch rather than the warm cache (R3-5 & R3-6).
       window.dispatchEvent(
         new StorageEvent('storage', {
           key: 'qwen.webShell.prAttentionAck.v1',
@@ -194,6 +194,10 @@ describe('prAttention', () => {
       );
       expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
       expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
+      // Contrastive check: `base` has headSha 'a' vs acknowledged 'b'. Only a
+      // surviving in-memory ack yields `hasRemoteUpdate === true`; a lost ack
+      // would derive `false` here (R3-5).
+      expect(derivePrAttention('s1', base).hasRemoteUpdate).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -299,8 +303,13 @@ describe('prAttention', () => {
       expect(fakeStorage.getItem).toHaveBeenCalledTimes(0);
 
       acknowledgePrAttention('s1', updated);
-      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
-      // Writing locally keeps the in-memory cache hot across ackVersion bumps.
+      // flushStoreSync performs at most one read-merge before writing;
+      // subsequent derivePrAttention reads hit the warm in-memory cache with 0 reads.
+      expect(fakeStorage.getItem).toHaveBeenCalledTimes(1);
+      fakeStorage.getItem.mockClear();
+      for (let i = 0; i < 20; i++) {
+        expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
+      }
       expect(fakeStorage.getItem).toHaveBeenCalledTimes(0);
     } finally {
       vi.unstubAllGlobals();
@@ -686,5 +695,235 @@ describe('prAttention', () => {
       false,
     );
     expect(derivePrAttention('s1', base).hasNewComment).toBe(false);
+  });
+
+  it('keeps pre-view comments silent when a recovered post-view comment is later deleted (R4-7)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    try {
+      const firstSightFailedComments = pr({
+        activity: {
+          observedAt: '2026-12-01T12:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', firstSightFailedComments);
+      expect(
+        derivePrAttention('s1', firstSightFailedComments).hasNewComment,
+      ).toBe(false);
+
+      // Recovery exposes post-view comment D (12:01): alerts and must NOT mark
+      // commentBaselined=true without recording a watermark.
+      const recoveredWithNewD = pr({
+        activity: {
+          observedAt: '2026-12-01T12:05:00Z',
+          commentsObservedAt: '2026-12-01T12:05:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_post_view_D',
+            createdAt: '2026-12-01T12:01:00Z',
+            author: 'reviewer',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', recoveredWithNewD).hasNewComment).toBe(
+        true,
+      );
+      ensurePrAttentionBaseline('s1', recoveredWithNewD);
+
+      // D is deleted and the next read exposes pre-view comment C (11:00):
+      // must remain silent rather than alerting on pre-view backlog.
+      const afterDDeletedPreViewC = pr({
+        activity: {
+          observedAt: '2026-12-01T12:10:00Z',
+          commentsObservedAt: '2026-12-01T12:10:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_pre_view_C',
+            createdAt: '2026-12-01T11:00:00Z',
+            author: 'alice',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', afterDDeletedPreViewC).hasNewComment).toBe(
+        false,
+      );
+      ensurePrAttentionBaseline('s1', afterDDeletedPreViewC);
+      expect(derivePrAttention('s1', afterDDeletedPreViewC).hasNewComment).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('round-trips commentBaselined and firstSightAt through flushStoreSync on a cold read (R4-6)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      resetPrAttentionAckForTests();
+      // First sight has failed comment read (no commentsObservedAt, no latestComment).
+      const staleHeadA = pr({
+        activity: {
+          observedAt: '2026-12-01T12:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', staleHeadA);
+      // Explicit head-only ack flushes synchronously without setting a commentCreatedAt watermark.
+      const staleHeadB = pr({
+        activity: {
+          observedAt: '2026-12-01T12:01:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      acknowledgePrAttention('s1', staleHeadB);
+
+      // Simulate cold reload without touching `backing`: invalidate warm cache only.
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'qwen.webShell.prAttentionAck.v1',
+        }),
+      );
+
+      const persisted = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      const key = canonicalPrAckKey('s1', staleHeadB.url);
+      expect(persisted[key]?.commentBaselined).toBe(false);
+      expect(persisted[key]?.firstSightAt).toBe(
+        Date.parse('2026-12-01T12:00:00Z'),
+      );
+      expect(persisted[key]?.commentCreatedAt).toBeUndefined();
+
+      // After cold read, pre-view backlog stays silent while a genuinely newer comment alerts.
+      const preViewBacklog = pr({
+        activity: {
+          observedAt: '2026-12-01T12:05:00Z',
+          commentsObservedAt: '2026-12-01T12:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_backlog',
+            createdAt: '2026-12-01T11:30:00Z',
+            author: 'alice',
+          },
+        },
+      });
+      const postViewNew = pr({
+        activity: {
+          observedAt: '2026-12-01T12:05:00Z',
+          commentsObservedAt: '2026-12-01T12:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_new',
+            createdAt: '2026-12-01T12:04:00Z',
+            author: 'bob',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', preViewBacklog).hasNewComment).toBe(false);
+      expect(derivePrAttention('s1', postViewNew).hasNewComment).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('merges concurrent cross-tab acknowledgements on flush without dropping the other tab entry (P3)', () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      resetPrAttentionAckForTests();
+      const pr1 = pr({
+        number: 1,
+        url: 'https://github.com/QwenLM/qwen-code/pull/1',
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: '1'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const pr2 = pr({
+        number: 2,
+        url: 'https://github.com/QwenLM/qwen-code/pull/2',
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: '2'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      // Tab B warms its cache on PR #2.
+      ensurePrAttentionBaseline('s2', pr2);
+
+      // Concurrently, Tab A writes an ack for PR #1 straight to localStorage
+      // before Tab B receives any `storage` event.
+      const key1 = canonicalPrAckKey('s1', pr1.url);
+      const key2 = canonicalPrAckKey('s2', pr2.url);
+      backing.set(
+        'qwen.webShell.prAttentionAck.v1',
+        JSON.stringify({
+          [key1]: {
+            headSha: '1'.repeat(40),
+            commentBaselined: true,
+            firstSightAt: Date.parse('2026-12-01T10:00:00Z'),
+            updatedAt: Date.parse('2026-12-01T10:01:00Z'),
+          },
+          // Zero updatedAt without firstSightAt must not drag PR #2's
+          // positive firstSightAt down to epoch 0 during merge.
+          [key2]: {
+            headSha: '2'.repeat(40),
+            updatedAt: 0,
+          },
+        }),
+      );
+
+      // Tab B acknowledges PR #2 synchronously without having seen Tab A's event.
+      acknowledgePrAttention('s2', {
+        ...pr2,
+        activity: {
+          ...pr2.activity!,
+          observedAt: '2026-12-01T10:02:00Z',
+          headSha: '9'.repeat(40),
+        },
+      });
+
+      const persisted = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      expect(persisted[key1]?.headSha).toBe('1'.repeat(40));
+      expect(persisted[key2]?.headSha).toBe('9'.repeat(40));
+      expect(persisted[key2]?.firstSightAt).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

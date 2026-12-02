@@ -4846,19 +4846,26 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     handle?.dispose();
   });
 
-  it('releases the previous watchDir owner when getPrWatchDeps switches directories and passes coveragePartial to observation ticks (R3-3 & R3-4)', async () => {
+  it('releases the previous watchDir owner when getPrWatchDeps switches directories and passes coveragePartial to observation ticks (R3-3, R3-4 & R4-3)', async () => {
     const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    // Provide listWorkspaceSessions so scanWorkspaceBindings succeeds with
+    // partial=false, making `coveragePartial` the SOLE arm blocking pruning (R4-3).
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
     await seedPendingBinding(trustedRuntime, SESSION_A, 99);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(99, 'merged')],
     });
+    let drainingPresent = true;
     const registry = {
       listAll: () => [trustedRuntime],
-      listAllEntries: () => [
-        { state: 'active', current: { runtime: trustedRuntime } },
-        { state: 'draining', current: undefined },
-      ],
+      listAllEntries: () =>
+        drainingPresent
+          ? [
+              { state: 'active', current: { runtime: trustedRuntime } },
+              { state: 'draining', current: undefined },
+            ]
+          : [{ state: 'active', current: { runtime: trustedRuntime } }],
     } as unknown as WorkspaceRegistry;
     const watchDirA = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-pr-watch-switch-a-'),
@@ -4911,17 +4918,152 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
-      // Coverage is partial -> watch file must be preserved (R3-3).
+      // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
       expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+
+      // Contrastive check: once the draining entry finishes (full coverage),
+      // the very next tick prunes the unbound watch file in watchDirA.
+      drainingPresent = false;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
+        'absent',
+      );
 
       // Switch watchDir to watchDirB -> next tick releases watchDirA/owner.pid (R3-4).
       currentDir = watchDirB;
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
-        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
       });
       expect(existsSync(path.join(watchDirB, 'owner.pid'))).toBe(true);
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(false);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+
+  it('suppresses gap transition replay on the first tick after switching back to a watchDir (R4-8)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-gap-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-gap-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    // Seed a frozen baselined file in watchDirA (open, head 'a', passing).
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    let currentChecks: 'passing' | 'failing' = 'passing';
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change', 'ci_failure'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: currentHead,
+            state: 'open' as const,
+            checks: currentChecks,
+            failingChecks: currentChecks === 'failing' ? ['CI / unit'] : [],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      // Tick 1 on watchDirA: baseline open/head-a/passing.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Switch to watchDirB (unsubscribed) while PR #42 advances head to 'b' and fails CI.
+      currentDir = watchDirB;
+      currentHead = 'b'.repeat(40);
+      currentChecks = 'failing';
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Switch back to watchDirA (subscribed): first tick refreshes watchDirA
+      // to head-b/failing WITHOUT queuing stale gap transitions into pending.
+      currentDir = watchDirA;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+      });
+      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterSwitchBack.kind).toBe('state');
+      if (afterSwitchBack.kind === 'state') {
+        expect(afterSwitchBack.state.headSha).toBe('b'.repeat(40));
+        expect(afterSwitchBack.state.checks).toBe('failing');
+        expect(afterSwitchBack.state.pending ?? []).toEqual([]);
+      }
+
+      // Contrastive check: the NEXT tick in watchDirA detects genuine new
+      // changes normally (suppression applies only to the first switch tick).
+      currentHead = 'c'.repeat(40);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(getPrDrainDeps).toHaveBeenCalledTimes(4);
+      });
+      const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterNextTick.kind).toBe('state');
+      if (afterNextTick.kind === 'state') {
+        expect(afterNextTick.state.headSha).toBe('c'.repeat(40));
+        expect(
+          (afterNextTick.state.pending ?? []).some(
+            (entry) => entry.type === 'head_change',
+          ),
+        ).toBe(true);
+      }
     } finally {
       await handle?.stopWatch();
       handle?.dispose();

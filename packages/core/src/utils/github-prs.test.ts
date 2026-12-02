@@ -2208,17 +2208,17 @@ describe('GitHub PR comment activity', () => {
     expect(queryArg).toContain('reviews(last: 20)');
     expect(queryArg).toContain('comments(last: 10)');
     expect(queryArg).not.toContain('last: 100');
+    const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
     expect(
       parseGhPrCommentActivity(
         JSON.stringify(
           envelope(
             [
               comment('bad\u0007id', '2026-12-01T12:00:00Z'),
-              comment(
-                'overlong-ts',
-                `2026-12-01T12:00:00Z${' '.repeat(50)}`,
-                'alice',
-              ),
+              comment('overlong-ts', overlongParseableTs, 'alice'),
+              comment('x'.repeat(257), '2026-12-01T12:00:00Z', 'bob'),
               comment('good', '2026-12-01T09:00:00Z', 'bad\nuser'),
             ],
             [],
