@@ -1091,7 +1091,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent. It is appended to the subagent's first user turn (a resident background agent re-appends it on each continuation turn); a custom agent whose system prompt template uses `${hook_context}` also receives it there, so the text then appears in both places.
+- `hookSpecificOutput.additionalContext`: initial context for the subagent. It is appended to the subagent's first user turn (a resident background agent re-appends it on each continuation turn); a custom agent whose system prompt template uses `${hook_context}` also receives it there, so the text then appears in both places. Both copies are cut to 10,000 characters; a truncated context ends in a `[hook additional context truncated]` notice.
 - Standard hook output fields
 
 **Example Output**:
