@@ -599,6 +599,17 @@ describe('artifactUtils', () => {
       );
       expect(parse).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
+
+      // Changing only the localized title must reuse the cached preview body
+      // without re-parsing or re-fetching, while wrapping with the new title.
+      const rewrapped = await loadArtifactPreviewDocument(
+        '<p>Hello</p>',
+        '预览',
+        new AbortController().signal,
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(rewrapped).toContain('title="预览"');
     } finally {
       parse.mockRestore();
     }
