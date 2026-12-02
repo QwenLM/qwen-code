@@ -295,8 +295,8 @@ describe('fetch utils', () => {
       const secondAgent = { kind: 'second-direct' };
       const connector = vi.fn();
       vi.mocked(Agent)
-        .mockReturnValueOnce(firstAgent)
-        .mockReturnValueOnce(secondAgent);
+        .mockImplementationOnce(function Mock () { return firstAgent; })
+        .mockImplementationOnce(function Mock () { return secondAgent; });
       vi.mocked(buildConnector).mockReturnValue(connector);
       vi.mocked(getCertificateAuthorities).mockReturnValue(['test-ca']);
 
@@ -334,9 +334,9 @@ describe('fetch utils', () => {
       const proxiedDispatcher = { kind: 'proxied' };
       const directDispatcher = { kind: 'direct' };
       vi.mocked(ProxyAgent)
-        .mockReturnValueOnce(globalProxy)
-        .mockReturnValueOnce(proxiedDispatcher);
-      vi.mocked(Agent).mockReturnValue(directDispatcher);
+        .mockImplementationOnce(function Mock () { return globalProxy; })
+        .mockImplementationOnce(function Mock () { return proxiedDispatcher; });
+      vi.mocked(Agent).mockImplementation(function Mock () { return directDispatcher; });
 
       setGlobalProxy('http://proxy.example.test:8080');
       const proxied = createRequestScopedDispatcher(
@@ -364,7 +364,7 @@ describe('fetch utils', () => {
       const dispatcher = { kind: 'bun-direct' };
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(Agent).mockReturnValue(dispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return dispatcher; });
 
       const result = createRequestScopedDispatcher(
         new URL('https://oss.example.test/object'),
@@ -689,7 +689,7 @@ describe('fetch utils', () => {
 
     it('does not retain proxy state when ProxyAgent construction fails', async () => {
       const proxyUrl = 'http://proxy.example.com';
-      vi.mocked(ProxyAgent).mockImplementationOnce(() => {
+      vi.mocked(ProxyAgent).mockImplementationOnce(function Mock () {
         throw new TypeError('Invalid proxy URL');
       });
       vi.mocked(global.fetch).mockResolvedValue(new Response('ok'));
@@ -705,7 +705,7 @@ describe('fetch utils', () => {
 
     it('preserves the previous proxy state when a new proxy URL is unsupported', async () => {
       const proxyDispatcher = { kind: 'proxy' };
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
 
@@ -777,7 +777,7 @@ describe('fetch utils', () => {
   describe('proxiedFetch', () => {
     it('passes the per-request connect timeout to the Node connector', async () => {
       const timeoutDispatcher = { kind: 'connect-timeout', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(timeoutDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return timeoutDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       await proxiedFetch(
@@ -795,7 +795,7 @@ describe('fetch utils', () => {
 
     it('uses shared bounded semantics for unmanaged requests', async () => {
       const timeoutDispatcher = { kind: 'unmanaged', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(timeoutDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return timeoutDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       await unmanagedRequest(
@@ -822,7 +822,7 @@ describe('fetch utils', () => {
       const streamDispatcher = { kind: 'stream', close: vi.fn() };
       const caller = new AbortController();
       const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
-      vi.mocked(Agent).mockReturnValue(streamDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return streamDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       try {
@@ -977,7 +977,7 @@ describe('fetch utils', () => {
 
     it('uses a per-request timeout dispatcher outside Bun', async () => {
       const timeoutDispatcher = { kind: 'timeout', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(timeoutDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return timeoutDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       const response = await proxiedFetch(
@@ -1006,7 +1006,7 @@ describe('fetch utils', () => {
 
     it('passes explicit zero to undici to disable the stream body timeout', async () => {
       const streamDispatcher = { kind: 'stream', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(streamDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return streamDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       await proxiedFetch(
@@ -1034,7 +1034,7 @@ describe('fetch utils', () => {
 
     it('rounds fractional fetch timeouts before creating Node dispatchers', async () => {
       const timeoutDispatcher = { kind: 'timeout', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(timeoutDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return timeoutDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       await proxiedFetch(
@@ -1674,7 +1674,7 @@ describe('fetch utils', () => {
 
     it('uses an undici dispatcher for resolved IP fetches outside Bun', async () => {
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
       const response = await fetchWithResolvedIp(
@@ -1704,7 +1704,7 @@ describe('fetch utils', () => {
 
     it('preserves the resolved IP dispatcher when per-request timeout is set outside Bun', async () => {
       const resolvedDispatcher = { kind: 'resolved-timeout', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(Agent).mockClear();
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
 
@@ -1748,7 +1748,7 @@ describe('fetch utils', () => {
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
       const baseConnect = vi.fn();
       vi.mocked(buildConnector).mockReturnValue(baseConnect);
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
 
       const response = await fetchWithResolvedIp(
@@ -1809,7 +1809,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest)
         .mockResolvedValueOnce(undiciResponse('default'))
         .mockResolvedValueOnce(undiciResponse('custom'));
@@ -1868,7 +1868,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
       const body = new Blob(['blob-payload'], {
         type: 'application/octet-stream',
@@ -1894,7 +1894,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
       const form = new FormData();
       form.append('prompt', 'hello world');
@@ -1935,7 +1935,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest).mockReturnValue(new Promise(() => {}));
 
       const pending = fetchWithResolvedIp(
@@ -1960,7 +1960,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       const compressed = gzipSync('decoded-response');
       vi.mocked(mockUndiciRequest).mockResolvedValue(
         undiciResponse(compressed, {
@@ -1988,7 +1988,7 @@ describe('fetch utils', () => {
     it('does not leak an error when response decoding already destroyed the body', async () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(Agent).mockReturnValue({ kind: 'resolved' });
+      vi.mocked(Agent).mockImplementation(function Mock () { return { kind: 'resolved' }; });
 
       const body = new Readable({
         read() {},
@@ -2189,8 +2189,8 @@ describe('fetch utils', () => {
       const proxyUrl = 'http://proxy.example.com:8080';
       const directDispatcher = { kind: 'direct' };
       const proxyDispatcher = { kind: 'proxy' };
-      vi.mocked(Agent).mockReturnValue(directDispatcher);
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return directDispatcher; });
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       process.env['NO_PROXY'] = 'example.com';
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
@@ -2215,7 +2215,7 @@ describe('fetch utils', () => {
     it('uses the Node proxy dispatcher when NO_PROXY does not match', async () => {
       const proxyUrl = 'http://proxy.example.com:8080';
       const proxyDispatcher = { kind: 'proxy' };
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       process.env['NO_PROXY'] = 'internal.example.com';
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
@@ -2238,8 +2238,8 @@ describe('fetch utils', () => {
       const globalProxyDispatcher = { kind: 'global-proxy' };
       const selectedProxyDispatcher = { kind: 'selected-proxy' };
       vi.mocked(ProxyAgent)
-        .mockReturnValueOnce(globalProxyDispatcher)
-        .mockReturnValueOnce(selectedProxyDispatcher);
+        .mockImplementationOnce(function Mock () { return globalProxyDispatcher; })
+        .mockImplementationOnce(function Mock () { return selectedProxyDispatcher; });
       process.env['NO_PROXY'] = 'example.com';
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
@@ -2269,7 +2269,7 @@ describe('fetch utils', () => {
     it('bypasses the Node proxy dispatcher for unsupported target protocols', async () => {
       const proxyUrl = 'http://proxy.example.com:8080';
       const proxyDispatcher = { kind: 'proxy' };
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
 
@@ -2361,7 +2361,7 @@ describe('fetch utils', () => {
       const proxyDispatcher = { kind: 'socks-proxy', close: vi.fn() };
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
       const nativeFetch = global.fetch;
 
@@ -2403,7 +2403,7 @@ describe('fetch utils', () => {
       const proxyDispatcher = { kind: 'socks-proxy', close: vi.fn() };
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
 
       setGlobalProxy(proxyUrl);
@@ -2444,7 +2444,7 @@ describe('fetch utils', () => {
       const toWebSpy = vi.spyOn(Readable, 'toWeb');
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse(body));
 
       try {
@@ -2472,7 +2472,7 @@ describe('fetch utils', () => {
       const proxyUrl = 'socks5://proxy.example.com:1080';
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue({ close: vi.fn() });
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return { close: vi.fn() }; });
 
       setGlobalProxy(proxyUrl);
 
@@ -2489,7 +2489,7 @@ describe('fetch utils', () => {
       const proxyDispatcher = { kind: 'socks-proxy', close: vi.fn() };
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciRequest)
         .mockResolvedValueOnce(
           undiciResponse(null, {
@@ -2538,7 +2538,7 @@ describe('fetch utils', () => {
       const proxyDispatcher = { kind: 'socks-proxy', close: vi.fn() };
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciRequest).mockResolvedValue(undiciResponse('ok'));
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -2633,7 +2633,7 @@ describe('fetch utils', () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
       const resolvedDispatcher = { kind: 'resolved', close: vi.fn() };
-      vi.mocked(Agent).mockReturnValue(resolvedDispatcher);
+      vi.mocked(Agent).mockImplementation(function Mock () { return resolvedDispatcher; });
       vi.mocked(mockUndiciRequest)
         .mockResolvedValueOnce(
           undiciResponse(null, {
@@ -2675,7 +2675,7 @@ describe('fetch utils', () => {
     it('cancels an unconsumed undici body without leaking an uncaught abort error', async () => {
       (globalThis as { Bun?: unknown }).Bun = {};
       _resetBunRuntimeCacheForTesting();
-      vi.mocked(Agent).mockReturnValue({ kind: 'resolved' });
+      vi.mocked(Agent).mockImplementation(function Mock () { return { kind: 'resolved' }; });
 
       // Mimic undici's BodyReadable: destroying a body that has not ended
       // synthesizes `AbortError: Request aborted` and emits it as an 'error'
@@ -2724,7 +2724,7 @@ describe('fetch utils', () => {
     it('uses a Node dispatcher outside Bun instead of Bun proxy options', async () => {
       const proxyUrl = 'http://proxy.example.com';
       const proxyDispatcher = { kind: 'proxy' };
-      vi.mocked(ProxyAgent).mockReturnValue(proxyDispatcher);
+      vi.mocked(ProxyAgent).mockImplementation(function Mock () { return proxyDispatcher; });
       vi.mocked(mockUndiciFetch).mockResolvedValue(new Response('ok'));
       const nativeFetch = global.fetch;
 
