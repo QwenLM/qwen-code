@@ -624,7 +624,7 @@ const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
 const MAX_EXTERNAL_RECORD_KEYS = 1_024;
 const NEW_PROMPT_ABORT_REASON = 'qwen:new-prompt';
-const SESSION_DISPOSE_ABORT_REASON = 'qwen:session-dispose';
+export const SESSION_DISPOSE_ABORT_REASON = 'qwen:session-dispose';
 const MOD_TURN_ABORT_REASON = 'qwen:mod-turn-abort';
 // Cuts a streaming model response short so queued user input the user asked
 // to send now reaches the model; the turn itself goes on (see
@@ -2237,6 +2237,9 @@ function persistedNotificationAgent(agent: AgentIdentity): {
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   continuesTodoStopGuardWorkChain: boolean;
+  // Read as "already recorded, do not write again" by the delivery sites; a
+  // rolled-back close clears the mark on flush-landed reports so the warm
+  // re-delivery records (R9-1).
   persisted?: boolean;
   /**
    * Set once a no-recorder landing has counted this report as lost. The
@@ -5602,6 +5605,11 @@ export class Session implements SessionContext {
       // irreversible managed-shutdown path never runs this closure, so its
       // seal holds, and `disposed` returns above keep the terminal one.
       this.peerNotificationsSealed = false;
+      // The close path pauses notification intake via cancelPendingPrompt
+      // before the gate; a rolled-back close is live again, and with the
+      // pause still latched the re-drain below returns without delivering —
+      // the reports would sit in the queue until dispose (R9-2).
+      this.notificationsPaused = false;
       // The flush stopped leader-inbox intake before sealing; a rolled-back
       // close makes the session live again, and `ensureLeaderInboxPolling`
       // otherwise runs only when a teammate is spawned. Without this the
@@ -6391,12 +6399,17 @@ export class Session implements SessionContext {
     this.todoStopGuard.suspend();
     const abortReason =
       this.#classifyPromptCancelAbortReason(requestedAbortReason);
-    if (abortReason === SESSION_DISPOSE_ABORT_REASON) {
+    if (
+      abortReason === SESSION_DISPOSE_ABORT_REASON &&
+      requestedAbortReason === SESSION_DISPOSE_ABORT_REASON
+    ) {
       // A disposal cancel durably ends the turn as `cancelled`, and restart
       // recovery re-opens it from the unanswered prompt, so the cancel stays
-      // out of the transcript. Installing here rather than in `beginClose()`
-      // keeps `session/load` and `session/cd` intact: both take the close gate
-      // as a mutex and let the running turn settle, whose records are real.
+      // out of the transcript. Key the install on the requester, not the
+      // classified reason: `session/cd` and `session/load` hold the close gate
+      // as a mutex while the running turn settles, and a user `session/cancel`
+      // in that window classifies as disposal too — its records are real and
+      // must survive the rollback. Only the close paths ask for disposal.
       this.releaseTurnRecordWithholding ??= this.config
         .getChatRecordingService()
         ?.withholdTurnRecords();
@@ -6406,6 +6419,16 @@ export class Session implements SessionContext {
     }
 
     if (this.pendingPrompt) {
+      if (
+        requestedAbortReason === USER_CANCEL_ABORT_REASON &&
+        abortReason !== USER_CANCEL_ABORT_REASON
+      ) {
+        // A reversible close gate folds the user's cancel into the close's
+        // abort reason. Retain the human intent on this prompt so the
+        // cancelled turn still records as a user cancel instead of vanishing
+        // from the transcript like a disposal cancel.
+        this.userPromptCancellations.set(this.pendingPrompt.signal, Date.now());
+      }
       this.pendingPrompt.abort(abortReason);
       this.pendingPrompt = null;
     }
@@ -6819,11 +6842,14 @@ export class Session implements SessionContext {
     const pendingSend = goalTurn?.controller ?? new AbortController();
     if (turnRecording) turnRecording.abortController = pendingSend;
     const recordCancellation = () => {
-      if (
-        turnRecording &&
-        pendingSend.signal.reason === USER_CANCEL_ABORT_REASON
-      ) {
-        turnRecording.cancelledAt ??= Date.now();
+      // A user cancel folded into the close gate's disposal reason keeps the
+      // signal's reason but retains the human intent in
+      // `userPromptCancellations`; read both or a daemon turn's cancelled
+      // record loses its `cancelledAt` and a resume re-runs the turn the
+      // user cancelled (R8-1).
+      if (turnRecording && this.#isUserPromptCancellation(pendingSend.signal)) {
+        turnRecording.cancelledAt ??=
+          this.userPromptCancellations.get(pendingSend.signal) ?? Date.now();
       }
     };
     pendingSend.signal.addEventListener('abort', recordCancellation, {
