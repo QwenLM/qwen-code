@@ -17,6 +17,10 @@ import express, {
 } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import { SUBSCRIPTION_MODELS_UNAVAILABLE } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import {
   SettingScope,
   resetHomeEnvBootstrapForTesting,
@@ -210,8 +214,229 @@ describe('workspace voice routes', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await teardown(h);
   });
+
+  it('refreshes every picker request into memory while ordinary polling stays local', async () => {
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account-a',
+    );
+    const scenes = { voice: [{ id: 'server-asr' }] };
+    const refresh = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+      .mockResolvedValue({ scenes, cached: false });
+    const get = (query = '') =>
+      request(h.app)
+        .get(`/workspace/voice${query}`)
+        .set('Host', hostHeader)
+        .set('Authorization', 'Bearer secret');
+    expect((await get()).body.availableVoiceModels).toEqual([]);
+    expect(refresh).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) {
+      const response = await get('?refreshModels=true');
+      expect(response.status).toBe(200);
+      expect(response.body.availableVoiceModels).toEqual([
+        expect.objectContaining({ id: 'qwen-subscription:server-asr' }),
+      ]);
+    }
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await get();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['failure', 'success'] as const)(
+    'keeps the latest voice directory after an older %s',
+    async (outcome) => {
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account');
+      type Result = Awaited<ReturnType<QwenSubscriptionSession['getScenes']>>;
+      let resolveOld!: (value: Result) => void;
+      let rejectOld!: (error: Error) => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const oldResult = new Promise<Result>((resolve, reject) => {
+        resolveOld = resolve;
+        rejectOld = reject;
+      });
+      vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+        .mockImplementationOnce(() => {
+          markStarted();
+          return oldResult;
+        })
+        .mockResolvedValueOnce({
+          scenes: { voice: [{ id: 'new-asr' }] },
+          cached: false,
+        });
+      const route = '/workspace/voice';
+      const get = (query = '') =>
+        request(h.app)
+          .get(`${route}${query}`)
+          .set('Host', hostHeader)
+          .set('Authorization', 'Bearer secret');
+      const old = get('?refreshModels=true').then((response) => response);
+      await started;
+      const fresh = await get('?refreshModels=true');
+      expect(fresh.status).toBe(200);
+      if (outcome === 'failure') rejectOld(new Error('old failure'));
+      else
+        resolveOld({ scenes: { voice: [{ id: 'stale-asr' }] }, cached: false });
+      await old;
+      const latest = await get();
+      expect(latest.body.availableVoiceModels).toEqual([
+        expect.objectContaining({ id: 'qwen-subscription:new-asr' }),
+      ]);
+    },
+  );
+
+  it('does not reuse a previous subscription directory when refresh fails', async () => {
+    await writeVoiceModelSettings(h);
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account-a',
+    );
+    const refresh = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+      .mockResolvedValueOnce({
+        scenes: { voice: [{ id: 'server-asr' }] },
+        cached: false,
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    const get = (query = '') =>
+      request(h.app)
+        .get(`/workspace/voice${query}`)
+        .set('Host', hostHeader)
+        .set('Authorization', 'Bearer secret');
+    expect(
+      (await get('?refreshModels=true')).body.availableVoiceModels,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-subscription:server-asr' }),
+      ]),
+    );
+    const failed = await get('?refreshModels=true');
+    expect(failed.body.modelCatalogWarning).toBe(
+      SUBSCRIPTION_MODELS_UNAVAILABLE,
+    );
+    expect(failed.body.availableVoiceModels).toEqual([
+      expect.objectContaining({ id: 'qwen3-asr-flash' }),
+    ]);
+    expect((await get()).body.availableVoiceModels).toEqual([
+      expect.objectContaining({ id: 'qwen3-asr-flash' }),
+    ]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await expect(
+      fsp.access(path.join(h.home, 'subscription_credentials.json')),
+    ).rejects.toThrow();
+  });
+
+  it('persists the selected subscription voice configuration alongside its selector', async () => {
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account-a',
+    );
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      true,
+    );
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockResolvedValue({
+      scenes: {
+        voice: [
+          {
+            id: 'server-asr',
+            display_name: 'Server ASR',
+            context_window_tokens: 8192,
+          },
+        ],
+      },
+      cached: false,
+    });
+    await request(h.app)
+      .get('/workspace/voice?refreshModels=true')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret');
+    const selected = await request(h.app)
+      .post('/workspace/voice')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret')
+      .send({ voiceModel: 'qwen-subscription:server-asr' });
+    expect(selected.status).toBe(200);
+    expect(h.persistSetting).toHaveBeenCalledWith(
+      h.workspace,
+      SettingScope.User,
+      'modelProviders.qwen-subscription',
+      [
+        expect.objectContaining({
+          id: 'server-asr',
+          name: 'Server ASR',
+          subscriptionScenes: ['voice'],
+          generationConfig: expect.objectContaining({
+            contextWindowSize: 8192,
+          }),
+        }),
+      ],
+      expect.any(Function),
+    );
+    expect(h.persistSetting).toHaveBeenCalledWith(
+      h.workspace,
+      SettingScope.User,
+      'voiceModel',
+      'qwen-subscription:server-asr',
+      expect.any(Function),
+    );
+  });
+
+  it.each(['offline', 'unavailable'] as const)(
+    'keeps local API-key candidates visible with a discovery warning (%s)',
+    async (state) => {
+      await writeVoiceModelSettings(h);
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account-a');
+      const refresh = vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes');
+      refresh.mockRejectedValue(
+        state === 'unavailable'
+          ? new SubscriptionOAuthError('service_unavailable', 503)
+          : new Error('offline'),
+      );
+      const response = await request(h.app)
+        .get('/workspace/voice?refreshModels=true')
+        .set('Host', hostHeader)
+        .set('Authorization', 'Bearer secret');
+      expect(response.status).toBe(200);
+      expect(response.body.modelCatalogWarning).toBe(
+        SUBSCRIPTION_MODELS_UNAVAILABLE,
+      );
+      expect(response.body.availableVoiceModels).toEqual([
+        expect.objectContaining({ id: 'qwen3-asr-flash' }),
+      ]);
+    },
+  );
+
+  it.each(['signed-out', 'changed', 'unauthorized'] as const)(
+    'handles account state during picker refresh (%s)',
+    async (state) => {
+      const identity = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+        .mockReturnValue(state === 'signed-out' ? undefined : 'account-a');
+      const refresh = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+        .mockImplementation(async () => {
+          if (state === 'changed') identity.mockReturnValue('account-b');
+          if (state === 'unauthorized')
+            throw new SubscriptionOAuthError('invalid_token', 401);
+          return { scenes: {}, cached: false };
+        });
+      const response = await request(h.app)
+        .get('/workspace/voice?refreshModels=true')
+        .set('Host', hostHeader)
+        .set('Authorization', 'Bearer secret');
+      expect(response.status).toBe(state === 'signed-out' ? 200 : 401);
+      expect(refresh).toHaveBeenCalledTimes(state === 'signed-out' ? 0 : 1);
+    },
+  );
 
   it.each([
     'https://dashscope.example/compatible-mode/v1',
@@ -270,6 +495,37 @@ describe('workspace voice routes', () => {
     expect(res.status).toBe(503);
     expect(res.headers['retry-after']).toBe('1');
     expect(res.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('rejects a picker response when its workspace generation closes during discovery', async () => {
+    let closed = false;
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account-a',
+    );
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockImplementation(
+      async () => {
+        closed = true;
+        return { scenes: {}, cached: false };
+      },
+    );
+    const app = express();
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: () => ({}),
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(),
+      captureGenerationAssertion: () => () => {
+        if (closed) throw new WorkspaceGenerationClosedError();
+      },
+    });
+    const response = await request(app).get(
+      '/workspace/voice?refreshModels=true',
+    );
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('workspace_runtime_unavailable');
+    expect(response.body.availableVoiceModels).toBeUndefined();
   });
 
   it('GET skips workspace voice settings for an untrusted runtime without an env snapshot', async () => {
@@ -1163,6 +1419,24 @@ describe('workspace voice routes', () => {
     expect(stderrOutput).toContain('[REDACTED]');
     expect(stderrOutput).not.toContain('sk-secret');
     expect(stderrOutput).not.toContain('top-secret');
+  });
+
+  it('POST /workspace/voice/transcribe preserves the subscription sign-in action', async () => {
+    await writeVoiceModelSettings(h);
+    h.transcribe.mockRejectedValueOnce(
+      new SubscriptionOAuthError('session_changed', 401),
+    );
+    const res = await request(h.app)
+      .post('/workspace/voice/transcribe')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret')
+      .set('Content-Type', 'audio/wav')
+      .send(Buffer.from([1]));
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({
+      code: 'session_changed',
+      error: SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE,
+    });
   });
 
   it('POST /workspace/voice/transcribe reports draining when an active lease is aborted', async () => {

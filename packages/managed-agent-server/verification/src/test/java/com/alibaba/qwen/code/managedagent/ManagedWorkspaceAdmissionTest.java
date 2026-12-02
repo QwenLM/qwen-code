@@ -2719,12 +2719,12 @@ class ManagedWorkspaceAdmissionTest {
         var enabled = boundServiceWithWorkingHarness();
         var admission = enabled.submitTurn(tenant, "actor-a", "initial", session, List.of(new InputBlock("text", "go")));
         persistWorktree(tenant, session, "PREPARING");
-        assertThat(store.findDispatchable(System.currentTimeMillis(), 1000))
+        assertThat(store.findDispatchable(1000))
                 .noneMatch(target -> target.sessionId().equals(session));
         assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isEmpty();
 
         enabled.cancelTurn(tenant, "actor-a", "cancel-initial", session, admission.turnId());
-        assertThat(store.findDispatchable(System.currentTimeMillis(), 1000))
+        assertThat(store.findDispatchable(1000))
                 .anyMatch(target -> target.sessionId().equals(session));
         assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isPresent();
         store.cancelBeforeAdmission(tenant, session, admission.turnId(), "owner");

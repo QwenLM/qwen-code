@@ -202,6 +202,9 @@ export interface ManagedSessionResourceStore {
     resourceId?: string,
   ): Promise<ManagedSessionDurableRef>;
   read(ref: ManagedSessionDurableRef): Promise<Buffer>;
+  readMessageBodies?(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]>;
 }
 
 export function managedSessionCommandKey(
