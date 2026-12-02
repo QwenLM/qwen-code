@@ -258,6 +258,8 @@ export interface BridgeTelemetry {
  * strictly-required field. See per-field JSDoc for caller contract.
  */
 export interface BridgeOptions {
+  /** Effective setting at this workspace's local settings anchor. */
+  readGeneratedUiSetting?: () => boolean;
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
   /**

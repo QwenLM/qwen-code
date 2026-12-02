@@ -589,6 +589,8 @@ describe.skipIf(process.platform === 'win32')(
         '/permissions',
         '/runtime/status',
         '/providers',
+        '/models',
+        '/settings/generated-ui',
         '/tools',
       ]) {
         expect((await supertest(app).get(url(suffix))).status).toBe(599);
@@ -598,6 +600,7 @@ describe.skipIf(process.platform === 'win32')(
         '/voice',
         '/language',
         '/voice/transcribe',
+        '/settings/vision-bridge',
         '/trust/request',
         '/trust/grant',
         '/permissions',

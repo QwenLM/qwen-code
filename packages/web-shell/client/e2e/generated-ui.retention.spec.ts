@@ -279,7 +279,11 @@ async function openCards(
   const firstId = earlier.length + 1;
   const scenario = createWebShellDaemonScenario({
     sessionId: 'generated-ui-retention',
-    state: { _meta: { generatedUi: { version: 1, enabled: true } } },
+    state: {
+      _meta: {
+        generatedUi: { version: 1, enabled: true, revocationId: 'initial' },
+      },
+    },
     events: [
       ...earlier,
       history
@@ -904,11 +908,12 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
 async function mockParkedGeneratedUiSetting(
   page: Page,
   setting: typeof generatedUiSetting & { values: { effective: boolean } },
+  policy?: { generatedUiRevocationId: string },
 ) {
   let reads = 0;
   await page.route('**/workspace/settings/generated-ui', async (route) => {
     reads++;
-    await route.fulfill({ json: { v: 1, settings: [setting] } });
+    await route.fulfill({ json: { v: 1, settings: [setting], ...policy } });
   });
   return () => reads;
 }
@@ -997,45 +1002,56 @@ test('a workspace override keeps its card until the draft disables it @smoke', a
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('an external disable releases a card parked in a detached draft @smoke', async ({
-  page,
-}, testInfo) => {
-  const { cards, probe, daemon, scenario } = await openCards(page, testInfo);
-  const setting = {
-    ...generatedUiSetting,
-    values: { user: true, effective: true },
-  };
-  scenario.settings.settings.push(setting);
-  const parkedSettingReads = await mockParkedGeneratedUiSetting(page, setting);
-  await page.clock.install();
+for (const reenabled of [false, true]) {
+  const change = reenabled ? 'disable and re-enable between polls' : 'disable';
+  test(`an external ${change} releases a card parked in a detached draft @smoke`, async ({
+    page,
+  }, testInfo) => {
+    const { cards, probe, daemon, scenario } = await openCards(page, testInfo);
+    const setting = {
+      ...generatedUiSetting,
+      values: { user: true, effective: true },
+    };
+    scenario.settings.settings.push(setting);
+    const policy = { generatedUiRevocationId: 'initial' };
+    const parkedSettingReads = await mockParkedGeneratedUiSetting(
+      page,
+      setting,
+      policy,
+    );
+    await page.clock.install();
 
-  await page
-    .getByRole('button', { name: 'New session', exact: true })
-    .first()
-    .click();
-  await expect(cards).toHaveCount(1);
-  await expect(cards).toBeHidden();
-  await expect.poll(probe.liveWorkerNonces).toHaveLength(1);
-  await expect
-    .poll(() =>
-      daemon.requests.some(
-        ({ path, method }) =>
-          method === 'POST' && path === `/session/${scenario.sessionId}/detach`,
-      ),
-    )
-    .toBe(true);
-  await expect.poll(() => daemon.sse.connections()).toHaveLength(0);
-  await expect.poll(parkedSettingReads).toBeGreaterThan(0);
+    await page
+      .getByRole('button', { name: 'New session', exact: true })
+      .first()
+      .click();
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toBeHidden();
+    await expect.poll(probe.liveWorkerNonces).toHaveLength(1);
+    await expect
+      .poll(() =>
+        daemon.requests.some(
+          ({ path, method }) =>
+            method === 'POST' &&
+            path === `/session/${scenario.sessionId}/detach`,
+        ),
+      )
+      .toBe(true);
+    await expect.poll(() => daemon.sse.connections()).toHaveLength(0);
+    await expect.poll(parkedSettingReads).toBeGreaterThan(1);
+    await expect.poll(probe.liveWorkerNonces).toHaveLength(1);
 
-  setting.values = { user: false, effective: false };
+    setting.values = { user: reenabled, effective: reenabled };
+    policy.generatedUiRevocationId = 'after-disable';
 
-  await expect(cards).toHaveCount(0);
-  await expect.poll(probe.liveWorkerNonces).toHaveLength(0);
-  const readsAfterRelease = parkedSettingReads();
-  await page.clock.runFor(3_000);
-  expect(parkedSettingReads()).toBe(readsAfterRelease);
-  expect(daemon.promptRequests()).toHaveLength(0);
-});
+    await expect(cards).toHaveCount(0);
+    await expect.poll(probe.liveWorkerNonces).toHaveLength(0);
+    const readsAfterRelease = parkedSettingReads();
+    await page.clock.runFor(3_000);
+    expect(parkedSettingReads()).toBe(readsAfterRelease);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}
 
 test('a secondary workspace draft reads and writes its own Generated UI setting @smoke', async ({
   page,

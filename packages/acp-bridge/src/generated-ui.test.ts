@@ -5,7 +5,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
-import { SERVE_STATUS_EXT_METHODS, STATUS_SCHEMA_VERSION } from './status.js';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+  STATUS_SCHEMA_VERSION,
+} from './status.js';
 
 const enabled = { version: 1, enabled: true };
 const disabled = { version: 1, enabled: false, reason: 'policy-disabled' };
@@ -16,6 +20,53 @@ const contextStatus = (sessionId: string, generatedUi: unknown) => ({
 });
 
 describe('owning-session Generated UI state', () => {
+  it('carries the workspace revocation through a disable and re-enable between two reads', async () => {
+    let effective = true;
+    const bridge = makeBridge({
+      readGeneratedUiSetting: () => effective,
+      channelFactory: async () =>
+        makeChannel({
+          newSessionImpl: () => ({
+            sessionId: 'card',
+            _meta: { generatedUi: enabled },
+          }),
+          extMethodImpl: (_method, params) =>
+            contextStatus(String(params['sessionId']), enabled),
+        }).channel,
+    });
+    try {
+      const created = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const before = created.generatedUi?.revocationId;
+      expect(before).toEqual(expect.any(String));
+      effective = false;
+      const reload = () =>
+        bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: WS_A, generatedUiOnly: true },
+        );
+      await reload();
+      const revoked = bridge.getGeneratedUiRevocationId?.(false);
+      await reload();
+      effective = true;
+      await reload();
+      const after = bridge.getGeneratedUiRevocationId?.(true);
+      expect(after).toBe(revoked);
+      expect(after).toEqual(expect.any(String));
+      expect(after).not.toBe(before);
+      expect(
+        (await bridge.getSessionContextStatus('card')).state['_meta'],
+      ).toMatchObject({
+        generatedUi: { enabled: true, revocationId: after },
+      });
+      expect(
+        (await bridge.spawnOrAttach({ workspaceCwd: WS_A })).generatedUi
+          ?.revocationId,
+      ).toBe(after);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('refreshes fresh-session and single-scope late attaches from their owner', async () => {
     let status = enabled;
     const channel = makeChannel({

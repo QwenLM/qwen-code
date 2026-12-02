@@ -57038,7 +57038,13 @@ describe('App session callbacks', () => {
   it.each([
     ['/work/primary', '/work/secondary'],
     ['/work/secondary', '/work/primary'],
+    ['/work/secondary', '/work/secondary'],
   ])('loads the selected Fast catalog (%s → %s)', async (active, selected) => {
+    const draft = active === selected;
+    if (draft) {
+      mockConnection.sessionId = undefined;
+      mockConnection.models = [{ id: 'primary-only', label: 'Primary only' }];
+    }
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = active;
     mockConnection.sessionContext = { kind: 'workspace', cwd: active };
@@ -57098,7 +57104,7 @@ describe('App session callbacks', () => {
       workspaceProviders,
     };
     mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
-    const { container } = renderApp();
+    const { container } = renderApp({ initialSelectedWorkspaceCwd: active });
     await flush();
     testState.prompt = '/settings';
     await clickSubmit(container);
@@ -57149,6 +57155,7 @@ describe('App session callbacks', () => {
       'qwen-route:v1:secondary-b,qwen-route:v1:secondary-a',
     ],
     ['modelFallbacks', false, 'secondary-chat'],
+    ['modelFallbacks', 'draft', 'secondary-chat'],
     ['voiceModel', false, 'qwen3-asr-flash'],
     ['voiceModel', true, 'qwen3-asr-flash'],
   ] as const)(
@@ -57157,6 +57164,7 @@ describe('App session callbacks', () => {
       const primary = '/work/primary';
       const secondary = '/work/secondary';
       const active = secondaryActive ? secondary : primary;
+      if (secondaryActive === 'draft') mockConnection.sessionId = undefined;
       mockWorkspace.workspaceCwd = primary;
       mockConnection.workspaceCwd = active;
       mockConnection.sessionContext = { kind: 'workspace', cwd: active };
@@ -57254,7 +57262,7 @@ describe('App session callbacks', () => {
         workspaceProviders,
       };
       mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
-      const { container } = renderApp();
+      const { container } = renderApp({ initialSelectedWorkspaceCwd: active });
       await flush();
       testState.prompt = '/settings';
       await clickSubmit(container);

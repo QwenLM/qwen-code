@@ -5979,32 +5979,35 @@ describe('workspace change propagation', () => {
     }
   });
 
-  it('forwards a Fast Model reload to the paired runtime without a settings fence', async () => {
-    const legacy = engineChannel('legacy');
-    const managed = engineChannel('managed', { extMethodImpl: acknowledge });
-    const p = paired({}, legacy, managed);
-    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    await p.bridge.preheat();
+  it.each(['fastModelOnly', 'visionModelOnly'])(
+    'forwards a %s reload to the paired runtime without a settings fence',
+    async (flag) => {
+      const legacy = engineChannel('legacy');
+      const managed = engineChannel('managed', { extMethodImpl: acknowledge });
+      const p = paired({}, legacy, managed);
+      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await p.bridge.preheat();
 
-    await expect(
-      p.bridge.invokeWorkspaceCommand(
-        SERVE_CONTROL_EXT_METHODS.workspaceReload,
-        { cwd: WS_A, fastModelOnly: true },
-      ),
-    ).resolves.toEqual({});
-    expect(legacy.agent.extMethodCalls).toContainEqual({
-      method: SERVE_CONTROL_EXT_METHODS.workspaceReload,
-      params: { cwd: WS_A, fastModelOnly: true },
-    });
-    expect(managed.agent.extMethodCalls).toContainEqual({
-      method: SERVE_CONTROL_EXT_METHODS.workspaceChange,
-      params: expect.objectContaining({
-        kind: 'settings',
-        tightening: false,
-        fastModelOnly: true,
-      }),
-    });
-  });
+      await expect(
+        p.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: WS_A, [flag]: true },
+        ),
+      ).resolves.toEqual({});
+      expect(legacy.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        params: { cwd: WS_A, [flag]: true },
+      });
+      expect(managed.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        params: expect.objectContaining({
+          kind: 'settings',
+          tightening: false,
+          [flag]: true,
+        }),
+      });
+    },
+  );
 
   it.each(['legacy timeout', 'managed timeout', 'managed rejection'])(
     'reports a Fast Model %s without closing or fencing either engine',

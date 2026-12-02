@@ -63,6 +63,27 @@ describe('SSH workspace guards', () => {
       expect(isSshWorkspaceExtMethodAllowed(method)).toBe(false);
   });
 
+  it.each(['generatedUiOnly', 'fastModelOnly', 'visionModelOnly'])(
+    'allows the isolated %s reload at the SSH workspace anchor',
+    (flag) => {
+      const method = SERVE_CONTROL_EXT_METHODS.workspaceReload;
+      const params = { cwd: '/anchor', [flag]: true };
+      expect(isSshWorkspaceExtMethodAllowed(method, params, '/anchor')).toBe(
+        true,
+      );
+      expect(isSshWorkspaceExtMethodAllowed(method, params, '/other')).toBe(
+        false,
+      );
+      expect(
+        isSshWorkspaceExtMethodAllowed(
+          method,
+          { ...params, modelPreferencesOnly: true },
+          '/anchor',
+        ),
+      ).toBe(false);
+    },
+  );
+
   it('retains local session ownership, approval, history and cancellation controls', () => {
     for (const method of [
       SERVE_CONTROL_EXT_METHODS.sessionClose,

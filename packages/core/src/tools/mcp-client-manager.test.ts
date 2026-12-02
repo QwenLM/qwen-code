@@ -560,6 +560,116 @@ describe('McpClientManager', () => {
     expect(McpClient).not.toHaveBeenCalled();
   });
 
+  it('keeps a healthy SDK connection during Generated UI changes and rediscovers it when its configuration changes', async () => {
+    const sdkServer = { type: 'sdk' as const, includeTools: ['first'] };
+    const servers: Record<string, MCPServerConfig> = { sdk: sdkServer };
+    const sdk = stubClient(
+      asyncClient({
+        isSdkServer: true,
+        getStatus: () => MCPServerStatus.CONNECTED,
+      }),
+    );
+    const { config, manager } = poolManager(
+      () => servers,
+      async (name: string, server: MCPServerConfig) =>
+        mkConn(name, { transportId: connectionIdOf(name, server) }),
+    );
+    try {
+      await manager.discoverAllMcpToolsIncremental(config);
+      servers['generated-ui'] = { command: 'generated-ui' };
+      await manager.discoverAllMcpToolsIncremental(config);
+      delete servers['generated-ui'];
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(sdk.discover).toHaveBeenCalledOnce();
+      expect(sdk.disconnect).not.toHaveBeenCalled();
+
+      servers['sdk'] = { ...sdkServer, includeTools: ['second'] };
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(sdk.discover).toHaveBeenCalledTimes(2);
+      expect(sdk.disconnect).toHaveBeenCalledOnce();
+      await manager.discoverAllMcpTools(config);
+      expect(sdk.discover).toHaveBeenCalledTimes(3);
+    } finally {
+      await manager.stop();
+    }
+  });
+
+  it('retries SDK tool discovery after a resource read connected without obtaining the tool list', async () => {
+    const { config, manager } = poolManager(() => ({ sdk: { type: 'sdk' } }));
+    const client = stubClient(
+      asyncClient({
+        isSdkServer: true,
+        getStatus: vi
+          .fn()
+          .mockReturnValueOnce(MCPServerStatus.DISCONNECTED)
+          .mockReturnValue(MCPServerStatus.CONNECTED),
+        discover: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('list unavailable'))
+          .mockResolvedValue(undefined),
+        readResource: vi.fn().mockResolvedValue({ contents: [] }),
+      }),
+    );
+    try {
+      await expect(
+        manager.readResource('sdk', 'mcp://sdk/doc'),
+      ).resolves.toEqual({ contents: [] });
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(client.discover).toHaveBeenCalledTimes(2);
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(client.discover).toHaveBeenCalledTimes(2);
+    } finally {
+      await manager.stop();
+    }
+  });
+
+  it.each(['removed', 'disabled', 'pending'])(
+    'releases a %s SDK client before admitting its replacement on a pooled reload',
+    async (change) => {
+      const sdk = { type: 'sdk' as const };
+      const servers: Record<string, MCPServerConfig> = { old: sdk };
+      let gateOld = false;
+      const spies = removalSpies();
+      const config = poolCfg(() => servers, {
+        ...spies.extra,
+        isMcpServerDisabled: (name: string) =>
+          gateOld && change === 'disabled' && name === 'old',
+        isMcpServerPendingApproval: (name: string) =>
+          gateOld && change === 'pending' && name === 'old',
+      });
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const manager = mkManager({
+        config,
+        options: { pool: mkPool(undefined, budget) },
+        toolRegistry: spies.toolRegistry,
+      });
+      const oldClient = asyncClient({
+        isSdkServer: true,
+        getStatus: () => MCPServerStatus.CONNECTED,
+      });
+      stubClients((name) =>
+        name === 'old' ? oldClient : makeConnectedMcpClientMock(),
+      );
+      try {
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(budget.getReservedSlots()).toEqual(['old']);
+        gateOld = true;
+        if (change === 'removed') delete servers['old'];
+        servers['new'] = sdk;
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(oldClient.disconnect).toHaveBeenCalledOnce();
+        expectRemoved(spies, 'old');
+        expect(budget.getReservedSlots()).toEqual(['new']);
+        expect(manager.getServerStatus('new')).toBe(MCPServerStatus.CONNECTED);
+      } finally {
+        await manager.stop();
+      }
+    },
+  );
+
   it('reports unmatched disabled tools on pool and incremental discovery', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getDisabledTools = () => new Set(['run_shel_command']);
@@ -3249,6 +3359,50 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     } finally {
       await Promise.all([manager.stop(), peerManager.stop()]);
       await pool.drainAll();
+    }
+  });
+
+  it('keeps a runtime SDK registration that finishes while the old settings client is disconnecting', async () => {
+    const sdk = { type: 'sdk' as const };
+    const config = preparedGeneratedUiConfig({ mcpServers: { sdk } });
+    await config.applyGeneratedUiSetting(false);
+    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 1 });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+      options: { pool: mkPool(undefined, budget) },
+    });
+    const disconnecting = deferred();
+    const finishDisconnect = deferred();
+    const old = asyncClient({
+      isSdkServer: true,
+      getStatus: () => MCPServerStatus.CONNECTED,
+      disconnect: resolved().mockImplementationOnce(() => {
+        disconnecting.resolve();
+        return finishDisconnect.promise;
+      }),
+    });
+    const replacement = asyncClient({
+      isSdkServer: true,
+      getStatus: () => MCPServerStatus.CONNECTED,
+    });
+    try {
+      stubClient(old);
+      await manager.discoverAllMcpToolsIncremental(config);
+      config.setMcpServers({});
+      const removal = manager.discoverAllMcpToolsIncremental(config);
+      await disconnecting.promise;
+      stubClient(replacement);
+      await manager.addRuntimeMcpServer('sdk', sdk, 'owner');
+      finishDisconnect.resolve();
+      await removal;
+      expect(manager.getServerStatus('sdk')).toBe(MCPServerStatus.CONNECTED);
+      expect(budget.getReservedSlots()).toEqual(['sdk']);
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(replacement.disconnect).not.toHaveBeenCalled();
+    } finally {
+      finishDisconnect.resolve();
+      await manager.stop();
     }
   });
 

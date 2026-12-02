@@ -90,8 +90,8 @@ export function GeneratedUiRuntimeProvider({
       parkedObservers.set(scopeId, observer);
       void observePolicy(observer.signal, () => {
         const revoke = store.captureParkedRevocation(scopeId);
-        return () => {
-          if (!observer.signal.aborted) revoke();
+        return (currentRevocationId) => {
+          if (!observer.signal.aborted) revoke(currentRevocationId);
         };
       });
     }
@@ -198,9 +198,17 @@ export function GeneratedUiSlot({
       resourceKey(display, source?.eventEpoch, {
         tools: toolsMatch,
         messages: messagesMatch,
+        revocationId: receipt?.status.revocationId,
         ...(viewStateMatch ? { viewState: true } : {}),
       }),
-    [display, source?.eventEpoch, toolsMatch, messagesMatch, viewStateMatch],
+    [
+      display,
+      source?.eventEpoch,
+      receipt?.status.revocationId,
+      toolsMatch,
+      messagesMatch,
+      viewStateMatch,
+    ],
   );
   const ordinaryActive =
     visible && ordinary?.key === key && ordinary.resourceKey === resource;

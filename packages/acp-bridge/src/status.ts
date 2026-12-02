@@ -10,6 +10,14 @@ import { SkillError } from '@qwen-code/qwen-code-core';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
+export function workspaceModelReloadFlag(
+  params?: Record<string, unknown>,
+): 'fastModelOnly' | 'visionModelOnly' | undefined {
+  if (params?.['fastModelOnly'] === true) return 'fastModelOnly';
+  if (params?.['visionModelOnly'] === true) return 'visionModelOnly';
+  return undefined;
+}
+
 export interface ServeWorkspaceRuntimeCapabilityStatus {
   state: 'not_started' | 'starting' | 'ready' | 'stale' | 'error';
   revision: number;

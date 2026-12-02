@@ -96,6 +96,7 @@ import {
   SessionRestoreTimeoutError,
   createIdleWorkspaceExtensionsStatus,
   createIdleWorkspaceHooksStatus,
+  workspaceModelReloadFlag,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   STATUS_SCHEMA_VERSION,
@@ -2777,6 +2778,24 @@ export function createSessionControlPlane(
   // changes. Getters return fresh value snapshots so a later mark never
   // mutates a previously handed-out version.
   const sessionCatalogGeneration = randomUUID();
+  let generatedUiRevocationId = opts.readGeneratedUiSetting
+    ? randomUUID()
+    : undefined;
+  let generatedUiWasEnabled = true;
+  function getGeneratedUiRevocationId(effective?: boolean): string | undefined {
+    if (!opts.readGeneratedUiSetting) return undefined;
+    try {
+      const enabled = effective ?? opts.readGeneratedUiSetting();
+      if (!enabled && generatedUiWasEnabled)
+        generatedUiRevocationId = randomUUID();
+      generatedUiWasEnabled = enabled;
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: cannot read Generated UI setting: ${String(error)}`,
+      );
+    }
+    return generatedUiRevocationId;
+  }
   let sessionCatalogRevision = 0;
   const getSessionCatalogVersion = (): BridgeSessionCatalogVersion => ({
     generation: sessionCatalogGeneration,
@@ -4262,15 +4281,16 @@ export function createSessionControlPlane(
           persistedByControl: true,
           payload: { scope: params?.['scope'] },
         };
-      case SERVE_CONTROL_EXT_METHODS.workspaceReload:
+      case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
         if (params?.['generatedUiOnly'] === true) return undefined;
+        const flag = workspaceModelReloadFlag(params);
         return {
           kind: 'settings',
-          tightening: params?.['fastModelOnly'] !== true,
+          tightening: flag === undefined,
           persistedByControl: false,
-          payload:
-            params?.['fastModelOnly'] === true ? { fastModelOnly: true } : {},
+          payload: flag ? { [flag]: true } : {},
         };
+      }
       case SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow:
         return {
           kind: 'sessionWorkflow',
@@ -4359,7 +4379,7 @@ export function createSessionControlPlane(
       response['acknowledged'] === true;
     const unacknowledged: string[] = [];
     let skillsRefreshFailed = false;
-    const fastModelOnly = change.payload['fastModelOnly'] === true;
+    const modelOnly = workspaceModelReloadFlag(change.payload) !== undefined;
     await Promise.all(
       targets.map(async (ci) => {
         // Sent outside workspace control, like a Managed resource read: a slow
@@ -4372,7 +4392,7 @@ export function createSessionControlPlane(
         try {
           const pending = raceLongLived(request, getChannelClosedReject(ci));
           const response = await withTimeout(
-            change.kind === 'settings' && !fastModelOnly
+            change.kind === 'settings' && !modelOnly
               ? trackApprovalModeReload(ci, pending)
               : pending,
             timeoutMs,
@@ -4394,7 +4414,7 @@ export function createSessionControlPlane(
           // An exited channel's sessions are gone, and a fresh session starts
           // a new channel that reads current settings.
           if (error instanceof BridgeChannelClosedError) return;
-          if (!fastModelOnly && error instanceof BridgeTimeoutError) {
+          if (!modelOnly && error instanceof BridgeTimeoutError) {
             void request.then(
               (response) => {
                 if (acknowledges(response)) {
@@ -4406,7 +4426,7 @@ export function createSessionControlPlane(
           }
         }
         unacknowledged.push(ci.id);
-        if (!fastModelOnly) {
+        if (!modelOnly) {
           refuseUnacknowledgedChannel(ci, revision, change.tightening);
         }
       }),
@@ -8128,6 +8148,7 @@ export function createSessionControlPlane(
 
   const parseGeneratedUiStatus = (
     value: unknown,
+    revocationId = generatedUiRevocationId,
   ): BridgeSession['generatedUi'] => {
     if (
       !value ||
@@ -8142,6 +8163,7 @@ export function createSessionControlPlane(
     const status: NonNullable<BridgeSession['generatedUi']> = {
       version: 1,
       enabled: value.enabled,
+      ...(value.enabled && revocationId && { revocationId }),
     };
     const reason = 'reason' in value ? value.reason : undefined;
     if (
@@ -8176,6 +8198,7 @@ export function createSessionControlPlane(
   ): Promise<void> => {
     if (!entry.generatedUiReceiptKnown) return;
     const generation = (entry.generatedUiRefreshGeneration ?? 0) + 1;
+    const revocationId = generatedUiRevocationId;
     entry.generatedUiRefreshGeneration = generation;
     setGeneratedUiStatus(entry, undefined);
     try {
@@ -8197,6 +8220,7 @@ export function createSessionControlPlane(
         meta && typeof meta === 'object' && 'generatedUi' in meta
           ? meta.generatedUi
           : undefined,
+        revocationId,
       );
       setGeneratedUiStatus(entry, status);
     } catch {
@@ -11034,6 +11058,7 @@ export function createSessionControlPlane(
   }
 
   const bridgeApi: AcpSessionBridge = {
+    getGeneratedUiRevocationId,
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -14682,6 +14707,13 @@ export function createSessionControlPlane(
       invokeOpts?: { timeoutMs?: number },
     ) {
       if (
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        !workspaceModelReloadFlag(params) &&
+        params?.['modelPreferencesOnly'] !== true
+      ) {
+        getGeneratedUiRevocationId();
+      }
+      if (
         method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
         params?.['sessionIds'] !== undefined
       ) {
@@ -14781,6 +14813,10 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
+      const modelOnly =
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        workspaceModelReloadFlag(params) !== undefined &&
+        params?.['generatedUiOnly'] !== true;
       const invoke = async (info: ChannelInfo) => {
         const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
         const pending = raceLongLived(
@@ -14790,7 +14826,7 @@ export function createSessionControlPlane(
         const response = await withTimeout(
           method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
             params?.['generatedUiOnly'] !== true &&
-            params?.['fastModelOnly'] !== true
+            !modelOnly
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,
@@ -14817,13 +14853,9 @@ export function createSessionControlPlane(
       if (startsWorkspaceChannel) {
         return await withEnsuredWorkspaceControl(invoke);
       }
-      const fastModelOnly =
-        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-        params?.['fastModelOnly'] === true &&
-        params['generatedUiOnly'] !== true;
       const invokeWorkspaceControl = (channel: ChannelInfo) =>
         harness.withWorkspaceControl(channel.harness, () => invoke(channel), {
-          retireOnTimeout: !fastModelOnly,
+          retireOnTimeout: !modelOnly,
         });
       const info = liveChannelInfo();
       // A stopping runtime refuses workspace control as before, so nothing is
@@ -15031,10 +15063,29 @@ export function createSessionControlPlane(
     },
 
     async getSessionContextStatus(sessionId) {
-      return requestSessionStatus(
+      const revocationId = generatedUiRevocationId;
+      const result = await requestSessionStatus<ServeSessionContextStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionContext,
       );
+      const meta = result.state?.['_meta'];
+      const status = isRecord(meta) ? meta['generatedUi'] : undefined;
+      if (
+        revocationId &&
+        isRecord(meta) &&
+        isRecord(status) &&
+        status['version'] === 1 &&
+        status['enabled'] === true
+      ) {
+        return {
+          ...result,
+          state: {
+            ...result.state,
+            _meta: { ...meta, generatedUi: { ...status, revocationId } },
+          },
+        };
+      }
+      return result;
     },
 
     captureSessionApprovalModeGuard(sessionId) {

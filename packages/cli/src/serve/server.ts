@@ -445,7 +445,11 @@ import {
 } from '../commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
 import { writeStderrLine, writeStderrLineSafe } from '../utils/stdioHelpers.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  readWorkspaceGeneratedUiSetting,
+  SettingScope,
+} from '../config/settings.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getModelProvidersOwnerScope } from '../config/modelProvidersScope.js';
 import { registerLiveRoutes } from './routes/live.js';
@@ -1575,6 +1579,12 @@ export function createServeApp(
       injectedWorkspaceRegistry?.primary.bridge ??
       deps.bridge ??
       createAcpSessionBridge({
+        readGeneratedUiSetting: () =>
+          readWorkspaceGeneratedUiSetting(
+            boundWorkspace,
+            primaryEffectiveEnv ?? daemonEnv,
+            isPrimaryWorkspaceTrusted(),
+          ),
         isWorkflowModeWriteAllowed: (sessionId): boolean => {
           const registry = primaryTrustRegistry;
           if (!registry) return false;
@@ -3587,6 +3597,10 @@ export function createServeApp(
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
       generatedUiEnvironment: () =>
         getRuntimeEffectiveEnv(workspaceRegistry.primary.env) ?? daemonEnv,
+      getGeneratedUiRevocationId: (effective) =>
+        workspaceRegistry.primary.bridge.getGeneratedUiRevocationId?.(
+          effective,
+        ),
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
@@ -3600,7 +3614,7 @@ export function createServeApp(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
           { enabled },
         ),
-      generatedUiRuntimes: (userScope) =>
+      liveSettingRuntimes: (userScope) =>
         userScope
           ? workspaceRegistry.listAll()
           : [{ bridge: primaryBridge, workspaceCwd: primaryBoundWorkspace }],

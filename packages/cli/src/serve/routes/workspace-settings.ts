@@ -33,6 +33,7 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
 } from '../../config/settingsUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { resolveWorkspaceModels } from '../workspace-providers-status.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
@@ -156,6 +157,7 @@ interface SettingDescriptor {
 
 interface SettingsResponse {
   v: 1;
+  generatedUiRevocationId?: string;
   warnings?: Array<{
     type: 'corrupted';
     recovered: boolean;
@@ -239,6 +241,7 @@ function buildSettingsResponse(
   keys: ReadonlySet<string>,
   workspaceTrusted = true,
   snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
+  getRevocationId?: (effective: boolean) => string | undefined,
 ): SettingsResponse {
   const generatedUiOnly = snapshotEnvironment !== undefined;
   const loaded = snapshotEnvironment
@@ -325,6 +328,12 @@ function buildSettingsResponse(
 
   return {
     v: 1,
+    ...(generatedUiOnly &&
+      getRevocationId && {
+        generatedUiRevocationId: getRevocationId(
+          isGeneratedUiSettingEnabled(loaded.merged.experimental?.generatedUi),
+        ),
+      }),
     ...(warnings.length ? { warnings } : {}),
     settings,
   };
@@ -380,18 +389,28 @@ export function prepareSettingWrite(
             skipWorkspaceSettings: !workspaceTrusted,
             workspaceTrusted,
           });
-      const models = new ModelsConfig({
-        modelProvidersConfig: merged.modelProviders,
-        providerProtocolConfig: merged.providerProtocol,
-      });
-      const resolveSelector =
-        key === 'fastModel'
-          ? resolveAcpFastModelSelector
-          : resolveAcpVisionModelSelector;
-      persistedValue = resolveSelector(
-        acpModelId,
-        models.getAllConfiguredModels(),
-      );
+      if (key === 'visionModel') {
+        const { modelsConfig, primary } = resolveWorkspaceModels(
+          merged,
+          runtimeEnvironment ?? process.env,
+        );
+        persistedValue = resolveAcpVisionModelSelector(
+          acpModelId,
+          modelsConfig.getAllConfiguredModels(),
+          primary,
+        );
+        if (persistedValue === null)
+          throw new InvalidVisionModelSelectionError();
+      } else {
+        const models = new ModelsConfig({
+          modelProvidersConfig: merged.modelProviders,
+          providerProtocolConfig: merged.providerProtocol,
+        });
+        persistedValue = resolveAcpFastModelSelector(
+          acpModelId,
+          models.getAllConfiguredModels(),
+        );
+      }
       if (persistedValue === null) {
         throw new Error(`${key} ACP route is unavailable`);
       }
@@ -504,7 +523,9 @@ export async function withSessionWorkflowWriteLock<T>(
   }
 }
 
-interface GeneratedUiRuntime {
+class InvalidVisionModelSelectionError extends Error {}
+
+interface LiveSettingRuntime {
   bridge: {
     invokeWorkspaceCommand<T>(
       method: string,
@@ -519,17 +540,19 @@ interface GeneratedUiRuntime {
  * Sibling runtimes are best-effort.
  */
 async function reloadLiveSetting(
-  key: typeof GENERATED_UI_SETTING_KEY | 'fastModel',
-  runtimes: readonly GeneratedUiRuntime[],
+  key: typeof GENERATED_UI_SETTING_KEY | 'fastModel' | 'visionModel',
+  runtimes: readonly LiveSettingRuntime[],
   targetWorkspace: string,
   assertGenerationOpen: () => void,
   res: Response,
 ): Promise<{ outcome: SettingsWriteOutcome; restartRequired?: boolean }> {
-  const generatedUi = key === GENERATED_UI_SETTING_KEY;
-  const label = generatedUi ? 'Generated UI' : 'Fast Model';
-  const reloadOnly = generatedUi
-    ? { generatedUiOnly: true }
-    : { fastModelOnly: true };
+  const [label, flag] = (
+    {
+      [GENERATED_UI_SETTING_KEY]: ['Generated UI', 'generatedUiOnly'],
+      fastModel: ['Fast Model', 'fastModelOnly'],
+      visionModel: ['Vision Model', 'visionModelOnly'],
+    } as const
+  )[key];
   const results = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
@@ -538,7 +561,7 @@ async function reloadLiveSetting(
           failed?: unknown;
         }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           cwd: workspaceCwd,
-          ...reloadOnly,
+          [flag]: true,
         });
         if (result?.failed === true) {
           throw new Error(
@@ -577,6 +600,7 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
   generatedUiEnvironment: () => Readonly<NodeJS.ProcessEnv>;
+  getGeneratedUiRevocationId?: (effective: boolean) => string | undefined;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -600,8 +624,8 @@ export interface WorkspaceSettingsRouteDeps {
    * implementations must not throw for an unreachable sibling.
    */
   updateSiblingSessionWorkflows?: () => Promise<void>;
-  /** The runtimes a Generated UI setting write reaches. */
-  generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
+  /** The runtimes a live settings write reaches. */
+  liveSettingRuntimes?: (userScope: boolean) => readonly LiveSettingRuntime[];
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
@@ -704,6 +728,7 @@ export function registerWorkspaceSettingsRoutes(
           readableKeys,
           deps.isWorkspaceTrusted?.() ?? true,
           generatedUiOnly ? deps.generatedUiEnvironment() : undefined,
+          deps.getGeneratedUiRevocationId,
         );
         res.status(200).json(response);
       } catch (err) {
@@ -919,10 +944,15 @@ export function registerWorkspaceSettingsRoutes(
               throw err;
             }
           }
-          if (key === GENERATED_UI_SETTING_KEY && deps.generatedUiRuntimes) {
+          if (
+            (key === GENERATED_UI_SETTING_KEY ||
+              key === 'fastModel' ||
+              key === 'visionModel') &&
+            deps.liveSettingRuntimes
+          ) {
             const result = await reloadLiveSetting(
               key,
-              deps.generatedUiRuntimes(settingScope === SettingScope.User),
+              deps.liveSettingRuntimes(settingScope === SettingScope.User),
               boundWorkspace,
               assertGenerationOpen,
               res,
@@ -1033,6 +1063,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           readableKeys,
           true,
           generatedUiOnly ? deps.runtimeEnvironment(runtime) : undefined,
+          runtime.bridge.getGeneratedUiRevocationId,
         );
         res.status(200).json(response);
       } catch (err) {
@@ -1190,6 +1221,14 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             }
           } catch (err) {
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+            if (err instanceof InvalidVisionModelSelectionError) {
+              res.status(400).json({
+                error:
+                  'Select an available Vision Model other than the primary model',
+                code: 'invalid_value',
+              });
+              return 'unchanged_failure';
+            }
             writeStderrLine(
               `qwen serve: POST /workspaces/:workspace/settings persist error (key=${key}, scope=${scope}, workspace=${runtime.workspaceCwd}): ${
                 err instanceof Error ? err.message : String(err)
@@ -1241,7 +1280,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               throw err;
             }
           }
-          if (key === GENERATED_UI_SETTING_KEY || key === 'fastModel') {
+          if (
+            key === GENERATED_UI_SETTING_KEY ||
+            key === 'fastModel' ||
+            key === 'visionModel'
+          ) {
             const result = await reloadLiveSetting(
               key,
               [runtime],
@@ -1365,6 +1408,14 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
 
+      const { outcome } = await reloadLiveSetting(
+        'visionModel',
+        [runtime],
+        runtime.workspaceCwd,
+        assertGenerationOpen,
+        res,
+      );
+      if (outcome === 'unchanged_failure') return;
       deps.invalidateServeFeaturesCache();
       for (const { key, value } of writes) {
         runtime.bridge.publishWorkspaceEvent({
@@ -1380,6 +1431,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           ...(clientId ? { originatorClientId: clientId } : {}),
         });
       }
+      if (outcome !== 'ok') return;
       res.status(200).json({
         key: 'visionBridgeTimeoutMs',
         scope: 'workspace',

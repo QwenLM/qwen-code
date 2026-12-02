@@ -51,6 +51,7 @@ import {
   getAcpPinnedVisionModelId,
   getCurrentAcpModelId,
   isAcpFastModelOption,
+  isAcpVisionModelOption,
   parseAcpBaseModelId,
   publicProviderBaseUrl,
   sanitizeProviderBaseUrl,
@@ -241,6 +242,53 @@ export function listWorkspacePreferenceModels(
   return rows;
 }
 
+export function resolveWorkspaceModels(
+  settings: Settings,
+  env: Readonly<NodeJS.ProcessEnv>,
+  argv: CliGenerationConfigInputs['argv'] = {},
+  forPreferences = false,
+) {
+  const selectedAuthType =
+    settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
+  const resolvedCliConfig = resolveCliGenerationConfig({
+    argv,
+    settings,
+    selectedAuthType,
+    env,
+    deferReasoningEffort: forPreferences,
+  });
+  const modelsConfig = new ModelsConfig({
+    initialAuthType: resolvedCliConfig.authType,
+    modelProvidersConfig: settings.modelProviders,
+    providerProtocolConfig: settings.providerProtocol,
+    generationConfig: resolvedCliConfig.generationConfig,
+    generationConfigSources: resolvedCliConfig.sources,
+    ...(forPreferences
+      ? { initialRegistryBaseUrl: resolvedCliConfig.registryBaseUrl }
+      : {}),
+  });
+  const currentAuth = resolvedCliConfig.authType;
+  const requested = (
+    resolvedCliConfig.model ||
+    modelsConfig.getModel() ||
+    ''
+  ).trim();
+  let currentModelId = requested;
+  if (currentAuth && !modelsConfig.getResolvedModel(currentAuth, requested)) {
+    modelsConfig.syncAfterAuthRefresh(currentAuth, requested);
+    currentModelId = (modelsConfig.getModel() || '').trim();
+  }
+  const usedFallback = currentModelId !== requested;
+  const primary = {
+    model: currentModelId,
+    authType: currentAuth,
+    baseUrl: usedFallback
+      ? modelsConfig.getGenerationConfig().baseUrl
+      : resolvedCliConfig.baseUrl || undefined,
+  };
+  return { modelsConfig, resolvedCliConfig, primary, usedFallback };
+}
+
 function buildWorkspaceProvidersStatus(
   workspaceCwd: string,
   acpChannelLive: boolean,
@@ -273,8 +321,6 @@ function buildWorkspaceProvidersStatus(
           }));
     const settings = loaded.merged;
     const env = options.env ?? snapshotProcessEnv();
-    const selectedAuthType =
-      settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
     const argv: CliGenerationConfigInputs['argv'] = {
       model: options.argv?.model,
       openaiApiKey: options.argv?.openaiApiKey,
@@ -282,43 +328,19 @@ function buildWorkspaceProvidersStatus(
       openaiLogging: options.argv?.openaiLogging,
       openaiLoggingDir: options.argv?.openaiLoggingDir,
     };
-    const resolvedCliConfig = resolveCliGenerationConfig({
-      argv,
-      settings,
-      selectedAuthType,
-      env,
-      deferReasoningEffort: collectPreferenceModel !== undefined,
-    });
-    const modelsConfig = new ModelsConfig({
-      initialAuthType: resolvedCliConfig.authType,
-      modelProvidersConfig: settings.modelProviders,
-      providerProtocolConfig: settings.providerProtocol,
-      generationConfig: resolvedCliConfig.generationConfig,
-      generationConfigSources: resolvedCliConfig.sources,
-      ...(collectPreferenceModel
-        ? { initialRegistryBaseUrl: resolvedCliConfig.registryBaseUrl }
-        : {}),
-    });
-    const currentAuth = resolvedCliConfig.authType;
-    let currentModelId = (
-      resolvedCliConfig.model ||
-      modelsConfig.getModel() ||
-      ''
-    ).trim();
-    const requestedModelId = currentModelId;
-    if (
-      currentAuth &&
-      !modelsConfig.getResolvedModel(currentAuth, currentModelId)
-    ) {
-      modelsConfig.syncAfterAuthRefresh(currentAuth, currentModelId);
-      currentModelId = (modelsConfig.getModel() || '').trim();
-    }
-    const usedFallback = currentModelId !== requestedModelId;
+    const { resolvedCliConfig, modelsConfig, primary, usedFallback } =
+      resolveWorkspaceModels(
+        settings,
+        env,
+        argv,
+        collectPreferenceModel !== undefined,
+      );
+    const { model: currentModelId, authType: currentAuth } = primary;
     const hasCurrentModel = currentModelId.length > 0;
     const modelCameFromSettings =
       !argv.model && settings.model?.name?.trim() === currentModelId;
     const currentBaseUrl = usedFallback
-      ? modelsConfig.getGenerationConfig().baseUrl
+      ? primary.baseUrl
       : modelCameFromSettings && settings.model?.baseUrl !== undefined
         ? settings.model.baseUrl || undefined
         : resolvedCliConfig.sources['baseUrl']
@@ -361,7 +383,9 @@ function buildWorkspaceProvidersStatus(
     const workspaceVisionModelId = options.runtimeSettings
       ? getAcpPinnedVisionModelId(
           loaded.workspace.settings.visionModel,
-          modelOptions,
+          modelOptions.filter((option) =>
+            isAcpVisionModelOption(option, primary),
+          ),
         )
       : undefined;
     const providers = new Map<string, ServeWorkspaceProviderStatus>();
@@ -436,9 +460,11 @@ function buildWorkspaceProvidersStatus(
         ...(configurationKey ? { configurationKey } : {}),
         ...(options.runtimeSettings && {
           ...(isAcpFastModelOption(option) ? { fastModel: modelId } : {}),
-          visionModel: publicAuxModelSelectorValue(
-            formatAcpVisionModelSelector(model),
-          ),
+          ...(isAcpVisionModelOption(option, primary) && {
+            visionModel: publicAuxModelSelectorValue(
+              formatAcpVisionModelSelector(model),
+            ),
+          }),
         }),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),

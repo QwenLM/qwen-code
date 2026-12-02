@@ -8119,9 +8119,20 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledTimes(1);
 
       vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
-        makeSessionSettings({ experimental: { generatedUi: true } }),
+        makeSessionSettings({
+          experimental: { generatedUi: true },
+          tools: { disabled: ['mcp__generated-ui__generated_ui_show'] },
+        }),
       );
       await expect(reload()).resolves.toEqual({ restartRequired: true });
+      expect(innerConfig.setDisabledTools).toHaveBeenCalledWith(
+        new Set(['mcp__generated-ui__generated_ui_show']),
+      );
+      expect(
+        innerConfig.setDisabledTools.mock.invocationCallOrder.at(-1),
+      ).toBeLessThan(
+        innerConfig.applyGeneratedUiSetting.mock.invocationCallOrder.at(-1)!,
+      );
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenLastCalledWith(
         true,
       );
@@ -8538,40 +8549,55 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
-  it('applies the effective workspace Fast Model to live sessions without a full reload', async () => {
-    const setFastModel = vi.fn();
-    const innerConfig = Object.assign(
-      await setupSessionMocks('session-fast-model-reload'),
-      { setFastModel },
-    );
-    const { agent, agentPromise } = await bootAcpAgent();
-    try {
-      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-      const pin = 'openai:fast\0https://fast.example/v1';
-      vi.mocked(readSettingsSnapshot)
-        .mockReturnValueOnce(makeSessionSettings({ fastModel: pin }))
-        .mockReturnValueOnce(makeSessionSettings({ fastModel: '' }))
-        .mockImplementationOnce(() => {
-          throw new Error('Invalid workspace settings');
-        });
-      const reload = () =>
-        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
-          cwd: '/tmp',
-          fastModelOnly: true,
-        });
-      await expect(reload()).resolves.toEqual({});
-      await expect(reload()).resolves.toEqual({});
-      await expect(reload()).resolves.toEqual({ failed: true });
-      expect(innerConfig.setFastModel.mock.calls).toEqual([[pin], ['']]);
-      expect(readSettingsSnapshot).toHaveBeenLastCalledWith('/tmp', {
-        environment: process.env,
-        workspaceTrusted: true,
+  it.each(['fastModel', 'visionModel'] as const)(
+    'applies the effective %s to workspace generation and live sessions without a full reload',
+    async (key) => {
+      const hostSetter = vi.fn();
+      const sessionSetter = vi.fn();
+      const setter = key === 'fastModel' ? 'setFastModel' : 'setVisionModel';
+      Object.assign(mockConfig, {
+        storage: { getProjectRoot: () => '/host' },
+        isTrustedFolder: () => true,
+        [setter]: hostSetter,
       });
-    } finally {
-      mockConnectionState.resolve();
-      await agentPromise;
-    }
-  });
+      Object.assign(await setupSessionMocks('session-fast-model-reload'), {
+        [setter]: sessionSetter,
+      });
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const pin = 'openai:fast\0https://fast.example/v1';
+        let sessionValue: string | undefined = pin;
+        vi.mocked(readSettingsSnapshot).mockImplementation((cwd) => {
+          if (cwd === '/host') return makeSessionSettings({ [key]: 'host' });
+          if (sessionValue === undefined)
+            throw new Error('Invalid workspace settings');
+          return makeSessionSettings({ [key]: sessionValue });
+        });
+        const reload = () =>
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+            cwd: '/tmp',
+            [`${key}Only`]: true,
+          });
+        await expect(reload()).resolves.toEqual({});
+        sessionValue = '';
+        await expect(reload()).resolves.toEqual({});
+        vi.mocked(mockConfig.getBareMode).mockReturnValue(true);
+        sessionValue = undefined;
+        await expect(reload()).resolves.toEqual({ failed: true });
+        expect(hostSetter.mock.calls).toEqual([['host'], ['host']]);
+        expect(sessionSetter.mock.calls).toEqual([[pin], ['']]);
+        expect(readSettingsSnapshot).toHaveBeenLastCalledWith('/tmp', {
+          environment: process.env,
+          workspaceTrusted: true,
+        });
+      } finally {
+        vi.mocked(readSettingsSnapshot).mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('publishes with current provider settings when the final atomic reload fails without a concurrent provider reload', async () => {
     const innerConfig = await setupSessionMocks(

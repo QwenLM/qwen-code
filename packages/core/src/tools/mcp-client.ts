@@ -954,6 +954,10 @@ export class McpClient {
     return this.instructions;
   }
 
+  get isSdkServer(): boolean {
+    return isSdkMcpServerConfig(this.serverConfig);
+  }
+
   clearOAuthState(): void {
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
   }

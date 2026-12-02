@@ -902,7 +902,7 @@ async function observeParkedGeneratedUiPolicy(
   workspaceCwd: string,
   primaryWorkspaceCwd: string | undefined,
   signal: AbortSignal,
-  captureRevocation: () => () => void,
+  captureRevocation: () => (currentRevocationId?: string) => void,
 ) {
   const target =
     workspaceCwd === primaryWorkspaceCwd
@@ -917,12 +917,10 @@ async function observeParkedGeneratedUiPolicy(
       const setting = status.settings.find(
         ({ key }) => key === GENERATED_UI_SETTING_KEY,
       );
-      if (
-        !signal.aborted &&
-        status.v === 1 &&
-        setting?.values.effective === false
-      ) {
-        revoke();
+      if (!signal.aborted && status.v === 1 && setting) {
+        if (setting.values.effective === false) revoke();
+        else if (typeof status.generatedUiRevocationId === 'string')
+          revoke(status.generatedUiRevocationId);
       }
       failures = 0;
     } catch (error) {

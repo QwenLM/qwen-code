@@ -96,12 +96,14 @@ recreated to turn the feature on.
 Shell read the session context again. While a detached workspace has parked
 cards, Web Shell checks its effective setting through a read-only endpoint
 without holding a session open. The endpoint resolves relative settings paths
-from the selected runtime's startup directory. A disabled response releases
-only the instances that stayed parked since the request began. History shows
-their summaries and retains saved state. The Settings panel reads and writes
-its selected workspace. Model dialogs opened from that panel use the selected
-workspace's model catalog and save there. The runtime applies Fast Model
-changes to that workspace's live sessions. Both the panel and the full
+from the selected runtime's startup directory. Each workspace changes its
+revocation ID when its effective setting turns off. Parked cards compare their
+original ID on each poll and on reattachment, so a disable followed by an
+enable between polls still releases the old Worker. History keeps its summary
+and saved state. The Settings panel and its model dialogs use the selected
+workspace's settings and model catalog, including in a draft. Fast Model and
+Vision Model changes reach live sessions and the workspace runtime used for
+sessionless generation. Both the panel and the full
 reload action show a notice when a session needs to be recreated.
 
 ## Non-goals

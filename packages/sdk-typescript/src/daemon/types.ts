@@ -1637,6 +1637,8 @@ export interface DaemonGeneratedUiStatus {
   version: 1;
   enabled: boolean;
   reason?: string;
+  /** Changes when the owning workspace revokes Generated UI. */
+  revocationId?: string;
 }
 
 /** Returned from `POST /session`. */
@@ -4891,6 +4893,8 @@ export interface DaemonSettingDescriptor {
 
 export interface DaemonWorkspaceSettingsStatus {
   v: 1;
+  /** Returned by the Generated UI policy endpoint, including after re-enabling. */
+  generatedUiRevocationId?: string;
   warnings?: Array<{
     type: 'corrupted';
     recovered: boolean;

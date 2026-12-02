@@ -51,6 +51,7 @@ export interface GeneratedUiInstance {
   container: HTMLDivElement;
   canCallTool: boolean;
   canMessage: boolean;
+  revocationId?: string;
   observePolicy?: McpAppGeneratedUiOwnerSource['observePolicy'];
   token?: object;
   lease?: Lease;
@@ -93,7 +94,12 @@ export function instanceKey(
 export function resourceKey(
   display: McpAppDisplay,
   eventEpoch?: string,
-  capabilities?: { tools: boolean; messages: boolean; viewState?: boolean },
+  capabilities?: {
+    tools: boolean;
+    messages: boolean;
+    viewState?: boolean;
+    revocationId?: string;
+  },
 ) {
   return JSON.stringify(
     [
@@ -284,6 +290,7 @@ export class GeneratedUiInstanceStore {
         scopeId: slot.source.scopeId,
         sessionId: slot.source.sessionId,
         resourceKey: slot.resourceKey,
+        revocationId: slot.receipt.status.revocationId,
         display: slot.display,
         baseUrl: slot.baseUrl,
         container,
@@ -474,15 +481,17 @@ export class GeneratedUiInstanceStore {
     this.changed();
   }
 
-  captureParkedRevocation(scopeId: string): () => void {
+  captureParkedRevocation(scopeId: string) {
     const parked = this.snapshot
       .filter(
         (entry) => entry.scopeId === scopeId && entry.parkedAt !== undefined,
       )
       .map((entry) => ({ entry, generation: entry.leaseGeneration }));
-    return () => {
+    return (currentRevocationId?: string) => {
       for (const { entry, generation } of parked) {
         if (
+          (currentRevocationId === undefined ||
+            entry.revocationId !== currentRevocationId) &&
           this.records.get(entry.key)?.entry === entry &&
           entry.parkedAt !== undefined &&
           entry.leaseGeneration === generation

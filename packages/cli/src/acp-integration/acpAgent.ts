@@ -508,6 +508,7 @@ import {
   type ServeExtensionCapabilities,
   type ServeWorkspaceExtensionsStatus,
   IDLE_HOOK_EVENTS,
+  workspaceModelReloadFlag,
 } from '@qwen-code/acp-bridge/status';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
@@ -8086,8 +8087,8 @@ class QwenAgent implements Agent {
           enabled = isGeneratedUiSettingEnabled(
             settings.experimental?.generatedUi,
           );
-          if (enabled) this.syncDisabledTools(config, settings);
         }
+        if (enabled) this.syncDisabledTools(config, settings);
         const wasDisabled =
           !enabled &&
           config.getBundledGeneratedUiStatus?.().reason === 'setting-disabled';
@@ -8146,23 +8147,33 @@ class QwenAgent implements Agent {
     return { restartRequired, sessionsFailed };
   }
 
-  private reloadWorkspaceFastModel(): { failed?: true } {
+  private reloadWorkspaceModelSetting(
+    flag: 'fastModelOnly' | 'visionModelOnly',
+  ): { failed?: true } {
     const configs = new Set([
+      this.config,
       ...this.initializingConfigs,
       ...Array.from(this.sessions.values(), (session) => session.getConfig()),
     ]);
     let failed = false;
     for (const config of configs) {
+      if (config.getBareMode()) continue;
       const workspace = this.sessionWorkspaceRoot(config);
       try {
         const { merged } = readSettingsSnapshot(workspace, {
           environment: process.env,
           workspaceTrusted: config.isTrustedFolder(),
         });
-        config.setFastModel(merged.fastModel);
+        if (flag === 'fastModelOnly') {
+          config.setFastModel(merged.fastModel);
+        } else {
+          config.setVisionModel(merged.visionModel);
+        }
       } catch (error) {
         failed = true;
-        debugLogger.warn(`Fast Model reload failed for ${workspace}: ${error}`);
+        debugLogger.warn(
+          `Model setting reload failed for ${workspace}: ${error}`,
+        );
       }
     }
     return failed ? { failed: true } : {};
@@ -10901,7 +10912,11 @@ class QwenAgent implements Agent {
     if (
       (this.config.getExecutionEnvironment?.() ||
         sessionConfig?.getExecutionEnvironment?.()) &&
-      !isSshWorkspaceExtMethodAllowed(guardedMethod)
+      !isSshWorkspaceExtMethodAllowed(
+        guardedMethod,
+        params,
+        this.config.getTargetDir(),
+      )
     ) {
       throw RequestError.invalidParams(
         { errorKind: 'unsupported_operation' },
@@ -12141,15 +12156,13 @@ class QwenAgent implements Agent {
               break;
             }
             case 'settings': {
-              const fastModelOnly = params['fastModelOnly'] === true;
+              const flag = workspaceModelReloadFlag(params);
               const reloaded = await this.extMethodInternal(
                 SERVE_CONTROL_EXT_METHODS.workspaceReload,
-                { cwd: changeCwd, ...(fastModelOnly ? { fastModelOnly } : {}) },
+                { cwd: changeCwd, ...(flag ? { [flag]: true } : {}) },
               );
-              if (fastModelOnly && reloaded['failed'] === true) {
-                throw new Error(
-                  'The Fast Model setting could not be reloaded.',
-                );
+              if (flag && reloaded['failed'] === true) {
+                throw new Error('The model setting could not be reloaded.');
               }
               // A tightening change that skipped a live session has not
               // reached it: acknowledge nothing, so the Bridge keeps the
@@ -16894,8 +16907,9 @@ class QwenAgent implements Agent {
             ...(sessionsFailed.length ? { failed: true } : {}),
           };
         }
-        if (params['fastModelOnly'] === true) {
-          return this.reloadWorkspaceFastModel();
+        const modelReload = workspaceModelReloadFlag(params);
+        if (modelReload) {
+          return this.reloadWorkspaceModelSetting(modelReload);
         }
         const oldMerged = structuredClone(this.settings.merged);
 

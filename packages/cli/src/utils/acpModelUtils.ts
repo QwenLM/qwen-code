@@ -192,14 +192,32 @@ export function formatAcpVisionModelSelector(model: AvailableModel): string {
   return model.baseUrl ? `${selector}\0${model.baseUrl}` : selector;
 }
 
+type PrimaryModel = { model: string; authType?: AuthType; baseUrl?: string };
+
+export function isAcpVisionModelOption(
+  { model }: AcpModelOption,
+  primary?: PrimaryModel,
+): boolean {
+  if (model.isRuntimeModel) return false;
+  if (!primary || model.id !== primary.model) return true;
+  if (!primary.authType) return false;
+  if (model.authType !== primary.authType) return true;
+  return (
+    primary.baseUrl !== undefined &&
+    model.baseUrl !== undefined &&
+    primary.baseUrl !== model.baseUrl
+  );
+}
+
 export function resolveAcpVisionModelSelector(
   input: string,
   models: readonly AvailableModel[],
+  primary?: PrimaryModel,
 ): string | null {
   const option = buildAcpModelOptions(models).find(
     (candidate) => candidate.modelId === input.trim(),
   );
-  return option && !option.model.isRuntimeModel
+  return option && isAcpVisionModelOption(option, primary)
     ? formatAcpVisionModelSelector(option.model)
     : null;
 }

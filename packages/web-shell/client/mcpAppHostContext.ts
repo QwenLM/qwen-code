@@ -104,7 +104,7 @@ export interface McpAppGeneratedUiOwnerSource {
   captureOwner(): { isCurrent(): boolean };
   observePolicy?(
     signal: AbortSignal,
-    captureRevocation: () => () => void,
+    captureRevocation: () => (currentRevocationId?: string) => void,
   ): Promise<void>;
 }
 

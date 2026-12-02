@@ -407,8 +407,8 @@ export class McpClientManager {
   /**
    * Per connected server, the single-session "connected config key" of the
    * config it was last connected with — see {@link singleSessionConnectedKeyOf}.
-   * Single-session path only; pool mode tracks transport identity via
-   * `pooledConnections[].transportId` and its own `desiredIds` diff.
+   * Shared transports track identity via `pooledConnections[].transportId`.
+   * A pooled manager still owns its session-local SDK clients directly.
    * Lets `discoverAllMcpToolsIncremental` detect an in-place config change to an
    * already-connected server and reconnect it, instead of leaving it on the
    * stale config. Unlike the transport-only `connectionIdOf`, this key also
@@ -1101,7 +1101,17 @@ export class McpClientManager {
       return;
     }
     if (this.pool) {
-      return this.discoverAllMcpToolsViaPool(cliConfig);
+      const generation = this.pooledGeneration;
+      // A full discovery repopulates registries the caller just cleared.
+      const sdkNames = [...this.clients]
+        .filter(([, client]) => client.isSdkServer)
+        .map(([name]) => name);
+      if (sdkNames.length > 0) {
+        if (this.discoveryInFlight) await this.discoveryInFlight;
+        if (generation !== this.pooledGeneration) return;
+        for (const name of sdkNames) this.connectedConfigKeys.delete(name);
+      }
+      return this.discoverAllMcpToolsViaPool(cliConfig, generation);
     }
     await this.stop();
 
@@ -1707,11 +1717,8 @@ export class McpClientManager {
       //      attached, no tool registry churn.
       //   3. Refresh surviving session views, and acquire only desired
       //      connections we don't already hold by transport identity.
-      // SDK MCP servers always re-run via legacy
-      // `discoverMcpToolsForServer` (idempotent on re-call; the
-      // legacy path's `discoverMcpToolsForServer` purges existing
-      // entries before rediscovery).
       const desiredIds = new Map<string, ConnectionId>();
+      const desiredSdkServers = new Set<string>();
       for (const [name, config] of Object.entries(servers)) {
         if (cliConfig.isMcpServerDisabled(name)) continue;
         // Trust boundary (#4615): a gated `.mcp.json`/workspace server pending
@@ -1721,8 +1728,22 @@ export class McpClientManager {
         // pool path must match. Optional-chain is defensive for the daemon
         // surface where `isMcpServerPendingApproval` may be absent.
         if (cliConfig.isMcpServerPendingApproval?.(name)) continue;
-        if (isSdkMcpServerConfig(config)) continue;
-        desiredIds.set(name, connectionIdOf(name, config));
+        if (isSdkMcpServerConfig(config)) {
+          desiredSdkServers.add(name);
+        } else {
+          desiredIds.set(name, connectionIdOf(name, config));
+        }
+      }
+      // SDK transports belong to this session. Release removed ones before
+      // admitting replacements against the shared workspace budget.
+      for (const [name, client] of [...this.clients]) {
+        if (
+          client.isSdkServer &&
+          !desiredSdkServers.has(name) &&
+          this.clients.get(name) === client
+        ) {
+          await this.removeServer(name);
+        }
       }
       // Release connections that are stale (no longer wanted, or
       // wanted but with a different fingerprint).
@@ -1767,7 +1788,14 @@ export class McpClientManager {
           // per-session callback wiring and SDK servers continue to
           // work bit-for-bit identically to the legacy daemon mode.
           if (isSdkMcpServerConfig(config)) {
-            await this.discoverMcpToolsForServer(name, cliConfig);
+            if (
+              this.clients.get(name)?.getStatus() !==
+                MCPServerStatus.CONNECTED ||
+              this.connectedConfigKeys.get(name) !==
+                this.singleSessionConnectedKeyOf(name, config)
+            ) {
+              await this.discoverMcpToolsForServer(name, cliConfig);
+            }
             return;
           }
           // A surviving transport still needs its per-session metadata
@@ -2758,6 +2786,7 @@ export class McpClientManager {
    * Removes a server and its tools
    */
   private async removeServer(serverName: string): Promise<void> {
+    const sdkBudgetOwner = this.sdkBudgetOwners.get(serverName);
     const client = this.clients.get(serverName);
     if (client) {
       try {
@@ -2768,6 +2797,8 @@ export class McpClientManager {
           `Error disconnecting removed server '${serverName}': ${getErrorMessage(error)}`,
         );
       }
+      // A same-name runtime overlay can attach while disconnect is pending.
+      if (this.clients.get(serverName) !== client) return;
       this.clients.delete(serverName);
       this.stopHealthCheck(serverName);
       this.consecutiveFailures.delete(serverName);
@@ -2778,6 +2809,9 @@ export class McpClientManager {
     // the budget slot too — operator intent is "this server should not
     // be running", so it must not block a different server from taking
     // its place on the next discovery pass.
+    if (sdkBudgetOwner !== undefined) {
+      this.releaseSdkBudgetSlot(serverName, sdkBudgetOwner);
+    }
     this.releaseSlotName(serverName);
     // also drop the entry from the per-pass
     // refusal log so a snapshot taken between discoveries doesn't
@@ -3136,7 +3170,15 @@ export class McpClientManager {
         `discovery after lazy spawn of '${serverName}'`,
       );
     } catch (error) {
-      // Log the error but don't throw: the read only needs a live transport.
+      // Keep this transport usable for the read and retry the SDK tool list
+      // on the next incremental discovery.
+      if (
+        this.pool &&
+        client.isSdkServer &&
+        this.clients.get(serverName) === client
+      ) {
+        this.connectedConfigKeys.delete(serverName);
+      }
       debugLogger.error(
         `Error during discovery after lazy spawn of '${serverName}': ${getErrorMessage(error)}`,
       );

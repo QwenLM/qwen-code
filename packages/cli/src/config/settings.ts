@@ -74,6 +74,7 @@ import {
   spawnedEnvironmentView,
 } from './storage-paths-lite.js';
 import { readConfigFile } from './read-config-file.js';
+import { isGeneratedUiSettingEnabled } from './generated-ui-settings.js';
 
 export {
   DEFAULT_EXCLUDED_ENV_VARS,
@@ -1219,6 +1220,19 @@ export function readSettingsSnapshot(
  */
 export function resolveHomeDirectory(home: string = homedir()): string {
   return fs.realpathSync(path.resolve(home));
+}
+
+export function readWorkspaceGeneratedUiSetting(
+  workspace: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): boolean {
+  const { merged } = readSettingsSnapshot(workspace, {
+    environment,
+    workspaceTrusted,
+    processCwd: workspace,
+  });
+  return isGeneratedUiSettingEnabled(merged.experimental?.generatedUi);
 }
 
 function readSettingsLayers(

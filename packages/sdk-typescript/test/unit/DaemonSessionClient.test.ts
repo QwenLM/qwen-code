@@ -4128,8 +4128,8 @@ describe('DaemonSessionClient clientId self-heal', () => {
     { sessionId: 's-1', generatedUi: undefined, expected: undefined },
     {
       sessionId: 's-1',
-      generatedUi: { version: 1, enabled: true },
-      expected: { version: 1, enabled: true },
+      generatedUi: { version: 1, enabled: true, revocationId: 'last-disable' },
+      expected: { version: 1, enabled: true, revocationId: 'last-disable' },
     },
     {
       sessionId: 'other',

@@ -6565,6 +6565,18 @@ async function runQwenServeImpl(
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
         fresh.setValue(scope, key, value, assertGenerationOpen);
+        // Sample before releasing the write lock. A following enable must not
+        // erase a disable that detached clients have yet to observe.
+        if (key === 'experimental.generatedUi') {
+          const registry = workspaceRegistryForPersistence.current;
+          for (const runtime of registry?.listAll() ?? []) {
+            if (
+              scope === settingsRuntime.settings.SettingScope.User ||
+              runtime.workspaceCwd === workspace
+            )
+              runtime.bridge.getGeneratedUiRevocationId?.();
+          }
+        }
         return fresh;
       });
     const persistSettingsFn = (
@@ -6722,6 +6734,12 @@ async function runQwenServeImpl(
     const bridge =
       deps.bridge ??
       runtime.createAcpSessionBridge({
+        readGeneratedUiSetting: () =>
+          settingsRuntime.settings.readWorkspaceGeneratedUiSetting(
+            boundWorkspace,
+            runtimeEffectiveEnv,
+            trustedWorkspace,
+          ),
         isWorkflowModeWriteAllowed: createRuntimeWorkflowOwnerCheck(
           boundWorkspace,
           () => bridgeRef,
@@ -7393,6 +7411,12 @@ async function runQwenServeImpl(
         secondaryEnv.sessionRuntimeBaseDir,
       );
       const secondaryBridge = runtime.createAcpSessionBridge({
+        readGeneratedUiSetting: () =>
+          settingsRuntime.settings.readWorkspaceGeneratedUiSetting(
+            workspaceInput.cwd,
+            secondaryEnv.effectiveEnv,
+            secondaryTrusted,
+          ),
         isWorkflowModeWriteAllowed: createRuntimeWorkflowOwnerCheck(
           workspaceInput.cwd,
           () => secondaryBridgeRef,
@@ -8448,6 +8472,12 @@ async function runQwenServeImpl(
           wsEnv.sessionRuntimeBaseDir,
         );
         wsBridge = runtime.createAcpSessionBridge({
+          readGeneratedUiSetting: () =>
+            settingsRuntime.settings.readWorkspaceGeneratedUiSetting(
+              cwd,
+              wsEnv.effectiveEnv,
+              trusted,
+            ),
           isWorkflowModeWriteAllowed: createRuntimeWorkflowOwnerCheck(
             cwd,
             () => wsBridgeRef,

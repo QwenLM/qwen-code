@@ -427,6 +427,11 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     const rows = status.providers
       .flatMap(({ models }) => models)
       .filter(({ baseModelId }) => baseModelId === 'caption');
+    expect(
+      status.providers
+        .flatMap(({ models }) => models)
+        .find(({ isCurrent }) => isCurrent),
+    ).not.toHaveProperty('visionModel');
     expect(rows).toHaveLength(2);
     expect(rows[0]?.visionModel).toBe(rows[1]?.visionModel);
     expect(status.workspaceVisionModelId).toMatch(/^qwen-route:v1:/);
@@ -443,7 +448,12 @@ describe('createWorkspaceProvidersStatusProvider', () => {
       const current = await provider(workspace, false, true);
       expect(current.workspaceVisionModelId).toBe('unique-caption(openai)');
     }
-    for (const pin of ['openai:caption', 'unavailable', undefined]) {
+    for (const pin of [
+      'openai:caption',
+      'openai:main',
+      'unavailable',
+      undefined,
+    ]) {
       await writeWorkspacePin(pin);
       const current = await provider(workspace, false, true);
       expect(current.workspaceVisionModelId).toBeUndefined();

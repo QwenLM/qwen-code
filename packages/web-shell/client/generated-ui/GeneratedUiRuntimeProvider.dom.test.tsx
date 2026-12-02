@@ -471,6 +471,24 @@ describe('GeneratedUiRuntimeProvider lifecycle', () => {
     expect(h.requestMessage).toHaveBeenCalledTimes(2);
   });
 
+  it('closes an old worker on reattachment when the workspace was revoked while detached', async () => {
+    const h = setup();
+    const receipt = (revocationId: string) => ({
+      ...h.receipt,
+      status: { ...h.receipt.status, revocationId },
+    });
+    await h.render({ receipt: receipt('before') });
+    const frame = h.surface().querySelector('iframe')!;
+    await h.render({ cards: [], source: null });
+    expect(h.parking().contains(frame)).toBe(true);
+    await h.render({ receipt: receipt('after') });
+    expect(frame.isConnected).toBe(false);
+    expect(h.surface().querySelector('iframe')).toBeNull();
+    expect(h.surface().querySelector('button')?.textContent).toBe(
+      'Reopen interactive view',
+    );
+  });
+
   it('keeps a newly attached session card after an older parked policy read', async () => {
     const h = setup();
     const disabled = Promise.withResolvers<void>();

@@ -497,7 +497,7 @@ export function parseBackgroundNotificationTurn(
 }
 
 export interface BridgeSession {
-  generatedUi?: BundledGeneratedUiStatus;
+  generatedUi?: BundledGeneratedUiStatus & { revocationId?: string };
   startupConfigApplied?: SessionStartupConfigApplied;
   sessionId: string;
   /**
@@ -2211,6 +2211,8 @@ export interface WorkspaceEventBridge extends WorkspaceEventPublisher {
 }
 
 export interface AcpSessionBridge extends WorkspaceEventBridge {
+  /** Records the effective setting and returns the last workspace revocation. */
+  getGeneratedUiRevocationId?(effective?: boolean): string | undefined;
   retireSessionIfIdle?(
     identity: SessionRetirementIdentity,
     context?: BridgeClientRequestContext,

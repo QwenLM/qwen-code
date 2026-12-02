@@ -16984,6 +16984,7 @@ export function App({
   const reloadModelDialogSettings =
     settingsModelTarget?.reload ?? reloadWorkspaceSettings;
   const alternateModelWorkspaceCwd =
+    !connection.sessionId ||
     settingsModelTarget?.workspaceCwd !== uiLanguageWorkspaceCwd
       ? settingsModelTarget?.workspaceCwd
       : undefined;

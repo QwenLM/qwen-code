@@ -38,6 +38,7 @@ import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
@@ -241,7 +242,9 @@ describe('qualified Vision Model settings writes', () => {
     '',
   ])('persists the existing string format exactly (%j)', async (value) => {
     const runtimeEnvironment = vi.fn(() => ({}));
-    const { app, persistSetting } = makeQualifiedApp({ runtimeEnvironment });
+    const { app, persistSetting, invokeWorkspaceCommand } = makeQualifiedApp({
+      runtimeEnvironment,
+    });
     const response = await request(app)
       .post('/workspaces/secondary/settings')
       .send({
@@ -258,6 +261,57 @@ describe('qualified Vision Model settings writes', () => {
       expect.any(Function),
     );
     expect(runtimeEnvironment).not.toHaveBeenCalled();
+    expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', visionModelOnly: true },
+    );
+  });
+
+  it('refuses the primary ACP route and accepts the same model on another endpoint', async () => {
+    const modelProviders = {
+      openai: [
+        { id: 'same', name: 'Primary', baseUrl: 'https://primary.example' },
+        { id: 'same', name: 'Vision', baseUrl: 'https://vision.example' },
+      ],
+    };
+    const options = buildAcpModelOptions(
+      new ModelsConfig({
+        modelProvidersConfig: modelProviders,
+      }).getAllConfiguredModels(),
+    );
+    const { app, persistSetting } = makeQualifiedApp();
+    const write = (label: string, fallback = false) => {
+      vi.mocked(readSettingsSnapshot, { partial: true }).mockReturnValueOnce({
+        merged: {
+          model: fallback
+            ? { name: 'removed-model' }
+            : { name: 'same', baseUrl: 'https://primary.example' },
+          security: { auth: { selectedType: AuthType.USE_OPENAI } },
+          modelProviders,
+        },
+      });
+      return request(app)
+        .post('/workspaces/secondary/settings')
+        .send({
+          key: 'visionModel',
+          scope: 'workspace',
+          value: {
+            acpModelId: options.find(({ model }) => model.label === label)!
+              .modelId,
+          },
+        });
+    };
+    expect((await write('Primary')).status).toBe(400);
+    expect((await write('Primary', true)).status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect((await write('Vision')).status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'visionModel',
+      'openai:same\0https://vision.example',
+      expect.any(Function),
+    );
   });
 
   it.each([
@@ -304,9 +358,10 @@ function makeApp(
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     boundWorkspace?: string;
     generatedUiEnvironment?: () => Readonly<NodeJS.ProcessEnv>;
+    getGeneratedUiRevocationId?: (effective: boolean) => string;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
-    generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
+    liveSettingRuntimes?: (userScope: boolean) => ReadonlyArray<{
       bridge: { invokeWorkspaceCommand: <T>() => Promise<T> };
       workspaceCwd: string;
     }>;
@@ -370,6 +425,7 @@ function makeApp(
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: overrides.boundWorkspace ?? '/workspace',
     generatedUiEnvironment: overrides.generatedUiEnvironment ?? (() => ({})),
+    getGeneratedUiRevocationId: overrides.getGeneratedUiRevocationId,
     mutate: () => (_req, _res, next) => next(),
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
@@ -380,7 +436,7 @@ function makeApp(
     broadcastSettingsChanged,
     parseAndValidateClientId: () => undefined,
     captureGenerationAssertion: overrides.captureGenerationAssertion,
-    generatedUiRuntimes: overrides.generatedUiRuntimes,
+    liveSettingRuntimes: overrides.liveSettingRuntimes,
     includeLiveVoice: true,
   });
 
@@ -401,6 +457,7 @@ function makeQualifiedApp(
     trusted?: boolean;
     workspaceCwd?: string;
     secondaryWorkspaceCwd?: string;
+    getGeneratedUiRevocationId?: (effective: boolean) => string;
     runtimeEnvironment?: Parameters<
       typeof registerWorkspaceQualifiedSettingsRoutes
     >[1]['runtimeEnvironment'];
@@ -432,6 +489,7 @@ function makeQualifiedApp(
             }
           : {},
         bridge: {
+          getGeneratedUiRevocationId: overrides.getGeneratedUiRevocationId,
           invokeWorkspaceCommand,
           publishWorkspaceEvent,
         },
@@ -501,13 +559,19 @@ describe('GET workspace Generated UI setting snapshot', () => {
             $version: SETTINGS_VERSION,
             experimental: { generatedUi },
           });
+        const getGeneratedUiRevocationId = vi.fn(() => 'workspace-revocation');
         const { app } = qualified
           ? makeQualifiedApp({
               workspaceCwd: join(root, 'primary'),
               secondaryWorkspaceCwd: workspaceCwd,
               runtimeEnvironment: generatedUiEnvironment,
+              getGeneratedUiRevocationId,
             })
-          : makeApp({ boundWorkspace: workspaceCwd, generatedUiEnvironment });
+          : makeApp({
+              boundWorkspace: workspaceCwd,
+              generatedUiEnvironment,
+              getGeneratedUiRevocationId,
+            });
         vi.mocked(loadSettings).mockClear();
         writeFileSync(
           join(workspaceCwd, systemDefaultsPath),
@@ -516,6 +580,12 @@ describe('GET workspace Generated UI setting snapshot', () => {
         const defaults = await request(app).get(route);
         expect(defaults.status).toBe(200);
         expect(defaults.body.settings[0].values.effective).toBe(false);
+        expect(defaults.body.generatedUiRevocationId).toBe(
+          'workspace-revocation',
+        );
+        expect(getGeneratedUiRevocationId).toHaveBeenCalledExactlyOnceWith(
+          false,
+        );
 
         writeFileSync(
           join(userDir, 'settings.json'),
@@ -617,11 +687,11 @@ describe('POST /workspace/settings', () => {
     });
     const primary = runtime('/workspace', false);
     const sibling = runtime('/sibling', new Error('channel closed'));
-    const generatedUiRuntimes = vi.fn((userScope: boolean) =>
+    const liveSettingRuntimes = vi.fn((userScope: boolean) =>
       userScope ? [primary, sibling] : [primary],
     );
     const { app, broadcastSettingsChanged } = makeApp({
-      generatedUiRuntimes: generatedUiRuntimes as never,
+      liveSettingRuntimes: liveSettingRuntimes as never,
     });
     broadcastSettingsChanged.mockImplementation(() => order.push('broadcast'));
 
@@ -632,7 +702,7 @@ describe('POST /workspace/settings', () => {
     });
     expect(off.status).toBe(200);
     expect(off.body.requiresRestart).toBe(false);
-    expect(generatedUiRuntimes).toHaveBeenLastCalledWith(true);
+    expect(liveSettingRuntimes).toHaveBeenLastCalledWith(true);
     expect(order).toEqual([
       'reload /workspace',
       'reload /sibling',
@@ -649,7 +719,7 @@ describe('POST /workspace/settings', () => {
     });
     expect(on.status).toBe(200);
     expect(on.body.requiresRestart).toBe(true);
-    expect(generatedUiRuntimes).toHaveBeenLastCalledWith(false);
+    expect(liveSettingRuntimes).toHaveBeenLastCalledWith(false);
   });
 
   it.each([
@@ -675,7 +745,7 @@ describe('POST /workspace/settings', () => {
         ? vi.fn().mockRejectedValue(error)
         : vi.fn().mockResolvedValue(result);
       const { app, persistSetting, broadcastSettingsChanged } = makeApp({
-        generatedUiRuntimes: () => [
+        liveSettingRuntimes: () => [
           { bridge: { invokeWorkspaceCommand }, workspaceCwd: '/workspace' },
         ],
       });
@@ -1746,8 +1816,13 @@ describe('POST /workspaces/:workspace/settings/vision-bridge', () => {
   const route = '/workspaces/secondary/settings/vision-bridge';
 
   it('commits both settings to the selected workspace in one write', async () => {
-    const { app, persistSetting, persistSettings, publishWorkspaceEvent } =
-      makeQualifiedApp();
+    const {
+      app,
+      persistSetting,
+      persistSettings,
+      publishWorkspaceEvent,
+      invokeWorkspaceCommand,
+    } = makeQualifiedApp();
     const model = 'openai:qwen-vl\0https://user:secret@vision.example/v1';
     const result = await request(app)
       .post(route)
@@ -1761,6 +1836,10 @@ describe('POST /workspaces/:workspace/settings/vision-bridge', () => {
       requiresRestart: true,
     });
     expect(persistSetting).not.toHaveBeenCalled();
+    expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', visionModelOnly: true },
+    );
     expect(persistSettings).toHaveBeenCalledExactlyOnceWith(
       '/selected-workspace',
       [

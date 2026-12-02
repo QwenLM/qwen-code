@@ -1476,6 +1476,10 @@ export class DaemonSessionClient {
           generatedUi = {
             version: 1,
             enabled: value.enabled,
+            ...('revocationId' in value &&
+            typeof value.revocationId === 'string'
+              ? { revocationId: value.revocationId }
+              : {}),
             ...('reason' in value && typeof value.reason === 'string'
               ? { reason: value.reason }
               : {}),

@@ -7,6 +7,7 @@
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  workspaceModelReloadFlag,
 } from '@qwen-code/acp-bridge/status';
 import {
   CommandKind,
@@ -48,7 +49,20 @@ const unsupportedSessionMethods = new Set<string>([
   'rewindSession',
 ]);
 
-export function isSshWorkspaceExtMethodAllowed(method: string): boolean {
+export function isSshWorkspaceExtMethodAllowed(
+  method: string,
+  params?: Record<string, unknown>,
+  workspaceAnchor?: string,
+): boolean {
+  if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+    return (
+      workspaceAnchor !== undefined &&
+      params?.['cwd'] === workspaceAnchor &&
+      Object.keys(params).length === 2 &&
+      (params['generatedUiOnly'] === true ||
+        workspaceModelReloadFlag(params) !== undefined)
+    );
+  }
   return !(
     method.startsWith('qwen/control/workspace/') ||
     method.startsWith('qwen/skills/') ||
