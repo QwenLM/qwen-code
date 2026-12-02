@@ -763,6 +763,45 @@ public class RuntimeHarnessDrainTest {
     @Test
     @EnabledOnOs(OS.LINUX)
     @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void pendingCgroupRetirementCompletesOnSameBootWithoutRebootTrust(@TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            var host = LocalRuntimeStore.HostIdentity.linux();
+            var store = new LocalRuntimeStore(directory, host, delegated);
+            var original = bindings.findOrCreate(request);
+            var seed = original.getProvisionSeed();
+            var http = new HttpRuntimeTransport();
+            RuntimeResourceHandle handle;
+            try (var first = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory, http,
+                    null, store, false)) {
+                handle = first.ensureResource(request, seed, null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                store.locked(request, seed, handle, false, (resource, saved) -> {
+                    resource.save(saved.withState(LocalRuntimeStore.State.RETIRING));
+                    return null;
+                });
+            }
+
+            var restored = new LocalRuntimeStore(directory, host, delegated);
+            var draining = original.withResourceHandle(handle, Instant.now()).withDrainRequested(true, Instant.now());
+            var unit = LinuxRuntimeCgroup.saved(handle);
+            Path leaf = delegated.resolve("qwen-runtime-" + unit.resourceId());
+            assertNull(draining.getLease());
+            try (var retry = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory, http,
+                    null, restored, false)) {
+                assertTrue(retry.stopDrained(draining).toCompletableFuture().get(5, TimeUnit.SECONDS).matches(draining));
+                var registration = restored.locked(request, seed, handle, false, (resource, saved) -> saved);
+                assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                assertEquals(0, registration.pid());
+                assertTrue(Files.notExists(leaf) || unit.empty());
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
     void cgroupWorkerRequiresBothRealMembershipAndTheLaunchGate(@TempDir Path directory) throws Exception {
         Path delegated = newTestDelegation();
         try {
