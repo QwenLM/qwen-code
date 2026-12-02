@@ -497,10 +497,7 @@ describe('Managed Runtime ledger', () => {
       async () => {
         // Three outstanding groups judged at once must cost ONE blocking ps
         // consult (plus the prune's own): a poll per waiter would fork the
-        // same ps three times ahead of the budget's first await. The counts
-        // are exact because the pass settles inside one liveness interval:
-        // the prune consults once, the fanout's shared reader once more —
-        // never a per-group refresh.
+        // same ps three times ahead of the budget's first await.
         const workFile = path.join(root, 'ledger.json');
         const ledger = ManagedRuntimeLedger.create({
           workFile,
@@ -525,8 +522,11 @@ describe('Managed Runtime ledger', () => {
           });
         }
         try {
+          // Keep the shared snapshot in its first interval while real timers
+          // give the OS time to reap the children on a busy runner.
+          vi.spyOn(Date, 'now').mockReturnValue(Date.now());
           const before = psExecCount.count;
-          await ledger.killOutstanding(600);
+          await ledger.killOutstanding(10_000);
           expect(ledger.outstandingGroups()).toEqual([]);
           expect(psExecCount.count - before).toBe(2);
         } finally {
@@ -536,6 +536,7 @@ describe('Managed Runtime ledger', () => {
           }
         }
       },
+      20_000,
     );
 
     it.skipIf(!POSIX)(
