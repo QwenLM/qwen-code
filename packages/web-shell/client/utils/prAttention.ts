@@ -16,6 +16,8 @@ const MAX_ENTRIES = 500;
 
 interface PrAttentionAck {
   headSha?: string;
+  /** Activity `observedAt` timestamp of the acknowledged `headSha`, used to prevent stale tabs from regressing a newer head on cross-tab merge. */
+  headObservedAt?: string;
   commentId?: string;
   commentCreatedAt?: string;
   /**
@@ -141,9 +143,19 @@ function parseRawStore(raw: string | null): Record<string, PrAttentionAck> {
         Number.isFinite(Date.parse(v['commentCreatedAt']))
           ? v['commentCreatedAt']
           : undefined;
+      const validHeadObservedAt =
+        typeof v['headObservedAt'] === 'string' &&
+        Number.isFinite(Date.parse(v['headObservedAt']))
+          ? v['headObservedAt']
+          : undefined;
       result[key] = {
         ...(typeof v['headSha'] === 'string' && v['headSha'].length > 0
-          ? { headSha: v['headSha'] }
+          ? {
+              headSha: v['headSha'],
+              ...(validHeadObservedAt
+                ? { headObservedAt: validHeadObservedAt }
+                : {}),
+            }
           : {}),
         ...(typeof v['commentId'] === 'string' &&
         v['commentId'].length > 0 &&
@@ -166,15 +178,50 @@ function parseRawStore(raw: string | null): Record<string, PrAttentionAck> {
   }
 }
 
+function selectNewerHead(
+  newer: PrAttentionAck,
+  older: PrAttentionAck,
+): { headSha?: string; headObservedAt?: string } {
+  if (!newer.headSha && !older.headSha) return {};
+  if (!newer.headSha) {
+    return {
+      headSha: older.headSha,
+      ...(older.headObservedAt ? { headObservedAt: older.headObservedAt } : {}),
+    };
+  }
+  if (!older.headSha) {
+    return {
+      headSha: newer.headSha,
+      ...(newer.headObservedAt ? { headObservedAt: newer.headObservedAt } : {}),
+    };
+  }
+  const newerObs = newer.headObservedAt
+    ? Date.parse(newer.headObservedAt)
+    : NaN;
+  const olderObs = older.headObservedAt
+    ? Date.parse(older.headObservedAt)
+    : NaN;
+  if (
+    Number.isFinite(olderObs) &&
+    (!Number.isFinite(newerObs) || olderObs > newerObs)
+  ) {
+    return { headSha: older.headSha, headObservedAt: older.headObservedAt };
+  }
+  return {
+    headSha: newer.headSha,
+    ...(newer.headObservedAt ? { headObservedAt: newer.headObservedAt } : {}),
+  };
+}
+
 function mergeAckRecord(
   disk: PrAttentionAck,
   local: PrAttentionAck,
 ): PrAttentionAck {
   const newer = local.updatedAt >= disk.updatedAt ? local : disk;
   const older = newer === local ? disk : local;
-  // Preserve the earliest positive firstSightAt and the highest comment
-  // watermark across concurrent tabs so a stale or malformed tab write never
-  // regresses another tab's ack.
+  // Preserve the earliest positive firstSightAt, the latest observed headSha,
+  // and the highest comment watermark across concurrent tabs so a stale or
+  // malformed tab write never regresses another tab's ack.
   const diskCutoff = firstSightCutoff(disk);
   const localCutoff = firstSightCutoff(local);
   const firstSightAt =
@@ -200,12 +247,10 @@ function mergeAckRecord(
   }
   const commentBaselined =
     disk.commentBaselined === true || local.commentBaselined === true;
+  const head = selectNewerHead(newer, older);
   return {
-    ...(newer.headSha
-      ? { headSha: newer.headSha }
-      : older.headSha
-        ? { headSha: older.headSha }
-        : {}),
+    ...(head.headSha ? { headSha: head.headSha } : {}),
+    ...(head.headObservedAt ? { headObservedAt: head.headObservedAt } : {}),
     ...(commentId && commentCreatedAt ? { commentId, commentCreatedAt } : {}),
     commentBaselined,
     firstSightAt,
@@ -363,6 +408,9 @@ export function ensurePrAttentionBaseline(
       next = {
         ...next,
         headSha: pr.activity.headSha,
+        ...(Number.isFinite(Date.parse(pr.activity.observedAt))
+          ? { headObservedAt: pr.activity.observedAt }
+          : {}),
         firstSightAt: firstSightCutoff(existing),
         updatedAt: Date.now(),
       };
@@ -433,12 +481,23 @@ function buildAck(
   const commentBaselined =
     previous?.commentBaselined === true || isCommentActivityFresh(activity);
   const now = Date.now();
-  return {
+  const candidateHead: PrAttentionAck = {
     ...(activity.headSha
-      ? { headSha: activity.headSha }
-      : previous?.headSha
-        ? { headSha: previous.headSha }
-        : {}),
+      ? {
+          headSha: activity.headSha,
+          ...(Number.isFinite(Date.parse(activity.observedAt))
+            ? { headObservedAt: activity.observedAt }
+            : {}),
+        }
+      : {}),
+    updatedAt: now,
+  };
+  const head = previous
+    ? selectNewerHead(candidateHead, previous)
+    : candidateHead;
+  return {
+    ...(head.headSha ? { headSha: head.headSha } : {}),
+    ...(head.headObservedAt ? { headObservedAt: head.headObservedAt } : {}),
     ...(commentId ? { commentId } : {}),
     ...(commentCreatedAt ? { commentCreatedAt } : {}),
     commentBaselined,

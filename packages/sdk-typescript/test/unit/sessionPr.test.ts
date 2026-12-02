@@ -155,6 +155,49 @@ describe('isDaemonSessionPrInfo', () => {
         },
       }),
     ).toBe(false);
+    // Reject invalid checks, non-hex/short headSha, out-of-range failingChecksTotal,
+    // and empty/overlong/control-bearing latestComment.author (R5-5).
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, checks: 'broken' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, headSha: 'not-a-sha' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, headSha: 'abcdef' },
+      }),
+    ).toBe(false);
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, failingChecksTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
+    for (const badAuthor of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: {
+            ...activity,
+            latestComment: {
+              id: 'IC_ok',
+              createdAt: '2026-12-01T09:59:00Z',
+              author: badAuthor,
+            },
+          },
+        }),
+      ).toBe(false);
+    }
   });
 
   it('rejects malformed numbers and urls', () => {

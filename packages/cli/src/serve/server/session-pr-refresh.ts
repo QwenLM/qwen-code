@@ -143,6 +143,11 @@ export interface SessionPrRefreshOptions {
     eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
     /** The language the listing write persists its summaries in. */
     language?: BoundPromptLanguage;
+    /**
+     * Suppress transition detection in listing writes on the first tick after a
+     * runtime watchDir switch, matching observation's `suppressTransitions`.
+     */
+    suppressTransitions?: boolean;
     log?: (message: string) => void;
   };
 }
@@ -242,9 +247,10 @@ async function recordListedPrStates(
     // delivers `pending` with no host check of its own — so writing a
     // transition for one would deliver an event the watch may not observe.
     if (!prWatch.allowedHosts.has(normalizeWatchHost(identity.host))) continue;
-    const events =
-      prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
-      prWatch.events;
+    const events = prWatch.suppressTransitions
+      ? new Set<PrTransitionType>()
+      : (prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
+        prWatch.events);
     // The watch snapshot has no 'draft' variant — a draft is still open.
     const state = pr.state === 'draft' ? 'open' : pr.state;
     rows.push({ identity, state, events });
@@ -984,12 +990,15 @@ export function startSessionPrRefreshTimer(deps: {
             pendingSwitchSuppressDir = watchDeps.watchDir;
           }
           lastWatchDir = watchDeps.watchDir;
+          const suppressTransitions =
+            pendingSwitchSuppressDir === watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
             allowedHosts: watchDeps.allowedHosts,
             eventsForHost: watchDeps.eventsForHost,
             ...(watchDeps.language ? { language: watchDeps.language } : {}),
+            ...(suppressTransitions ? { suppressTransitions: true } : {}),
             // Without this the seam's `log` is a declared-and-read field with
             // no setter, and every listing-write refusal stays silent — the
             // claim's contract is that a blocked outcome is always logged.
@@ -1010,8 +1019,6 @@ export function startSessionPrRefreshTimer(deps: {
             ...watchWorkspaces.slice(0, rotation),
           ];
           watchTickCount += 1;
-          const suppressTransitions =
-            pendingSwitchSuppressDir === watchDeps.watchDir;
           try {
             const tickResult = await runPrWatchObservationTick(
               ordered,

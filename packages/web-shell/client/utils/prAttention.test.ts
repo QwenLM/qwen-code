@@ -959,4 +959,153 @@ describe('prAttention', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps the later-observed headSha and preserves contested firstSightAt and commentBaselined on cross-tab merge (R5-3 & R5-6)', () => {
+    vi.useFakeTimers();
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      // (1) R5-3: Tab B acknowledged head 'b' observed at 10:05; Tab A later
+      // clicks its stale head 'a' snapshot observed at 10:00 (with higher
+      // updatedAt). Merge must keep head 'b' so the cleared badge stays cleared.
+      resetPrAttentionAckForTests();
+      const headA = pr({
+        number: 53,
+        url: 'https://github.com/QwenLM/qwen-code/pull/53',
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const headB = pr({
+        number: 53,
+        url: 'https://github.com/QwenLM/qwen-code/pull/53',
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const key53 = canonicalPrAckKey('s53', headA.url);
+      // Warm Tab A's cache on headA before Tab B writes headB straight to
+      // localStorage (simulating an unprocessed cross-tab race so mergeAckRecord
+      // actually merges disk headB against local stale headA).
+      vi.setSystemTime(new Date('2026-12-01T10:00:01Z'));
+      ensurePrAttentionBaseline('s53', headA);
+      vi.setSystemTime(new Date('2026-12-01T10:05:01Z'));
+      backing.set(
+        'qwen.webShell.prAttentionAck.v1',
+        JSON.stringify({
+          [key53]: {
+            headSha: 'b'.repeat(40),
+            headObservedAt: '2026-12-01T10:05:00Z',
+            commentBaselined: true,
+            firstSightAt: Date.parse('2026-12-01T10:00:00Z'),
+            updatedAt: Date.parse('2026-12-01T10:05:01Z'),
+          },
+        }),
+      );
+      // Tab A clicks later (10:06) while holding stale headA:
+      vi.setSystemTime(new Date('2026-12-01T10:06:00Z'));
+      acknowledgePrAttention('s53', headA);
+      const afterStaleClick = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      expect(afterStaleClick[key53]?.headSha).toBe('b'.repeat(40));
+      expect(derivePrAttention('s53', headB).hasRemoteUpdate).toBe(false);
+
+      // (2) R5-6a: disk has newer updatedAt (T2) and later firstSightAt (T1),
+      // while local has earlier firstSightAt (T0 < T1) and older updatedAt (T0).
+      // Merge must keep T0, not newer's T1.
+      resetPrAttentionAckForTests();
+      const T0 = Date.parse('2026-12-01T10:00:00Z');
+      const T1 = Date.parse('2026-12-01T10:10:00Z');
+      const T2 = Date.parse('2026-12-01T10:20:00Z');
+      const pr56a = pr({
+        number: 56,
+        url: 'https://github.com/QwenLM/qwen-code/pull/56',
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const key56a = canonicalPrAckKey('s56a', pr56a.url);
+      vi.setSystemTime(new Date(T0));
+      // Warm cache with local entry at T0, then put a newer-updatedAt disk entry at T1/T2.
+      ensurePrAttentionBaseline('s56a', pr56a);
+      backing.set(
+        'qwen.webShell.prAttentionAck.v1',
+        JSON.stringify({
+          [key56a]: {
+            headSha: 'a'.repeat(40),
+            headObservedAt: '2026-12-01T10:00:00Z',
+            commentBaselined: false,
+            firstSightAt: T1,
+            updatedAt: T2,
+          },
+        }),
+      );
+      acknowledgePrAttention('s56a', pr56a);
+      const merged56a = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      expect(merged56a[key56a]?.firstSightAt).toBe(T0);
+
+      // (3) R5-6b: disk has commentBaselined: true with older updatedAt (T0),
+      // while local has commentBaselined: false with newer updatedAt (T1 > T0).
+      // Merge must keep commentBaselined: true, not newer's false.
+      resetPrAttentionAckForTests();
+      const pr56b = pr({
+        number: 57,
+        url: 'https://github.com/QwenLM/qwen-code/pull/57',
+        activity: {
+          observedAt: '2026-12-01T10:10:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const key56b = canonicalPrAckKey('s56b', pr56b.url);
+      backing.set(
+        'qwen.webShell.prAttentionAck.v1',
+        JSON.stringify({
+          [key56b]: {
+            headSha: 'a'.repeat(40),
+            headObservedAt: '2026-12-01T10:00:00Z',
+            commentBaselined: true,
+            firstSightAt: T0,
+            updatedAt: T0,
+          },
+        }),
+      );
+      // Warm local cache before reading disk: build a local unbaselined write at T1.
+      vi.setSystemTime(new Date(T1));
+      // Trigger a local write on an empty warm cache by briefly hiding backing on readStore,
+      // then restoring backing before flushStoreSync reads disk.
+      const savedDisk = backing.get('qwen.webShell.prAttentionAck.v1')!;
+      backing.delete('qwen.webShell.prAttentionAck.v1');
+      ensurePrAttentionBaseline('s56b', pr56b);
+      backing.set('qwen.webShell.prAttentionAck.v1', savedDisk);
+      acknowledgePrAttention('s56b', pr56b);
+      const merged56b = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      expect(merged56b[key56b]?.commentBaselined).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });

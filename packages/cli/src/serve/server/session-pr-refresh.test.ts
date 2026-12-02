@@ -5200,4 +5200,124 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await removeTempTree(watchDir);
     }
   });
+
+  it('also suppresses gap state_change replay in recordListedPrStates when observation misses a PR on switch-back (R5-1)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    let listedState: 'open' | 'closed' = 'open';
+    fetchGitHubPullRequestsMock.mockImplementation(async () => ({
+      kind: 'ok' as const,
+      pullRequests: [pr(42, listedState)],
+    }));
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let failView = false;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['state_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) =>
+          failView
+            ? {
+                kind: 'failed' as const,
+                reason: 'gh_failed' as const,
+                message: 'transient error',
+              }
+            : {
+                kind: 'ok' as const,
+                view: {
+                  url,
+                  title: 'PR 42',
+                  headSha: 'a'.repeat(40),
+                  state: 'open' as const,
+                  checks: 'passing' as const,
+                  failingChecks: [] as string[],
+                },
+              },
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      // Tick 1 on watchDirA: baseline open.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 2 on watchDirB (unsubscribed): PR remains open during tick 2,
+      // then closes before tick 3 switches back to watchDirA.
+      currentDir = watchDirB;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 3 switches back to watchDirA: viewPullRequest fails so observation
+      // skips PR #42, leaving recordListedPrStates to observe `closed` from
+      // the listing. Suppression must also cover recordListedPrStates (R5-1).
+      currentDir = watchDirA;
+      failView = true;
+      listedState = 'closed';
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterSwitchBack.kind).toBe('state');
+      if (afterSwitchBack.kind === 'state') {
+        expect(afterSwitchBack.state.state).toBe('closed');
+        expect(afterSwitchBack.state.pending ?? []).toEqual([]);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
 });
