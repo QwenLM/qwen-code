@@ -4611,6 +4611,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'activity.more': 'إظهار المزيد',
   'activity.previewFailed': 'المعاينة غير متاحة',
   'activity.previewRetry': 'إعادة محاولة المعاينة',
+  'activity.previewTooLarge': 'المعاينة غير متاحة: سجل المحادثة كبير جدًا',
   'activity.today': 'اليوم',
   'activity.yesterday': 'أمس',
 
