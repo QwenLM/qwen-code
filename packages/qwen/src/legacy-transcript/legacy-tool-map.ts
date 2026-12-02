@@ -20,7 +20,7 @@ const LEGACY_TO_HARNESS_TOOL_NAMES: Readonly<Record<string, string>> = {
   replace: 'Edit',
   notebook_edit: 'NotebookEdit',
   run_shell_command: 'Bash',
-  exec: 'Bash',
+  exec: 'CodeMode',
   glob: 'Glob',
   grep_search: 'Grep',
   search_file_content: 'Grep',
@@ -55,4 +55,23 @@ const LEGACY_TO_HARNESS_TOOL_NAMES: Readonly<Record<string, string>> = {
 
 export function mapLegacyToolName(name: string): string {
   return LEGACY_TO_HARNESS_TOOL_NAMES[name] ?? name;
+}
+
+/**
+ * Normalizes legacy tool input arguments when the target Harness tool uses a
+ * different parameter key (e.g. legacy `exec({ source })` -> `CodeMode({ code })`).
+ */
+export function mapLegacyToolInput(
+  legacyName: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  if (
+    legacyName === 'exec' &&
+    typeof input['source'] === 'string' &&
+    input['code'] === undefined
+  ) {
+    const { source, ...rest } = input;
+    return { ...rest, code: source };
+  }
+  return input;
 }

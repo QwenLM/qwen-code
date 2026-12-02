@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isSafeAbsolutePath } from './legacy-paths.js';
 import { readLegacySession } from './legacy-reader.js';
-import { mapLegacyToolName } from './legacy-tool-map.js';
+import { mapLegacyToolInput, mapLegacyToolName } from './legacy-tool-map.js';
 import type {
   HarnessContentBlock,
   HarnessEntryBase,
@@ -418,14 +418,15 @@ export function convertLegacySession(
           queue.push({ id: callId, assistantUuid: rec.uuid });
           pendingCallsByToolName.set(p.functionCall.name, queue);
 
+          const rawInput =
+            p.functionCall.args && typeof p.functionCall.args === 'object'
+              ? p.functionCall.args
+              : {};
           blocks.push({
             type: 'tool_use',
             id: callId,
             name: mappedName,
-            input:
-              p.functionCall.args && typeof p.functionCall.args === 'object'
-                ? p.functionCall.args
-                : {},
+            input: mapLegacyToolInput(p.functionCall.name, rawInput),
           });
         }
       }

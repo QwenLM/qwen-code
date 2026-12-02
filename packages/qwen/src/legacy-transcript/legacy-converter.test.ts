@@ -344,6 +344,13 @@ describe('legacy-converter', () => {
       postTokens: 4000,
     });
 
+    // R2-3: delivered notification (deliveredTurn: true) kept as isMeta;
+    // undelivered notification (omitted deliveredTurn) must be dropped.
+    const deliveredNotif = entries.find((e) => e['uuid'] === 'n1');
+    expect(deliveredNotif).toBeDefined();
+    expect(deliveredNotif?.['isMeta']).toBe(true);
+    expect(entries.find((e) => e['uuid'] === 'n2')).toBeUndefined();
+
     // R1-14: agent_message marked isMeta and does NOT overwrite last-prompt
     const agentMsg = entries.find((e) => e['uuid'] === 'ag1');
     expect(agentMsg?.['isMeta']).toBe(true);
@@ -360,6 +367,58 @@ describe('legacy-converter', () => {
       worktreePath: '/Users/dev/project/.worktrees/feature-x',
       originalCwd: '/Users/dev/project',
     });
+  });
+
+  it('maps legacy exec({ source }) to Harness CodeMode({ code }) without Bash mismatch', () => {
+    const sessionId = '44444444-4444-4444-4444-444444444444';
+    const entries = convertLegacySession(
+      {
+        sessionId,
+        cwd: '/Users/dev/project',
+        activeChain: [
+          {
+            uuid: 'a-exec',
+            parentUuid: null,
+            sessionId,
+            timestamp: '2026-11-30T10:00:00.000Z',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: {
+                    id: 'call_exec_1',
+                    name: 'exec',
+                    args: {
+                      source: 'return 1 + 1;',
+                      description: 'Compute sum',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        endedAtRewind: false,
+        fileHistorySnapshots: [],
+      },
+      { fallbackCwd: '/Users/dev/project' },
+    );
+
+    const asst = entries.find((e) => 'uuid' in e && e.uuid === 'a-exec') as {
+      message: { content: Array<Record<string, unknown>> };
+    };
+    expect(asst.message.content).toEqual([
+      {
+        type: 'tool_use',
+        id: 'call_exec_1',
+        name: 'CodeMode',
+        input: {
+          code: 'return 1 + 1;',
+          description: 'Compute sum',
+        },
+      },
+    ]);
   });
 
   it('self-heals missing subagent transcripts on subsequent skipped-exists calls (R1-15)', () => {

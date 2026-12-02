@@ -301,4 +301,55 @@ describe('legacy-reader', () => {
     expect(parsed!.endedAtRewind).toBe(true);
     expect(parsed!.activeChain.map((r) => r.uuid)).toEqual(['rw1']);
   });
+
+  it('does not falsely classify normal sessions mentioning managed marker strings in prompts or tool args', () => {
+    const sessionId = '33333333-3333-3333-3333-333333333333';
+    const filePath = path.join(tmpDir, `${sessionId}.jsonl`);
+    const records = [
+      {
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        type: 'user',
+        timestamp: '2026-11-30T10:00:00.000Z',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              text: 'Please grep for "managed_session_header_v1" and "managed_session_event_v1" in src/',
+            },
+          ],
+        },
+      },
+      {
+        uuid: 'a1',
+        parentUuid: 'u1',
+        sessionId,
+        type: 'assistant',
+        timestamp: '2026-11-30T10:00:01.000Z',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'call_grep',
+                name: 'grep_search',
+                args: { pattern: '"managed_session_header_v1"' },
+              },
+            },
+          ],
+        },
+      },
+    ];
+    fs.writeFileSync(
+      filePath,
+      records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(isManagedSessionFile(filePath)).toBe(false);
+    const parsed = readLegacySession(filePath, { sessionId });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.activeChain.map((r) => r.uuid)).toEqual(['u1', 'a1']);
+  });
 });

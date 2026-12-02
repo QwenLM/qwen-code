@@ -30,19 +30,13 @@ const NON_CONVERSATION_SUBTYPES = new Set([
 ]);
 
 /**
- * Only unambiguous managed-journal markers belong here.
- * Note: `session_execution_engine` is ALSO written with `{ engine: 'legacy' }`
- * by ACP/IDE hosts, so it is checked structurally during record parsing.
- */
-const MANAGED_HEAD_MARKERS = [
-  '"managed_session_header_v1"',
-  '"managed_session_event_v1"',
-];
-
-/**
  * Fast 4 KiB head check to detect Legacy Managed Session Journal files
  * (`qwen serve` / managed-runtime), which store external bodies under
  * `resources/<sessionId>/` and are skipped in Phase 1.
+ *
+ * Uses structured JSON record checks (`isManagedOwnerRecord`) instead of raw
+ * substring matching so normal sessions mentioning managed marker strings in
+ * prompts or tool arguments are never falsely skipped.
  */
 export function isManagedSessionFile(filePath: string): boolean {
   let fd: number | undefined;
@@ -54,10 +48,6 @@ export function isManagedSessionFile(filePath: string): boolean {
       return false;
     }
     const head = buf.toString('utf8', 0, bytesRead);
-    if (MANAGED_HEAD_MARKERS.some((marker) => head.includes(marker))) {
-      return true;
-    }
-    // Check structured `session_execution_engine` records in the head chunk.
     for (const line of head.split(/\r?\n/)) {
       for (const obj of parseJsonLineTolerant(line)) {
         if (isManagedOwnerRecord(obj)) {
@@ -84,7 +74,9 @@ function isManagedOwnerRecord(obj: Record<string, unknown>): boolean {
   const subtype = obj['subtype'];
   if (
     subtype === 'managed_session_header_v1' ||
-    subtype === 'managed_session_event_v1'
+    subtype === 'managed_session_event_v1' ||
+    subtype === 'managed_session_commit_v1' ||
+    subtype === 'managed_session_snapshot_base_v1'
   ) {
     return true;
   }
