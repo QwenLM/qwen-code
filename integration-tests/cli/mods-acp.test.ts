@@ -113,6 +113,10 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         on('turn.complete', async ($, e, next) => {
           await next(e);
           if (e.reason !== 'answer') return { text: 'ended ' + e.reason };
+          // Each session reads its own transcript.
+          $.ui.log('prompts ' + (await $.session.messages())
+            .filter((row) => row.role === 'user' && !row.toolResults)
+            .map((row) => row.text).join(' | '));
           const r = await $.model.complete({ model: 'sonnet', prompt: 'Summarize: ' + e.answer });
           await $.store.set('last', e.answer);
           return { text: 'turn ' + ++turns + ': ' + e.answer + ' / '
@@ -289,8 +293,10 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
             'acp-probe: Hooks for unsupported events will not run: tool.call',
             'acp-probe: start null false []',
             'acp-probe: turn.start Hello one',
+            'acp-probe: prompts Hello one',
             note(1),
             'acp-probe: turn.start Hello two',
+            'acp-probe: prompts Hello one | Hello two',
             note(2),
             'acp-probe: end clear',
           ]);
@@ -299,6 +305,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
             'acp-probe: Hooks for unsupported events will not run: tool.call',
             'acp-probe: start null false []',
             'acp-probe: turn.start Hello three',
+            'acp-probe: prompts Hello three',
             note(1),
           ]);
         },

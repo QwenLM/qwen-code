@@ -18,19 +18,40 @@ const MAX_STRING = 8192;
 // Room for the envelope the rows travel in to the Mod.
 const MAX_REPLY_BYTES = MOD_MAX_BYTES - 4096;
 
-const cut = (value: string) =>
-  value.length <= MAX_STRING
+const cut = (value: string, limit: number) =>
+  value.length <= limit
     ? value
-    : `${value.slice(0, MAX_STRING)}… (${value.length - MAX_STRING} more characters)`;
+    : `${value.slice(0, limit)}… (${value.length - limit} more characters)`;
 
-function cutStrings(value: unknown): unknown {
-  if (typeof value === 'string') return cut(value);
-  if (Array.isArray(value)) return value.map(cutStrings);
+function cutStrings(value: unknown, limit: number): unknown {
+  if (typeof value === 'string') return cut(value, limit);
+  if (Array.isArray(value)) return value.map((item) => cutStrings(item, limit));
   if (value && typeof value === 'object')
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cutStrings(item)]),
+      Object.entries(value).map(([key, item]) => [
+        key,
+        cutStrings(item, limit),
+      ]),
     );
   return value;
+}
+
+const size = (row: ModSessionMessage) =>
+  Buffer.byteLength(JSON.stringify(row)) + 1;
+
+// A row too large for a read on its own is cut harder, at the last down to
+// its role and the start of its text, so every read answers a row.
+function shrink(row: ModSessionMessage): ModSessionMessage {
+  for (const limit of [1024, 128]) {
+    const kept = cutStrings(row, limit) as ModSessionMessage;
+    if (2 + size(kept) <= MAX_REPLY_BYTES) return kept;
+  }
+  return {
+    role: row.role,
+    text: cut(row.text, 128),
+    toolUses: [],
+    ...(row.uuid !== undefined && { uuid: row.uuid }),
+  };
 }
 
 const textOf = (parts: Part[]) =>
@@ -53,7 +74,7 @@ function answer(response: Record<string, unknown> | undefined) {
  * The main conversation's rows, oldest first: one per record the model's
  * history is built from, a tool result read as the user message that carries
  * it. A read keeps the newest rows that fit one message to the Mod, or with
- * `after` the oldest after that row; each string is cut to 8 KiB.
+ * `after` the oldest after that row; each string is cut to 8192 characters.
  */
 export function transcriptRows(
   records: readonly ChatRecord[],
@@ -112,8 +133,10 @@ export function transcriptRows(
   let bytes = 2;
   for (const row of range.after !== undefined ? picked : picked.reverse()) {
     if (!ranged) delete row.uuid;
-    const kept = cutStrings(row) as ModSessionMessage;
-    bytes += Buffer.byteLength(JSON.stringify(kept)) + 1;
+    let kept = cutStrings(row, MAX_STRING) as ModSessionMessage;
+    if (!fitted.length && bytes + size(kept) > MAX_REPLY_BYTES)
+      kept = shrink(row);
+    bytes += size(kept);
     if (bytes > MAX_REPLY_BYTES) break;
     fitted.push(kept);
   }

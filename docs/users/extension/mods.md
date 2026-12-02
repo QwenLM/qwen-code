@@ -671,12 +671,18 @@ export function register(on) {
 - `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
   row with that `uuid`, oldest first. A read naming either adds `uuid` to each
   row. With neither, the newest 4096 rows.
-- A read fits in one message to the Mod (256 KiB): each string is cut to 8 KiB,
-  ending in a note of what was left out, and only the newest rows that fit are
-  kept, or with `after` the oldest after that row. Page with `after` to read
+- A read fits in one message to the Mod (256 KiB): each string is cut to 8192
+  characters, ending in a note of what was left out, and only the newest rows
+  that fit are kept, or with `after` the oldest after that row. A row too large
+  on its own is cut harder, at the last to its role and the start of its text,
+  so a read that has rows always answers one. Page with `after` to read
   everything.
 - The rows cover the whole transcript, including what came before a
-  compaction. With chat recording off they are `[]`.
+  compaction. With chat recording off, or before the session's first record,
+  they are `[]`.
+- A tool's result joins its call once the transcript records it, which is
+  after `tool.call` hooks return: a `tool.call` hook reads its own call
+  unanswered.
 - An `after` that names no row, and any `agentId`, answer `{deny}` as the
   value: `Array.isArray` tells it from rows. `as: "api"` is refused.
 

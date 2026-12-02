@@ -3319,6 +3319,32 @@ describe('ModRuntime with the real QuickJS worker', () => {
       expect(ranges).toEqual([{ last: 1 }, { after: 'gone' }]);
     });
 
+    it('carries a read as large as the host fits through a hook to the Mod', async () => {
+      // The CLI host keeps each read within MOD_MAX_BYTES - 4096 bytes.
+      const budget = MOD_MAX_BYTES - 4096;
+      const row = (text: string) =>
+        ({ role: 'user', text, toolUses: [] }) as ModSessionMessage;
+      const rows: ModSessionMessage[] = [];
+      while (
+        Buffer.byteLength(JSON.stringify([...rows, row('中'.repeat(8192))])) <=
+        budget
+      )
+        rows.push(row('中'.repeat(8192)));
+      const base = Buffer.byteLength(JSON.stringify([...rows, row('')]));
+      rows.push(row('x'.repeat(budget - base)));
+      expect(Buffer.byteLength(JSON.stringify(rows))).toBe(budget);
+      const runtime = await create(
+        [
+          command('return (await $.session.messages()).length;'),
+          `export function register(on) {
+            on('session.messages', ($, e, next) => next(e));
+          }`,
+        ],
+        { ...reads, messages: async () => rows },
+      );
+      expect(await go(runtime)).toBe(rows.length);
+    });
+
     it('keeps room for a transcript line after dropping a telemetry entry', async () => {
       const runtime = await create([
         command(`

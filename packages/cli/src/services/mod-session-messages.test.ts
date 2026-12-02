@@ -7,7 +7,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import { MOD_MAX_BYTES } from '@qwen-code/qwen-code-core/mods/types.js';
+import {
+  MOD_MAX_BYTES,
+  type ModSessionMessage,
+} from '@qwen-code/qwen-code-core/mods/types.js';
 import { transcriptRows } from './mod-session-messages.js';
 
 const record = (
@@ -150,5 +153,47 @@ describe('transcriptRows', () => {
       Array.from({ length: after.length }, (_, i) => `u${i + 1}`),
     );
     expect(after.length).toBeGreaterThan(20);
+  });
+
+  it('answers a row too large on its own, cut harder', () => {
+    const wide = '中'.repeat(8_000);
+    const records = [
+      record('u1', 'user', [{ text: 'go' }]),
+      record('a1', 'assistant', [
+        { text: wide },
+        ...Array.from({ length: 40 }, (_, i) => ({
+          functionCall: {
+            id: `c${i}`,
+            name: 'write_file',
+            args: { content: wide, lines: [i, i + 1] },
+          },
+        })),
+      ]),
+    ];
+    for (const range of [{}, { last: 1 }, { after: 'u1' }]) {
+      const rows = transcriptRows(records, range) as ModSessionMessage[];
+      expect(rows.at(-1)!.toolUses).toHaveLength(40);
+      expect(rows.at(-1)!.toolUses[0]!.input).toEqual({
+        content: `${'中'.repeat(1024)}… (6976 more characters)`,
+        lines: [0, 1],
+      });
+      expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThan(
+        MOD_MAX_BYTES,
+      );
+    }
+    // Where no cut of its strings fits, the row keeps its role and text.
+    const numbers = record('a2', 'assistant', [
+      { text: 'big' },
+      {
+        functionCall: {
+          id: 'c',
+          name: 'tool',
+          args: { values: Array(200_000).fill(1) },
+        },
+      },
+    ]);
+    expect(transcriptRows([numbers], { last: 1 })).toEqual([
+      { role: 'assistant', text: 'big', toolUses: [], uuid: 'a2' },
+    ]);
   });
 });

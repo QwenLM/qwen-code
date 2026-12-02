@@ -44,7 +44,7 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
 - **行来自会话记录。** Qwen Code 已经为每条用户 prompt、assistant 消息和工具结果记下 id（`uuid`）和父记录，恢复会话和分支时也会读回当前链。一行对应这条链上模型历史所依据的每条记录：带 message 的 `user`、`assistant` 或 `tool_result` 记录。工具结果记录读作带 `toolResults` 的 `user` 行，因为 API 把工具结果放在 user 消息里。思考内容不算文本。系统记录（压缩、标题、快照）和界面上的提示行都不是消息。
 - **整份记录，包括压缩前的内容。** Qwen Code 压缩时会添加一条摘要记录，文件里之前的记录都保留。行覆盖到目前为止的整份记录，也就是用户看到的内容，而不是模型现在读的摘要；`after` 可以锚定其中任意一行。
 - **工具调用和结果按 `tool.call` 的命名。** `tool_use_id` 是 `tool.call` 携带的调用 id，`tool` 是 Qwen Code 的工具名（`read_file`、`run_shell_command`、MCP 工具名），`input` 是模型给出的参数。结果的 `text` 是模型读到的输出或错误。
-- **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8 KiB，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。
+- **一次读取放进一条宿主消息。** Mod 调用以最大 256 KiB 的消息跨越 worker 边界，长会话的记录放不下。行里的每个字符串截到 8192 个字符，结尾注明省略了多少字符。然后保留放得下的最新若干行；`after` 读取则保留锚点之后放得下的最旧若干行，这样跟随型 Mod 不会漏读，剩下的下次再读。单独一行就放不下时（例如带很多并行工具调用的 assistant 消息），先把它的字符串截到 1024、再截到 128 个字符，最后只保留角色和文本开头；这样只要有行，每次读取至少回答一行，跟随型 Mod 总能往下读。契约已经说明 4096 行之前可能还有更多，Qwen Code 对大小采用同样的规则。
 - **`as: "api"` 被拒绝，`agentId` 回答 `{ deny }`。** 带 `as` 的调用在没有 hook 回答时抛出 `Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.`，所以 hook 仍然可以回答它。`agentId` 回答 `{ deny: "Qwen Code reads no conversation of agent <id>." }`。
 - **身份只说明方式，不说明是谁。** `kind` 跟随会话的认证方式：OpenAI 兼容、Anthropic 或 Gemini 的 key 为 `api-key`，Vertex AI 为 `vertex`，Qwen 自己的登录为 `qwen-oauth` 和 `qwen-subscription`，没有选择认证方式时为 `none`。`isVerified` 为 `false`，没有其他字段。`kind` 透露的不比 `security.auth.selectedType` 多，而后者 `$.settings.read` 已经返回。账号字段会把用户本人的信息交给沙箱里的插件，而 Qwen Code 目前没有任何地方向 Mod 提供这些信息，检查过的 Mod 也不需要。
 - **消息没有带来新的泄露类型。** Mod 已经能在 `prompt.submit` 实时听到每条 prompt，在 `tool.call` 实时听到每个工具的输入和结果；行给出的是同样的文本，只是还包括 Mod 加载之前的内容。行不做过滤：工具输出可能引用凭据，在 `tool.call` 里也一样。
@@ -72,9 +72,10 @@ Mod 通过 `$.session.messages()` 读取会话到目前为止的内容：diff �
   - 每个方法的回答，以及经过其他插件 hook 的情况，包括 hook 加上 `last`；
   - `as` 在所有 hook 之下被拒绝，`agentId` 和未知的 `after` 回答 `{ deny }`，错误参数被拒绝；
   - 没有 reads 的宿主拒绝 `session.messages`，也不列出它；
-  - CLI 宿主构建的行：角色、文本、工具调用与结果配对、错误、思考内容不计入、跳过系统记录、只有截取读取才带 `uuid`、`last` 和 `after`，以及大小截取；
-  - 不同认证方式对应的身份 `kind`。
-- 集成测试（`integration-tests/cli/mods-session-messages.test.ts`）在构建好的 CLI 上安装一个 Mod fixture，运行一条会触发工具调用的 prompt。它的 `turn.complete` hook 读取行和身份；测试检查 user 行、带工具调用及其结果的 assistant 行、身份，以及一次截取读取。
+  - 在真实 worker 上，宿主能放下的最大读取经过 hook 送到 Mod；
+  - CLI 宿主构建的行：角色、文本、工具调用与结果配对、错误、思考内容不计入、跳过系统记录、只有截取读取才带 `uuid`、`last` 和 `after`、大小截取，以及单独一行就放不下的情况；
+  - 不同认证方式对应的身份 `kind`，以及会话写下第一条记录之前回答 `[]`。
+- 集成测试（`integration-tests/cli/mods-session-messages.test.ts`）在构建好的 CLI 上安装一个 Mod fixture，运行一条会触发工具调用的 prompt。它的 `turn.complete` hook 读取行和身份；测试检查 user 行、带工具调用及其结果的 assistant 行、身份，以及一次截取读取。ACP 的 Mods 测试让同一进程中的两个会话各自读取自己的 prompt。
 
 ## 风险与待定问题
 
