@@ -346,6 +346,73 @@ describe('auto-memory storage scaffold', () => {
     ).resolves.toContain('(pnpm.md)');
   });
 
+  it('imports the kind-nested topics a shipped release wrote (R3-1)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    // The layout the extraction/recall prompts have always asked for: one file
+    // per kind directory, plus the protected `pinned/`.
+    for (const [relative, body] of [
+      ['pinned/architecture.md', 'Pinned fact.\n'],
+      ['project/repo-workspaces.md', 'Workspace fact.\n'],
+      ['user/role.md', 'Role fact.\n'],
+    ]) {
+      const file = path.join(legacy, relative);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(
+        file,
+        `---\nname: ${path.basename(relative, '.md')}\ndescription: t\ntype: project\n---\n\n${body}`,
+        'utf-8',
+      );
+    }
+
+    // The recursive scan indexes nested paths, so the import has to carry them
+    // rather than flatten them — and it must not stop at "no top-level topic".
+    const read = await readAutoMemoryIndexWithStats(projectRoot, owner);
+    expect(read?.content).toContain('(pinned/architecture.md)');
+    expect(read?.content).toContain('(project/repo-workspaces.md)');
+    expect(read?.content).toContain('(user/role.md)');
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    await expect(
+      fs.readFile(path.join(current, 'pinned', 'architecture.md'), 'utf-8'),
+    ).resolves.toContain('Pinned fact');
+    // Source stays read-only.
+    await expect(
+      fs.readFile(path.join(legacy, 'pinned', 'architecture.md'), 'utf-8'),
+    ).resolves.toContain('Pinned fact');
+  });
+
+  it('imports from the owner cwd the readers resolve, not the worktree path (R3-2)', async () => {
+    const runtimeDir = useRuntimeDir();
+    // A `--worktree` session: the launch checkout is the memory identity, the
+    // worktree path is what getProjectRoot() reports.
+    const launchCheckout = path.join(tempDir, 'launch');
+    await fs.mkdir(launchCheckout, { recursive: true });
+    const worktree = path.join(tempDir, 'worktree');
+    await fs.mkdir(worktree, { recursive: true });
+    const owner = { cwd: launchCheckout, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, launchCheckout);
+    await fs.mkdir(path.join(legacy, 'user'), { recursive: true });
+    await fs.writeFile(
+      path.join(legacy, 'user', 'launch.md'),
+      '---\nname: launch\ndescription: t\ntype: user\n---\n\nLaunch fact.\n',
+      'utf-8',
+    );
+
+    // The read gates on owner.cwd, so the import has to import INTO and FROM
+    // that same identity; keying either end on the worktree path imports into a
+    // root no reader consults and reports null here.
+    await expect(readAutoMemoryIndex(worktree, owner)).resolves.toContain(
+      '(user/launch.md)',
+    );
+    await expect(
+      fs.readFile(
+        path.join(getAutoMemoryRoot(worktree, owner), 'user', 'launch.md'),
+        'utf-8',
+      ),
+    ).resolves.toContain('Launch fact');
+  });
+
   it('keeps the topics of two sibling projects apart on import', async () => {
     const runtimeDir = useRuntimeDir();
     const coasterRoot = path.join(tempDir, 'cases', '过山车');

@@ -214,12 +214,7 @@ export async function readAutoMemoryIndexWithStats(
     if (!(await currentRootIsUnwritten(projectRoot, owner))) return current;
     // The import may create the root that did not exist when this read
     // resolved it, so the index is read again from a fresh resolution.
-    if (
-      await importLegacyProjectMemory(
-        projectRoot,
-        owner?.memoryBaseDir ?? getMemoryBaseDir(),
-      )
-    ) {
+    if (await importLegacyProjectMemory(projectRoot, owner)) {
       return readRoot();
     }
     return current;
@@ -286,19 +281,23 @@ async function autoMemoryIndexHasEntries(
  */
 async function importLegacyProjectMemory(
   projectRoot: string,
-  memoryBaseDir: string,
+  owner?: ProjectMemoryOwner,
 ): Promise<boolean> {
-  const legacy = getLegacyWorkspaceProjectMemoryRoot(
-    projectRoot,
-    memoryBaseDir,
-  );
+  // Every reader resolves the root from `owner?.cwd ?? projectRoot`; the import
+  // has to use that same path for BOTH ends, or a `--worktree` session gates one
+  // directory and copies into another (R3-2).
+  const cwd = owner?.cwd ?? projectRoot;
+  const memoryBaseDir = owner?.memoryBaseDir ?? getMemoryBaseDir();
+  const legacy = getLegacyWorkspaceProjectMemoryRoot(cwd, memoryBaseDir);
   if (!legacy) return false;
   // The base dir as spelled, like every other trusted anchor: the containment
   // check is lexical, so a base reached through a symlink must compare as such.
   if (!(await resolveTrustedMemoryRoot(legacy, memoryBaseDir))) return false;
   // A whole-library read: an unreadable subdirectory there must not hide the
-  // topics beside it. Only top-level topics are importable, because that is the
-  // layer the managed index and the sandbox boundary resolve.
+  // topics beside it. Topics live under their kind directory (`user/`,
+  // `feedback/`, `project/`, `reference/`, protected `pinned/`), which is the
+  // layer the recursive index scan and the subpath sandbox boundary resolve, so
+  // the walk's relative path is preserved rather than flattened (R3-1).
   const topics = await listTrustedMemoryMarkdownFiles(
     legacy,
     memoryBaseDir,
@@ -311,12 +310,9 @@ async function importLegacyProjectMemory(
     return [];
   });
   const imports = topics.filter(
-    (file) =>
-      path.basename(file.relativePath) !== AUTO_MEMORY_INDEX_FILENAME &&
-      file.relativePath === path.basename(file.relativePath),
+    (file) => path.basename(file.relativePath) !== AUTO_MEMORY_INDEX_FILENAME,
   );
   if (imports.length === 0) return false;
-  const owner = { cwd: projectRoot, memoryBaseDir };
   const root = getAutoMemoryRoot(projectRoot, owner);
   // Its index cannot be trusted, but the topics are the only copy, so they are
   // copied and the index is rebuilt from what landed in the current root.
@@ -326,11 +322,13 @@ async function importLegacyProjectMemory(
     async () => {
       for (const topic of imports) {
         try {
+          const destination = path.join(root, topic.relativePath);
           // `COPYFILE_EXCL` keeps a topic the project already wrote under this
           // key; the next scan reads every topic either way.
+          await fs.mkdir(path.dirname(destination), { recursive: true });
           await fs.copyFile(
             topic.resolvedPath,
-            path.join(root, topic.relativePath),
+            destination,
             fs.constants.COPYFILE_EXCL,
           );
         } catch (error) {
