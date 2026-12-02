@@ -1133,7 +1133,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     sessionId?: string;
     beforeRecordId?: string;
     cursor?: string;
-    initialPage?: boolean;
+    initialPage?: 'pending' | 'attempted';
     hasMore: boolean;
     persistedReachable?: boolean;
     loading: boolean;
@@ -1188,7 +1188,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // (`evictedOldest === false`) drops the newest blocks and leaves
           // the oldest anchor intact, so it must not trigger re-anchoring.
           if (detail.evictedOldest !== false) {
-            history.initialPage = false;
+            history.initialPage = undefined;
             history.persistedReachable = true;
             if (detail.oldestRetainedRecordId !== undefined) {
               history.beforeRecordId = detail.oldestRetainedRecordId;
@@ -1863,7 +1863,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     false;
   const awaitingInitialHistory =
     transcriptHistoryRef.current.sessionId === connection.sessionId &&
-    transcriptHistoryRef.current.initialPage === true;
+    transcriptHistoryRef.current.initialPage === 'pending';
   useEffect(() => {
     const navigationSession = {
       sessionId: connection.sessionId,
@@ -3274,7 +3274,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             transcriptHistoryRef.current = {
               sessionId: activeSession.sessionId,
               ...(initialHistoryPage
-                ? { initialPage: true }
+                ? { initialPage: 'pending' }
                 : firstPersistedRecordId !== undefined
                   ? { beforeRecordId: firstPersistedRecordId }
                   : {}),
@@ -6223,6 +6223,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               'Earlier history page exceeds the transcript retention window',
             );
           }
+          if (history.initialPage === 'pending') {
+            history.initialPage = 'attempted';
+          }
           history.hasMore = false;
           history.loading = false;
           history.capacityReached = true;
@@ -6260,7 +6263,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const { blocks } = store.getSnapshot();
         const hasCapacity =
           blocks.length < maxBlocks || blocks.some(isEvictableModLog);
-        history.initialPage = false;
+        history.initialPage = undefined;
         history.capacityReached = page.hasMore && !hasCapacity;
         history.cursor =
           nextBeforeRecordId === undefined ? page.nextCursor : undefined;
@@ -6303,6 +6306,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             error.status >= 500 ||
             error.status === 408 ||
             error.status === 429);
+        if (history.initialPage === 'pending') {
+          history.initialPage = 'attempted';
+        }
         history.hasMore = retryable;
         history.loading = false;
         history.capacityReached = false;

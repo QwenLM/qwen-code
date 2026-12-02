@@ -24748,9 +24748,25 @@ describe('DaemonSessionProvider', () => {
       workspaceCwd: '/mock-workspace',
       features: ['session_transcript_pagination', 'session_turn_navigation'],
     });
-    const getTurnIndexPage = vi.fn();
+    const sessionId = 'session-empty-replay';
+    const getTurnIndexPage = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId,
+      snapshot: 'snapshot-1',
+      totalTurns: 1,
+      start: 0,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'persisted-record',
+          kind: 'prompt' as const,
+          label: 'Persisted prompt',
+        },
+      ],
+    }));
+    const initialPage = createDeferred<never>();
     const session = createMockSession({
-      sessionId: 'session-empty-replay',
+      sessionId,
       historyHasMore: true,
       lastEventId: 50,
       replayPartial: true,
@@ -24759,9 +24775,7 @@ describe('DaemonSessionProvider', () => {
     });
     sdkMocks.sessions.push(session);
     sdkMocks.getSessionTranscriptPage
-      .mockRejectedValueOnce(
-        new DaemonHttpError(422, undefined, 'Read timed out'),
-      )
+      .mockImplementationOnce(() => initialPage.promise)
       .mockResolvedValueOnce({
         v: 1,
         sessionId: session.sessionId,
@@ -24782,10 +24796,12 @@ describe('DaemonSessionProvider', () => {
         ],
       });
     let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
+    let navigation: ReturnType<typeof useDaemonTurnNavigationStore> | undefined;
     let blocks: readonly DaemonTranscriptBlock[] = [];
 
     function Harness() {
       history = useDaemonTranscriptHistory();
+      navigation = useDaemonTurnNavigationStore();
       blocks = useDaemonTranscriptBlocks();
       return null;
     }
@@ -24794,8 +24810,25 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       historyPageSize: 25,
     });
-    expect(history).toMatchObject({ loading: false, paginationError: true });
+    expect(history?.loading).toBe(true);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+    });
     expect(getTurnIndexPage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      initialPage.reject(new DaemonHttpError(422, undefined, 'Read timed out'));
+    });
+    await vi.waitFor(() =>
+      expect(navigation?.getSnapshot()).toMatchObject({
+        mode: 'ready',
+        totalTurns: 1,
+      }),
+    );
+    expect(history).toMatchObject({ loading: false, paginationError: true });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledOnce();
     expect(blocks).toEqual([]);
     await act(async () => {
       await history?.loadMore({ force: true });
@@ -24811,6 +24844,8 @@ describe('DaemonSessionProvider', () => {
       [session.sessionId, request],
     ]);
     expect(history).toMatchObject({ hasMore: false, paginationError: false });
+    expect(getTurnIndexPage).toHaveBeenCalledOnce();
+    expect(navigation?.getSnapshot().mode).toBe('ready');
     expect(
       blocks.map((block) => ('text' in block ? block.text : undefined)),
     ).toEqual(['persisted prompt']);
