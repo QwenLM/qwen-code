@@ -2280,6 +2280,49 @@ describe('GitHub PR comment activity', () => {
     });
   });
 
+  it('classifies missing gh, non-zero exit, timeout, and invalid JSON on fetchGitHubPullRequestCommentActivity', async () => {
+    // Missing gh binary -> cli_unavailable
+    mockExecError('spawn gh ENOENT', { code: 'ENOENT' });
+    const unavailable = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(unavailable.kind).toBe('cli_unavailable');
+
+    // Non-zero exit with stderr -> failed carrying stderr message
+    mockExecError('Command failed', {
+      code: 1,
+      stderr: 'HTTP 502: Bad Gateway',
+    });
+    const nonZero = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(nonZero).toEqual({
+      kind: 'failed',
+      message: 'HTTP 502: Bad Gateway',
+    });
+
+    // Killed timeout -> failed naming the timeout
+    mockExecError('killed', { killed: true, signal: 'SIGTERM', code: null });
+    const timedOut = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(timedOut.kind).toBe('failed');
+    if (timedOut.kind === 'failed') {
+      expect(timedOut.message).toContain('timed out');
+    }
+
+    // Invalid JSON -> failed
+    mockStdout('not-json');
+    const badJson = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(badJson.kind).toBe('failed');
+  });
+
   it('tracks failingChecksTotal beyond the 20-name display cap', () => {
     const rollup = Array.from({ length: 25 }, (_, index) => ({
       __typename: 'CheckRun',

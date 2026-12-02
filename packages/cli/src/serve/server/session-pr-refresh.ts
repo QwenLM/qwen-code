@@ -889,6 +889,7 @@ export function startSessionPrRefreshTimer(deps: {
   | {
       dispose(): void;
       stopWatch(): Promise<void>;
+      whenIdle(): Promise<void>;
       drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
     }
   | undefined {
@@ -1133,6 +1134,9 @@ export function startSessionPrRefreshTimer(deps: {
   };
   return {
     dispose,
+    whenIdle(): Promise<void> {
+      return tickIdle();
+    },
     /**
      * Stop the PR watch in the order master §2 requires: stop the timer, let
      * the in-flight observation, restores and admissions settle, then release

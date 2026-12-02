@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -47,6 +47,7 @@ import {
   writePrWatchStateSync,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
+import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
 import {
   refreshWorkspaceSessionPrStates,
   resolveSessionPrRefreshIntervalMs,
@@ -4952,19 +4953,9 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrDrainDeps,
     });
     try {
-      // Wait for `finally { scheduleNext() }` so every async fs commit of the
-      // tick finishes and re-arms the 5m timer before advancing fake time.
-      const waitTickSettled = (): Promise<void> =>
-        vi.waitFor(
-          () => {
-            expect(vi.getTimerCount()).toBe(1);
-          },
-          { timeout: SETTLE_WAIT_MS },
-        );
-
       await vi.advanceTimersByTimeAsync(60_000);
       await sweepDone(trustedRuntime, 1);
-      await waitTickSettled();
+      await handle?.whenIdle();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
       // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
       expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
@@ -4979,7 +4970,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
       expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
         'absent',
       );
@@ -4993,7 +4984,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
       expect(existsSync(path.join(watchDirB, 'owner.pid'))).toBe(true);
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(false);
     } finally {
@@ -5067,14 +5058,6 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrDrainDeps,
     });
     try {
-      const waitTickSettled = (): Promise<void> =>
-        vi.waitFor(
-          () => {
-            expect(vi.getTimerCount()).toBe(1);
-          },
-          { timeout: SETTLE_WAIT_MS },
-        );
-
       // Tick 1 on watchDirA: baseline open/head-a/passing.
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(
@@ -5083,7 +5066,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
 
       // Switch to watchDirB (unsubscribed) while PR #42 advances head to 'b' and fails CI.
       currentDir = watchDirB;
@@ -5096,7 +5079,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
 
       // Switch back to watchDirA (subscribed): first tick refreshes watchDirA
       // to head-b/failing WITHOUT queuing stale gap transitions into pending.
@@ -5108,7 +5091,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
       const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
@@ -5127,7 +5110,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         },
         { timeout: SETTLE_WAIT_MS },
       );
-      await waitTickSettled();
+      await handle?.whenIdle();
       const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
       expect(afterNextTick.kind).toBe('state');
       if (afterNextTick.kind === 'state') {
@@ -5143,6 +5126,78 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       handle?.dispose();
       await removeTempTree(watchDirA);
       await removeTempTree(watchDirB);
+    }
+  });
+
+  it('does not record activeWatchDir when drainNow is blocked by a live foreign owner (C2 / F3)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-c2-blocked-'),
+    );
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      { stdio: 'ignore' },
+    );
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const scanBindings = vi.fn();
+    const locks = new PathMutexRegistry();
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks,
+        wakeDormant: false,
+        scanBindings,
+        resolveRuntime: () => trustedRuntime,
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      const childPid = sleeper.pid!;
+      const childToken = readPidfileProcessToken(childPid);
+      await fsp.writeFile(
+        prWatchOwnerPath(watchDir),
+        JSON.stringify({
+          ...buildPrWatchOwnerRecord(),
+          pid: childPid,
+          procStart: childToken,
+        }),
+      );
+
+      await handle?.drainNow(trustedCwd);
+      expect(scanBindings).not.toHaveBeenCalled();
+
+      stderrSpy.mockClear();
+      await handle?.stopWatch();
+      // Because claim was blocked, activeWatchDir stayed undefined and
+      // stopWatch took the inert path without attempting to release the
+      // foreign owner record.
+      const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(logged).not.toContain('kept the owner record');
+      expect(existsSync(prWatchOwnerPath(watchDir))).toBe(true);
+      expect(
+        JSON.parse(await fsp.readFile(prWatchOwnerPath(watchDir), 'utf8')).pid,
+      ).toBe(childPid);
+    } finally {
+      sleeper.kill('SIGTERM');
+      stderrSpy.mockRestore();
+      handle?.dispose();
+      await removeTempTree(watchDir);
     }
   });
 });

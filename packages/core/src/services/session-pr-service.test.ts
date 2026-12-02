@@ -955,6 +955,24 @@ describe('updateSessionPrStates', () => {
     expect((await read())?.[0]?.activity).toBeUndefined();
   });
 
+  it('preserves existing activity when updateSessionPrStates updates state without an activity payload', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      reviewDecision: 'changes_requested' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    // Repeating the same state without an activity payload must be a no-op (0 writes),
+    // proving the `fetched.activity ?? entry.activity` fallback avoids churn.
+    expect(await update(stamp(100, 'open'))).toBe(0);
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect(await read()).toEqual([
+      { ...entry(100), state: 'merged', activity },
+    ]);
+  });
+
   it('returns 0 when the sidecar is absent', async () => {
     expect(await update(stamp(100, 'merged'))).toBe(0);
   });

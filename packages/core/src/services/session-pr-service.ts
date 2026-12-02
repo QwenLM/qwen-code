@@ -116,7 +116,8 @@ export const SESSION_PR_LIST_LIMIT = 10;
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
 export const SESSION_PR_URL_MAX_LENGTH = 2048;
-const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -223,7 +224,7 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
           (name) =>
             typeof name === 'string' &&
             name.length > 0 &&
-            name.length <= 512 &&
+            name.length <= SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH &&
             !hasControlCharacter(name),
         ))) &&
     (v['failingChecksTotal'] === undefined ||

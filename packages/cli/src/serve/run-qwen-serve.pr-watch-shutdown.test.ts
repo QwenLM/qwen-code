@@ -106,10 +106,11 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     fs.mkdirSync(workspace);
     const stopWatch = vi.fn(async () => {});
     const dispose = vi.fn();
+    const whenIdle = vi.fn(async () => {});
     const drainNow = vi.fn(async () => {});
     const start = vi
       .spyOn(refreshModule, 'startSessionPrRefreshTimer')
-      .mockReturnValue({ dispose, stopWatch, drainNow });
+      .mockReturnValue({ dispose, stopWatch, whenIdle, drainNow });
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
       () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
     );
@@ -166,6 +167,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -277,6 +279,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -391,6 +394,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -550,6 +554,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -718,6 +723,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -810,6 +816,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockReturnValue({
       dispose: vi.fn(),
       stopWatch: vi.fn(async () => {}),
+      whenIdle: vi.fn(async () => {}),
       drainNow,
     });
     let app: { locals: Record<string, unknown> } | undefined;

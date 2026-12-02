@@ -24,6 +24,10 @@ import {
 } from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
+  SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import {
   isLocalIdentity,
@@ -327,8 +331,10 @@ export function parsePrWatchState(
   if (
     state.failingChecks !== undefined &&
     (!Array.isArray(state.failingChecks) ||
-      state.failingChecks.length > 5 ||
-      !state.failingChecks.every((name) => isSafeText(name, 512)))
+      state.failingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.failingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
   ) {
     return null;
   }
