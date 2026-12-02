@@ -346,6 +346,97 @@ describe('auto-memory storage scaffold', () => {
     ).resolves.toContain('(pnpm.md)');
   });
 
+  it('imports the legacy topics when a scaffold precedes the first read (R4-1)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    await seedTopic(legacyRoot(runtimeDir, projectRoot), 'old', 'Old fact.\n');
+    // A daemon/dream session scaffolds before any read. The old timestamp gate
+    // compared a cursor and a `meta.json` written from the same instant, so it
+    // treated the scaffold as a written project and lost the whole library.
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
+
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+      '(old.md)',
+    );
+
+    // The import is recorded, so clearing the index later is not re-imported.
+    await fs.writeFile(getAutoMemoryIndexPath(projectRoot, owner), '', 'utf-8');
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
+  });
+
+  it('keeps the current root topic over a same-named legacy topic (R4-4)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    await seedTopic(
+      legacyRoot(runtimeDir, projectRoot),
+      'role',
+      'Legacy role.\n',
+    );
+    await seedTopic(
+      getAutoMemoryRoot(projectRoot, owner),
+      'role',
+      'Current role.\n',
+    );
+
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+      '(role.md)',
+    );
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    await expect(
+      fs.readFile(path.join(current, 'role.md'), 'utf-8'),
+    ).resolves.toContain('Current role');
+    await expect(
+      fs.readFile(
+        path.join(legacyRoot(runtimeDir, projectRoot), 'role.md'),
+        'utf-8',
+      ),
+    ).resolves.toContain('Legacy role');
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'does not import a topic through a symlinked kind directory (R4-2)',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+      const legacy = legacyRoot(runtimeDir, projectRoot);
+      await fs.mkdir(path.join(legacy, 'user'), { recursive: true });
+      await fs.writeFile(
+        path.join(legacy, 'user', 'role.md'),
+        '---\nname: role\ndescription: t\ntype: user\n---\n\nRole fact.\n',
+        'utf-8',
+      );
+      const current = getAutoMemoryRoot(projectRoot, owner);
+      const outside = path.join(tempDir, 'outside');
+      await fs.mkdir(current, { recursive: true });
+      await fs.mkdir(outside, { recursive: true });
+      await fs.symlink(outside, path.join(current, 'user'), 'dir');
+
+      // `commitProjectMemoryWrite` refuses a topic that resolves outside the
+      // memory root; the import must not accept the same shape and report a
+      // successful copy whose bytes landed at the link target.
+      await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
+      await expect(fs.readdir(outside)).resolves.toEqual([]);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'degrades to a read-only result when the memory base cannot be written (R4-3)',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+      await seedTopic(legacyRoot(runtimeDir, projectRoot), 'old', 'Old fact.\n');
+      const projects = path.join(runtimeDir, 'projects');
+      await fs.chmod(projects, 0o555);
+      try {
+        // The legacy directory is readable but the import cannot create the
+        // current root; the read must resolve rather than reject.
+        await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
+      } finally {
+        await fs.chmod(projects, 0o755);
+      }
+    },
+  );
+
   it('imports the kind-nested topics a shipped release wrote (R3-1)', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
@@ -491,12 +582,12 @@ describe('auto-memory storage scaffold', () => {
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacy = legacyRoot(runtimeDir, projectRoot);
     await seedTopic(legacy, 'old', 'Old fact.\n');
-    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
-    await seedTopic(
-      getAutoMemoryRoot(projectRoot, owner),
-      'new',
-      'New fact.\n',
+    // Settle the import first, then delete the imported topic: the recorded
+    // import is what keeps a now-empty root empty.
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+      '(old.md)',
     );
+    await fs.rm(path.join(getAutoMemoryRoot(projectRoot, owner), 'old.md'));
     await fs.writeFile(
       getAutoMemoryIndexPath(projectRoot, owner),
       createDefaultAutoMemoryIndex(),
@@ -512,6 +603,11 @@ describe('auto-memory storage scaffold', () => {
     const legacy = legacyRoot(runtimeDir, projectRoot);
     await seedTopic(legacy, 'old', 'Old fact.\n');
     await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
+    // The first read settles the import decision; the blank index written
+    // afterwards is the user's clearing, not a never-migrated project.
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+      '(old.md)',
+    );
     await fs.writeFile(
       getAutoMemoryIndexPath(projectRoot, owner),
       '\n',

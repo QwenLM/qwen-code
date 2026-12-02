@@ -167,6 +167,22 @@ describe('worktree memory migration', () => {
     expect(sent).toContain('old.md');
   });
 
+  it('keeps the current root body for a filename the legacy root still holds (R4-4)', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), 'Legacy body.\n');
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, 'old.md'), 'Current body.\n');
+
+    await prepareWorktreeMemoryMigration(config, oldCheckout, signal);
+
+    // `readSourceLibrary` iterates `[primary, secondary]`; the current root is
+    // primary here, so a reversal would feed the stale pre-upgrade body.
+    const sent = generateJson.mock.calls[0][0].contents[0].parts[0].text;
+    expect(sent).toContain('Current body.');
+    expect(sent).not.toContain('Legacy body.');
+  });
+
   it('still refuses a checkout whose memory the upgrade already imported', async () => {
     await fs.rm(path.dirname(source), { recursive: true, force: true });
 
