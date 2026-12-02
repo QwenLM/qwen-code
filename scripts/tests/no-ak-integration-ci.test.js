@@ -475,7 +475,7 @@ describe('no-AK integration CI wiring', () => {
       "    name: 'Integration Tests (no-AK, shard ${{ matrix.shard }}/2)'",
     );
     expect(gateJob).toContain(
-      "    needs:\n      - 'classify_pr'\n      - 'test_build'\n",
+      "    needs:\n      - 'classify_pr'\n      - 'test_build'\n      - 'lint_and_static'\n",
     );
     expect(gateJob).toContain('        shard: [1, 2]');
     expect(gateJob).toContain(
@@ -491,9 +491,6 @@ describe('no-AK integration CI wiring', () => {
     expect(resultJob).toContain(
       'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success',
     );
-    expect(
-      resultJob.split('\n').find((line) => line.startsWith('    if:')),
-    ).toBe(gateJob.split('\n').find((line) => line.startsWith('    if:')));
     // Same trust class as lint (PR code on the pool, zero secrets by
     // construction — 2026-11-02 extension of the 2026-10-31 decision),
     // never a hard-coded pool. Pin the runs-on line itself: the timeout line
@@ -505,6 +502,15 @@ describe('no-AK integration CI wiring', () => {
     const jobIf = gateJob
       .split('\n')
       .find((line) => line.startsWith('    if:'));
+    expect(jobIf).toBe(
+      resultJob
+        .split('\n')
+        .find((line) => line.startsWith('    if:'))
+        .replace(
+          '}}"',
+          "&& (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}\"",
+        ),
+    );
     expect(jobIf).toContain("needs.classify_pr.outputs.skip_ci != 'true'");
     expect(jobIf).toContain(
       "(github.event_name == 'pull_request' || github.event_name == 'merge_group')",

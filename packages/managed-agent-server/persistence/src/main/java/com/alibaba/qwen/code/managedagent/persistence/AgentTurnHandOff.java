@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
@@ -35,43 +36,43 @@ final class AgentTurnHandOff {
             String turnId, String owner, String eventEpoch, long lastEventId,
             String harnessOwner, Duration leaseDuration) {
         turnExecution.recordAdmission(tenantId, sessionId, turnId, owner, eventEpoch, lastEventId);
-        long now = clock.millis();
         // A cancelling Turn stays with the dispatcher, which delivers the cancel.
-        return jdbc.update("UPDATE ma_turn SET dispatch_owner = ?, dispatch_lease_until = ?,"
+        return jdbc.update("UPDATE ma_turn SET dispatch_owner = ?, dispatch_lease_until = "
+                        + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " gmt_modified = ?, version = version + 1 WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND dispatch_owner = ?"
                         + " AND status = 'RUNNING'",
-                harnessOwner, now + leaseDuration.toMillis(), now, tenantId, sessionId,
+                harnessOwner, leaseDuration.toMillis(), clock.millis(), tenantId, sessionId,
                 turnId, owner) == 1;
     }
 
     boolean recordStreamHandOff(String tenantId, String sessionId, String turnId, String owner,
             String eventEpoch, String harnessOwner, Duration leaseDuration) {
-        long now = clock.millis();
-        return jdbc.update("UPDATE ma_turn SET dispatch_owner = ?, dispatch_lease_until = ?,"
+        return jdbc.update("UPDATE ma_turn SET dispatch_owner = ?, dispatch_lease_until = "
+                        + ManagedSchemaTime.SQL_NOW + " + ?,"
                         + " gmt_modified = ?, version = version + 1 WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND dispatch_owner = ?"
-                        + " AND dispatch_lease_until >= ? AND harness_event_epoch = ?"
+                        + " AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW + " AND harness_event_epoch = ?"
                         + " AND status IN ('RUNNING', 'CANCELLING')",
-                harnessOwner, now + leaseDuration.toMillis(), now, tenantId, sessionId,
-                turnId, owner, now, eventEpoch) == 1;
+                harnessOwner, leaseDuration.toMillis(), clock.millis(), tenantId, sessionId,
+                turnId, owner, eventEpoch) == 1;
     }
 
-    List<DispatchTarget> findPullHeldCancels(long now, int limit) {
+    List<DispatchTarget> findPullHeldCancels(int limit) {
         return jdbc.query("SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status = 'CANCELLING'"
-                        + " AND " + HARNESS_HELD + " AND dispatch_lease_until >= ?"
-                        + " AND (retry_after IS NULL OR retry_after <= ?) AND " + PULL_HELD
+                        + " AND " + HARNESS_HELD + " AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + ") AND " + PULL_HELD
                         + " ORDER BY gmt_modified ASC LIMIT ?",
                 (row, index) -> new DispatchTarget(row.getString(1), row.getString(2), row.getString(3)),
-                now, now, limit);
+                limit);
     }
 
     /** One delivery per pace across every Java instance; the Harness's lease renewals leave retry_after alone. */
     boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace) {
-        long now = clock.millis();
-        return jdbc.update("UPDATE ma_turn SET retry_after = ?, version = version + 1 WHERE tenant_id = ?"
+        return jdbc.update("UPDATE ma_turn SET retry_after = " + ManagedSchemaTime.SQL_NOW
+                        + " + ?, version = version + 1 WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND status = 'CANCELLING' AND " + HARNESS_HELD
-                        + " AND (retry_after IS NULL OR retry_after <= ?)",
-                now + pace.toMillis(), tenantId, sessionId, turnId, now) == 1;
+                        + " AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + ")",
+                pace.toMillis(), tenantId, sessionId, turnId) == 1;
     }
 }
