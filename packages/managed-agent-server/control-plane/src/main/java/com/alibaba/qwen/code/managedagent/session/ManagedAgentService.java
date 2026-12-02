@@ -109,6 +109,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     private static final String RENAME = "RENAME_SESSION";
     private static final String UNARCHIVE = "UNARCHIVE_SESSION";
     private static final int UNBOUND_CREATE_ATTEMPTS = 3;
+    private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
@@ -341,20 +342,44 @@ public class ManagedAgentService implements UserMessagePolicy {
                 if (TransactionSynchronizationManager.isActualTransactionActive()) {
                     throw error;
                 }
-                // A committed winner can be replayed without repeating the insert and lock upgrade.
-                var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
-                if (committed != null) {
-                    requireReceiptVisibility(committed, actorId);
-                    admission = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+                // A committed winner can be replayed without repeating the insert.
+                Admission replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
                     break;
                 }
                 if (attempt == UNBOUND_CREATE_ATTEMPTS) {
                     throw error;
                 }
+                pauseBeforeCreateRetry(attempt, error);
+                replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
+                if (replay != null) {
+                    admission = replay;
+                    break;
+                }
             }
         }
         dispatch(tenantId, admission);
         return response(admission);
+    }
+
+    private Admission replayCommittedCreation(String tenantId, String actorId,
+            String idempotencyKey, String requestDigest) {
+        var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (committed == null) {
+            return null;
+        }
+        requireReceiptVisibility(committed, actorId);
+        return store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
+    }
+
+    private static void pauseBeforeCreateRetry(int attempt, CreationDeadlockException error) {
+        try {
+            Thread.sleep(UNBOUND_CREATE_RETRY_BACKOFF_MS << (attempt - 1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId,

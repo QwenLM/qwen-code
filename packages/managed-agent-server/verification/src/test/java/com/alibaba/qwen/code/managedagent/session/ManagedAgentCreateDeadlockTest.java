@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -10,15 +12,20 @@ import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,6 +66,84 @@ class ManagedAgentCreateDeadlockTest {
                 error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
         verify(store, never()).replayCommand(eq("tenant"), eq("CREATE_SESSION"), eq("key"), anyString());
         verifyAttempts(1);
+    }
+
+    @Test
+    void replaysAfterBackoffWhenWinnerCommitsBeforeRetry() {
+        var session = mock(SessionRecord.class);
+        when(session.tenantId()).thenReturn("tenant");
+        when(session.sessionId()).thenReturn("session");
+        when(session.ownerOnly()).thenReturn(true);
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+        when(workspaces.isSessionOwner("tenant", "actor", "session")).thenReturn(true);
+        var command = new CommandRecord("tenant", "CREATE_SESSION", "key", "digest", "session",
+                null, "COMPLETED", null, null, 0, 0);
+        when(store.findCommand("tenant", "CREATE_SESSION", "key"))
+                .thenReturn(Optional.empty(), Optional.empty(), Optional.of(command));
+        failCreate(new CreationDeadlockException(new SQLException("deadlock", "40001", 1213)));
+        when(store.replayCommand(eq("tenant"), eq("CREATE_SESSION"), eq("key"), anyString()))
+                .thenReturn(new Admission("session", null, true, false));
+
+        var replay = create();
+
+        assertThat(replay.sessionId()).isEqualTo("session");
+        assertThat(replay.replayed()).isTrue();
+        verifyAttempts(1);
+    }
+
+    @Test
+    void stopsRetryingWhenInterruptedDuringBackoff() {
+        var failure = new CreationDeadlockException(new SQLException("deadlock", "40001", 1213));
+        failCreate(failure);
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(this::create).isSameAs(failure);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+        verifyAttempts(1);
+    }
+
+    @Test
+    void retriesAndReturnsFreshAdmissionWhenNoReceiptCommitted() {
+        when(store.insertSessionCommand(eq("tenant"), eq("actor"), eq("CREATE_SESSION"), eq("key"), anyString(),
+                eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull()))
+                .thenThrow(new CreationDeadlockException(new SQLException("deadlock", "40001", 1213)))
+                .thenReturn(new Admission("retried", null, false, false));
+
+        var created = create();
+
+        assertThat(created.sessionId()).isEqualTo("retried");
+        assertThat(created.replayed()).isFalse();
+        verifyAttempts(2);
+    }
+
+    @Test
+    void storeTranslatesOnlyMysqlDeadlockVictimsOnUnboundCreate() {
+        var injected = new AtomicReference<RuntimeException>();
+        var jdbc = new JdbcTemplate() {
+            @Override
+            public int update(String sql, Object... args) {
+                throw injected.get();
+            }
+        };
+        var realStore = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
+                ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+
+        var deadlock = new CannotAcquireLockException("deadlock", new SQLException("deadlock", "40001", 1213));
+        injected.set(deadlock);
+        assertThatThrownBy(() -> realStore.insertSessionCommand("tenant", "actor", "CREATE_SESSION", "key", "digest",
+                "qwen-code", null, "title", List.of(), null))
+                .isInstanceOf(CreationDeadlockException.class)
+                .hasCause(deadlock);
+
+        var lockWait = new CannotAcquireLockException("lock wait", new SQLException("lock wait", "HY000", 1205));
+        injected.set(lockWait);
+        assertThatThrownBy(() -> realStore.insertSessionCommand("tenant", "actor", "CREATE_SESSION", "key", "digest",
+                "qwen-code", null, "title", List.of(), null))
+                .isSameAs(lockWait);
     }
 
     @Test

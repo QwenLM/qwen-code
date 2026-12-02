@@ -111,7 +111,7 @@ final class AgentSessionAdmissions {
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
         try {
             if (!requireCreationScope(tenantId, idempotencyKey, false)) {
-                var receipt = ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, true);
+                var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
                 if (receipt == null) {
                     throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
                 }
@@ -438,8 +438,8 @@ final class AgentSessionAdmissions {
         } catch (DuplicateKeyException existing) {
             // The independently persisted creation-mode claim cannot be overwritten by replay.
         }
-        ManagedReceipts.Receipt existing = ManagedReceipts.find(jdbc, namespace, tenantId, scope,
-                tenantId, idempotencyKey, true);
+        ManagedReceipts.Receipt existing = ManagedReceipts.findShared(jdbc, namespace, tenantId, scope,
+                tenantId, idempotencyKey);
         if (existing == null
                 || !Boolean.valueOf(workspaceBound).equals(existing.workspaceBound())) {
             throw new ManagedAgentException(409, "idempotency_conflict",
