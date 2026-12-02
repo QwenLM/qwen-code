@@ -8,7 +8,20 @@
 import type { SkillDefinition, SkillLoadError, SkillSource } from './types.js';
 import { logger } from './internal.js';
 import type { ResourceChangeEvent } from '../../core/types.js';
-import type { SkillProviderContribution } from './providers/skillProvider.js';
+import {
+  createProjectResourcePaths,
+  type ProjectResourcePathOptions,
+} from '../../paths/resourcePaths.js';
+import type {
+  SkillDirectorySet,
+  SkillProvider,
+  SkillProviderContribution,
+} from './providers/skillProvider.js';
+import {
+  getProjectSkillDirectorySets,
+  ProjectSkillProvider,
+} from './providers/projectSkillProvider.js';
+import { UserSkillProvider } from './providers/userSkillProvider.js';
 import type {
   SkillResourceView,
   SkillResourceSnapshot,
@@ -55,6 +68,36 @@ export function normalizeSkillCandidates(
 }
 
 export type { SkillDirectorySet } from './providers/skillProvider.js';
+
+/** Load static candidates once in the same scope order as a session. */
+export async function loadStaticSkillCandidates(options: {
+  project?: ProjectResourcePathOptions & {
+    additionalDirectories: readonly string[];
+    loadFromAgentsDirectory: boolean;
+    skipWorkspace: boolean;
+  };
+  user?: SkillDirectorySet;
+}): Promise<SkillDefinition[]> {
+  const { project, user } = options;
+  const providers: SkillProvider[] = [];
+  if (project) {
+    const directories = getProjectSkillDirectorySets(
+      createProjectResourcePaths(project),
+      project.additionalDirectories,
+      project.loadFromAgentsDirectory,
+    );
+    if (project.skipWorkspace) directories.shift();
+    providers.push(new ProjectSkillProvider(directories));
+  }
+  if (user) providers.push(new UserSkillProvider(user));
+
+  const candidates: SkillDefinition[] = [];
+  for (const provider of providers) {
+    const { skills, source } = await provider.load();
+    candidates.push(...normalizeSkillCandidates(skills, source));
+  }
+  return candidates;
+}
 
 export class SkillCandidateView implements SkillResourceView {
   private readonly listeners = new Set<SkillResourceChangeListener>();

@@ -104,7 +104,7 @@ function setup(options: SetupOptions = {}) {
   const config = (options.manager === 'absent'
     ? {}
     : {
-        getMcpClientManager: () =>
+        getSessionMcpManager: () =>
           options.manager === 'missing' ? undefined : { registerSdkMcpClients },
       }) as unknown as Config;
 
