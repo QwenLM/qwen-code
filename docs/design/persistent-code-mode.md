@@ -16,6 +16,8 @@ The session Config owns a lazily started child. Cells run sequentially in a shar
 
 ## Tool calls and verification
 
+The default main-session REPL system prompt shows two calls on the same JSON file. The first reads and parses the file into `rows` and prints the total count. The second filters the retained rows and prints the error count.
+
 On resume, the first new main-session model request explains that bindings from restored history are unavailable. The notice is scoped to the new evaluator, including a reload of the same session ID. Fresh sessions and context compaction do not trigger it. The persistent `exec` description shows how to retry an awaited initializer with a top-level `var` of the same name.
 
 After successful main-session compaction, including fast compaction, the model can reuse bindings from the live JavaScript runtime. The request includes a names-only reminder capped at 200 identifiers and 4,096 UTF-8 bytes for the list, with an omitted count. The evaluator supplies global names and initialized top-level lexical declarations, including destructuring. After a failed cell, the inventory can omit a lexical name that shadows an existing global property when confirming it could invoke a getter. Resetting or replacing it clears the reminder. A fresh or empty runtime contributes no list. [Prime Agent compaction notice](https://github.com/PrimeIntellect-ai/prime-agent/blob/e955fba0803be8450ade01644e3d8082052ae763/crates/pa-core/src/session_engine/ipython_state.rs#L116-L226)

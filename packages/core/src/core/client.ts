@@ -679,6 +679,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
       | 'getShellExecutionSandbox'
@@ -708,6 +709,7 @@ export function getMainSessionBaseSystemPrompt(
         {
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
+          persistentExec: !!config.getCodeModeSession?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:

@@ -271,6 +271,7 @@ export function getCustomSystemPrompt(
 export interface PromptToolSurface {
   declaredTools?: ReadonlySet<string>;
   agentReachable?: boolean;
+  persistentExec?: boolean;
   executionSandboxFilesystem?: 'read-only' | 'workspace-write';
   executionSandboxBackend?: 'bwrap' | 'landlock';
   executionSandboxNetwork?: 'open' | 'closed';
@@ -443,8 +444,8 @@ When requested to perform tasks like fixing bugs, adding features, refactoring, 
  * Builds the "Using Your Tools" section.
  *
  * In CodeModeOnly the model can only call `exec`, so the Direct-mode text would
- * name a tool surface it does not have. The mechanics of `exec` itself live in
- * its tool description; this section carries only policy.
+ * name a tool surface it does not have. Detailed execution mechanics live in
+ * the `exec` tool description.
  */
 function getToolGuidanceSection(
   codeModeOnly: boolean,
@@ -458,10 +459,16 @@ function getToolGuidanceSection(
     ? `'${ToolNames.TODO_WRITE}', '${ToolNames.AGENT}' and the other direct controls`
     : `'${ToolNames.AGENT}' and the other direct controls`;
   if (codeModeOnly) {
+    const replGuidance = surface?.persistentExec
+      ? `- **Reuse data across calls:** In the main session's persistent REPL, keep intermediate data in top-level variables and print only what you need for the next decision.
+  - First exec, count the entries in a small JSON array: \`var rows = JSON.parse((await tools.${ToolNames.READ_FILE}({ file_path: '/path/to/events.json' })).output); text(rows.length);\`
+  - Later exec, count errors in the same data: \`text(rows.filter(row => row.level === 'error').length);\`
+`
+      : '';
     return `
 ## Using Your Tools
 - **Calling Convention:** Ordinary tools exist only inside '${ToolNames.EXEC}', as \`tools.<jsName>(args)\`. Every other tool declared to you — ${directControls} — is called directly and is not reachable through \`tools\`.
-- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
+${replGuidance}- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
 - **Prefer Dedicated Tools:** Do NOT use \`tools.${ToolNames.SHELL}\` to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
   - To read files use \`tools.${ToolNames.READ_FILE}\` instead of cat, head, tail, or sed
   - To edit files use \`tools.${ToolNames.EDIT}\` instead of sed or awk

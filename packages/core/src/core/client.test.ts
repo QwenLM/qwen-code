@@ -15732,6 +15732,7 @@ Other open files:
         {
           declaredTools: new Set(),
           agentReachable: false,
+          persistentExec: false,
           executionSandboxFilesystem: undefined,
           executionSandboxBackend: undefined,
           executionSandboxNetwork: undefined,
