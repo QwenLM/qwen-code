@@ -1,32 +1,40 @@
 name: 'Approval gate signal'
 
-# A review event runs the PR's own copy of a workflow, so this one only
-# records which PR was reviewed. approval-gate.yml picks that up through
-# workflow_run, which runs main's copy, and posts the status itself. The
-# artifact is the only way to pass the number: workflow_run carries no
-# pull_requests entry for a fork PR.
+# Fork pull_request_review runs receive no repository secrets and a read-only
+# GITHUB_TOKEN, so this workflow only records which PR was reviewed in its
+# run-name. approval-gate.yml picks that up through workflow_run on main with
+# repository secrets and statuses: write.
 on:
   pull_request_review:
     types:
       - 'submitted'
       - 'dismissed'
 
+run-name: 'Approval gate #${{ github.event.pull_request.number }}'
+
 permissions: {}
+
+defaults:
+  run:
+    shell: 'bash'
 
 jobs:
   signal:
     name: 'Record reviewed PR'
+    # Only decisive review actions can change the approval gate. Dismissals
+    # always signal (only maintainers can dismiss, and a removed collaborator's
+    # dismissed review must still re-evaluate); submitted approvals/change
+    # requests require OWNER/MEMBER/COLLABORATOR so external accounts on public
+    # PRs cannot wake runners or flicker pending.
+    if: >-
+      ${{ github.event.action == 'dismissed'
+        || ((github.event.review.state == 'approved'
+            || github.event.review.state == 'changes_requested')
+          && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     steps:
-      - name: 'Write PR number'
+      - name: 'Signal reviewed PR'
         env:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
-        run: 'echo "${PR_NUMBER}" > pr-number'
-
-      - name: 'Upload PR number'
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
-        with:
-          name: 'approval-gate-pr'
-          path: 'pr-number'
-          retention-days: 1
+        run: 'echo "Signaled PR #${PR_NUMBER}"'
