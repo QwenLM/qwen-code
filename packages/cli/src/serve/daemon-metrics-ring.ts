@@ -242,6 +242,13 @@ export class DaemonMetricsRing {
     if (route && Number.isFinite(durationMs) && durationMs >= 0) {
       const isSlow = durationMs >= DEFAULT_SLOW_ROUTE_MIN_MS;
       let acc = this.curRoutes.get(route);
+      // A sampler stall leaves the open window spanning the gap. Drop the
+      // stale entry before folding, or the pre-gap peak would be merged into
+      // post-gap traffic and still surface as a recent hotspot.
+      if (acc && nowMs - acc.lastSeenAtMs > RECENT_ROUTE_WINDOW_MS) {
+        this.curRoutes.delete(route);
+        acc = undefined;
+      }
       if (!acc) {
         if (this.curRoutes.size >= MAX_ROUTES_PER_WINDOW && isSlow) {
           // Pathological backstop (cap 256 sits above the daemon's ~155 route

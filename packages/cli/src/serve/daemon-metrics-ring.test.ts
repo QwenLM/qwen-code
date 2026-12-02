@@ -326,6 +326,24 @@ describe('DaemonMetricsRing', () => {
     expect(
       boundaryRing.slowRoutesSnapshot({ nowMs: 61_001 }).map((r) => r.route),
     ).toEqual(['GET /fresh']);
+
+    // Same route completing again after the gap, with no seal in between: the
+    // open window must not fold the pre-gap peak into the post-gap traffic.
+    const spanningRing = new DaemonMetricsRing({ capacity: 20 });
+    spanningRing.recordRequest(2_000, 200, 'GET /same', 1_000);
+    spanningRing.recordRequest(30, 200, 'GET /same', 601_000);
+    expect(spanningRing.slowRoutesSnapshot({ nowMs: 601_000 })).toEqual([]);
+    spanningRing.recordRequest(700, 200, 'GET /same', 601_100);
+    expect(spanningRing.slowRoutesSnapshot({ nowMs: 601_100 })).toEqual([
+      {
+        route: 'GET /same',
+        count: 2,
+        maxMs: 700,
+        avgMs: 365,
+        slowCount: 1,
+        lastSeenAtMs: 601_100,
+      },
+    ]);
   });
 
   it('keeps active routes above 155 templates and enforces the 256-route cap with peak-preserving eviction', () => {
