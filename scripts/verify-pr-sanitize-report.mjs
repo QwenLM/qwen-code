@@ -662,8 +662,18 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       if (fenceContainer && /\S/.test(inner) && leadSpaces < fi) {
         return { ok: false, reason: 'open-fence' };
       }
-      const afterFi = inner.slice(Math.min(fi, leadSpaces));
-      const cm = afterFi.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      // A closing fence may be indented at most three columns FROM ITS
+      // CONTAINER's start. Inside a container that start is `fi`, so stripping
+      // `fi` first is right; at top level the container start is column 0, so
+      // the allowance is three columns absolute — stripping `fi` there would
+      // grant `fi + 3` and close a fence the renderer keeps open.
+      const closerSource = fenceContainer
+        ? inner.slice(Math.min(fi, leadSpaces))
+        : inner;
+      const cm =
+        fenceContainer || leadSpaces <= 3
+          ? closerSource.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
+          : null;
       if (cm && cm[1][0] === fc && cm[1].length >= fl) {
         inFence = false;
         fenceBq = 0;
@@ -743,8 +753,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       // continuation inert until a blank line ends it.
       rendered = escText(line);
       if (hosted.length > 0) collectRefImgLabels(line, usedImgLabels);
-    } else if (!blank && refDefTitlePending && /^[ \t]/.test(line)) {
+    } else if (!blank && refDefTitlePending && /^[ \t]|^["'(]/.test(line)) {
       // Continuation title line of a multi-line link reference definition.
+      // CommonMark allows the title on the next line with OR without leading
+      // whitespace, so an unindented title delimiter counts too; the match is
+      // kept to delimiters (not "any next line") so ordinary prose after a
+      // definition is still rendered.
       rendered = escUrl(line);
       refDefTitlePending = false;
     } else if (indented) {
@@ -827,10 +841,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       }
     }
 
-    if (
-      startsHtmlBlock ||
-      (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered))
-    ) {
+    // Enter the HTML-block state from the EMITTED line, never the raw one: a
+    // line diverted through escText (open code span, carried bracket/comment
+    // state, indented) is literal text, and arming `inHtml` from its raw
+    // spelling would suppress fence detection on the following lines while the
+    // renderer still opens a fence there.
+    if (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered)) {
       inHtml = true;
     }
     const isHeadingOrHr =

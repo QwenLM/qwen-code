@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -5288,6 +5289,86 @@ describe('qwen-triage verify hardening', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // Render-level oracle: text-level open/close counts cannot see an emitted
+  // closer the renderer consumes, nor an emitted fence it does not recognise.
+  // The invariant that matters is that whatever the publisher appends AFTER the
+  // report renders at live <details> depth 0, so two real CommonMark renderers
+  // decide it here rather than a regex over the emitted text.
+  it('keeps publisher-appended content at fold depth 0 in real renderers', async () => {
+    const cliRequire = createRequire(
+      join(process.cwd(), 'packages', 'cli', 'package.json'),
+    );
+    const coreRequire = createRequire(
+      join(process.cwd(), 'packages', 'core', 'package.json'),
+    );
+    const MarkdownIt = cliRequire('markdown-it');
+    const { marked } = coreRequire('marked');
+    const md = new MarkdownIt({ html: true });
+    const { sanitizeVerifyReport } = await import(
+      '../verify-pr-sanitize-report.mjs'
+    );
+    const depth = (html) => {
+      let d = 0;
+      for (const m of html.matchAll(/<(\/?)(details)\b[^>]*>/g)) {
+        d += m[1] ? -1 : 1;
+      }
+      return d;
+    };
+    const MARK = 'ZZPUBLISHERZZ';
+    const cases = {
+      // F5-1 W1: next-line reference-definition title WITHOUT indentation.
+      w1RefTitleNoIndent:
+        '<details>\n<summary>中文摘要</summary>\n\n判定 text\n\n[ref]: https://e.com\n"</details>"\n\n</details>\n\nREPORT-END\n',
+      // F5-1 W2: top-level fence whose closer is indented past column 3.
+      w2CloserIndent:
+        '<details>\n<summary>中文摘要</summary>\n\n判定 text\n\n ```\ncode\n    ```\n\nREPORT-END\n',
+      // F5-1 W3: an escaped closer must not arm the HTML-block state.
+      w3EscapedCloser:
+        '<details>\n<summary>中文摘要</summary>\n\n判定 text\n\n`open\n  </details>\n```\n\nREPORT-END\n',
+      // Previously reported entrances, re-checked at render level.
+      refTitleIndented:
+        '<details>\n<summary>F</summary>\n\nbody\n\n[ref]: https://e.com\n "</details>"\n\n</details>\n\nREPORT-END\n',
+      refImageAlt:
+        '<details>\n\n![cap </details>][r]\n\nbody\n\n</details>\n\nREPORT-END\n',
+      htmlCommentGt:
+        '<details>\n<summary>F</summary>\n\n<!-- note > </details> -->\n\nbody\n\n</details>\n\nREPORT-END\n',
+      htmlAttr:
+        '<details>\n<summary>F</summary>\n\n<span title="</details>">\nbody\n\n</details>\n\nREPORT-END\n',
+      linkTitle:
+        '<details>\n<summary>F</summary>\n\n[t](https://e.com "</details>")\n\n</details>\n\nREPORT-END\n',
+      indentedCloser:
+        '<details>\n<summary>F</summary>\n\nQuoted:\n\n    </details>\n\nbody\n\n</details>\n\nREPORT-END\n',
+      // Shapes that must keep RENDERING (not degrade) and still balance.
+      topLevelIndentedFence: '  ```js\nconst x = 1;\n  ```\n\nREPORT-END\n',
+      blockquoteFence:
+        '<details>\n<summary>F</summary>\n\n> ```html\n> </details>\n> ```\n\n</details>\n\nREPORT-END\n',
+      listFence:
+        '<details>\n<summary>F</summary>\n\n- ```html\n  </details>\n  ```\n\n</details>\n\nREPORT-END\n',
+      oneLineFold:
+        '<details><summary>中文摘要</summary>结论</details>\n\n<details>\n<summary>More</summary>\n\nx\n\n</details>\n\nREPORT-END\n',
+    };
+    for (const [name, source] of Object.entries(cases)) {
+      const res = sanitizeVerifyReport(source, '');
+      // Mirror the publisher: unfolded output, or the escaped-pre fallback.
+      const body = res.ok
+        ? res.output
+        : `<details>\n<summary>Verification report (report.md, escaped fallback)</summary>\n\n<pre><code>${source.replace(/</g, '&lt;')}</code></pre>\n\n</details>\n`;
+      const published = `${body}\n\n${MARK}\n`;
+      for (const [engine, html] of [
+        ['markdown-it', md.render(published)],
+        ['marked', marked.parse(published)],
+      ]) {
+        const at = html.indexOf(MARK);
+        expect(at, `${name}/${engine} marker present`).toBeGreaterThan(-1);
+        expect(depth(html.slice(0, at)), `${name}/${engine} depth`).toBe(0);
+      }
+    }
+    // These three must still RENDER rather than degrade to the fallback.
+    expect(sanitizeVerifyReport(cases.topLevelIndentedFence, '').ok).toBe(true);
+    expect(sanitizeVerifyReport(cases.blockquoteFence, '').ok).toBe(true);
+    expect(sanitizeVerifyReport(cases.listFence, '').ok).toBe(true);
   });
 
   it('escapes and size-caps the verify report body', () => {
