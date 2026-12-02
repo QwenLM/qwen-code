@@ -192,8 +192,15 @@ describe('CUA release workflow', () => {
     const installIndex = index(
       'Clean-install Windows SDK from packaged payload',
     );
-    const uploadIndex = steps.findIndex(
-      (step) => step.uses === 'actions/upload-artifact@v4',
+    // Pinned to the literal revision, not any 40-hex one: `build-windows`
+    // uploads through an API the v4 download step in this same workflow reads,
+    // so an older or incompatible commit keeps the index resolving while the
+    // pairing only breaks on a `cua-driver-rs-v*` tag push.
+    const uploadIndex = steps.findIndex((step) =>
+      /^actions\/upload-artifact@[0-9a-f]{40}$/.test(step.uses ?? ''),
+    );
+    expect(steps[uploadIndex]?.uses).toBe(
+      'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',
     );
 
     expect(job.permissions).toEqual({ contents: 'read' });
