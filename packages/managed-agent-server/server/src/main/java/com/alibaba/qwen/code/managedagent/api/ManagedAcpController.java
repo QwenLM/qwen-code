@@ -49,8 +49,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -381,9 +383,9 @@ public class ManagedAcpController {
                 }
             }
         } catch (ManagedAgentException failure) {
-            if (isRevocation(failure)) {
+            if (isControlRevocation(failure)) {
                 LOG.debug("ACP control stream access revoked");
-                closeControlForRevocation(connection);
+                closeControlForRevocation(connection, gen);
             } else {
                 LOG.debug("ACP control stream interrupted by transient error: {}", failure.getCode());
             }
@@ -474,7 +476,7 @@ public class ManagedAcpController {
             writeSseFrame(output, replyId, ManagedAcpFrames.result(rpcId, resultNode));
             return replyId;
         } catch (ManagedAgentException refused) {
-            if (currentCursor > cursorId) {
+            if (currentCursor > cursorId && refused.getStatus() != 404) {
                 store.recordControlEmittedId(connection.hash(), gen, currentCursor);
                 throw refused;
             }
@@ -525,9 +527,7 @@ public class ManagedAcpController {
                     && initial.promptTurnId() != null
                     && lastSentId < (initial.adoptCursor() + 1L) * SESSION_STRIDE) {
                 long before = lastSentId;
-                lastSentId = surfacePendingActions(tenant, sessionId, initial.promptTurnId(),
-                        initial.adoptCursor() * SESSION_STRIDE, lastSentId,
-                        seenTools, presentedActions, output);
+                lastSentId = surfacePendingActions(attachment, lastSentId, seenTools, presentedActions, output);
                 if (lastSentId > before) {
                     store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
                     flushed = true;
@@ -548,18 +548,17 @@ public class ManagedAcpController {
                     long strideBase = Math.max(eventCursor, binding.streamFloorSeq()) * SESSION_STRIDE;
                     long errId = Math.min(Math.max(lastSentId + 1L, strideBase + ERROR_SLOT_START),
                             strideBase + ERROR_SLOT_MAX);
-                    JsonNode rpcId = mapper.readTree(binding.promptRpcIdJson());
-                    writeSseFrame(output, errId, errorFrame(rpcId,
-                            binding.promptErrorStatus() == null ? 500 : binding.promptErrorStatus(),
-                            binding.promptErrorCode() == null ? "acp_request_failed" : binding.promptErrorCode(),
-                            binding.promptErrorMessage() == null ? "The ACP request failed."
-                                    : binding.promptErrorMessage()));
+                    JsonNode frame = promptErrorFrame(binding);
+                    // Transition to DONE before flushing so an immediate follow-up session/prompt does not race 409.
+                    if (!store.completePromptError(connHash, sessionId, gen, binding.promptKey(), errId)) {
+                        continue;
+                    }
+                    writeSseFrame(output, errId, frame);
                     lastSentId = Math.max(lastSentId, errId);
                     flushed = true;
                     idleWaitMs = activePollMs;
                     nextHeartbeat = System.nanoTime() + heartbeatNanos;
                     store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
-                    store.markPromptDone(connHash, sessionId, binding.promptKey());
                     continue;
                 }
                 if ("ADMITTING".equals(binding.promptState())) {
@@ -596,6 +595,8 @@ public class ManagedAcpController {
                         store.closeSessionStream(connHash, sessionId, gen);
                         return;
                     }
+                    lastSentId = maybeReplayCompletedPromptError(tenant, sessionId, binding,
+                            lastSentId, seq * SESSION_STRIDE, output);
                     if ("action.updated".equals(event.type()) && binding.promptTurnId() != null) {
                         lastSentId = handleActionEvent(tenant, connHash, sessionId, binding, event,
                                 lastSentId, seenTools, presentedActions, output);
@@ -637,6 +638,15 @@ public class ManagedAcpController {
                     nextHeartbeat = System.nanoTime() + heartbeatNanos;
                 }
                 if (!page.hasMore()) {
+                    long afterErrorReplay = maybeReplayCompletedPromptError(tenant, sessionId, binding,
+                            lastSentId, Long.MAX_VALUE, output);
+                    if (afterErrorReplay > lastSentId) {
+                        lastSentId = afterErrorReplay;
+                        store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
+                        flushed = true;
+                        idleWaitMs = activePollMs;
+                        nextHeartbeat = System.nanoTime() + heartbeatNanos;
+                    }
                     if ("TRACKING".equals(binding.promptState()) && binding.promptRpcIdJson() == null
                             && binding.promptTurnId() != null) {
                         TerminalOutcome settled = checkAdoptedTurnSettled(tenant, sessionId, binding.promptTurnId());
@@ -681,7 +691,7 @@ public class ManagedAcpController {
         } catch (ReplayCursorExpired expired) {
             store.closeSessionStream(connHash, sessionId, gen);
         } catch (ManagedAgentException failure) {
-            if (isRevocation(failure)) {
+            if (isSessionRevocation(failure)) {
                 revoked = true;
                 LOG.debug("ACP session stream access revoked");
             } else {
@@ -715,9 +725,34 @@ public class ManagedAcpController {
         return store.findBinding(connHash, sessionId).stream().findFirst().orElse(null);
     }
 
-    private long surfacePendingActions(TenantContext tenant, String sessionId, String turnId,
-            long adoptStrideBase, long lastSentId, Set<String> seenTools, Set<String> presentedActions,
-            OutputStream output) throws IOException {
+    private long maybeReplayCompletedPromptError(TenantContext tenant, String sessionId, SessionBinding binding,
+            long lastSentId, long upperExclusiveId, OutputStream output) throws IOException {
+        Long errorEventId = binding.promptErrorEventId();
+        if (!"DONE".equals(binding.promptState()) || errorEventId == null || binding.promptRpcIdJson() == null
+                || errorEventId <= lastSentId || errorEventId >= upperExclusiveId) {
+            return lastSentId;
+        }
+        requireReadable(tenant, sessionId);
+        writeSseFrame(output, errorEventId, promptErrorFrame(binding));
+        return errorEventId;
+    }
+
+    private JsonNode promptErrorFrame(SessionBinding binding) throws IOException {
+        JsonNode rpcId = mapper.readTree(binding.promptRpcIdJson());
+        return errorFrame(rpcId,
+                binding.promptErrorStatus() == null ? 500 : binding.promptErrorStatus(),
+                binding.promptErrorCode() == null ? "acp_request_failed" : binding.promptErrorCode(),
+                binding.promptErrorMessage() == null ? "The ACP request failed." : binding.promptErrorMessage());
+    }
+
+    private long surfacePendingActions(SessionAttachment attachment, long lastSentId, Set<String> seenTools,
+            Set<String> presentedActions, OutputStream output) throws IOException {
+        TenantContext tenant = attachment.connection().tenant();
+        String connHash = attachment.connection().hash();
+        SessionBinding binding = attachment.binding();
+        String sessionId = binding.sessionId();
+        String turnId = binding.promptTurnId();
+        long adoptStrideBase = binding.adoptCursor() * SESSION_STRIDE;
         var page = actions.listWebShell(tenant.tenantId(), tenant.actorId(), sessionId, null,
                 ManagedAcpStore.MAX_PENDING_APPROVALS);
         if (page == null || page.data() == null || page.data().isEmpty()) {
@@ -731,36 +766,55 @@ public class ManagedAcpController {
                 pending.add(action);
             }
         }
+        if (pending.isEmpty()) {
+            return lastSentId;
+        }
         Collections.reverse(pending);
+        Map<String, JsonNode> pendingById = new HashMap<>();
+        List<String> candidateIds = new ArrayList<>();
+        for (JsonNode action : pending) {
+            String actionId = action.path("actionId").asText();
+            if (!actionId.isEmpty() && pendingById.putIfAbsent(actionId, action) == null) {
+                candidateIds.add(actionId);
+            }
+        }
+        if (candidateIds.isEmpty()) {
+            return lastSentId;
+        }
+        List<String> adoptedIds = store.getOrRegisterAdoptActions(connHash, sessionId, attachment.generation(),
+                binding.promptKey(), candidateIds);
         long firstSlot = adoptStrideBase + ADOPT_SLOT_START;
         long maxAdoptSlot = adoptStrideBase + ADOPT_SLOT_MAX;
         long current = lastSentId;
-        for (int index = 0; index < pending.size() && index < ManagedAcpStore.MAX_PENDING_APPROVALS; index++) {
-            JsonNode action = pending.get(index);
-            String actionId = action.path("actionId").asText();
-            if (actionId.isEmpty() || !presentedActions.add(actionId)) {
+        for (int index = 0; index < adoptedIds.size() && index < ManagedAcpStore.MAX_PENDING_APPROVALS; index++) {
+            String actionId = adoptedIds.get(index);
+            JsonNode action = pendingById.get(actionId);
+            if (action == null) {
                 continue;
             }
-            String toolId = EventIdentity.toolCallItemId(turnId, action.path("functionCallId").asText());
-            boolean emitTool = seenTools.add(toolId);
-            long nextSlot = Math.max(current + 1L, firstSlot);
-            long requiredEnd = emitTool ? nextSlot + 1L : nextSlot;
-            if (requiredEnd > maxAdoptSlot) {
+            long toolSlot = firstSlot + index * 2L;
+            long permSlot = toolSlot + 1L;
+            if (permSlot > maxAdoptSlot) {
                 break;
             }
-            if (emitTool) {
+            presentedActions.add(actionId);
+            String toolId = EventIdentity.toolCallItemId(turnId, action.path("functionCallId").asText());
+            if (toolSlot <= lastSentId) {
+                seenTools.add(toolId);
+            } else if (seenTools.add(toolId)) {
                 requireReadable(tenant, sessionId);
                 List<JsonNode> toolFrames = new ArrayList<>(1);
                 ManagedAcpFrames.tool(sessionId, toolId, action.path("toolName").asText("Tool"), "pending",
                         new HashSet<>(), toolFrames::add);
-                writeSseFrame(output, nextSlot, toolFrames.getFirst());
-                current = nextSlot;
-                nextSlot++;
+                writeSseFrame(output, toolSlot, toolFrames.getFirst());
+                current = Math.max(current, toolSlot);
             }
-            requireReadable(tenant, sessionId);
-            writeSseFrame(output, nextSlot,
-                    ManagedAcpFrames.permission(sessionId, PERMISSION_PREFIX + actionId, toolId, action));
-            current = nextSlot;
+            if (permSlot > lastSentId) {
+                requireReadable(tenant, sessionId);
+                writeSseFrame(output, permSlot,
+                        ManagedAcpFrames.permission(sessionId, PERMISSION_PREFIX + actionId, toolId, action));
+                current = Math.max(current, permSlot);
+            }
         }
         return current;
     }
@@ -982,11 +1036,16 @@ public class ManagedAcpController {
         return new TerminalOutcome(false, "cancelled".equals(turn.status()) ? "cancelled" : "end_turn");
     }
 
-    private void closeControlForRevocation(Connection connection) {
-        store.closeConnectionByHash(connection.hash());
+    private void closeControlForRevocation(Connection connection, long controlGeneration) {
+        store.closeConnectionForControlWriter(connection.hash(), controlGeneration);
     }
 
-    private static boolean isRevocation(ManagedAgentException error) {
+    private static boolean isControlRevocation(ManagedAgentException error) {
+        int status = error.getStatus();
+        return status == 401 || status == 403;
+    }
+
+    private static boolean isSessionRevocation(ManagedAgentException error) {
         int status = error.getStatus();
         return status == 401 || status == 403 || status == 404;
     }

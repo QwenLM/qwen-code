@@ -39,8 +39,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -84,6 +87,7 @@ class ManagedAgentAcpIntegrationTest {
             """;
     private final HttpClient http = HttpClient.newHttpClient();
     private final List<PublicEvent> events = new CopyOnWriteArrayList<>();
+    private SessionRecord sessionRecord;
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
     @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
@@ -92,8 +96,11 @@ class ManagedAgentAcpIntegrationTest {
 
     @BeforeEach
     void stubApplicationBoundary() {
-        var record = mock(SessionRecord.class);
-        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(record);
+        events.clear();
+        sessionRecord = mock(SessionRecord.class);
+        when(sessionRecord.lastSequence()).thenAnswer(
+                ignored -> events.stream().mapToLong(PublicEvent::sequence).max().orElse(0L));
+        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(sessionRecord);
         when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", "."))))
                 .thenReturn(new CommandAdmission(SESSION, null, "active", false));
@@ -488,6 +495,7 @@ class ManagedAgentAcpIntegrationTest {
 
     @Test
     void adoptedReconnectDoesNotSkipRemainingPendingApprovalAfterEarlierOneIsAnsweredExternally() throws Exception {
+        when(sessionRecord.lastSequence()).thenReturn(2L);
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
@@ -591,6 +599,159 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(loadReply.has("result")).isTrue();
             }
         } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void adoptedMidWindowResumeWith32PendingApprovalsDeliversAllRemainingPermissions() throws Exception {
+        when(sessionRecord.lastSequence()).thenReturn(2L);
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        // listWebShell returns newest-first; surfacePendingActions reverses it to chronological act-0..act-31.
+        List<JsonNode> allDescending = new ArrayList<>();
+        for (int index = 31; index >= 0; index--) {
+            allDescending.add(permissionNode("act-" + index, "call-" + index));
+        }
+        AtomicReference<List<JsonNode>> listed = new AtomicReference<>(List.copyOf(allDescending));
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32))
+                .thenAnswer(ignored -> new WebShellPage<>(listed.get(), null, false));
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+
+            Set<String> receivedPermissions = new HashSet<>();
+            long prevId = 0L;
+            String resumeId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                // Read 39 adopt frames: act-0..act-18 (tool+perm = 38) + act-19 tool (id=240).
+                SseFrame last = null;
+                for (int reads = 0; reads < 39; reads++) {
+                    last = nextEvent(first);
+                    long frameId = Long.parseLong(last.id());
+                    assertThat(frameId).isGreaterThan(prevId);
+                    prevId = frameId;
+                    if ("session/request_permission".equals(last.payload().path("method").asText())) {
+                        receivedPermissions.add(last.payload().path("id").asText());
+                    }
+                }
+                assertThat(receivedPermissions).hasSize(19);
+                assertThat(last.id()).isEqualTo("240");
+                resumeId = last.id();
+            }
+
+            // Simulate act-0..act-2 answered externally while disconnected; remaining act-19..act-31 must still arrive.
+            listed.set(allDescending.subList(0, 29));
+            try (BufferedReader resumed = stream(connection, SESSION, resumeId)) {
+                // Remaining frames: act-19 perm (241) + act-20..act-31 tool+perm (24 frames) = 25 frames.
+                for (int reads = 0; reads < 25; reads++) {
+                    SseFrame frame = nextEvent(resumed);
+                    long frameId = Long.parseLong(frame.id());
+                    assertThat(frameId).isGreaterThan(prevId);
+                    assertThat(frameId).isLessThanOrEqualTo(265L);
+                    prevId = frameId;
+                    if ("session/request_permission".equals(frame.payload().path("method").asText())) {
+                        assertThat(receivedPermissions.add(frame.payload().path("id").asText())).isTrue();
+                    }
+                }
+                assertThat(receivedPermissions).hasSize(32);
+                assertThat(prevId).isEqualTo(265L);
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionLoad404AfterFirstPageFailsRequestWithoutClosingConnection() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        PublicItem first = item("item-1", "input_text", "Page 1", 1);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(first), true, "p2", 2));
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, "p2", 0, 50))
+                .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was deleted."));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/params/update/content/text").asText()).isEqualTo("Page 1");
+            JsonNode errorReply = next(control);
+            assertThat(errorReply.path("id").asInt()).isEqualTo(2);
+            assertThat(errorReply.at("/error/data/code").asText()).isEqualTo("session_not_found");
+
+            // Connection remains open and serves a subsequent session/new on the same control stream.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            JsonNode created = next(control);
+            assertThat(created.path("id").asInt()).isEqualTo(9);
+            assertThat(created.at("/result/sessionId").asText()).isEqualTo(SESSION);
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionNewLateAdmissionAfterTimeoutUnbindsOrphanedSession() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
+                isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", "."))))
+                .thenAnswer(ignored -> {
+                    started.countDown();
+                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                    return new CommandAdmission("s-orphan", null, "active", false);
+                });
+
+        String connection = initialize();
+        String hash = DigestUtils.sha256Hex(connection);
+        try (BufferedReader control = stream(connection, null)) {
+            Thread caller = Thread.startVirtualThread(() -> {
+                try {
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":2,"method":"session/new",
+                             "params":{"cwd":"/workspaces/ws","mcpServers":[]}}
+                            """, 202);
+                } catch (Exception ignored) {
+                    // Handled by assertions below.
+                } finally {
+                    finished.countDown();
+                }
+            });
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            jdbc.update("UPDATE ma_acp_control_request SET gmt_create = gmt_create - 20000"
+                    + " WHERE connection_hash = ? AND method = 'session/new'", hash);
+            JsonNode timeoutError = next(control);
+            assertThat(timeoutError.path("id").asInt()).isEqualTo(2);
+            assertThat(timeoutError.at("/error/data/code").asText()).isEqualTo("acp_request_failed");
+
+            release.countDown();
+            assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+            caller.join(5000L);
+            Integer bindings = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_acp_session_binding WHERE connection_hash = ? AND session_id = 's-orphan'",
+                    Integer.class, hash);
+            assertThat(bindings).isZero();
+        } finally {
+            release.countDown();
             close(connection);
         }
     }

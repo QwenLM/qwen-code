@@ -262,8 +262,9 @@ class ManagedAcpStoreTest {
         String hash = ctrl1.connection().hash();
         store.recordControlEmittedId(hash, ctrl1.generation(), 5L);
         var ctrl2 = store.openControlStream(tenant, id, 5L);
-        // Superseded control gen 1 cannot advance control_last_emitted_id.
+        // Superseded control gen 1 cannot advance control_last_emitted_id or close the live connection.
         store.recordControlEmittedId(hash, ctrl1.generation(), 999L);
+        store.closeConnectionForControlWriter(hash, ctrl1.generation());
         assertThat(store.requireConnection(tenant, id).controlLastEmittedId()).isEqualTo(5L);
         store.recordControlEmittedId(hash, ctrl2.generation(), 10L);
         assertThat(store.requireConnection(tenant, id).controlLastEmittedId()).isEqualTo(10L);
@@ -284,6 +285,29 @@ class ManagedAcpStoreTest {
         assertThat(store.requireBinding(hash, "s1").streamClosedAt()).isNull();
         assertThat(store.requireBinding(hash, "s1").lastEmittedId()).isEqualTo(100L);
 
+        // completePromptError fences stale generation and records prompt_error_event_id atomically.
+        String errKey = store.reservePrompt(hash, "s1", "39");
+        store.markPromptError(hash, "s1", errKey, 500, "acp_request_failed", "boom");
+        assertThat(store.completePromptError(hash, "s1", sess1.generation(), errKey, 166L)).isFalse();
+        assertThat(store.requireBinding(hash, "s1").promptState()).isEqualTo("ERROR");
+        assertThat(store.completePromptError(hash, "s1", sess2.generation(), errKey, 166L)).isTrue();
+        var afterErr = store.requireBinding(hash, "s1");
+        assertThat(afterErr.promptState()).isEqualTo("DONE");
+        assertThat(afterErr.promptErrorEventId()).isEqualTo(166L);
+        assertThat(afterErr.lastEmittedId()).isEqualTo(100L);
+
+        // Adopted action snapshot is generation-fenced and immutable across reconnects.
+        store.bindSession(hash, "s-adopt", 2L, "turn-adopt", 2L);
+        var adopt1 = store.openSessionStream(tenant, id, "s-adopt", null, 2L);
+        String adoptKey = adopt1.binding().promptKey();
+        assertThat(store.getOrRegisterAdoptActions(hash, "s-adopt", adopt1.generation(), adoptKey,
+                List.of("a0", "a1", "a2"))).containsExactly("a0", "a1", "a2");
+        var adopt2 = store.openSessionStream(tenant, id, "s-adopt", 204L, 2L);
+        assertThat(store.getOrRegisterAdoptActions(hash, "s-adopt", adopt1.generation(), adoptKey,
+                List.of("stale"))).isEmpty();
+        assertThat(store.getOrRegisterAdoptActions(hash, "s-adopt", adopt2.generation(), adoptKey,
+                List.of("a1", "a2"))).containsExactly("a0", "a1", "a2");
+
         // More than 32 sequential distinct permission approvals in a single Turn are all accepted.
         String promptKey = store.reservePrompt(hash, "s1", "40");
         store.markPromptTracking(hash, "s1", promptKey, "turn-long");
@@ -296,5 +320,12 @@ class ManagedAcpStoreTest {
         }
         store.removeAnsweredAction(hash, "s1", promptKey, "act-39");
         assertThat(store.tryRecordAnsweredAction(hash, "s1", promptKey, "act-39")).isTrue();
+
+        // Active control writer closeConnectionForControlWriter closes the connection and bindings.
+        store.closeConnectionForControlWriter(hash, ctrl2.generation());
+        assertThatThrownBy(() -> store.requireConnection(tenant, id))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getStatus())
+                .isEqualTo(404);
     }
 }
