@@ -9065,6 +9065,28 @@ describe('LlmChat', async () => {
       );
     });
 
+    it('records the fallback route map on the dispatched runtime view', async () => {
+      const configSources = {
+        modalities: { kind: 'computed', via: { kind: 'modelProviders' } },
+      };
+      const fallback = vi.fn().mockResolvedValueOnce(textStream('fallback ok'));
+      wireFallbacks(
+        ['fallback-b'],
+        vi.fn().mockResolvedValue({
+          ...fallbackRoute('fallback-b', fallback, { model: 'fallback-b' }),
+          configSources,
+        }),
+      );
+      streamMock().mockRejectedValueOnce(tpmCapacityError());
+
+      await sendDrain([{ text: 'test' }], 'prompt-fallback-route-sources');
+
+      expect(fallback).toHaveBeenCalledOnce();
+      expect(chat.getDispatchedRequest()?.runtimeView?.configSources).toBe(
+        configSources,
+      );
+    });
+
     it('fails an exact image route without entering the fallback chain', async () => {
       const capacityError = Object.assign(new Error('vision unavailable'), {
         status: 503,
