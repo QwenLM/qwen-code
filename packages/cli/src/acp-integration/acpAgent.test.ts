@@ -312,6 +312,36 @@ vi.mock('./btw-generation.js', async (importOriginal) => ({
 
 // Mock core dependencies
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>().then(
+    (core) => ({
+      DEFAULT_MAX_SUBAGENT_DEPTH: core.DEFAULT_MAX_SUBAGENT_DEPTH,
+      DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES:
+        core.DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
+      DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH:
+        core.DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+      DEFAULT_STOP_HOOK_BLOCK_CAP: core.DEFAULT_STOP_HOOK_BLOCK_CAP,
+      DEFAULT_TOOL_OUTPUT_BATCH_BUDGET: core.DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+      DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD:
+        core.DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD,
+      DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES:
+        core.DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+      DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD:
+        core.DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+      DEFAULT_WEB_SEARCH_MAX_PER_SESSION:
+        core.DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
+      DEFAULT_WEB_SEARCH_TIMEOUT_MS: core.DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+      FatalConfigError: core.FatalConfigError,
+      GOAL_MAX_ACTIVE_MINUTES_CAP: core.GOAL_MAX_ACTIVE_MINUTES_CAP,
+      GOAL_MAX_TURNS_CAP: core.GOAL_MAX_TURNS_CAP,
+      MAX_WEB_SEARCH_MAX_PER_SESSION: core.MAX_WEB_SEARCH_MAX_PER_SESSION,
+      MAX_WEB_SEARCH_TIMEOUT_MS: core.MAX_WEB_SEARCH_TIMEOUT_MS,
+      OutputFormat: core.OutputFormat,
+      SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT:
+        core.SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+      getErrorMessage: core.getErrorMessage,
+      ideContextStore: core.ideContextStore,
+    }),
+  )),
   QWEN_DIR: '.qwen',
   BTW_MAX_INPUT_LENGTH: (
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
@@ -871,23 +901,28 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     (await importOriginal<typeof import('@qwen-code/qwen-code-core')>())
       .normalizeDerivedBranchTitle,
   ),
-  Storage: {
-    getGlobalQwenDir: vi.fn(() => '/tmp/qwen-global-test'),
-    getGlobalTempDir: vi.fn(() => '/tmp/qwen-global-temp'),
-    getUserExtensionsDir: vi.fn(() => '/tmp/qwen-extensions'),
-    getUserWorkflowsDir: vi.fn(() => '/home/test/.qwen/workflows'),
-    getRuntimeBaseDir: vi.fn(() => '/tmp/qwen-runtime-test'),
-    runWithResolvedRuntimeBaseDir: vi.fn(
-      (_runtimeBaseDir: string, operation: () => unknown) => operation(),
-    ),
-    runWithRuntimeBaseDir: vi.fn(
-      (
-        _runtimeBaseDir: string,
-        _sessionId: string | undefined,
-        operation: () => unknown,
-      ) => operation(),
-    ),
-  },
+  Storage: Object.assign(
+    class extends (
+      await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
+    ).Storage {},
+    {
+      getGlobalQwenDir: vi.fn(() => '/tmp/qwen-global-test'),
+      getGlobalTempDir: vi.fn(() => '/tmp/qwen-global-temp'),
+      getUserExtensionsDir: vi.fn(() => '/tmp/qwen-extensions'),
+      getUserWorkflowsDir: vi.fn(() => '/home/test/.qwen/workflows'),
+      getRuntimeBaseDir: vi.fn(() => '/tmp/qwen-runtime-test'),
+      runWithResolvedRuntimeBaseDir: vi.fn(
+        (_runtimeBaseDir: string, operation: () => unknown) => operation(),
+      ),
+      runWithRuntimeBaseDir: vi.fn(
+        (
+          _runtimeBaseDir: string,
+          _sessionId: string | undefined,
+          operation: () => unknown,
+        ) => operation(),
+      ),
+    },
+  ),
   parseRule: vi.fn((raw: string) => {
     const trimmed = raw.trim();
     const openParen = trimmed.indexOf('(');
@@ -1065,21 +1100,25 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => ({
-  getOperatorTrustSettings: (settings: LoadedSettings) => {
-    let enabled: boolean | undefined;
-    for (const scope of ['SystemDefaults', 'User', 'System']) {
-      enabled =
-        settings.forScope?.(
-          scope as import('../config/settings.js').SettingScope,
-        )?.settings.security?.folderTrust?.enabled ?? enabled;
-    }
-    return { security: { folderTrust: { enabled } } };
-  },
-  SettingScope: { User: 'User', Workspace: 'Workspace' },
-  loadSettings: vi.fn(),
-  reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
-}));
+vi.mock('../config/settings.js', () => {
+  const loadSettings = vi.fn();
+  return {
+    getOperatorTrustSettings: (settings: LoadedSettings) => {
+      let enabled: boolean | undefined;
+      for (const scope of ['SystemDefaults', 'User', 'System']) {
+        enabled =
+          settings.forScope?.(
+            scope as import('../config/settings.js').SettingScope,
+          )?.settings.security?.folderTrust?.enabled ?? enabled;
+      }
+      return { security: { folderTrust: { enabled } } };
+    },
+    SettingScope: { User: 'User', Workspace: 'Workspace' },
+    loadSettings,
+    readSettingsSnapshot: vi.fn((cwd: string) => loadSettings(cwd)),
+    reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
+  };
+});
 // Passthrough: the real cache would serve the first mockReturnValue to every
 // later same-cwd call, breaking tests that re-point loadSettings per call.
 vi.mock('../config/settings-cache.js', async () => {
@@ -1312,6 +1351,7 @@ import type {
 import { AgentSideConnection, RequestError } from '@agentclientprotocol/sdk';
 import {
   loadSettings,
+  readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
 } from '../config/settings.js';
@@ -8033,6 +8073,110 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
+    }
+  });
+
+  it.each([
+    ['preserves malformed workspace settings and their previous backup', '{'],
+    ['reports restart for a workspace with a non-object settings file', '[]'],
+  ])('Generated UI reload %s', async (_behavior, invalidContents) => {
+    const root = await realFsPromises.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-generated-ui-reload-'),
+    );
+    const invalidWorkspace = path.join(root, 'invalid');
+    const healthyWorkspace = path.join(root, 'healthy');
+    const invalidFile = path.join(invalidWorkspace, '.qwen', 'settings.json');
+    const backupFile = `${invalidFile}.corrupted`;
+    const previousBackup = '{"previous": true}';
+    const invalid = Object.assign(await setupSessionMocks('invalid-session'), {
+      applyGeneratedUiSetting: vi.fn().mockResolvedValue({
+        changed: true,
+        restartRequired: false,
+      }),
+    });
+    invalid.storage.getProjectRoot.mockReturnValue(invalidWorkspace);
+    const healthy = Object.assign(await setupSessionMocks('healthy-session'), {
+      applyGeneratedUiSetting: vi.fn().mockResolvedValue({
+        changed: true,
+        restartRequired: false,
+      }),
+    });
+    healthy.storage.getProjectRoot.mockReturnValue(healthyWorkspace);
+    vi.mocked(loadCliConfig)
+      .mockResolvedValueOnce(invalid as unknown as Config)
+      .mockResolvedValueOnce(healthy as unknown as Config);
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        extNotification: vi.fn().mockResolvedValue(undefined),
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      await agent.newSession({ cwd: invalidWorkspace, mcpServers: [] });
+      await agent.newSession({ cwd: healthyWorkspace, mcpServers: [] });
+      const session = lastSessionMock as unknown as {
+        refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
+      };
+      session.refreshSkillsFromSettings = vi.fn().mockResolvedValue(undefined);
+
+      const qwenHome = path.join(root, 'qwen-home');
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      vi.stubEnv(
+        'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+        path.join(root, 'system.json'),
+      );
+      vi.stubEnv(
+        'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+        path.join(root, 'defaults.json'),
+      );
+      await realFsPromises.mkdir(qwenHome, { recursive: true });
+      await realFsPromises.mkdir(path.dirname(invalidFile), {
+        recursive: true,
+      });
+      await realFsPromises.mkdir(healthyWorkspace, { recursive: true });
+      await realFsPromises.writeFile(
+        path.join(qwenHome, 'settings.json'),
+        '{"$version": 4, "experimental": {"generatedUi": false}}',
+      );
+      await realFsPromises.writeFile(invalidFile, invalidContents);
+      await realFsPromises.writeFile(backupFile, previousBackup);
+      const actualSettings = await vi.importActual<
+        typeof import('../config/settings.js')
+      >('../config/settings.js');
+      vi.mocked(loadSettings).mockImplementation(actualSettings.loadSettings);
+      vi.mocked(readSettingsSnapshot).mockImplementation(
+        actualSettings.readSettingsSnapshot,
+      );
+      const result = await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: healthyWorkspace, generatedUiOnly: true },
+      );
+
+      expect
+        .soft(await realFsPromises.readFile(invalidFile, 'utf8'))
+        .toBe(invalidContents);
+      expect
+        .soft(await realFsPromises.readFile(backupFile, 'utf8'))
+        .toBe(previousBackup);
+      expect.soft(result).toEqual({ restartRequired: true });
+      expect.soft(invalid.applyGeneratedUiSetting).not.toHaveBeenCalled();
+      expect(healthy.applyGeneratedUiSetting).toHaveBeenCalledWith(false);
+      expect(session.refreshSkillsFromSettings).toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      vi.mocked(loadSettings).mockReturnValue(makeSessionSettings());
+      vi.mocked(readSettingsSnapshot).mockImplementation((cwd) =>
+        loadSettings(cwd),
+      );
+      vi.unstubAllEnvs();
+      await realFsPromises.rm(root, { recursive: true, force: true });
     }
   });
 

@@ -9644,6 +9644,8 @@ export class Config {
       // The status already follows the setting; a server that fails to
       // come back leaves its tool missing, as at startup.
       try {
+        // Startup discovery may already have read the previous server list.
+        await this.waitForMcpReady();
         await this.refreshMcpServers();
       } catch (error) {
         this.debugLogger.warn(

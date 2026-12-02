@@ -766,7 +766,10 @@ export function SettingsMessage({
   const [activeCategory, setActiveCategory] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [restartPending, setRestartPending] = useState(false);
+  const [restartPendingKeys, setRestartPendingKeys] = useState(
+    () => new Set<string>(),
+  );
+  const restartPending = restartPendingKeys.size > 0;
 
   const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
@@ -959,8 +962,20 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the value was already saved
           }
-          if (result?.requiresRestart && key !== LANGUAGE_SETTING_KEY) {
-            setRestartPending(true);
+          const requiresRestart = result?.requiresRestart;
+          if (
+            key !== LANGUAGE_SETTING_KEY &&
+            (requiresRestart === true ||
+              (key === 'experimental.generatedUi' && requiresRestart === false))
+          ) {
+            const restartKey = `${scope}:${key}`;
+            setRestartPendingKeys((current) => {
+              if (current.has(restartKey) === requiresRestart) return current;
+              const next = new Set(current);
+              if (requiresRestart) next.add(restartKey);
+              else next.delete(restartKey);
+              return next;
+            });
           }
         })
         .catch((err: unknown) => {

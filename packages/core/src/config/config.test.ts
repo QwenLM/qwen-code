@@ -118,6 +118,8 @@ import { logGoalState, logRipgrepFallback } from '../telemetry/loggers.js';
 import { RipgrepFallbackEvent } from '../telemetry/types.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { McpClientManager } from '../tools/mcp-client-manager.js';
+import type { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import {
   applySkillSideEffects,
   collectAvailableSkillEntries,
@@ -4266,6 +4268,46 @@ describe('Server Config (config.ts)', () => {
       });
       expect(config.getMcpServers()?.['generated-ui']).toBe(server);
       expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('releases the bundled tool connection when disabled during startup discovery', async () => {
+      const config = create();
+      const startup = deferred();
+      const release = vi.fn();
+      const pool = {
+        getBudget: () => undefined,
+        acquire: vi.fn(async (_name: string) => {
+          await startup.promise;
+          return { on: vi.fn(), release };
+        }),
+      };
+      let manager: McpClientManager | undefined;
+      const getManager = vi
+        .spyOn(ToolRegistry.prototype, 'getMcpClientManager')
+        .mockImplementation(function (this: ToolRegistry) {
+          return (manager ??= new McpClientManager(config, this, {
+            pool: pool as unknown as McpTransportPool,
+          }));
+        });
+
+      try {
+        await config.initialize();
+        expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
+          'generated-ui',
+        ]);
+
+        const disable = config.applyGeneratedUiSetting(false);
+        startup.resolve();
+        await expect(disable).resolves.toEqual({
+          changed: true,
+          restartRequired: false,
+        });
+        expect(release).toHaveBeenCalledOnce();
+      } finally {
+        startup.resolve();
+        await config.waitForMcpReady();
+        getManager.mockRestore();
+      }
     });
 
     it('restores the bundled skill after scanning skill files while disabled', async () => {

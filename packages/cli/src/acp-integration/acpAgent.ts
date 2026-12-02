@@ -287,6 +287,7 @@ import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersSco
 import {
   getOperatorTrustSettings,
   loadSettings,
+  readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
 } from '../config/settings.js';
@@ -8010,9 +8011,15 @@ class QwenAgent implements Agent {
         const config = session.getConfig();
         // Read and apply in one step, so overlapping reloads leave each
         // session with the value the last one read.
+        const { merged } = readSettingsSnapshot(
+          this.sessionWorkspaceRoot(config),
+          {
+            environment: process.env,
+            workspaceTrusted: config.isTrustedFolder(),
+          },
+        );
         const enabled = isGeneratedUiSettingEnabled(
-          this.loadRequestSettings(this.sessionWorkspaceRoot(config)).merged
-            .experimental?.generatedUi,
+          merged.experimental?.generatedUi,
         );
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
@@ -8031,6 +8038,7 @@ class QwenAgent implements Agent {
     );
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
+        restartRequired = true;
         debugLogger.warn(
           `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
         );
