@@ -785,4 +785,165 @@ describe('SessionService project relinking', () => {
       fs.readdirSync(targetChatsDir).some((name) => name.includes('.relink-')),
     ).toBe(false);
   });
+
+  it('restores removed sources when a later source unlink fails', async () => {
+    const fixture = makeFixture();
+    const prPath = path.join(fixture.oldChatsDir, `${SESSION_ID}.pr.json`);
+    fs.writeFileSync(prPath, '{"number":42}\n');
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+    const lookup = await fixture.service.findRelinkCandidate(SESSION_ID);
+    expect(lookup.status).toBe('candidate');
+    if (lookup.status !== 'candidate') throw new Error('expected candidate');
+    const transcriptBefore = fs.readFileSync(fixture.transcriptPath);
+    const prBefore = fs.readFileSync(prPath);
+    const originalUnlink = fs.unlinkSync;
+    let failed = false;
+    const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation((filePath) => {
+      if (!failed && filePath === prPath) {
+        failed = true;
+        throw new Error('forced source unlink failure');
+      }
+      return originalUnlink(filePath);
+    });
+
+    try {
+      await expect(
+        fixture.service.relinkSession(lookup.candidate),
+      ).rejects.toThrow('forced source unlink failure');
+    } finally {
+      unlink.mockRestore();
+    }
+
+    expect(fs.readFileSync(fixture.transcriptPath)).toEqual(transcriptBefore);
+    expect(fs.readFileSync(prPath)).toEqual(prBefore);
+    const targetChatsDir = path.dirname(
+      fixture.service.getSessionTranscriptPath(SESSION_ID),
+    );
+    expect(
+      fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(targetChatsDir, `${SESSION_ID}.pr.json`)),
+    ).toBe(false);
+    expect(
+      fs.readdirSync(targetChatsDir).some((name) => name.includes('.relink-')),
+    ).toBe(false);
+  });
+
+  it('restores an in-place transcript when a later rewrite fails', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-relink-collision-rollback-'),
+    );
+    roots.push(root);
+    const runtimeBaseDir = path.join(root, 'runtime');
+    const oldCwd = path.join(root, 'project-one');
+    const newCwd = path.join(root, 'project', 'one');
+    fs.mkdirSync(oldCwd);
+    fs.mkdirSync(newCwd, { recursive: true });
+    const oldStorage = new Storage(oldCwd, runtimeBaseDir);
+    const newStorage = new Storage(newCwd, runtimeBaseDir);
+    expect(oldStorage.getProjectDir()).toBe(newStorage.getProjectDir());
+    const chatsDir = path.join(oldStorage.getProjectDir(), 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    const runtimePath = path.join(chatsDir, `${SESSION_ID}.runtime.json`);
+    fs.writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        sessionId: SESSION_ID,
+        uuid: 'first',
+        parentUuid: null,
+        type: 'user',
+        cwd: oldCwd,
+        timestamp: '2026-09-24T00:00:00.000Z',
+        message: { role: 'user', parts: [{ text: 'collision rollback' }] },
+      })}\n`,
+    );
+    fs.writeFileSync(
+      runtimePath,
+      `${JSON.stringify({
+        schema_version: 1,
+        pid: 2147483647,
+        session_id: SESSION_ID,
+        work_dir: oldCwd,
+        hostname: os.hostname(),
+        started_at: 1,
+        qwen_version: null,
+      })}\n`,
+    );
+    const transcriptBefore = fs.readFileSync(transcriptPath);
+    const runtimeBefore = fs.readFileSync(runtimePath);
+    fs.rmSync(oldCwd, { recursive: true });
+    const service = new SessionService(newCwd, { runtimeBaseDir });
+    const lookup = await service.findRelinkCandidate(SESSION_ID);
+    expect(lookup.status).toBe('candidate');
+    if (lookup.status !== 'candidate') throw new Error('expected candidate');
+    const originalRename = fs.renameSync;
+    let calls = 0;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      calls += 1;
+      if (calls === 2) throw new Error('forced in-place rewrite failure');
+      return originalRename(from, to);
+    });
+
+    try {
+      await expect(service.relinkSession(lookup.candidate)).rejects.toThrow(
+        'forced in-place rewrite failure',
+      );
+    } finally {
+      rename.mockRestore();
+    }
+
+    expect(fs.readFileSync(transcriptPath)).toEqual(transcriptBefore);
+    expect(fs.readFileSync(runtimePath)).toEqual(runtimeBefore);
+  });
+
+  it('refuses a sidecar changed while targets are being staged', async () => {
+    const fixture = makeFixture();
+    const prPath = path.join(fixture.oldChatsDir, `${SESSION_ID}.pr.json`);
+    fs.writeFileSync(prPath, '{"number":42}\n');
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+    const lookup = await fixture.service.findRelinkCandidate(SESSION_ID);
+    expect(lookup.status).toBe('candidate');
+    if (lookup.status !== 'candidate') throw new Error('expected candidate');
+    const transcriptBefore = fs.readFileSync(fixture.transcriptPath);
+    const originalWrite = fs.writeFileSync;
+    let changed = false;
+    const write = vi
+      .spyOn(fs, 'writeFileSync')
+      .mockImplementation((filePath, data, options) => {
+        const result = originalWrite(filePath, data, options);
+        if (!changed && String(filePath).includes('.relink-')) {
+          changed = true;
+          fs.appendFileSync(prPath, '{"changed":true}\n');
+        }
+        return result;
+      });
+
+    try {
+      await expect(
+        fixture.service.relinkSession(lookup.candidate),
+      ).rejects.toThrow('transcript changed');
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(changed).toBe(true);
+    expect(fs.readFileSync(fixture.transcriptPath)).toEqual(transcriptBefore);
+    expect(fs.readFileSync(prPath, 'utf8')).toBe(
+      '{"number":42}\n{"changed":true}\n',
+    );
+    const targetChatsDir = path.dirname(
+      fixture.service.getSessionTranscriptPath(SESSION_ID),
+    );
+    expect(
+      fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(targetChatsDir, `${SESSION_ID}.pr.json`)),
+    ).toBe(false);
+    expect(
+      fs.readdirSync(targetChatsDir).some((name) => name.includes('.relink-')),
+    ).toBe(false);
+  });
 });

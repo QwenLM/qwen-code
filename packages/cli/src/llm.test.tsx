@@ -620,12 +620,15 @@ describe('llm.tsx main function', () => {
   });
 
   it.each([
-    ['redirected stdout', {}, false],
-    ['stream-json protocol', { inputFormat: 'stream-json' }, true],
-    ['ACP protocol', { acp: true }, true],
+    ['interactive terminal', {}, true, true],
+    ['input file', { inputFile: 'requests.jsonl' }, true, false],
+    ['JSON descriptor', { jsonFd: 3 }, true, false],
+    ['redirected stdout', {}, false, false],
+    ['stream-json protocol', { inputFormat: 'stream-json' }, true, false],
+    ['ACP protocol', { acp: true }, true, false],
   ])(
-    'does not prompt for relink in %s mode',
-    async (_name, argv, stdoutIsTTY) => {
+    'passes the confirmation policy for %s mode',
+    async (_name, argv, stdoutIsTTY, interactive) => {
       const sessionId = '11111111-1111-4111-8111-111111111111';
       const stdoutDescriptor = Object.getOwnPropertyDescriptor(
         process.stdout,
@@ -653,7 +656,7 @@ describe('llm.tsx main function', () => {
       try {
         await expect(main()).rejects.toEqual(new MockProcessExitError(1));
         expect(mockMaybeRelinkResumeSession).toHaveBeenCalledWith(
-          expect.objectContaining({ interactive: false }),
+          expect.objectContaining({ interactive }),
         );
         expect(exit).toHaveBeenCalledWith(1);
       } finally {

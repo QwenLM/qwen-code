@@ -217,6 +217,28 @@ describe('resume session relinking', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['active_writer', 'active in another Qwen Code process'],
+    ['invalid_transcript', 'transcript is incomplete or invalid'],
+    ['source_directory_exists', 'Resume it from that directory'],
+    ['target_conflict', 'did not overwrite it'],
+    ['source_unavailable', 'changed or became unavailable'],
+  ])('explains the %s refusal', async (reason, diagnostic) => {
+    const service = serviceWithLookup({ status: 'blocked', reason });
+    await expect(
+      maybeRelinkResumeSession({
+        sessionId: SESSION_ID,
+        cwd: '/workspace/after',
+        interactive: true,
+        service,
+      }),
+    ).resolves.toEqual({
+      status: 'blocked',
+      message: expect.stringContaining(diagnostic),
+    });
+    expect(service.relinkSession).not.toHaveBeenCalled();
+  });
+
   it('includes available scan diagnostics in the refusal', async () => {
     const service = serviceWithLookup({
       status: 'blocked',

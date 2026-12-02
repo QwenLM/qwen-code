@@ -2013,6 +2013,14 @@ export class SessionService {
         fs.unlinkSync(staged.stagingPath);
       }
       for (const artifact of artifacts) {
+        if (
+          !sameRelinkFileIdentity(
+            artifact.identity,
+            relinkFileIdentity(fs.lstatSync(artifact.sourcePath)),
+          )
+        ) {
+          throw new SessionTranscriptChangedError();
+        }
         fs.unlinkSync(artifact.sourcePath);
         removedSources.push(artifact);
       }
@@ -2136,9 +2144,9 @@ export class SessionService {
       return undefined;
     }
     if (
-      !this.reconstructHistory(records as unknown as ChatRecord[]).messages.some(
-        (record) => record.type !== 'system',
-      )
+      !this.reconstructHistory(
+        records as unknown as ChatRecord[],
+      ).messages.some((record) => record.type !== 'system')
     )
       return undefined;
     return { recordedCwd: first['cwd'], records };
