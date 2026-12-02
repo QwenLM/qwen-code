@@ -152,7 +152,6 @@ export function createChannelStartup({
       engine === undefined ? channelFactory : executionEngines![engine];
     const privateParentCapability = randomBytes(32).toString('base64url');
     const acpChannelId = randomUUID();
-    const startupStartedAt = Date.now();
     // Startup is two phases with different costs: spawning the ACP child and
     // the `initialize` handshake. Budgeting both from one `initTimeoutMs` let
     // a cold spawn silently spend the handshake's share — a 5s spawn left 5s
@@ -161,7 +160,7 @@ export function createChannelStartup({
     // phase its own budget and keep the pair bounded by one absolute deadline,
     // so a wedged startup still fails in bounded time.
     const spawnBudgetMs = initTimeoutMs;
-    const startupDeadlineAt = startupStartedAt + spawnBudgetMs + initTimeoutMs;
+    const startupDeadlineAt = performance.now() + spawnBudgetMs + initTimeoutMs;
     const startupAbort = new AbortController();
     const startup: ChannelFactoryStartupContext = {};
     const factoryPromise = telemetry.withSpan(
@@ -319,9 +318,10 @@ export function createChannelStartup({
           // when the spawn overran its timer (event-loop stall), and the
           // result never exceeds `initTimeoutMs`, so `withTimeout` stays
           // inside the timer range validated for this option.
+          const remainingMs = Math.floor(startupDeadlineAt - performance.now());
           const initializeBudgetMs = Math.max(
             1,
-            Math.min(initTimeoutMs, startupDeadlineAt - Date.now()),
+            Math.min(initTimeoutMs, remainingMs),
           );
           const response = await withTimeout(
             raceChannelUnavailable(

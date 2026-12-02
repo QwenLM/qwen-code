@@ -11,7 +11,7 @@ import type { AcpChannel } from './channel.js';
 import { BridgeTimeoutError } from './status.js';
 
 describe('channel startup', () => {
-  it('completes a slow cold startup and reuses its channel', async () => {
+  it('completes a slow cold startup across a forward clock step and reuses its channel', async () => {
     vi.useFakeTimers();
     const handle = makeChannel({ initializeDelayMs: 30 });
     let releaseFactory!: (channel: AcpChannel) => void;
@@ -24,6 +24,7 @@ describe('channel startup', () => {
     try {
       const preheat = bridge.preheat().catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(45);
+      vi.setSystemTime(Date.now() + 5_000);
       releaseFactory(handle.channel);
       await vi.advanceTimersByTimeAsync(30);
       expect(await preheat).toBeUndefined();
@@ -41,12 +42,13 @@ describe('channel startup', () => {
 
   it.each([
     [75, 25],
+    [75.5, 24],
     [101, 1],
   ])(
-    'clamps initialize to %i ms elapsed / %i ms remaining after a stalled factory',
+    'clamps initialize after a %d ms factory stall to %d ms despite a backward clock step',
     async (elapsedMs, expectedBudgetMs) => {
       vi.useFakeTimers();
-      vi.setSystemTime(0);
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
       const handle = makeChannel({
         initializeImpl: () => new Promise(() => {}),
       });
@@ -63,7 +65,8 @@ describe('channel startup', () => {
         const settled = vi.fn();
         const preheat = bridge.preheat().catch((error: unknown) => error);
         void preheat.then(settled);
-        vi.setSystemTime(elapsedMs);
+        clock.mockReturnValue(elapsedMs);
+        vi.setSystemTime(Date.now() - 5_000);
         releaseFactory(handle.channel);
         await vi.advanceTimersByTimeAsync(0);
         expect(handle.agent.initializeCalls).toHaveLength(1);
@@ -82,6 +85,7 @@ describe('channel startup', () => {
         releaseFactory(handle.channel);
         await vi.advanceTimersByTimeAsync(50);
         await bridge.shutdown();
+        clock.mockRestore();
         vi.useRealTimers();
       }
     },

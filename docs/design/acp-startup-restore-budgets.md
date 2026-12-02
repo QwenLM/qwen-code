@@ -29,7 +29,7 @@ Once ACP restoration starts, retain existing timeout fencing, late-result cleanu
 ## Validation and acceptance criteria
 
 - With `T=50 ms`, a 45 ms factory and 30 ms handshake succeed; warm preheat reuses that channel.
-- Clock jumps that leave 25 ms or exhaust the absolute startup deadline produce the clamped 25 ms or 1 ms handshake budgets. Removing the clamp or widening the deadline must fail these assertions; restoring the shared budget must fail the successful cold-start case.
+- System-clock corrections in either direction leave the handshake budget unchanged. With `T=50 ms`, an event-loop stall that delays the factory to 75 ms leaves 25 ms for the handshake. At 101 ms the handshake gets the 1 ms minimum. Removing the clamp or widening the deadline must fail these assertions; restoring the shared budget must fail the successful cold-start case.
 - Both cold load and resume settle at the advertised restore deadline, before the SDK/Web Shell headroom, while a restore that fits the remaining budget succeeds.
 - Preparation can time out while engine selection, channel acquisition, or remembered-language delivery is pending. A late preparation result issues no restore and does not retain an admission slot or damage a shared channel.
 - Forward and backward system-clock corrections leave the restore deadline unchanged. An elapsed monotonic deadline blocks late channel acquisition after engine selection and late ACP dispatch after language delivery, even before the timer callback runs.
