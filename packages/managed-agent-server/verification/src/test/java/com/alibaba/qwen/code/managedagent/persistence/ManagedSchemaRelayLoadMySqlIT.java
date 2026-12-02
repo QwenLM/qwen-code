@@ -44,6 +44,36 @@ class ManagedSchemaRelayLoadMySqlIT {
     }
 
     @Test
+    void tenfoldCommandHistoryDoesNotIncreaseOpenLedgerScans() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new QueryRecorder(database.source());
+            var relay = new JdbcSessionMessageRelayStore(jdbc);
+            record(jdbc, "session_command", "recovered", "consumed", 20_000);
+            relay.claim("tenant", "sender", "recovered", "worker", 31_000, 1_000);
+            long previousScan = -1;
+            int first = 0;
+            for (int history : List.of(1000, 10_000)) {
+                history(jdbc, "session_command", "consumed", first, history);
+                jdbc.recorded.clear();
+                assertThat(relay.findPendingMessages("worker", 30_000, 50))
+                        .extracting(JdbcSessionMessageRelayStore.PendingMessage::messageId).containsExactly("recovered");
+                var statement = jdbc.recorded.stream().filter(query -> query.sql().contains("FROM ma_delivery l"))
+                        .findFirst().orElseThrow();
+                var plan = explain(database.source(), statement);
+                assertThat(plan.usesIndex("uk_ma_session_record_business_key")).as(plan.text()).isTrue();
+                long scanned = plan.scannedRows();
+                assertThat(scanned).as(plan.text()).isPositive().isLessThanOrEqualTo(30);
+                if (previousScan >= 0) {
+                    assertThat(scanned).as(plan.text()).isEqualTo(previousScan);
+                }
+                previousScan = scanned;
+                first = history;
+            }
+        }
+    }
+
+    @Test
     void tenfoldDeliveredHistoryDoesNotIncreaseChannelDeliveryScans() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             ManagedSchema.initialize(database.source());

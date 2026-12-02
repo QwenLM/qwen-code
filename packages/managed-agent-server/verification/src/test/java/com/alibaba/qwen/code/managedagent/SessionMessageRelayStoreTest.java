@@ -182,8 +182,10 @@ class SessionMessageRelayStoreTest {
                 "{\"route\":\"to_parent\"}");
         command(sender, "cmd_finished", "consumed",
                 "{\"route\":\"to_parent\"}");
-        command(sender, "cmd_recovered", "consumed", outbound("to_parent", "r"));
-        store.claim(TENANT, sender, "cmd_recovered", "owner-a", 31_000, 1_000);
+        for (String state : List.of("accepted", "consumed", "cancelled", "rejected")) {
+            command(sender, "cmd_" + state, state, outbound("to_parent", "r"));
+            store.claim(TENANT, sender, "cmd_" + state, "owner-a", 31_000, 1_000);
+        }
         Map<String, String> page = new java.util.HashMap<>();
         for (PendingMessage entry : store.findPendingMessages("owner-a",
                 1_000, 50)) {
@@ -196,7 +198,8 @@ class SessionMessageRelayStoreTest {
                 "msg_planned", "session_message",
                 "cmd_handover", "session_command",
                 "cmd_executing", "session_command",
-                "cmd_recovered", "session_command"));
+                "cmd_accepted", "session_command", "cmd_consumed", "session_command",
+                "cmd_cancelled", "session_command", "cmd_rejected", "session_command"));
     }
 
     // One sender's commands pass strictly in order — but only across the

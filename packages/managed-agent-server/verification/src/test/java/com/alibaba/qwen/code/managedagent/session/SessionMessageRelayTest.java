@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MAX_ATTEMPTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -929,9 +930,12 @@ class SessionMessageRelayTest {
     @ValueSource(strings = {"accepted", "consumed", "cancelled", "rejected"})
     void classifiesASettledCommandEvenAfterItsSenderClosed(String state) {
         pending.set(commandPending(state));
+        row.set(new MessageRow(TENANT, PARENT, MESSAGE, null, "relaying",
+                "owner", 31_000L, MAX_ATTEMPTS, 0, null));
         when(records.sessionStatus(TENANT, PARENT)).thenReturn("CLOSED");
         relay.scan();
         assertThat(harness.calls).isEmpty();
+        verify(store, never()).defer(any(), anyString(), anyLong(), any(), anyLong(), anyLong());
         assertThat(row.get().state()).isEqualTo("done");
         assertThat(row.get().lastError())
                 .isEqualTo("command is already " + state);

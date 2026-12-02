@@ -64,10 +64,10 @@ proxy 的 TypeScript fault driver、每用例一个「故障确实点火」的�
   为 `cancelled`、把 `accepting` 条目结算为 `unknown`，settle 输掉竞态时
   重读 journal（`settle` 的出发状态表，
   `hosted-session-command-session.ts:403-422`：`cancelled` 只从
-  `planned` 出发）；relay 只发现 `planned`、`accepting`、`unknown` 条目
-  （`HANDOVER_SQL`，`SessionMessageRelayStore.java:73-90`），已认领、而
-  发送方已把它结算为终态的条目只做分类、不 execute（决策 2，
-  `SessionMessageRelay.java:539-549`）。恢复侧给出同一答案
+  `planned` 出发）。`JdbcSessionMessageRelayStore` 的 `HANDOVER_SQL` 查找待交接命令
+  （`planned`、`accepting`、`unknown`）。`OPEN_LEDGER_SQL` 只在发送方仍有未关闭的台账行时
+  才能找到已结算命令。`SessionMessageRelay.work` 按已提交状态分类该行，无需再次执行命令
+  （决策 2）。恢复侧给出同一答案
   （`sessionCommandJournalAnswer`，
   `packages/cli/src/serve/hosted-runtime-recovery.ts:1180-1225`）。
 - SSE：公开流按 `Last-Event-ID` / `after` 续传
@@ -246,7 +246,7 @@ axis 探针把经 proxy 的 warm/createOrLoad 链的 resident-vs-attach 冲突
 
 | 用例                     | 注入                                                                                                                                                          | 期望                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cancel-after-mint`      | alice 发送前扣住 relay；她的命令提交 `planned` 后取消她的 Turn                                                                                                | 发送从未离开：条目在 revision 2 结算 `cancelled`、无 reply；alice 的调用恰好应答一次，为「未发送」文案；lead 上无回执、无 `msgc_`，bob 的 journal 上什么都没有；Turn 以 `CANCELLED` 结束，恰好一条 `turn.cancel.requested`、一条 `turn.cancelled`；relay 从未认领这条命令 —— 用例其余投递全部落账后，它的台账行为零，因为 relay 的发现只读 `planned`、`accepting`、`unknown` 条目                                                                                                                                                                                                                                                                |
+| `cancel-after-mint`      | alice 发送前扣住 relay；她的命令提交 `planned` 后取消她的 Turn                                                                                                | 发送从未离开：条目在 revision 2 结算 `cancelled`、无 reply；alice 的调用恰好应答一次，为「未发送」文案；lead 上无回执、无 `msgc_`，bob 的 journal 上什么都没有；Turn 以 `CANCELLED` 结束，恰好一条 `turn.cancel.requested`、一条 `turn.cancelled`；relay 从未认领这条命令 —— 用例其余投递全部落账后，它的台账行为零，因为命令在首次认领前就已取消                                                                                                                                                                                                                                                                                                |
 | `cancel-reply-lost`      | 同一窗口，只是 cancel POST 经公开 API 前的第二个 lose-once proxy 发出，proxy 在取消提交后毁掉应答；客户端以同一 `Idempotency-Key` 直连重发同一取消            | 重发应答 `202`、`replayed: true`、同一 Turn；该 key 恰好一条请求回执；恰好一条 `turn.cancel.requested`、一条 `turn.cancelled` —— 无重复取消；以及 `cancel-after-mint` 的全部期望                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `cancel-during-handover` | 在 store proxy 扣住 relay 的 handover 提交（`commitSessionCommand`，alice journal 上的 revision 2）的应答；取消她的 Turn；在持久的 `CANCELLING` 之后 2 s 放行 | Harness 只在被扣的提交之后才应答取消（其 cancel 路由的耗时覆盖了扣留期），所以 abort 读到的是已 handover 的条目、无法再撤回 —— 绝不同时出现「未发送」与投递：条目绝不读到 `cancelled`，而是走 planned → accepting → unknown（取消的 settle）→ accepted（回执抄回），revision 4；alice 的调用恰好应答一次，为「已到达 leader」文案；恰好一份 revision 1 的回执，alice 逐字节持有其 reply。relay 的 execute 与 alice 的 run 在取消后的结算竞跑，回执说明走了哪条臂：answered `Message sent to bob.`、一行 `msgc_` 且恰好投递并消费一次，或 refused `Your run has ended or is being stopped; …`、零 `msgc_` —— 两者都诚实，门禁按回执所指的那条断言 |
 
@@ -263,7 +263,7 @@ axis 探针把经 proxy 的 warm/createOrLoad 链的 resident-vs-attach 冲突
   Harness 自己的请求日志见证这段重叠（cancel 路由的 `durationMs` ≥
   1.5 s）。反方向的窗口 —— 取消的 settle 在途时 relay 到来 —— 在 store 边界
   上造不出来：settle 的提交先于其应答被扣而落库，relay 又按已提交状态决定
-  （它只发现 `planned`、`accepting`、`unknown` 条目，并在认领后立即重读记录），
+  （只有已有未关闭的台账行才能找到已取消的命令，relay 在认领后会立即重读记录），
   所以在途的 settle 就是 `cancel-after-mint` 的零认领形态。
 
 ### FG9e —— SSE 断流（切片 2，已交付）
