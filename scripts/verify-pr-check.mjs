@@ -1594,12 +1594,20 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     if (boundaryMode === 'bwrap') {
       // A negation exempts only the claim it governs, never the whole clause:
       // "Ran inside a Docker container with no network access" affirms a
-      // container boundary while negating something unrelated, so a
-      // clause-wide exemption silently certified the contradiction.
-      const negated = (prefix) =>
-        /(?:\b(?:not|no|without|never|neither|nor)\b|\bnon-)\s*$/i.test(prefix);
-      const filler =
-        /\b(?:a|an|the|any|some|was|were|is|are|be|been|being|had|has|have|did|do|does|ran|run|running|executed|used|using|inside|within|in|on|via|with)\s*$/i;
+      // container boundary while negating something unrelated. The governing
+      // cue is the last one before the claim and its scope ends at the next
+      // preposition or conjunction, so a noun-phrase modifier ("no Docker
+      // container image") stays exempt while a second claim ("not inside a VM
+      // with a Docker container image") does not.
+      const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
+      const scopeBreak =
+        /\b(?:in|on|inside|within|using|via|with|and|but|or)\b/i;
+      const governed = (prefix) => {
+        let last = null;
+        for (const m of prefix.matchAll(cue)) last = m;
+        if (!last) return false;
+        return !scopeBreak.test(prefix.slice(last.index + last[0].length));
+      };
       const claim =
         /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
       const hasContradictoryClause = content
@@ -1607,13 +1615,7 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
         .some((clause) => {
           const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
           for (const match of stripped.matchAll(claim)) {
-            let prefix = stripped.slice(0, match.index);
-            let prev;
-            do {
-              prev = prefix;
-              prefix = prefix.replace(filler, '');
-            } while (prefix !== prev);
-            if (!negated(prefix)) return true;
+            if (!governed(stripped.slice(0, match.index))) return true;
           }
           return false;
         });

@@ -7062,6 +7062,11 @@ describe('bwrap lightweight backend contract', () => {
       'Ran inside a microVM with no network access.',
       'Boundary was waived with no network access.',
       'Ran on node:22-bookworm with no network access.',
+      // Every claim in a clause is examined, not just the first: the negated
+      // first claim must not excuse the affirmed second one.
+      'not inside a VM with a Docker container image.',
+      // Every clause is examined, not just the first.
+      'bwrap sandbox on this host; ran inside a Docker container.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
@@ -7102,8 +7107,12 @@ describe('bwrap lightweight backend contract', () => {
       // the cue must immediately govern a term the claim regex actually matches.
       'Ran inside bwrap without a container image.',
       'The boundary was neither waived nor container-based.',
-      'The round used neither a VM nor container image.',
+      'Ran neither inside a VM nor inside a container.',
       'The round used a non-container image.',
+      // A noun-phrase modifier between the cue and the claim does not end the
+      // negation's scope (regression controls for the narrowed exemption).
+      'bwrap sandbox; no Docker container image was used.',
+      'bwrap sandbox; no base container image was pulled.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
