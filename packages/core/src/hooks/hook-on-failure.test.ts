@@ -74,7 +74,21 @@ describe('blockOnFailure', () => {
     );
 
     expect(result.output?.reason).toBe(
-      'Hook "policy" timed out; blocking because onFailure is "block"\nHook timed out after 60s',
+      'Hook "policy" timed out; blocking because onFailure is "block"',
+    );
+  });
+
+  it('gives only the error code of a runner error, which can quote the command', () => {
+    const error = Object.assign(
+      new Error('spawn /opt/synthetic-hook-credential/guard ENOENT'),
+      { code: 'ENOENT' },
+    );
+    const result = blockOnFailure(
+      failed({ stderr: '', exitCode: undefined, error }),
+    );
+
+    expect(result.output?.reason).toBe(
+      'Command hook failed; blocking because onFailure is "block"\nError code ENOENT',
     );
   });
 

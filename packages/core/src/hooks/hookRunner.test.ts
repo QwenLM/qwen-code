@@ -1143,8 +1143,7 @@ describe('HookRunner', () => {
       expect(result.success).toBe(false);
       expect(result.output).toEqual({
         decision: 'deny',
-        reason:
-          'HTTP hook failed; blocking because onFailure is "block"\nHTTP hook returned 503',
+        reason: 'HTTP hook failed; blocking because onFailure is "block"',
       });
     });
 

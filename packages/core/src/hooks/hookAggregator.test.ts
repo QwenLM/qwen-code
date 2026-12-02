@@ -180,6 +180,48 @@ describe('HookAggregator', () => {
       },
     );
 
+    it('denies a PermissionRequest when a failed onFailure "block" hook sits beside an allow', () => {
+      const event = HookEventName.PermissionRequest;
+      const blocked = blockOnFailure({
+        hookConfig: {
+          type: HookType.Command,
+          command: 'guard',
+          onFailure: 'block',
+        },
+        eventName: event,
+        success: false,
+        outcome: 'timeout',
+        duration: 100,
+      });
+      const allowed: HookExecutionResult = {
+        hookConfig: { type: HookType.Command, command: 'echo ok' },
+        eventName: event,
+        success: true,
+        exitCode: 0,
+        duration: 100,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: event,
+            decision: { behavior: 'allow' },
+          },
+        },
+      };
+
+      const { finalOutput } = aggregator.aggregateResults(
+        [allowed, blocked],
+        event,
+      );
+      const output = createHookOutput(
+        event,
+        finalOutput ?? {},
+      ) as PermissionRequestHookOutput;
+
+      expect(output.isPermissionDenied()).toBe(true);
+      expect(output.getDenyMessage()).toBe(
+        'Command hook timed out; blocking because onFailure is "block"',
+      );
+    });
+
     it('keeps the successful PreToolUse input when a failed command also rewrites it', () => {
       const result = aggregateAll(
         HookEventName.PreToolUse,

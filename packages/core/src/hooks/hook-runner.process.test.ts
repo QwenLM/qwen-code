@@ -236,7 +236,7 @@ describe.skipIf(process.platform === 'win32')('HookRunner exec form', () => {
 describe.skipIf(process.platform === 'win32')('HookRunner onFailure', () => {
   const runGuard = async (
     args: string[],
-    extra: { onFailure?: 'block'; timeout?: number },
+    extra: { onFailure?: 'block'; timeout?: number; command?: string },
   ) => {
     const cwd = await mkdtemp(join(tmpdir(), 'qwen-on-failure-'));
     try {
@@ -295,8 +295,20 @@ describe.skipIf(process.platform === 'win32')('HookRunner onFailure', () => {
     expect(result.outcome).toBe('blocking');
     expect(
       result.output?.hookSpecificOutput?.['permissionDecisionReason'],
+    ).toBe('Command hook timed out; blocking because onFailure is "block"');
+  }, 30_000);
+
+  it('denies the call when the executable is missing, without quoting it', async () => {
+    const result = await runGuard([], {
+      onFailure: 'block',
+      command: join(tmpdir(), 'synthetic-hook-credential', 'missing-guard'),
+    });
+
+    expect(result.outcome).toBe('blocking');
+    expect(
+      result.output?.hookSpecificOutput?.['permissionDecisionReason'],
     ).toBe(
-      'Command hook timed out; blocking because onFailure is "block"\nHook timed out after 1s',
+      'Command hook failed; blocking because onFailure is "block"\nError code ENOENT',
     );
   }, 30_000);
 });

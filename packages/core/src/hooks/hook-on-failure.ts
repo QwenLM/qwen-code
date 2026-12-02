@@ -57,10 +57,16 @@ export function blockOnFailure(
     : hookConfig.type === HookType.Http
       ? 'HTTP hook'
       : 'Command hook';
+  // Runner error messages can quote the command or URL, which settings may
+  // have resolved secrets into, so the reason never includes them.
+  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
   const detail =
     result.stderr?.trim() ||
-    result.error?.message ||
-    (result.exitCode !== undefined ? `Exit code ${result.exitCode}` : '');
+    (result.exitCode !== undefined && result.exitCode > 0
+      ? `Exit code ${result.exitCode}`
+      : errorCode
+        ? `Error code ${errorCode}`
+        : '');
   const reason = `${hook} ${
     result.outcome === 'timeout' ? 'timed out' : 'failed'
   }; blocking because onFailure is "block"${detail ? `\n${detail}` : ''}`;
