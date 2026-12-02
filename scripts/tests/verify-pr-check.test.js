@@ -7055,6 +7055,13 @@ describe('bwrap lightweight backend contract', () => {
       'Docker-free bwrap sandbox in a container.',
       'container-free bwrap sandbox on a virtual machine.',
       'Ran in node:22-bookworm with --network none.',
+      // R8-1: an unrelated negation in the SAME clause must not exempt the
+      // affirmative boundary claim it does not govern.
+      'Ran inside a Docker container with no network access.',
+      'Ran inside a Docker container without network access.',
+      'Ran inside a microVM with no network access.',
+      'Boundary was waived with no network access.',
+      'Ran on node:22-bookworm with no network access.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
@@ -7085,6 +7092,18 @@ describe('bwrap lightweight backend contract', () => {
       'bwrap sandbox on the host, node:22.23.5, no --network none.',
       'Ran in a Docker-free bwrap sandbox.',
       'Ran in a container-free bwrap sandbox.',
+      // R8-1 negative controls: the negation governs the boundary noun itself,
+      // so narrowing the exemption span must still leave these silent.
+      'No container was used; the round ran inside bwrap with no network access.',
+      'Never ran inside a VM; bwrap with no network access.',
+      'The round used no container image and no VM.',
+      'bwrap sandbox with no network access and no container image.',
+      // Each negation cue and the `non-` prefix is independently load-bearing:
+      // the cue must immediately govern a term the claim regex actually matches.
+      'Ran inside bwrap without a container image.',
+      'The boundary was neither waived nor container-based.',
+      'The round used neither a VM nor container image.',
+      'The round used a non-container image.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
