@@ -22,14 +22,18 @@ Use a dedicated Playwright port when another Web Shell harness is running.
 2. Delay A's response, switch to B using the composer picker and refresh B.
    Let A complete after B. Return to A, remount and reload. Verify that cached
    results only appear for their workspaces and host context keys.
-3. Verify that a daemon without the feature starts no suggestion requests.
-   Return a missing-fast-model error and invalid model output on stale refresh
-   and confirm the existing suggestions stay visible.
+3. Wait for the daemon connection before verifying that a daemon without
+   generation options, an untrusted workspace, and a Live workspace expose no
+   refresh scope. Return a missing-fast-model error and invalid model output on
+   stale refresh and confirm the existing suggestions stay visible.
 4. With both default and custom renderers, type an existing draft and select a
    suggestion. Verify editable prompt text, recover the previous text through
    input history, and confirm that a session is created only on manual submit.
    In shell mode, selection preserves the unsent command and prompts the user
    to return to the prompt editor.
+5. Remove `AbortSignal.any` before loading the host to exercise the fallback
+   required by older supported browsers. Refresh the suggestions and verify
+   that the host context reaches the model and the suggestions render.
 
 ## Daemon group
 
@@ -57,3 +61,6 @@ after refresh. This group can run independently from the browser route mocks.
   session inventories before and after refresh. Both renderer styles restored
   the previous draft through `Ctrl+R` and sent the edited prompt only when
   submitted manually.
+- The compatibility follow-up passed all ten Chromium cases. With
+  `AbortSignal.any` removed before navigation, the refresh reached the generation
+  endpoint with the host context and rendered the result.

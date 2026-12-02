@@ -6,6 +6,7 @@
 
 import { DaemonClient } from '@qwen-code/sdk/daemon';
 import type { ReactNode } from 'react';
+import { composeSignals } from './utils/compose-signals';
 
 export interface WebShellWelcomeSuggestion {
   readonly title: string;
@@ -168,7 +169,7 @@ async function readHostContext(
 ): Promise<string | undefined> {
   if (!getContext) return undefined;
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, refreshSignal]);
+  const signal = composeSignals([controller.signal, refreshSignal]);
   const timer = setTimeout(() => controller.abort(), CONTEXT_TIMEOUT_MS);
   try {
     const aborted = new Promise<undefined>((resolve) => {
@@ -212,7 +213,7 @@ export async function generateWelcomeSuggestions({
     fetch: (input, init) =>
       fetch(input, {
         ...init,
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        signal: init?.signal ? composeSignals([signal, init.signal]) : signal,
       }),
   });
   try {

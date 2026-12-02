@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { DaemonWorkspaceGenerationEvent } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonWorkspaceCapability,
+  DaemonWorkspaceGenerationEvent,
+} from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -37,6 +40,7 @@ async function openHarness(
   baseURL: string,
   {
     supported = true,
+    workspaceRegistration,
     render,
     refreshOnBlur,
     beforeCatalog,
@@ -51,6 +55,9 @@ async function openHarness(
       ),
   }: {
     supported?: boolean;
+    workspaceRegistration?: Partial<
+      Pick<DaemonWorkspaceCapability, 'trusted' | 'kind'>
+    >;
     render?: 'custom';
     refreshOnBlur?: boolean;
     beforeCatalog?: () => Promise<void>;
@@ -62,7 +69,10 @@ async function openHarness(
   const scenario = createWebShellDaemonScenario({
     workspaceCwd: workspaces[0].cwd,
   });
-  scenario.capabilities.workspaces = [...workspaces];
+  scenario.capabilities.workspaces = [
+    { ...workspaces[0], ...workspaceRegistration },
+    workspaces[1],
+  ];
   scenario.capabilities.features.push(
     'multi_workspace_sessions',
     'session_last_user_prompt_sort',
@@ -290,7 +300,23 @@ test('preserves an expired result on failure and caches a valid empty result', a
   await page.reload();
   await expect(currentScope(page)).toHaveText('ws-a');
   await refreshButton(page).click();
+  await expect(refreshButton(page)).toHaveAttribute('aria-busy', 'false');
   expect(generationRequests).toHaveLength(5);
+});
+
+test('refreshes suggestions without native AbortSignal.any', async ({
+  page,
+  baseURL,
+}) => {
+  await page.addInitScript(() => Reflect.deleteProperty(AbortSignal, 'any'));
+  const { generationRequests } = await openHarness(page, baseURL!);
+  await refreshButton(page).click();
+  await expect(defaultList(page)).toContainText('Next task for ws-a');
+  expect(generationRequests).toEqual([
+    expect.objectContaining({
+      prompt: expect.stringContaining('Host context for Workspace A'),
+    }),
+  ]);
 });
 
 test('finishes a host refresh after the original shell unmounts', async ({
@@ -325,21 +351,27 @@ test('finishes a host refresh after the original shell unmounts', async ({
   expect(generationRequests).toHaveLength(1);
 });
 
-test('skips suggestion work on a daemon without generation options', async ({
-  page,
-  baseURL,
-}) => {
-  const { generationRequests, catalogRequests } = await openHarness(
-    page,
-    baseURL!,
-    { supported: false },
-  );
-  await expect(currentScope(page)).toHaveText('none');
-  await expect(refreshButton(page)).toBeDisabled();
-  await expect(defaultList(page)).toHaveCount(0);
-  expect(generationRequests).toHaveLength(0);
-  expect(catalogRequests).toHaveLength(0);
-});
+for (const [reason, options] of [
+  ['the daemon lacks generation options', { supported: false }],
+  ['the workspace is untrusted', { workspaceRegistration: { trusted: false } }],
+  ['the workspace is live', { workspaceRegistration: { kind: 'live' } }],
+] as const) {
+  test(`skips suggestion work when ${reason}`, async ({ page, baseURL }) => {
+    const { generationRequests, catalogRequests } = await openHarness(
+      page,
+      baseURL!,
+      options,
+    );
+    await expect(page.getByTestId('welcome-suggestions-connection')).toHaveText(
+      'connected',
+    );
+    await expect(currentScope(page)).toHaveText('none');
+    await expect(refreshButton(page)).toBeDisabled();
+    await expect(defaultList(page)).toHaveCount(0);
+    expect(generationRequests).toHaveLength(0);
+    expect(catalogRequests).toHaveLength(0);
+  });
+}
 
 test('keeps an unsent shell command when a suggestion is selected', async ({
   page,
@@ -388,6 +420,7 @@ for (const render of [undefined, 'custom'] as const) {
     await search.press('Tab');
     await expect(editor(page)).toHaveText('Draft before suggestion');
     await card.click();
+    await expect(editor(page)).toHaveText('Continue the work');
     await editor(page).fill('Continue the work with edited details');
     await page.getByRole('button', { name: 'Send message' }).click();
     await expect.poll(() => daemon.promptRequests().length).toBe(1);

@@ -15,6 +15,7 @@ function TestHost() {
   );
   const [mounted, setMounted] = useState(true);
   const [pending, setPending] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState('');
   useEffect(() => {
     if (params.get('refreshOnBlur') !== 'true' || !scope || !mounted) return;
     const onBlur = () => void scope.refreshIfStale();
@@ -69,6 +70,9 @@ function TestHost() {
         <output data-testid="welcome-suggestions-workspace">
           {mounted ? (scope?.workspace.id ?? 'none') : 'none'}
         </output>
+        <output data-testid="welcome-suggestions-connection">
+          {connectionStatus}
+        </output>
       </div>
       {mounted && (
         <WebShellWithProviders
@@ -78,6 +82,7 @@ function TestHost() {
           language="en"
           theme="light"
           sidebar={false}
+          onConnectionChange={setConnectionStatus}
           welcomeSuggestions={welcomeSuggestions}
         />
       )}

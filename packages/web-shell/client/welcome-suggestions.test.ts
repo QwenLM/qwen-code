@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   generateWelcomeSuggestions,
   readWelcomeSuggestions,
@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe('welcome suggestion refresh', () => {
-  it('uses the workspace task summary when host context does not settle', async () => {
+  async function expectHostContextTimeout() {
     vi.useFakeTimers();
     const workspace = { id: 'ws-a', cwd: '/a' };
     const suggestion = { title: 'Follow up', prompt: 'Investigate the result' };
@@ -102,7 +102,53 @@ describe('welcome suggestion refresh', () => {
     expect(generationRequests[0]).toMatchObject({
       prompt: expect.not.stringContaining('hostContext'),
     });
+  }
+
+  it(
+    'uses the workspace task summary when host context does not settle',
+    expectHostContextTimeout,
+  );
+
+  it('still refreshes after the context deadline without AbortSignal.any', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any')!;
+    onTestFinished(() => {
+      Object.defineProperty(AbortSignal, 'any', descriptor);
+    });
+    Reflect.deleteProperty(AbortSignal, 'any');
+    await expectHostContextTimeout();
   });
+
+  it.each([
+    ['untrusted', { trusted: false }],
+    ['live', { trusted: true, kind: 'live' }],
+  ])(
+    'does not read context or tasks from a %s workspace',
+    async (_name, registration) => {
+      const workspace = { id: 'ws-a', cwd: '/a' };
+      const restFetch = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          v: 1,
+          mode: 'acp',
+          features: ['workspace_generation_options'],
+          modelServices: [],
+          workspaces: [{ ...workspace, primary: true, ...registration }],
+        }),
+      );
+      const getContext = vi.fn();
+      await expect(
+        generateWelcomeSuggestions({
+          baseUrl: 'http://daemon.test',
+          restFetch,
+          workspace,
+          getContext,
+        }),
+      ).resolves.toBeUndefined();
+      expect(restFetch.mock.calls).toEqual([
+        ['http://daemon.test/capabilities', expect.anything()],
+      ]);
+      expect(getContext).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps separate daemon caches and coalesces refreshes without session storage', async () => {
     vi.stubGlobal('sessionStorage', {
