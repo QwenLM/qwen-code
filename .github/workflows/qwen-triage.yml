@@ -803,6 +803,26 @@ jobs:
           # of .git/config.
           persist-credentials: false
 
+      # Materialise the publisher's validator BEFORE the agent runs and before
+      # 'Prepare agent context' chowns the workspace (including .git) to node.
+      # The draft guard executes this copy as root; extracting it at guard time
+      # from the agent-owned object store would let a steered agent forge a
+      # loose object and run arbitrary code as root (git show does not verify
+      # loose-object hashes). Root-owned 0700 outside the workspace: the agent
+      # user can neither read nor write it. 'Restore workspace ownership after
+      # agent' reclaims it on every outcome.
+      - name: 'Stage triage validator'
+        id: 'validator'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          VDIR="$(mktemp -d "${RUNNER_TEMP:?}/triage-validator-XXXXXX")"
+          chmod 700 "$VDIR"
+          git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
+          git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
+          chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs"
+          echo "vdir=$VDIR" >> "$GITHUB_OUTPUT"
+
       - name: 'Resolve target number'
         id: 'resolve'
         run: |
@@ -1550,26 +1570,71 @@ jobs:
           esac
           echo "Triage response received (${#RESPONSE} chars)."
 
+      # Drafts are the agent's only output channel to GitHub. Strip non-regular
+      # files and kill detached agent children BEFORE the draft guard validates,
+      # so the guard sees exactly what upload-artifact will carry: actions/
+      # upload-artifact FOLLOWS symlinks, and a node-planted link would exfiltrate
+      # its target into the artifact (tmux/verify rule). Upload itself is on
+      # every outcome so a timeout or a failed check still publishes what was
+      # drafted.
+      - name: 'Sanitize triage drafts'
+        if: 'always()'
+        run: |-
+          set -uo pipefail
+          # A steered agent can background children (the denylist is not a
+          # boundary), and a detached child could re-plant symlinks between
+          # the strip below and the upload — RUNNER_TEMP is shared across
+          # jobs on the host, so a followed link exfiltrates other lanes'
+          # data. Kill everything still running as the agent user FIRST
+          # (tmux/verify rule). Zombies do not count: they hold nothing open
+          # and cannot be killed, so counting them would never clear.
+          live_agent_processes() {
+            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
+          }
+          pkill -KILL -u node 2>/dev/null || true
+          for _ in 1 2 3; do
+            [ -n "$(live_agent_processes)" ] || break
+            sleep 1
+            pkill -KILL -u node 2>/dev/null || true
+          done
+          survivors="$(live_agent_processes)" || true
+          if [ -n "$survivors" ]; then
+            # Deny by default: an unkillable writer makes the draft set
+            # untrustworthy, so drop it instead of uploading a race loser.
+            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
+            printf '%s\n' "$survivors"
+            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
+            exit 0
+          fi
+          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
+          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
+
       # A green triage job that uploads no usable actions.jsonl reds
       # publish-triage one job away from the cause: in run 46774186209 the
       # agent typed /__w/temp for /__w/_temp, every draft landed outside
       # QWEN_TRIAGE_DRAFT_DIR, upload-artifact only warned "No files were
       # found", and the publisher's fail-closed gate fired with nothing to
       # point at. Assert the publisher's own contract here by delegating to
-      # validateDrafts — a bash re-statement drifted in both directions — so
-      # the guard cannot disagree with what publish-triage will accept.
-      # success() mirrors its TRIAGE_RESULT=success gate; a failed or
-      # timed-out agent still uploads whatever it drafted (the always()
-      # steps below). Before 'Finalize' so the lifecycle comment reads
-      # "ended early", not "finished", when this fires. id 'drafts' exposes
-      # the verdict so publish-triage can tell "agent finished, guard
-      # rejected" from "run ended early".
+      # validateDrafts — a bash re-statement drifted in both directions. Runs
+      # AFTER 'Sanitize' so it validates exactly what upload-artifact carries,
+      # and executes the validator staged before the agent ran (root-owned,
+      # outside the agent-writable workspace). success() mirrors the
+      # publisher's TRIAGE_RESULT=success gate; a failed or timed-out agent
+      # still uploads whatever it drafted (the always() steps). Before
+      # 'Finalize' so the lifecycle comment reads "ended early", not
+      # "finished", when this fires. id 'drafts' exposes the verdict so
+      # publish-triage can tell "agent finished, guard rejected" from "run
+      # ended early".
       - name: 'Verify triage drafts'
         id: 'drafts'
         if: 'success()'
         shell: 'bash'
         env:
           NUMBER: '${{ steps.resolve.outputs.number }}'
+          # Read-only GET for the workflow_dispatch kind lookup; the job's
+          # permissions are all read, so github.token suffices (never the PAT).
+          GH_TOKEN: '${{ github.token }}'
+          VALIDATOR_DIR: '${{ steps.validator.outputs.vdir }}'
           TARGET_KIND: >-
             ${{ (github.event_name == 'pull_request_target' ||
                  (github.event_name == 'issue_comment' && github.event.issue.pull_request)) && 'pr' || 'issue' }}
@@ -1581,16 +1646,15 @@ jobs:
             echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing, empty, or not a regular file — nothing will be published. Two causes fit: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR), or a documented no-op exit (the skill's Duplicate Guard skips an already-triaged target on unattended events). Read the agent's response summary to tell them apart."
             exit 1
           fi
-          # The workspace is chowned to the agent, so execute the validator
-          # from the reviewed commit's object store, not the working tree.
           KIND="${TARGET_KIND:-issue}"
           if [ "${GITHUB_EVENT_NAME:-}" = 'workflow_dispatch' ]; then
             KIND="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}" --jq 'if .pull_request then "pr" else "issue" end')"
+            if [ -z "$KIND" ]; then
+              echo "::error title=Triage target unresolved::Could not resolve the target kind for ${NUMBER}; nothing will be published."
+              exit 1
+            fi
           fi
-          VDIR="$(mktemp -d "${RUNNER_TEMP}/triage-validate-XXXXXX")"
-          git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
-          git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
-          if ! node "$VDIR/triage-publish.mjs" --validate-only --drafts "$DRAFT_DIR" --target-kind "$KIND"; then
+          if ! node "$VALIDATOR_DIR/triage-publish.mjs" --validate-only --drafts "$DRAFT_DIR" --target-kind "$KIND"; then
             echo "::error title=Triage drafts invalid::The publisher's validator rejected the drafts (see the error above); nothing will be published. Compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR."
             exit 1
           fi
@@ -1649,43 +1713,6 @@ jobs:
               echo "::warning::Failed to finalize triage status comment; continuing." >&2
           fi
 
-      # Drafts are the agent's only output channel to GitHub. Upload on every
-      # outcome so a timeout or a failed check still publishes what was
-      # drafted. Strip non-regular files first: actions/upload-artifact
-      # FOLLOWS symlinks, and a node-planted link would exfiltrate its target
-      # into the artifact (tmux/verify rule).
-      - name: 'Sanitize triage drafts'
-        if: 'always()'
-        run: |-
-          set -uo pipefail
-          # A steered agent can background children (the denylist is not a
-          # boundary), and a detached child could re-plant symlinks between
-          # the strip below and the upload — RUNNER_TEMP is shared across
-          # jobs on the host, so a followed link exfiltrates other lanes'
-          # data. Kill everything still running as the agent user FIRST
-          # (tmux/verify rule). Zombies do not count: they hold nothing open
-          # and cannot be killed, so counting them would never clear.
-          live_agent_processes() {
-            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
-          }
-          pkill -KILL -u node 2>/dev/null || true
-          for _ in 1 2 3; do
-            [ -n "$(live_agent_processes)" ] || break
-            sleep 1
-            pkill -KILL -u node 2>/dev/null || true
-          done
-          survivors="$(live_agent_processes)" || true
-          if [ -n "$survivors" ]; then
-            # Deny by default: an unkillable writer makes the draft set
-            # untrustworthy, so drop it instead of uploading a race loser.
-            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
-            printf '%s\n' "$survivors"
-            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
-            exit 0
-          fi
-          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
-          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
-
       - name: 'Upload triage drafts'
         if: 'always()'
         # A missing drafts dir (agent died before writing any) must not mask
@@ -1700,6 +1727,10 @@ jobs:
           path: '${{ runner.temp }}/triage-drafts/'
           retention-days: 7
           if-no-files-found: 'warn'
+          # v4 omits dot-files by default; a body named bodies/.stage-1.md is
+          # publishable, so the artifact must carry it or the publisher reds
+          # one job away from the guard that accepted it.
+          include-hidden-files: true
 
       # Restore workspace ownership while the container still runs as root so
       # the next job on this runner can check out without EACCES (the context
@@ -1708,6 +1739,11 @@ jobs:
         if: 'always()'
         run: |-
           set -uo pipefail
+          # The staged validator (root-owned 0700, outside the workspace) is
+          # single-use. RUNNER_TEMP persists across jobs on this pool, so
+          # reclaim it on every outcome — including a skipped guard — or it
+          # accumulates unreclaimable by later unprivileged jobs.
+          rm -rf "${RUNNER_TEMP:?}"/triage-validator-* 2>/dev/null || true
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || echo "::warning::could not restore workspace write permissions"
           RUNNER_UID="$(stat -c '%u' "$RUNNER_TEMP" 2>/dev/null || stat -f '%u' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
           RUNNER_GID="$(stat -c '%g' "$RUNNER_TEMP" 2>/dev/null || stat -f '%g' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
@@ -1843,6 +1879,11 @@ jobs:
           if [ "$HAS_BOT_PAT" != 'true' ]; then
             export BOT_LOGIN='github-actions[bot]'
           fi
+          # upload-artifact carries files, not empty directories: a body-less
+          # draft set (labels/close-*) downloads without bodies/, which
+          # validateDrafts lstats. Recreate it so the publisher sees the same
+          # shape the guard validated.
+          mkdir -p triage-drafts/bodies
           node .github/scripts/triage-publish.mjs \
             --drafts triage-drafts \
             --repo "$GITHUB_REPOSITORY" \
