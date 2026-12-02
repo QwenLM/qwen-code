@@ -2876,6 +2876,9 @@
 .fileChipRemove {
   width: 16px;
   height: 16px;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;

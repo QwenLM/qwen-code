@@ -257,6 +257,66 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void enqueueRefusesALapsedOrAbandonedClaimReservationAndAdmitsALiveOrConsumedOne() {
+        var first = assign(SESSION, "pod-a", "boot-a");
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        tx.executeWithoutResult(status -> requests.enqueue(claim, "live-reservation", exchange("/load"), 60_000));
+        assertThat(requests.find(TENANT, "live-reservation")).isEqualTo(new Outcome(State.PENDING, false, null));
+
+        assertThat(Boolean.TRUE.equals(tx.execute(status -> placements.abandonClaim(TENANT, SESSION,
+                "pod-b", "boot-b", claim.epoch())))).isTrue();
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(claim, "after-abandon", exchange("/load"), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "after-abandon")).isNull();
+
+        var second = tx.execute(status -> placements.claim(TENANT, SESSION, claim, "pod-c", "boot-c", true)).placement();
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(second, "lapsed", exchange("/load"), 60_000)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
+        assertThat(requests.find(TENANT, "lapsed")).isNull();
+
+        // NULL means writer acquisition consumed the claim, so channel requests are admitted again.
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = NULL WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        tx.executeWithoutResult(status -> requests.enqueue(second, "consumed", exchange("/prompt"), 60_000));
+        assertThat(requests.find(TENANT, "consumed")).isEqualTo(new Outcome(State.PENDING, false, null));
+    }
+
+    @Test
+    void anEnqueueRacingAnAbandonWaitsForItAndIsRefused() throws Exception {
+        var first = assign(SESSION, "pod-a", "boot-a");
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        var started = new CountDownLatch(1);
+        var pending = new AtomicReference<Future<String>>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            tx.executeWithoutResult(status -> {
+                assertThat(placements.abandonClaim(TENANT, SESSION, "pod-b", "boot-b", claim.epoch())).isTrue();
+                pending.set(executor.submit(() -> {
+                    started.countDown();
+                    try {
+                        tx.executeWithoutResult(inner ->
+                                requests.enqueue(claim, "racing-abandon", exchange("/session/session/load"), 60_000));
+                        return "queued";
+                    } catch (ManagedAgentException refused) {
+                        return refused.getCode();
+                    }
+                }));
+                try {
+                    assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                    Thread.sleep(200);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                assertThat(pending.get().isDone()).isFalse();
+            });
+            assertThat(pending.get().get(10, TimeUnit.SECONDS)).isEqualTo("harness_placement_released");
+        }
+        assertThat(requests.find(TENANT, "racing-abandon")).isNull();
+    }
+
+    @Test
     void theDeadlineEndsDeliveryAndRepliesAndCloseSeparatesUndeliveredItems() {
         var owner = assign(SESSION, "pod-a", "boot-a");
         for (String id : List.of("delivered", "undelivered", "closed-early")) {
