@@ -1027,7 +1027,7 @@ final class RuntimeBindingProvisioning {
                         bindingRegistry.releaseOperationQuietly(bindingId, claimed.getOperationGeneration());
                     }
                     if (recovered != null && recovered.getState() == RuntimeBindingRecord.State.RELEASED) {
-                        bindingRegistry.forgetBinding(bindingId);
+                        bindingRegistry.forgetBinding(recovered);
                     }
                     bindingRegistry.finishBindingOperation(bindingId, reservation);
                     BindingContext healthy = error == null ? adopted.get() : null;

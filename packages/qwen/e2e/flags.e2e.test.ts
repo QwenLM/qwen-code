@@ -8,7 +8,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { reply, systemText, userText } from './helpers/fake-model.js';
-import { pending } from './helpers/pending.js';
 import {
   SHELL_SCRIPT,
   newSandbox,
@@ -53,9 +52,8 @@ describe('model', () => {
     '[H-ARG-model] -m with an undeclared id sends it as is (settings auth)',
     sendsUndeclared('settings'),
   );
-  pending(
+  it(
     '[H-ARG-model] -m with an undeclared id sends it as is (openai-env auth)',
-    [/A session ModelProvider is required/],
     sendsUndeclared('openai-env'),
   );
 });
