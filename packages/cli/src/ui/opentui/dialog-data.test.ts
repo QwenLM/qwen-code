@@ -343,6 +343,7 @@ describe('applyModelSelection', () => {
     const full: AvailableModel = {
       label: model.id,
       authType: AuthType.USE_OPENAI,
+      registryBaseUrl: model.baseUrl,
       ...model,
     };
     const key = buildModelSelectionKey(
@@ -702,11 +703,11 @@ describe('applyModelSelection', () => {
         selectionKey: entries[0].key,
       });
 
-      expect(setFastModel).toHaveBeenCalledWith('openai:fast1');
+      expect(setFastModel).toHaveBeenCalledWith('openai:fast1\0');
       expect(written).toContainEqual({
         scope: SettingScope.User,
         key: 'fastModel',
-        value: 'openai:fast1',
+        value: 'openai:fast1\0',
       });
       expect(
         written.find((write) => write.key === 'model.name'),
@@ -717,6 +718,50 @@ describe('applyModelSelection', () => {
         expect(outcome.message).toContain('Fast Model: openai:fast1');
       }
     });
+
+    it.each([0, 1])(
+      'restores and saves the selected default endpoint row in Fast Model (%i)',
+      async (index) => {
+        const baseUrl = 'https://api.openai.com/v1';
+        const model = { id: 'shared', authType: AuthType.USE_OPENAI, baseUrl };
+        const setFastModel = vi.fn();
+        const config = resolvedConfig({
+          getAllConfiguredModels: () => [
+            { ...model, label: 'Explicit', registryBaseUrl: baseUrl },
+            { ...model, label: 'Implicit' },
+          ],
+          setFastModel,
+        });
+        const pins = [`openai:shared\0${baseUrl}`, 'openai:shared\0'];
+        const entries = buildModelEntries(config, 'fast');
+        const { settings, written } = createFakeSettings({ isTrusted: true });
+        Object.assign(settings.merged, { fastModel: pins[index] });
+        expect(entries.map((entry) => entry.key)).toEqual(pins);
+        const key = computeModelDialogInitialKey({
+          config,
+          settings,
+          entries,
+          mode: 'fast',
+        });
+        expect(key).toBe(entries[index].key);
+        await applyModelSelection({
+          config,
+          settings,
+          entries,
+          mode: 'fast',
+          selectionKey: key!,
+          persistScope: 'workspace',
+        });
+        expect(setFastModel).toHaveBeenCalledExactlyOnceWith(pins[index]);
+        expect(written).toEqual([
+          {
+            scope: SettingScope.Workspace,
+            key: 'fastModel',
+            value: pins[index],
+          },
+        ]);
+      },
+    );
 
     it('fast mode keeps the endpoint disambiguator in the persisted selector (#12760)', async () => {
       const setFastModel = vi.fn();

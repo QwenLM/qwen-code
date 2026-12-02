@@ -7648,38 +7648,36 @@ export class Config {
     const available = selector.authType
       ? this.getAllConfiguredModels([selector.authType])
       : this.getAllConfiguredModels();
+    const candidates = available.filter(
+      (model) =>
+        model.id === selector.modelId &&
+        !model.voiceOnly &&
+        !model.imageOnly &&
+        !model.visionOnly,
+    );
     const pinnedEndpoint = this.fastModel?.trim().split('\0')[1];
     if (
       requirePinnedEndpoint &&
       pinnedEndpoint !== undefined &&
-      !available.some(
+      !candidates.some(
         (model) =>
-          model.id === selector.modelId &&
-          model.baseUrl === pinnedEndpoint &&
-          !model.voiceOnly &&
-          !model.imageOnly &&
-          !model.visionOnly,
+          !model.isRuntimeModel &&
+          (model.registryBaseUrl ?? '') === pinnedEndpoint,
       )
     ) {
       throw new Error(
         'Fast model is no longer configured at the selected endpoint',
       );
     }
-    if (
-      !available.some(
-        (model) =>
-          model.id === selector.modelId &&
-          !model.voiceOnly &&
-          !model.imageOnly &&
-          !model.visionOnly,
-      )
-    ) {
-      return undefined;
-    }
+    if (candidates.length === 0) return undefined;
 
     const rawSelector = resolveModelId(this.fastModel);
     if (!rawSelector?.authType) return selector.modelId;
     const qualified = `${rawSelector.authType}:${selector.modelId}`;
+    // An empty suffix pins the registry row that omits its base URL.
+    if (requirePinnedEndpoint && pinnedEndpoint !== undefined) {
+      return `${qualified}\0${pinnedEndpoint}`;
+    }
     const endpoint = this.pinnedAuxEndpoint(
       this.fastModel,
       selector.modelId,
@@ -9563,6 +9561,14 @@ export class Config {
     }
   }
 
+  needsGeneratedUiRestart(): boolean {
+    return (
+      !this.bundledGeneratedUiActive &&
+      (!this.bundledGeneratedUi.enabled || this.initializationSettled) &&
+      this.generatedUiUnavailableReason(true) === undefined
+    );
+  }
+
   getBundledGeneratedUiStatus(): BundledGeneratedUiStatus {
     if (!this.bundledGeneratedUiActive) {
       return { ...this.bundledGeneratedUiStatus };
@@ -9609,8 +9615,7 @@ export class Config {
     if (!this.bundledGeneratedUiActive) {
       return {
         changed: false,
-        restartRequired:
-          enabled && this.generatedUiUnavailableReason(true) === undefined,
+        restartRequired: enabled && this.needsGeneratedUiRestart(),
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
@@ -9642,7 +9647,10 @@ export class Config {
       this.bundledGeneratedUiSetting === enabled &&
       (reconcileFailed || status.reason === 'provider-unavailable');
     return {
-      changed: changed || status.enabled !== wasEnabled,
+      changed:
+        changed ||
+        status.enabled !== wasEnabled ||
+        (needsConnection && status.enabled),
       restartRequired: false,
       ...(failed ? { failed: true } : {}),
     };

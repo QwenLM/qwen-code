@@ -176,7 +176,10 @@ export function resolveAcpFastModelSelector(
   if (!option || !isAcpFastModelOption(option)) {
     return null;
   }
-  const { model } = option;
+  return formatFastModelSelector(option.model);
+}
+
+export function formatFastModelSelector(model: AvailableModel): string {
   const selector = `${model.authType}:${model.id}`;
   return model.authType === AuthType.QWEN_OAUTH
     ? selector

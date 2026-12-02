@@ -4005,6 +4005,18 @@ describe('Server Config (config.ts)', () => {
     it('keeps default-off and pre-initialization sessions inactive', async () => {
       const pending = create();
       expect(pending.getBundledGeneratedUiStatus().enabled).toBe(false);
+      expect(pending.needsGeneratedUiRestart()).toBe(false);
+      expect(
+        create({
+          bundledGeneratedUi: { enabled: false },
+        }).needsGeneratedUiRestart(),
+      ).toBe(true);
+      expect(
+        create(
+          { bundledGeneratedUi: { enabled: false } },
+          false,
+        ).needsGeneratedUiRestart(),
+      ).toBe(false);
       expect(pending.getMcpServers()).not.toHaveProperty('generated-ui');
       const config = await ready({ bundledGeneratedUi: undefined });
       expectUnavailable(config, 'setting-disabled');
@@ -4132,6 +4144,27 @@ describe('Server Config (config.ts)', () => {
       });
       expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
       expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the binding change when the first live reload recovers from failed startup discovery', async () => {
+      const config = await ready();
+      const manager = config.getToolRegistry().getMcpClientManager();
+      const getServerStatus = vi.mocked(manager.getServerStatus);
+      getServerStatus.mockReturnValue(MCPServerStatus.DISCONNECTED);
+      expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
+      vi.mocked(manager.discoverAllMcpToolsIncremental).mockImplementationOnce(
+        async () => {
+          getServerStatus.mockReturnValue(MCPServerStatus.CONNECTED);
+        },
+      );
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
     });
 
     it('reports an unavailable live re-enable and retries it when capacity returns', async () => {
@@ -9455,6 +9488,33 @@ describe('Server Config (config.ts)', () => {
         expect(config.getFastModel()).toBe(
           alternative ? 'openai:shared' : undefined,
         );
+      },
+    );
+
+    it.each([
+      ['', ''],
+      ['', 'https://api.openai.com/v1'],
+      ['https://api.openai.com/v1', ''],
+      ['https://api.openai.com/v1', 'https://api.openai.com/v1'],
+    ])(
+      'resolves a fast endpoint pin %j only if the exact registry endpoint %j matches',
+      (pin, registered) => {
+        const fastModel = `openai:shared\0${pin}`;
+        const config = makeConfig({
+          authType: AuthType.USE_OPENAI,
+          model: 'main',
+          fastModel,
+          modelProvidersConfig: {
+            openai: [{ id: 'shared', baseUrl: registered || undefined }],
+          },
+        });
+        const strict = () =>
+          config.getFastModel({ requirePinnedEndpoint: true });
+        if (pin === registered) expect(strict()).toBe(fastModel);
+        else
+          expect(strict).toThrow(
+            'no longer configured at the selected endpoint',
+          );
       },
     );
 

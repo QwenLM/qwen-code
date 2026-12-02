@@ -84,6 +84,15 @@ describe('resolveModModel', () => {
     });
   });
 
+  it('preserves a default registry endpoint selected through the fast alias', () => {
+    const fastModel = 'openai:deepseek-chat\0';
+    const { config } = fakeConfig({ fastModel });
+    expect(resolveModModel(config, 'haiku').selector).toBe(fastModel);
+    expect(() => resolveModModel(config, fastModel)).toThrow(
+      'invalid model endpoint selector',
+    );
+  });
+
   it('requires the fast model endpoint to remain configured', () => {
     const { config } = fakeConfig();
     config.getFastModel = vi.fn<Config['getFastModel']>(

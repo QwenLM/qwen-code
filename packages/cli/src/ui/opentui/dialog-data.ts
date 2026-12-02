@@ -68,7 +68,10 @@ import { getPersistScopeForModelSelection } from '../../config/modelProvidersSco
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
 import { extensionComponentsSummary } from '../../services/extension-components-summary.js';
-import { publicProviderBaseUrl } from '../../utils/acpModelUtils.js';
+import {
+  formatFastModelSelector,
+  publicProviderBaseUrl,
+} from '../../utils/acpModelUtils.js';
 import {
   filterModelEntriesForDisplay,
   sortModelEntriesForDisplay,
@@ -180,13 +183,15 @@ export function buildModelEntries(
     const key =
       model.isRuntimeModel && model.runtimeSnapshotId
         ? model.runtimeSnapshotId
-        : mode === 'advisor'
-          ? advisorSelector(model)
-          : buildModelSelectionKey(
-              String(model.authType ?? ''),
-              model.id,
-              model.baseUrl,
-            );
+        : mode === 'fast' && !model.isRuntimeModel
+          ? formatFastModelSelector(model)
+          : mode === 'advisor'
+            ? advisorSelector(model)
+            : buildModelSelectionKey(
+                String(model.authType ?? ''),
+                model.id,
+                model.baseUrl,
+              );
     const isRuntime = model.isRuntimeModel ?? false;
     const isQwenOAuth = model.authType === AuthType.QWEN_OAUTH;
     // ink folds the runtime / discontinued markers into the row description as
@@ -254,7 +259,7 @@ function shareableAuxSelector(selector: string, scope: SettingScope): string {
   const sep = selector.indexOf('\0');
   if (sep === -1) return selector;
   const endpoint = selector.slice(sep + 1);
-  return publicProviderBaseUrl(endpoint) === endpoint
+  return endpoint === '' || publicProviderBaseUrl(endpoint) === endpoint
     ? selector
     : selector.slice(0, sep);
 }
@@ -490,7 +495,10 @@ export async function applyModelSelection(
   // disambiguator when the row carries one) so duplicate model ids across
   // providers bind the selected provider's credentials.
   if (mode === 'fast') {
-    const fastModel = encodeAuxModelSelector(selectionKey);
+    const fastModel =
+      selectedEntry?.model && !selectedEntry.model.isRuntimeModel
+        ? formatFastModelSelector(selectedEntry.model)
+        : encodeAuxModelSelector(selectionKey);
     // Sync the runtime Config so forked agents pick up the change immediately.
     config?.setFastModel?.(fastModel);
     const scope = resolveModelPersistScope(settings, persistScope);

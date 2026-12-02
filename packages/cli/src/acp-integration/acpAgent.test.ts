@@ -5191,6 +5191,54 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }
     });
 
+    it('acknowledges a settings change without reading Generated UI but refuses an unapplied tool policy', async () => {
+      const config = await setupSessionMocks('managed-settings-reload');
+      const settings = makeSessionSettings();
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      const { agent, agentPromise } = await bootManagedHost();
+      try {
+        await agent.newSession({
+          cwd: '/tmp',
+          mcpServers: [],
+          _meta: { [SESSION_EXECUTION_ENGINE_META_KEY]: 'managed' },
+        });
+        vi.mocked(readSettingsSnapshot)
+          .mockClear()
+          .mockImplementation(() => {
+            throw new Error('Invalid system settings');
+          });
+        const change = (revision: number) =>
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+            v: 1,
+            revision,
+            kind: 'settings',
+            tightening: true,
+            cwd: '/tmp',
+          });
+        await expect(change(1)).resolves.toMatchObject({ acknowledged: true });
+        expect(readSettingsSnapshot).not.toHaveBeenCalled();
+        vi.mocked(settings.reloadScopeFromDisk).mockImplementationOnce(() => {
+          settings.merged.tools = { disabled: ['shell'] };
+          return true;
+        });
+        await expect(change(2)).rejects.toThrow('did not reach 1 live session');
+        await expect(change(3)).rejects.toThrow('did not reach 1 live session');
+        expect(config.setDisabledTools).not.toHaveBeenCalled();
+        vi.mocked(readSettingsSnapshot).mockReturnValue(settings);
+        await expect(change(4)).resolves.toMatchObject({ acknowledged: true });
+        expect(config.setDisabledTools).toHaveBeenCalledWith(
+          new Set(['shell']),
+        );
+        vi.mocked(readSettingsSnapshot).mockClear();
+        await expect(change(5)).resolves.toMatchObject({ acknowledged: true });
+        expect(readSettingsSnapshot).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(readSettingsSnapshot).mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    });
+
     it.each([
       ['new', undefined],
       ['new', 'legacy'],
@@ -8030,6 +8078,126 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it.each([
+    'eligible',
+    'ineligible',
+    'other workspace',
+    'superseded',
+    'aborted',
+  ] as const)(
+    'reports whether enabling Generated UI requires restarting a session during config setup (%s)',
+    async (scenario) => {
+      const config = Object.assign(
+        await setupSessionMocks('starting-generated-ui'),
+        {
+          needsGeneratedUiRestart: vi.fn(() => scenario !== 'ineligible'),
+          getBundledGeneratedUiStatus: () => ({ version: 1, enabled: false }),
+        },
+      );
+      let enabled = false;
+      const readSettings = () =>
+        makeSessionSettings({ experimental: { generatedUi: enabled } });
+      vi.mocked(loadSettings).mockImplementation(readSettings);
+      vi.mocked(readSettingsSnapshot).mockImplementation((cwd) =>
+        scenario === 'other workspace' && cwd === '/tmp'
+          ? makeSessionSettings({ experimental: { generatedUi: false } })
+          : readSettings(),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      await agent.initialize({
+        clientCapabilities: { _meta: { 'qwen.mcpAppHost': true } },
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(loadCliConfig).mockImplementationOnce(async () => {
+        await gate;
+        if (scenario === 'aborted') throw new Error('Config setup failed');
+        return config as unknown as Config;
+      });
+      const session = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const outcome = Promise.allSettled([session]);
+      const reload = () =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          generatedUiOnly: true,
+        });
+      try {
+        await vi.waitFor(() => expect(loadCliConfig).toHaveBeenCalledOnce());
+        enabled = true;
+        const enabling = reload();
+        if (scenario === 'other workspace') {
+          await expect(enabling).resolves.toEqual({ restartRequired: false });
+        } else if (scenario === 'superseded') {
+          enabled = false;
+          await expect(reload()).resolves.toEqual({ restartRequired: false });
+        }
+        release();
+        await expect(enabling).resolves.toEqual({
+          restartRequired: scenario === 'eligible',
+        });
+        expect((await outcome)[0]?.status).toBe(
+          scenario === 'aborted' ? 'rejected' : 'fulfilled',
+        );
+      } finally {
+        release();
+        await outcome;
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'answers a Generated UI enable before session initialization finishes (startup enabled=%s)',
+    async (startupEnabled) => {
+      const config = Object.assign(
+        await setupSessionMocks('initializing-generated-ui'),
+        {
+          needsGeneratedUiRestart: () => !startupEnabled,
+        },
+      );
+      let enabled = startupEnabled;
+      vi.mocked(loadSettings).mockReturnValue(
+        makeSessionSettings({ experimental: { generatedUi: false } }),
+      );
+      vi.mocked(readSettingsSnapshot).mockImplementation(() =>
+        makeSessionSettings({ experimental: { generatedUi: enabled } }),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      await agent.initialize({
+        clientCapabilities: { _meta: { 'qwen.mcpAppHost': true } },
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      config.initialize.mockImplementationOnce(() => gate);
+      const session = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      try {
+        await vi.waitFor(() =>
+          expect(config.initialize).toHaveBeenCalledOnce(),
+        );
+        expect(
+          vi.mocked(loadCliConfig).mock.calls[0]?.[0].experimental?.generatedUi,
+        ).toBe(startupEnabled);
+        enabled = true;
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+            cwd: '/tmp',
+            generatedUiOnly: true,
+          }),
+        ).resolves.toEqual({ restartRequired: !startupEnabled });
+      } finally {
+        release();
+        await session;
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('applies a reloaded Generated UI setting to live sessions', async () => {
     const innerConfig = Object.assign(
       await setupSessionMocks('session-generated-ui-reload'),
@@ -8566,6 +8734,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       const { agent, agentPromise } = await bootAcpAgent();
       try {
         await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        sessionSetter.mockClear();
         const pin = 'openai:fast\0https://fast.example/v1';
         let sessionValue: string | undefined = pin;
         vi.mocked(readSettingsSnapshot).mockImplementation((cwd) => {
@@ -8593,6 +8762,67 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
       } finally {
         vi.mocked(readSettingsSnapshot).mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each(['fastModel', 'visionModel'] as const)(
+    'publishes the current workspace %s after writes during config construction',
+    async (key) => {
+      const setter = key === 'fastModel' ? 'setFastModel' : 'setVisionModel';
+      const bootstrap = vi.fn();
+      const running = vi.fn();
+      const config = Object.assign(
+        await setupSessionMocks('initializing-model'),
+        { [setter]: running },
+      );
+      Object.assign(mockConfig, {
+        storage: { getProjectRoot: () => '/host' },
+        isTrustedFolder: () => true,
+        [setter]: bootstrap,
+      });
+      let pin = 'old';
+      const settings = makeSessionSettings({ [key]: pin });
+      vi.mocked(settings.reloadScopesFromDiskAtomically).mockImplementation(
+        () => {
+          Object.assign(settings.merged, { [key]: pin });
+          return true;
+        },
+      );
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      vi.mocked(readSettingsSnapshot).mockImplementation((cwd) =>
+        makeSessionSettings({ [key]: cwd === '/host' ? 'host-model' : pin }),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(loadCliConfig).mockImplementationOnce(async (snapshot) => {
+        await gate;
+        running(snapshot[key]);
+        return config as unknown as Config;
+      });
+      const pending = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      try {
+        await vi.waitFor(() => expect(loadCliConfig).toHaveBeenCalledOnce());
+        for (pin of ['intermediate', 'latest']) {
+          await expect(
+            agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+              cwd: '/tmp',
+              [key + 'Only']: true,
+            }),
+          ).resolves.toEqual({});
+        }
+        release();
+        await pending;
+        expect(bootstrap.mock.calls).toEqual([['host-model'], ['host-model']]);
+        expect(running.mock.calls).toEqual([['old'], ['latest']]);
+      } finally {
+        release();
+        await pending.catch(() => undefined);
         mockConnectionState.resolve();
         await agentPromise;
       }

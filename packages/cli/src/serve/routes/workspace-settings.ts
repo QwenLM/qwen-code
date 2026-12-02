@@ -390,9 +390,10 @@ export function prepareSettingWrite(
             workspaceTrusted,
           });
       if (key === 'visionModel') {
+        if (!runtimeEnvironment) throw new InvalidVisionModelSelectionError();
         const { modelsConfig, primary } = resolveWorkspaceModels(
           merged,
-          runtimeEnvironment ?? process.env,
+          runtimeEnvironment,
         );
         persistedValue = resolveAcpVisionModelSelector(
           acpModelId,

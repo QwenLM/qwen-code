@@ -894,19 +894,28 @@ describe('BaseLlmClient', () => {
       afterEach(() => vi.unstubAllEnvs());
 
       it.each([
-        ['MOD_PINNED_KEY', 'pinned-key'],
-        ['MOD_MAIN_KEY', 'main-key'],
-      ])(
-        'uses the pinned registry row when it shares the active URL (%s)',
-        async (envKey, apiKey) => {
+        ['MOD_PINNED_KEY', 'pinned-key', false],
+        ['MOD_MAIN_KEY', 'main-key', false],
+        ['MOD_PINNED_KEY', 'pinned-key', true],
+      ] as const)(
+        'uses the pinned registry row when it shares the active URL (key %s, value %s, implicit pin %s)',
+        async (envKey, apiKey, implicitPin) => {
           const authType = AuthType.USE_OPENAI;
           const model = 'main-model';
           const baseUrl = DEFAULT_OPENAI_BASE_URL;
           const models = new ModelsConfig({
             modelProvidersConfig: {
               openai: [
-                { id: model, envKey: 'MOD_MAIN_KEY' },
-                { id: model, baseUrl, envKey },
+                {
+                  id: model,
+                  baseUrl: implicitPin ? baseUrl : undefined,
+                  envKey: 'MOD_MAIN_KEY',
+                },
+                {
+                  id: model,
+                  baseUrl: implicitPin ? undefined : baseUrl,
+                  envKey,
+                },
               ],
             },
           });
@@ -916,15 +925,17 @@ describe('BaseLlmClient', () => {
             authType,
             model,
             baseUrl,
-            reasoningRouteBaseUrl: null,
+            reasoningRouteBaseUrl: implicitPin ? baseUrl : null,
             apiKey: 'main-key',
             apiKeyEnvKey: 'MOD_MAIN_KEY',
             customHeaders: { authorization: 'main-header' },
           });
-          const selector = `openai:${model}\0${baseUrl}`;
+          const selector = `openai:${model}\0${implicitPin ? '' : baseUrl}`;
 
-          const ordinary = await perModelClient().resolveForModel(selector);
-          expect(ordinary.contentGenerator).toBe(mockContentGenerator);
+          if (!implicitPin) {
+            const ordinary = await perModelClient().resolveForModel(selector);
+            expect(ordinary.contentGenerator).toBe(mockContentGenerator);
+          }
 
           const isolated = await perModelClient().resolveForModel(selector, {
             isolatedRoute: true,
@@ -933,7 +944,7 @@ describe('BaseLlmClient', () => {
           expect(isolated.contentGeneratorConfig).toMatchObject({
             apiKey,
             apiKeyEnvKey: envKey,
-            reasoningRouteBaseUrl: baseUrl,
+            reasoningRouteBaseUrl: implicitPin ? null : baseUrl,
           });
           expect(isolated.contentGeneratorConfig.customHeaders).toBeUndefined();
 

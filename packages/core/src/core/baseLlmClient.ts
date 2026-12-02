@@ -67,7 +67,7 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
   if (!modelPart) return { model: modelPart };
   return {
     model: modelPart,
-    baseUrl: model.slice(idx + 1) || undefined,
+    baseUrl: model.slice(idx + 1),
   };
 }
 
@@ -867,7 +867,9 @@ export class BaseLlmClient {
     const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
     const matchesMainBaseUrl =
-      requested.baseUrl === undefined || requested.baseUrl === mainBaseUrl;
+      requested.baseUrl === undefined ||
+      requested.baseUrl === '' ||
+      requested.baseUrl === mainBaseUrl;
 
     if (
       requestModel === mainModel &&
@@ -876,19 +878,20 @@ export class BaseLlmClient {
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =
-        opts?.isolatedRoute && requested.baseUrl !== undefined
+        requested.baseUrl === '' ||
+        (opts?.isolatedRoute && requested.baseUrl !== undefined)
           ? this.resolveModelAcrossAuthTypes(
               requested.model,
               selector,
               requested.baseUrl,
             )
           : undefined;
-      const matchesRegistryPin =
-        !pinnedModel ||
-        (pinnedModel.registryBaseUrl ?? null) ===
+      const matchesRegistryPin = pinnedModel
+        ? (pinnedModel.registryBaseUrl ?? null) ===
           ('reasoningRouteBaseUrl' in mainGeneratorConfig
             ? mainGeneratorConfig.reasoningRouteBaseUrl
-            : this.config.getCurrentModelRegistryBaseUrl?.());
+            : this.config.getCurrentModelRegistryBaseUrl?.())
+        : requested.baseUrl !== '';
       if (matchesRegistryPin) {
         return {
           contentGenerator: this.getCurrentContentGenerator(),
@@ -961,7 +964,11 @@ export class BaseLlmClient {
     const getResolvedModel = (authType: AuthType) =>
       modelBaseUrl === undefined
         ? modelsConfig.getResolvedModel(authType, modelId)
-        : modelsConfig.getResolvedModel(authType, modelId, modelBaseUrl);
+        : modelsConfig.getResolvedModel(
+            authType,
+            modelId,
+            modelBaseUrl || null,
+          );
 
     if (selector.authType) {
       return getResolvedModel(selector.authType);

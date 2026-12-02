@@ -4162,7 +4162,12 @@ class QwenAgent implements Agent {
   >();
   private readonly pendingConfigCleanup = new Map<string, Set<Config>>();
   private readonly initializingConfigs = new Set<Config>();
+  private readonly pendingGeneratedUiConfigs = new Map<
+    Promise<Config>,
+    { cwd: string; trusted: boolean }
+  >();
   private readonly pendingGeneratedUiRefresh = new WeakSet<Session>();
+  private readonly pendingDisabledToolUpdates = new WeakSet<Session>();
   private generatedUiRefreshTail: Promise<void> = Promise.resolve();
   private sessionWorkflowEnabledOverride: boolean | undefined;
   /**
@@ -8020,7 +8025,10 @@ class QwenAgent implements Agent {
     }
   }
 
-  private reloadGeneratedUiSetting(settingsRefresh?: Promise<unknown>) {
+  private async reloadGeneratedUiSetting(settingsRefresh?: Promise<unknown>) {
+    if (this.hostExecutionEngine === 'managed') {
+      return { restartRequired: false, sessionsFailed: [] };
+    }
     const reload = this.applyLiveGeneratedUiSetting(
       this.generatedUiRefreshTail,
       settingsRefresh,
@@ -8029,7 +8037,52 @@ class QwenAgent implements Agent {
       () => undefined,
       () => undefined,
     );
-    return reload;
+    const [result, restartRequired] = await Promise.all([
+      reload,
+      this.initializingGeneratedUiNeedsRestart(),
+    ]);
+    return {
+      ...result,
+      restartRequired: result.restartRequired || restartRequired,
+    };
+  }
+
+  private async initializingGeneratedUiNeedsRestart(): Promise<boolean> {
+    if (this.clientCapabilities?._meta?.['qwen.mcpAppHost'] !== true)
+      return false;
+    const configs = new Set(this.initializingConfigs);
+    const pending = [...this.pendingGeneratedUiConfigs]
+      .filter(([, { cwd, trusted }]) => {
+        const settings = this.readLiveWorkspaceSettings(cwd, trusted);
+        return (
+          settings &&
+          isGeneratedUiSettingEnabled(settings.experimental?.generatedUi)
+        );
+      })
+      .map(([promise]) => promise);
+    for (const result of await Promise.allSettled(pending)) {
+      if (result.status === 'fulfilled') configs.add(result.value);
+    }
+    for (const config of configs) {
+      if (!this.initializingConfigs.has(config)) {
+        const session = this.sessions.get(
+          normalizeSessionIdForLookup(config.getSessionId()),
+        );
+        if (session?.getConfig() !== config || session.isDisposed()) continue;
+      }
+      const settings = this.readLiveWorkspaceSettings(
+        this.sessionWorkspaceRoot(config),
+        config.isTrustedFolder(),
+      );
+      if (
+        !settings ||
+        !isGeneratedUiSettingEnabled(settings.experimental?.generatedUi)
+      )
+        continue;
+      this.syncDisabledTools(config, settings);
+      if (config.needsGeneratedUiRestart()) return true;
+    }
+    return false;
   }
 
   /**
@@ -16983,10 +17036,21 @@ class QwenAgent implements Agent {
         const sessions = [...this.sessions.entries()];
         const refreshed: string[] = [];
         const skipped: string[] = [];
+        const disabledToolsChanged = !isDeepStrictEqual(
+          oldMerged.tools?.disabled,
+          newMerged.tools?.disabled,
+        );
 
         const settingsRefresh = Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
+            if (
+              disabledToolsChanged &&
+              !config.getBareMode() &&
+              !config.isSafeMode()
+            ) {
+              this.pendingDisabledToolUpdates.add(session);
+            }
             // Workflow admission and controls follow the live flag even
             // while a turn or a detached workflow is running.
             const workflowsWereEnabled = config.isWorkflowsEnabled();
@@ -17101,12 +17165,23 @@ class QwenAgent implements Agent {
               session.reloadReasoningSelection();
             }
 
-            if (changed.has('tools') && !session.isDisposed()) {
+            if (
+              (changed.has('tools') ||
+                this.pendingDisabledToolUpdates.has(session)) &&
+              !session.isDisposed()
+            ) {
               const settings = this.readLiveWorkspaceSettings(
                 this.sessionWorkspaceRoot(config),
                 config.isTrustedFolder(),
               );
-              if (settings) this.syncDisabledTools(config, settings);
+              if (settings) {
+                this.syncDisabledTools(config, settings);
+                this.pendingDisabledToolUpdates.delete(session);
+              } else if (this.pendingDisabledToolUpdates.has(session)) {
+                throw new Error(
+                  'The disabled tool settings could not be reloaded.',
+                );
+              }
             }
 
             config.setWorkflowKeywordTriggerEnabled(
@@ -17897,10 +17972,27 @@ class QwenAgent implements Agent {
       }
     }
 
+    const mcpAppHost =
+      !initializeOptions.skipSkillManager &&
+      !initializeOptions.disableBundledGeneratedUi &&
+      this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true;
+    const canShowGeneratedUi =
+      mcpAppHost &&
+      chatRecording !== false &&
+      this.hostExecutionEngine !== 'managed' &&
+      !provisionalWorkspace &&
+      !agentHostReadOnly &&
+      sessionSource?.sourceType !== 'channel';
+    const uiSettings = canShowGeneratedUi
+      ? this.readLiveWorkspaceSettings(cwd, settings.isTrusted)
+      : undefined;
     const mergedSettings = {
       ...settings.merged,
       experimental: {
         ...settings.merged.experimental,
+        ...(uiSettings && {
+          generatedUi: uiSettings.experimental?.generatedUi,
+        }),
         sessionWriterLease: this.sessionWriterLeaseEnabledAtStartup,
         ...(sessionSource?.sourceType === 'channel' || agentHostReadOnly
           ? { cron: false }
@@ -17973,7 +18065,7 @@ class QwenAgent implements Agent {
               },
             })
           : undefined;
-    const config = await loadCliConfig(
+    const loadingConfig = loadCliConfig(
       mergedSettings,
       argvForSession,
       cwd,
@@ -18060,6 +18152,21 @@ class QwenAgent implements Agent {
         : () => getProjectHooksForApproval(settings),
     );
     if (
+      canShowGeneratedUi &&
+      !isGeneratedUiSettingEnabled(mergedSettings.experimental.generatedUi)
+    ) {
+      this.pendingGeneratedUiConfigs.set(loadingConfig, {
+        cwd,
+        trusted: settings.isTrusted,
+      });
+    }
+    let config: Config;
+    try {
+      config = await loadingConfig;
+    } finally {
+      this.pendingGeneratedUiConfigs.delete(loadingConfig);
+    }
+    if (
       this.isTrustedManagedParent() &&
       process.env[QWEN_CODE_SERVE_ENV] === '1' &&
       !provisionalWorkspace &&
@@ -18088,7 +18195,7 @@ class QwenAgent implements Agent {
     }
     // Only the daemon bridge, whose Web Shell renders MCP Apps, declares this;
     // TUI, headless, editor and channel clients never receive Generated UI.
-    if (this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true) {
+    if (mcpAppHost) {
       config.setMcpAppHostSupported(true);
     }
     if (chatRecording !== false) {
@@ -19092,6 +19199,10 @@ class QwenAgent implements Agent {
           settings.merged.modelProviders,
           settings.merged.providerProtocol ?? {},
         );
+        if (settingsReloaded && !config.getBareMode?.()) {
+          config.setFastModel?.(settings.merged.fastModel);
+          config.setVisionModel?.(settings.merged.visionModel);
+        }
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadEnvironment(

@@ -4284,7 +4284,11 @@ export function WebShellSidebar({
           // A reload re-reads settings and may restart the child; refetch the
           // per-workspace lists and chips instead of waiting a poll interval.
           setWorkspaceSessionsReloadToken((token) => token + 1);
-          if (result.childReloaded && result.childError) {
+          if (
+            result.childError &&
+            (result.childReloaded ||
+              result.childError !== 'ACP child not running')
+          ) {
             onError(
               new Error(result.childError),
               t('sidebar.reloadWorkspaceFailed'),

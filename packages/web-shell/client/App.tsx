@@ -25729,13 +25729,9 @@ export function App({
         !alternateVisionModels.some((model) => model.id === modelId)
       )
         return;
-      const value =
-        alternateModelWorkspaceCwd ||
-        (modelSettingScope === 'workspace' &&
-          mainVoiceTarget?.route === 'workspace-qualified' &&
-          modelId.startsWith('qwen-route:v1:'))
-          ? { acpModelId: modelId }
-          : encodeVisionModelForSetting(modelId);
+      const value = qualifiedVisionWorkspaceCwd
+        ? { acpModelId: modelId }
+        : encodeVisionModelForSetting(modelId);
       (settingsModelTarget?.setValue ?? writeVisionSetting)(
         modelSettingScope,
         'visionModel',
@@ -25758,7 +25754,7 @@ export function App({
       settingsModelTarget,
       alternateModelWorkspaceCwd,
       alternateVisionModels,
-      mainVoiceTarget?.route,
+      qualifiedVisionWorkspaceCwd,
       reportError,
       writeVisionSetting,
       reloadTargetedWorkspaceSettings,
@@ -25827,7 +25823,15 @@ export function App({
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
     fast: alternateModelWorkspaceCwd ? alternateFastModels : undefined,
-    vision: alternateModelWorkspaceCwd ? alternateVisionModels : undefined,
+    vision: alternateModelWorkspaceCwd
+      ? alternateVisionModels
+      : modelDialogMode === 'vision' && activeVisionWorkspaceCwd
+        ? connection.models?.filter(
+            (model) =>
+              !model.isRuntime &&
+              model.id !== selectedProviders?.current?.modelId,
+          )
+        : undefined,
     voice: voiceModels,
     advisor: advisorModels,
     image: roleModelsReady

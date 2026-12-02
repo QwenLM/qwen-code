@@ -3362,46 +3362,110 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     }
   });
 
-  it('keeps a runtime SDK registration that finishes while the old settings client is disconnecting', async () => {
-    const sdk = { type: 'sdk' as const };
-    const config = preparedGeneratedUiConfig({ mcpServers: { sdk } });
+  it.each([true, false])(
+    'keeps a concurrent SDK replacement and its budget (settings removal completes first: %s)',
+    async (removeFirst) => {
+      const sdk = { type: 'sdk' as const };
+      const config = preparedGeneratedUiConfig({ mcpServers: { sdk } });
+      await config.applyGeneratedUiSetting(false);
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: new ToolRegistry(config),
+        options: { pool: mkPool(undefined, budget) },
+      });
+      const disconnecting = deferred();
+      const finishDisconnect = deferred();
+      const finishReplacementDisconnect = deferred();
+      const old = asyncClient({
+        isSdkServer: true,
+        getStatus: () => MCPServerStatus.CONNECTED,
+        disconnect: resolved()
+          .mockImplementationOnce(() => {
+            disconnecting.resolve();
+            return finishDisconnect.promise;
+          })
+          .mockImplementationOnce(() => finishReplacementDisconnect.promise),
+      });
+      const replacement = asyncClient({
+        isSdkServer: true,
+        getStatus: () => MCPServerStatus.CONNECTED,
+      });
+      try {
+        stubClient(old);
+        await manager.discoverAllMcpToolsIncremental(config);
+        config.setMcpServers({});
+        const removal = manager.discoverAllMcpToolsIncremental(config);
+        await disconnecting.promise;
+        stubClient(replacement);
+        const add = manager.addRuntimeMcpServer('sdk', sdk, 'owner');
+        if (removeFirst) {
+          finishDisconnect.resolve();
+          await removal;
+          finishReplacementDisconnect.resolve();
+          await add;
+        } else {
+          finishReplacementDisconnect.resolve();
+          await add;
+          finishDisconnect.resolve();
+          await removal;
+        }
+        expect(manager.getServerStatus('sdk')).toBe(MCPServerStatus.CONNECTED);
+        expect(budget.getReservedSlots()).toEqual(['sdk']);
+        await expect(
+          manager.addRuntimeMcpServer('extra', sdk, 'owner'),
+        ).rejects.toThrow(McpBudgetWouldExceedError);
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(replacement.disconnect).not.toHaveBeenCalled();
+      } finally {
+        finishDisconnect.resolve();
+        finishReplacementDisconnect.resolve();
+        await manager.stop();
+      }
+    },
+  );
+
+  it('retains a pooled registration made while removing an unrelated SDK client', async () => {
+    const config = preparedGeneratedUiConfig({
+      mcpServers: { sdk: { type: 'sdk' } },
+    });
     await config.applyGeneratedUiSetting(false);
-    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 1 });
+    const handle = mkConn('extra', {
+      toolsSnapshot: [],
+      client: { getStatus: () => MCPServerStatus.CONNECTED },
+    });
     const manager = mkManager({
       config,
       toolRegistry: new ToolRegistry(config),
-      options: { pool: mkPool(undefined, budget) },
+      options: { pool: mkPool(vi.fn().mockResolvedValue(handle)) },
     });
     const disconnecting = deferred();
-    const finishDisconnect = deferred();
-    const old = asyncClient({
-      isSdkServer: true,
-      getStatus: () => MCPServerStatus.CONNECTED,
-      disconnect: resolved().mockImplementationOnce(() => {
-        disconnecting.resolve();
-        return finishDisconnect.promise;
+    const finish = deferred();
+    stubClient(
+      asyncClient({
+        isSdkServer: true,
+        getStatus: () => MCPServerStatus.CONNECTED,
+        disconnect: vi.fn(() => {
+          disconnecting.resolve();
+          return finish.promise;
+        }),
       }),
-    });
-    const replacement = asyncClient({
-      isSdkServer: true,
-      getStatus: () => MCPServerStatus.CONNECTED,
-    });
+    );
     try {
-      stubClient(old);
       await manager.discoverAllMcpToolsIncremental(config);
       config.setMcpServers({});
       const removal = manager.discoverAllMcpToolsIncremental(config);
       await disconnecting.promise;
-      stubClient(replacement);
-      await manager.addRuntimeMcpServer('sdk', sdk, 'owner');
-      finishDisconnect.resolve();
+      await manager.addRuntimeMcpServer('extra', { command: 'node' }, 'owner');
+      finish.resolve();
       await removal;
-      expect(manager.getServerStatus('sdk')).toBe(MCPServerStatus.CONNECTED);
-      expect(budget.getReservedSlots()).toEqual(['sdk']);
-      await manager.discoverAllMcpToolsIncremental(config);
-      expect(replacement.disconnect).not.toHaveBeenCalled();
+      expect(manager.getServerStatus('extra')).toBe(MCPServerStatus.CONNECTED);
+      expect(handle.release).not.toHaveBeenCalled();
     } finally {
-      finishDisconnect.resolve();
+      finish.resolve();
       await manager.stop();
     }
   });

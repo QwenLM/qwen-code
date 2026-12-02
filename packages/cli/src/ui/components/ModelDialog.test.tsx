@@ -1220,15 +1220,15 @@ describe('<ModelDialog />', () => {
       } as unknown as Partial<Config>,
     );
 
-    const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-    await childOnSelect(`${AuthType.USE_OPENAI}::deepseek-v4-flash`);
+    const select = mockedSelect.mock.calls[0][0];
+    await select.onSelect(select.items[0].value);
 
     expect(mockSettings.setValue).toHaveBeenCalledWith(
       SettingScope.User,
       'fastModel',
-      'openai:deepseek-v4-flash',
+      'openai:deepseek-v4-flash\0',
     );
-    expect(setFastModel).toHaveBeenCalledWith('openai:deepseek-v4-flash');
+    expect(setFastModel).toHaveBeenCalledWith('openai:deepseek-v4-flash\0');
     expect(recordSlashCommand).toHaveBeenCalledWith({
       phase: 'result',
       rawCommand: '/model',
@@ -1238,6 +1238,48 @@ describe('<ModelDialog />', () => {
     });
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { index: 0, pinned: true },
+    { index: 1, pinned: true },
+    { index: 1, pinned: false },
+  ])(
+    'restores and saves default endpoint row $index in Fast Model (pinned: $pinned)',
+    async ({ index, pinned }) => {
+      const baseUrl = 'https://api.openai.com/v1';
+      const model = { id: 'shared', authType: AuthType.USE_OPENAI, baseUrl };
+      const pins = [`openai:shared\0${baseUrl}`, 'openai:shared\0'];
+      const setFastModel = vi.fn();
+      const { mockSettings } = renderComponent(
+        { isFastModelMode: true, persistScope: 'workspace' },
+        {
+          getAuthType: () => AuthType.USE_OPENAI,
+          getModel: () => model.id,
+          getCurrentModelRegistryBaseUrl: () => null,
+          getAllConfiguredModels: () => [
+            { ...model, label: 'Explicit', registryBaseUrl: baseUrl },
+            { ...model, label: 'Implicit' },
+          ],
+          setFastModel,
+        },
+        {
+          merged: {
+            fastModel: pinned ? pins[index] : undefined,
+          } as LoadedSettings['merged'],
+        },
+      );
+      const select = mockedSelect.mock.calls[0][0];
+      expect(select.items.map((item) => item.value)).toEqual(pins);
+      expect(select.initialIndex).toBe(index);
+      await select.onSelect(select.items[index].value);
+      expect(setFastModel).toHaveBeenCalledExactlyOnceWith(pins[index]);
+      expect(mockSettings.setValue).toHaveBeenCalledExactlyOnceWith(
+        SettingScope.Workspace,
+        'fastModel',
+        pins[index],
+      );
+    },
+  );
 
   it('keeps the endpoint disambiguator when storing the fast model (#12760)', async () => {
     const setFastModel = vi.fn();
@@ -1252,12 +1294,14 @@ describe('<ModelDialog />', () => {
             label: 'shared-fast (token plan)',
             authType: AuthType.USE_OPENAI,
             baseUrl: 'https://exhausted-plan.example.com/v1',
+            registryBaseUrl: 'https://exhausted-plan.example.com/v1',
           },
           {
             id: 'shared-fast',
             label: 'shared-fast (free quota)',
             authType: AuthType.USE_OPENAI,
             baseUrl: 'https://free-quota.example.com/v1',
+            registryBaseUrl: 'https://free-quota.example.com/v1',
           },
         ]),
         getContentGeneratorConfig: vi.fn(() => ({
@@ -1268,10 +1312,8 @@ describe('<ModelDialog />', () => {
       } as unknown as Partial<Config>,
     );
 
-    const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-    await childOnSelect(
-      `${AuthType.USE_OPENAI}::shared-fast\0https://free-quota.example.com/v1`,
-    );
+    const select = mockedSelect.mock.calls[0][0];
+    await select.onSelect(select.items[1].value);
 
     expect(mockSettings.setValue).toHaveBeenCalledWith(
       SettingScope.User,
@@ -1533,7 +1575,7 @@ describe('<ModelDialog />', () => {
     ['voice', { isVoiceModelMode: true }],
     ['vision', { isVisionModelMode: true }],
     ['compaction', { isCompactionModelMode: true }],
-  ] as const)('keeps dual-role models in the %s dialog', (_mode, modeProps) => {
+  ] as const)('keeps dual-role models in the %s dialog', (mode, modeProps) => {
     renderComponent(modeProps, {
       getAuthType: vi.fn(() => AuthType.USE_OPENAI),
       getAllConfiguredModels: vi.fn(() => [
@@ -1554,7 +1596,11 @@ describe('<ModelDialog />', () => {
 
     const items = mockedSelect.mock.calls[0][0].items;
     expect(items).toHaveLength(1);
-    expect(items[0].value).toBe(`${AuthType.USE_OPENAI}::dual-role-model`);
+    expect(items[0].value).toBe(
+      mode === 'fast'
+        ? 'openai:dual-role-model\0'
+        : `${AuthType.USE_OPENAI}::dual-role-model`,
+    );
   });
 
   it('ignores duplicate input while an image model selection is in flight', async () => {
@@ -2018,6 +2064,7 @@ describe('<ModelDialog />', () => {
           label: '[Free Quota] shared-fast',
           authType: AuthType.USE_OPENAI,
           baseUrl: 'https://free-quota.example.com/v1',
+          registryBaseUrl: 'https://free-quota.example.com/v1',
           // Image mode lists only rows with image-generation capability.
           envKey: 'IMAGE_API_KEY',
           supportsImageGeneration: true,
@@ -2027,6 +2074,7 @@ describe('<ModelDialog />', () => {
           label: '[Token Plan] shared-fast',
           authType: AuthType.USE_OPENAI,
           baseUrl: selectedBaseUrl,
+          registryBaseUrl: selectedBaseUrl,
           envKey: 'IMAGE_API_KEY',
           supportsImageGeneration: true,
         },
@@ -2804,12 +2852,14 @@ describe('<ModelDialog />', () => {
               label: 'shared-fast (corp proxy)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://user:tok3n@proxy.corp.example/v1',
+              registryBaseUrl: 'https://user:tok3n@proxy.corp.example/v1',
             },
             {
               id: 'shared-fast',
               label: 'shared-fast (free quota)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://b.example/v1',
+              registryBaseUrl: 'https://b.example/v1',
             },
           ]),
           getContentGeneratorConfig: vi.fn(() => ({
@@ -2821,10 +2871,8 @@ describe('<ModelDialog />', () => {
         { isTrusted: true },
       );
 
-      const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-      await childOnSelect(
-        `${AuthType.USE_OPENAI}::shared-fast\0https://user:tok3n@proxy.corp.example/v1`,
-      );
+      const select = mockedSelect.mock.calls[0][0];
+      await select.onSelect(select.items[0].value);
 
       // The shareable .qwen/settings.json only gets the bare selector.
       expect(mockSettings.setValue).toHaveBeenCalledWith(
@@ -2863,12 +2911,14 @@ describe('<ModelDialog />', () => {
               label: 'shared-fast (a)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://a.example/v1',
+              registryBaseUrl: 'https://a.example/v1',
             },
             {
               id: 'shared-fast',
               label: 'shared-fast (b)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://b.example/v1',
+              registryBaseUrl: 'https://b.example/v1',
             },
           ]),
           getContentGeneratorConfig: vi.fn(() => ({
@@ -2880,10 +2930,8 @@ describe('<ModelDialog />', () => {
         { isTrusted: true },
       );
 
-      const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-      await childOnSelect(
-        `${AuthType.USE_OPENAI}::shared-fast\0https://b.example/v1`,
-      );
+      const select = mockedSelect.mock.calls[0][0];
+      await select.onSelect(select.items[1].value);
 
       // A kept URL stays byte-identical, which Config.pinnedAuxEndpoint needs
       // to resolve the pin by exact compare.
@@ -2917,6 +2965,7 @@ describe('<ModelDialog />', () => {
               label: 'shared-fast (gateway)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://gw.example/v1?key=sk-1',
+              registryBaseUrl: 'https://gw.example/v1?key=sk-1',
             },
           ]),
           getContentGeneratorConfig: vi.fn(() => ({
@@ -2928,10 +2977,8 @@ describe('<ModelDialog />', () => {
         { isTrusted: true },
       );
 
-      const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-      await childOnSelect(
-        `${AuthType.USE_OPENAI}::shared-fast\0https://gw.example/v1?key=sk-1`,
-      );
+      const select = mockedSelect.mock.calls[0][0];
+      await select.onSelect(select.items[0].value);
 
       // Fail closed: a userinfo-stripping predicate alone would call this URL
       // clean and copy the query secret into the shared file.
@@ -2967,6 +3014,7 @@ describe('<ModelDialog />', () => {
               label: 'shared-fast (corp proxy)',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://user:tok3n@proxy.corp.example/v1',
+              registryBaseUrl: 'https://user:tok3n@proxy.corp.example/v1',
             },
           ]),
           getContentGeneratorConfig: vi.fn(() => ({
@@ -2979,10 +3027,8 @@ describe('<ModelDialog />', () => {
         { isTrusted: false },
       );
 
-      const childOnSelect = mockedSelect.mock.calls[0][0].onSelect;
-      await childOnSelect(
-        `${AuthType.USE_OPENAI}::shared-fast\0https://user:tok3n@proxy.corp.example/v1`,
-      );
+      const select = mockedSelect.mock.calls[0][0];
+      await select.onSelect(select.items[0].value);
 
       // The private user file keeps the suffix untouched.
       expect(mockSettings.setValue).toHaveBeenCalledWith(

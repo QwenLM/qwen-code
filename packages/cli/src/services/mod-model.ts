@@ -67,7 +67,11 @@ export function resolveModModel(
       : wanted;
   const context = buildModelIdContext(config);
   const [modelSelector, endpoint, extra] = target.split('\0');
-  if (!modelSelector?.trim() || endpoint === '' || extra !== undefined) {
+  if (
+    !modelSelector?.trim() ||
+    (endpoint === '' && wanted !== 'fast') ||
+    extra !== undefined
+  ) {
     throw new Error(`invalid model endpoint selector ${JSON.stringify(name)}`);
   }
   const resolved = resolveModelId(modelSelector, context);
@@ -83,7 +87,9 @@ export function resolveModModel(
     .some(
       (model) =>
         model.id === resolved.modelId &&
-        (endpoint === undefined || model.baseUrl === endpoint) &&
+        (endpoint === ''
+          ? !model.isRuntimeModel && model.registryBaseUrl === undefined
+          : endpoint === undefined || model.baseUrl === endpoint) &&
         !model.voiceOnly &&
         !model.imageOnly &&
         !model.visionOnly,

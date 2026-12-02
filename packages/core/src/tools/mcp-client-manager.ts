@@ -1734,19 +1734,9 @@ export class McpClientManager {
           desiredIds.set(name, connectionIdOf(name, config));
         }
       }
-      // SDK transports belong to this session. Release removed ones before
-      // admitting replacements against the shared workspace budget.
-      for (const [name, client] of [...this.clients]) {
-        if (
-          client.isSdkServer &&
-          !desiredSdkServers.has(name) &&
-          this.clients.get(name) === client
-        ) {
-          await this.removeServer(name);
-        }
-      }
       // Release connections that are stale (no longer wanted, or
-      // wanted but with a different fingerprint).
+      // wanted but with a different fingerprint) before yielding. A later
+      // runtime registration is outside this desired-state snapshot.
       for (const [name, conn] of [...this.pooledConnections]) {
         const desired = desiredIds.get(name);
         if (desired === undefined || desired !== conn.transportId) {
@@ -1758,6 +1748,17 @@ export class McpClientManager {
             );
           }
           this.pooledConnections.delete(name);
+        }
+      }
+      // SDK transports belong to this session. Release removed ones before
+      // admitting replacements against the shared workspace budget.
+      for (const [name, client] of [...this.clients]) {
+        if (
+          client.isSdkServer &&
+          !desiredSdkServers.has(name) &&
+          this.clients.get(name) === client
+        ) {
+          await this.removeServer(name);
         }
       }
       const acquirePromises = Object.entries(servers).map(
@@ -3424,14 +3425,16 @@ export class McpClientManager {
     const existingClient = this.clients.get(name);
     if (existingClient) {
       this.stopHealthCheck(name);
+      // Transfer ownership to this replacement before disconnect yields.
+      // An in-flight removal of the old client must not free our slot.
+      this.clients.delete(name);
+      this.connectedConfigKeys.delete(name);
+      this.purgeServerRegistries(name);
       try {
         await existingClient.disconnect();
       } catch {
         /* best effort */
       }
-      this.clients.delete(name);
-      this.connectedConfigKeys.delete(name);
-      this.purgeServerRegistries(name);
       // Do NOT releaseSlotName here — the budget slot carries over to
       // the new entry being spawned. Releasing + not re-reserving would
       // leave the running server unaccounted in the budget.

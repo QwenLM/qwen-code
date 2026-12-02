@@ -320,6 +320,7 @@ type MockConnection = {
     id: string;
     label?: string;
     baseModelId?: string;
+    isRuntime?: boolean;
     reasoningPreview?: {
       enabled: boolean;
       effort: string;
@@ -55266,6 +55267,8 @@ describe('App session callbacks', () => {
 
   it('uses the secondary workspace for the vision picker, timeout command and settings panel', async () => {
     mockConnection.workspaceCwd = '/work/secondary';
+    const modelId = 'secondary-vl(openai)';
+    mockConnection.models = [{ id: modelId, label: 'Secondary VL' }];
     mockWorkspace.capabilities = {
       features: ['workspace_qualified_rest_core', 'workspace_settings'],
       workspaces: [
@@ -55313,7 +55316,7 @@ describe('App session callbacks', () => {
         v: 1,
         workspaceCwd: '/work/secondary',
         initialized: true,
-        workspaceVisionModelId: 'secondary-vl',
+        workspaceVisionModelId: modelId,
         providers: [],
       }),
     };
@@ -55338,12 +55341,12 @@ describe('App session callbacks', () => {
     const picker = container.querySelector<HTMLButtonElement>(
       '[data-testid="model-select"]',
     );
-    expect(picker?.getAttribute('data-current-model-id')).toBe('secondary-vl');
+    expect(picker?.getAttribute('data-current-model-id')).toBe(modelId);
     await act(async () => picker?.click());
     expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
       'workspace',
       'visionModel',
-      'fast-model-x',
+      { acpModelId: modelId },
     );
 
     testState.prompt = '/settings';
@@ -55373,20 +55376,13 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    [
-      'command',
-      'qwen-route:v1:secondary-vision',
-      { acpModelId: 'qwen-route:v1:secondary-vision' },
-    ],
-    [
-      'Settings',
-      'qwen-route:v1:secondary-vision',
-      { acpModelId: 'qwen-route:v1:secondary-vision' },
-    ],
-    ['Settings', 'secondary-vision(openai)', 'openai:secondary-vision'],
+    ['command', 'qwen-route:v1:secondary-vision'],
+    ['Settings', 'qwen-route:v1:secondary-vision'],
+    ['command', 'secondary-vision(openai)'],
+    ['Settings', 'secondary-vision(openai)'],
   ] as const)(
     'saves an active secondary Vision selection from %s for %s',
-    async (source, modelId, expectedValue) => {
+    async (source, modelId) => {
       mockConnection.workspaceCwd = '/work/secondary';
       mockConnection.sessionContext = {
         kind: 'workspace',
@@ -55443,7 +55439,7 @@ describe('App session callbacks', () => {
       expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
         'workspace',
         'visionModel',
-        expectedValue,
+        { acpModelId: modelId },
       );
       expect(settingsSetValue).not.toHaveBeenCalled();
     },
@@ -55479,7 +55475,12 @@ describe('App session callbacks', () => {
           ];
       mockConnection.workspaceCwd = cwd;
       mockConnection.sessionContext = { kind: 'workspace', cwd };
-      mockConnection.models = candidates;
+      mockConnection.currentModel = candidates[0]!.id;
+      mockConnection.models = [
+        { id: 'primary(openai)', label: 'Primary' },
+        { id: 'session-only(openai)', label: 'Session only', isRuntime: true },
+        ...candidates,
+      ];
       mockWorkspace.capabilities = {
         workspaceCwd: '/workspace',
         features: ['workspace_qualified_rest_core', 'workspace_settings'],
@@ -55507,6 +55508,7 @@ describe('App session callbacks', () => {
         v: 1,
         workspaceCwd: cwd,
         initialized: true,
+        current: { modelId: 'primary(openai)' },
         workspaceVisionModelId,
         providers: [],
       };
@@ -55663,7 +55665,7 @@ describe('App session callbacks', () => {
         expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
           'workspace',
           'visionModel',
-          'openai:caption-c',
+          { acpModelId: 'caption-c(openai)' },
         );
         return;
       }

@@ -3768,19 +3768,43 @@ describe('WebShellSidebar workspace removal', () => {
   });
 
   it.each([
-    { restartRequired: undefined, childError: undefined },
-    { restartRequired: true, childError: undefined },
     {
+      childReloaded: true,
+      restartRequired: undefined,
+      childError: undefined,
+      showError: false,
+    },
+    {
+      childReloaded: true,
+      restartRequired: true,
+      childError: undefined,
+      showError: false,
+    },
+    {
+      childReloaded: true,
       restartRequired: true,
       childError: 'Generated UI setting failed to update live sessions',
+      showError: true,
+    },
+    {
+      childReloaded: false,
+      restartRequired: undefined,
+      childError: 'ACP child not running',
+      showError: false,
+    },
+    {
+      childReloaded: false,
+      restartRequired: undefined,
+      childError: 'workspace/reload timed out',
+      showError: true,
     },
   ] as const)(
     'shows the qualified reload result with restart=$restartRequired and error=$childError',
-    async ({ restartRequired, childError }) => {
+    async ({ childReloaded, restartRequired, childError, showError }) => {
       const reload = vi.fn().mockResolvedValue({
         env: { updatedKeys: [], removedKeys: [] },
         changedKeys: [],
-        childReloaded: true,
+        childReloaded,
         restartRequired,
         childError,
       });
@@ -3809,7 +3833,7 @@ describe('WebShellSidebar workspace removal', () => {
         await Promise.resolve();
       });
       expect(reload).toHaveBeenCalledTimes(1);
-      if (childError) {
+      if (showError) {
         expect(onError).toHaveBeenCalledWith(
           new Error(childError),
           'Failed to reload workspace runtime',

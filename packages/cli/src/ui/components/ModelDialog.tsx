@@ -35,7 +35,10 @@ import { useSettings } from '../contexts/SettingsContext.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
-import { publicProviderBaseUrl } from '../../utils/acpModelUtils.js';
+import {
+  formatFastModelSelector,
+  publicProviderBaseUrl,
+} from '../../utils/acpModelUtils.js';
 import {
   filterModelEntriesForDisplay,
   sortModelEntriesForDisplay,
@@ -192,7 +195,7 @@ function shareableAuxSelector(selector: string, scope: SettingScope): string {
   const sep = selector.indexOf('\0');
   if (sep === -1) return selector;
   const endpoint = selector.slice(sep + 1);
-  return publicProviderBaseUrl(endpoint) === endpoint
+  return endpoint === '' || publicProviderBaseUrl(endpoint) === endpoint
     ? selector
     : selector.slice(0, sep);
 }
@@ -471,14 +474,30 @@ export function ModelDialog({
       result,
       subscriptionSignedIn,
     );
-    return isFastModelMode ||
+    const ordered =
+      isFastModelMode ||
       isAdvisorModelMode ||
       isVoiceModelMode ||
       isVisionModelMode ||
       isCompactionModelMode ||
       isImageModelMode
-      ? visibleEntries
-      : sortModelEntriesForDisplay(visibleEntries);
+        ? visibleEntries
+        : sortModelEntriesForDisplay(visibleEntries);
+    return ordered.map((entry) => ({
+      ...entry,
+      key:
+        entry.isRuntime && entry.snapshotId
+          ? entry.snapshotId
+          : isFastModelMode && !entry.isRuntime
+            ? formatFastModelSelector(entry.model)
+            : buildModelSelectionKey(
+                entry.authType,
+                entry.model.id,
+                isAdvisorModelMode
+                  ? entry.model.registryBaseUrl
+                  : entry.model.baseUrl,
+              ),
+    }));
   }, [
     authType,
     subscriptionSignedIn,
@@ -493,16 +512,7 @@ export function ModelDialog({
 
   const MODEL_OPTIONS = useMemo(() => {
     const options = availableModelEntries.map(
-      ({ authType: t2, model, isRuntime, snapshotId }) => {
-        const value =
-          isRuntime && snapshotId
-            ? snapshotId
-            : buildModelSelectionKey(
-                t2,
-                model.id,
-                isAdvisorModelMode ? model.registryBaseUrl : model.baseUrl,
-              );
-
+      ({ authType: t2, model, isRuntime, key: value }) => {
         const isQwenOAuth = t2 === AuthType.QWEN_OAUTH;
 
         const title = (
@@ -703,9 +713,26 @@ export function ModelDialog({
         : undefined) ?? availableModelEntries.find(ownsId)
     );
   };
-  const preferredFastModelEntry = isFastModelMode
-    ? findPreferredAuxEntry(parsedFastModelSetting, fastModelSetting)
-    : undefined;
+  const preferredFastModelEntry = (() => {
+    if (!isFastModelMode) return undefined;
+    if (parsedFastModelSetting) {
+      return (
+        availableModelEntries.find(
+          (entry) => entry.key === fastModelSetting?.trim(),
+        ) ?? findPreferredAuxEntry(parsedFastModelSetting, fastModelSetting)
+      );
+    }
+    const endpoint = config?.getCurrentModelRegistryBaseUrl?.();
+    return availableModelEntries.find(
+      ({ model, isRuntime }) =>
+        !isRuntime &&
+        model.authType === authType &&
+        model.id === preferredModelId &&
+        (endpoint === undefined
+          ? model.baseUrl === currentBaseUrl
+          : (model.registryBaseUrl ?? null) === endpoint),
+    );
+  })();
   const advisorEndpointIndex = advisorModelSetting?.indexOf('\0') ?? -1;
   const advisorRegistryBaseUrl =
     advisorEndpointIndex < 0
@@ -791,11 +818,7 @@ export function ModelDialog({
                     preferredAdvisorModelEntry.model.registryBaseUrl,
                   )
                 : preferredFastModelEntry
-                  ? buildModelSelectionKey(
-                      preferredFastModelEntry.authType,
-                      preferredFastModelEntry.model.id,
-                      preferredFastModelEntry.model.baseUrl,
-                    )
+                  ? preferredFastModelEntry.key
                   : authType
                     ? buildModelSelectionKey(
                         authType,
@@ -875,42 +898,15 @@ export function ModelDialog({
 
   const highlightedEntry = useMemo(() => {
     const key = highlightedValue ?? preferredKey;
-    return availableModelEntries.find(
-      ({ authType: t2, model, isRuntime, snapshotId }) => {
-        const v =
-          isRuntime && snapshotId
-            ? snapshotId
-            : buildModelSelectionKey(
-                t2,
-                model.id,
-                isAdvisorModelMode ? model.registryBaseUrl : model.baseUrl,
-              );
-        return v === key;
-      },
-    );
-  }, [
-    highlightedValue,
-    preferredKey,
-    availableModelEntries,
-    isAdvisorModelMode,
-  ]);
+    return availableModelEntries.find((entry) => entry.key === key);
+  }, [highlightedValue, preferredKey, availableModelEntries]);
 
   const handleSelect = useCallback(
     async (selected: string) => {
       if (selectionInFlightRef.current || selectionCommittedRef.current) return;
       setErrorMessage(null);
       const selectedEntry = availableModelEntries.find(
-        ({ authType: t2, model, isRuntime, snapshotId }) => {
-          const value =
-            isRuntime && snapshotId
-              ? snapshotId
-              : buildModelSelectionKey(
-                  t2,
-                  model.id,
-                  isAdvisorModelMode ? model.registryBaseUrl : model.baseUrl,
-                );
-          return value === selected;
-        },
+        (entry) => entry.key === selected,
       );
 
       if (isAdvisorModelMode) {
@@ -1020,7 +1016,10 @@ export function ModelDialog({
       // disambiguator when the row carries one) so duplicate model ids
       // across providers bind the selected provider's credentials.
       if (isFastModelMode) {
-        const fastModel = encodeAuxModelSelector(selected);
+        const fastModel =
+          selectedEntry && !selectedEntry.isRuntime
+            ? selectedEntry.key
+            : encodeAuxModelSelector(selected);
         const scope = resolvePersistScope(settings, persistScope);
         // The shareable workspace file only ever receives a provably public
         // endpoint; this session's in-memory pin keeps the picked row.
