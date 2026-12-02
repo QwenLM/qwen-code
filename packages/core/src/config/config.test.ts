@@ -4380,7 +4380,11 @@ describe('Server Config (config.ts)', () => {
     });
 
     it('needs a new session to turn on a feature it started without', async () => {
-      const off = await ready({ bundledGeneratedUi: { enabled: false } });
+      expect(create().needsGeneratedUiRestart()).toBe(false);
+      const off = create({ bundledGeneratedUi: { enabled: false } });
+      expect(off.needsGeneratedUiRestart()).toBe(false);
+      await off.initialize();
+      expect(off.needsGeneratedUiRestart()).toBe(true);
       await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
         changed: false,
         restartRequired: true,

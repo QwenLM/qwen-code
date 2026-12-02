@@ -7999,6 +7999,14 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
+  private readGeneratedUiSetting(config: Config): boolean {
+    const { merged } = readSettingsSnapshot(this.sessionWorkspaceRoot(config), {
+      environment: process.env,
+      workspaceTrusted: config.isTrustedFolder(),
+    });
+    return isGeneratedUiSettingEnabled(merged.experimental?.generatedUi);
+  }
+
   /**
    * Applies each live session's `experimental.generatedUi` from the settings
    * of its own workspace, busy sessions included: the bundled tool refuses
@@ -8011,22 +8019,27 @@ class QwenAgent implements Agent {
   }> {
     this.generatedUiReloadRevision++;
     let restartRequired = false;
+    for (const config of this.initializingConfigs) {
+      try {
+        if (
+          config.needsGeneratedUiRestart?.() &&
+          this.readGeneratedUiSetting(config)
+        ) {
+          restartRequired = true;
+          break;
+        }
+      } catch {
+        restartRequired = true;
+        break;
+      }
+    }
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
       sessions.map(async ([id, session]) => {
         const config = session.getConfig();
         // Read and apply in one step, so overlapping reloads leave each
         // session with the value the last one read.
-        const { merged } = readSettingsSnapshot(
-          this.sessionWorkspaceRoot(config),
-          {
-            environment: process.env,
-            workspaceTrusted: config.isTrustedFolder(),
-          },
-        );
-        const enabled = isGeneratedUiSettingEnabled(
-          merged.experimental?.generatedUi,
-        );
+        const enabled = this.readGeneratedUiSetting(config);
         const pending = this.generatedUiReloads.get(session);
         if (pending?.enabled === enabled) return pending.completion;
 
@@ -19015,7 +19028,10 @@ class QwenAgent implements Agent {
             settings.merged.experimental?.generatedUi,
           );
           if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
-            const { changed } = await config.applyGeneratedUiSetting(enabled);
+            // Publish without waiting for unrelated MCP servers to finish discovery.
+            const { changed } = await config.applyGeneratedUiSetting(enabled, {
+              deferMcpReconcile: true,
+            });
             if (changed) await config.getLlmClient().setTools();
             options.signal?.throwIfAborted();
           }

@@ -9144,6 +9144,129 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
+  it('publishes a session with Generated UI disabled before pending MCP discovery settles', async () => {
+    const { Config } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core/config/config.js')
+    >('@qwen-code/qwen-code-core/config/config.js');
+    let finishDiscovery!: () => void;
+    const discovery = new Promise<void>((resolve) => {
+      finishDiscovery = resolve;
+    });
+    const refreshMcpServers = vi.fn().mockResolvedValue(undefined);
+    const config = Object.assign(await setupSessionMocks('pending-mcp'), {
+      bundledGeneratedUiActive: true,
+      bundledGeneratedUiSetting: true,
+      getBundledGeneratedUiStatus() {
+        return { version: 1, enabled: this.bundledGeneratedUiSetting };
+      },
+      applyGeneratedUiSetting: Config.prototype.applyGeneratedUiSetting,
+      waitForMcpReady: () => discovery,
+      refreshMcpServers,
+    });
+    const settings = makeSessionSettings({
+      mcpServers: {},
+      experimental: { generatedUi: true },
+    });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    let finishRegistration!: () => void;
+    vi.mocked(registerCreateSubSessionTool).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishRegistration = resolve;
+      }),
+    );
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'expected-capability',
+    );
+    const creation = agent.newSession({
+      cwd: '/tmp',
+      mcpServers: [],
+      _meta: { [SESSION_INITIALIZATION_DEADLINE_META_KEY]: Date.now() + 2_000 },
+    });
+    let published = false;
+    const publishing = creation.then(
+      (response) => {
+        published = true;
+        return response;
+      },
+      () => undefined,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(registerCreateSubSessionTool).toHaveBeenCalled(),
+      );
+      const setTools = config.getLlmClient().setTools;
+      setTools.mockClear();
+      settings.merged.experimental = { generatedUi: false };
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp',
+        generatedUiOnly: true,
+      });
+      finishRegistration();
+      await vi.waitFor(() => expect(published).toBe(true));
+      await expect(publishing).resolves.toMatchObject({
+        _meta: { generatedUi: { enabled: false } },
+      });
+      expect(setTools).toHaveBeenCalled();
+      expect(refreshMcpServers).not.toHaveBeenCalled();
+      finishDiscovery();
+      await vi.waitFor(() => expect(refreshMcpServers).toHaveBeenCalledOnce());
+    } finally {
+      finishRegistration();
+      finishDiscovery();
+      await publishing;
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it.each([true, false])(
+    'reports the restart requirement of an unpublished session (supports Generated UI: %s)',
+    async (supported) => {
+      const settings = makeSessionSettings({
+        mcpServers: {},
+        experimental: { generatedUi: false },
+      });
+      Object.assign(await setupSessionMocks('pending-disabled-generated-ui'), {
+        getBundledGeneratedUiStatus: () =>
+          ({ version: 1, enabled: false, reason: 'setting-disabled' }) as const,
+        needsGeneratedUiRestart: () => supported,
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      let finishRegistration!: () => void;
+      vi.mocked(registerCreateSubSessionTool).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishRegistration = resolve;
+        }),
+      );
+      const { agent, agentPromise } = await bootAcpAgent();
+      const creation = agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      try {
+        await vi.waitFor(() =>
+          expect(registerCreateSubSessionTool).toHaveBeenCalled(),
+        );
+        settings.merged.experimental = { generatedUi: true };
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+            cwd: '/tmp',
+            generatedUiOnly: true,
+          }),
+        ).resolves.toEqual({ restartRequired: supported });
+        finishRegistration();
+        await expect(creation).resolves.toMatchObject({
+          _meta: {
+            generatedUi: { enabled: false, reason: 'setting-disabled' },
+          },
+        });
+      } finally {
+        finishRegistration();
+        await creation.catch(() => {});
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('does not re-clear live plan state on a same-value Session Workflow write', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const innerConfig = await setupSessionMocks(sessionId);

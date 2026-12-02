@@ -3062,11 +3062,7 @@ export class Config {
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
   private mcpAppHostSupported = false;
-  private bundledGeneratedUiStatus: BundledGeneratedUiStatus = {
-    version: 1,
-    enabled: false,
-    reason: 'setting-disabled',
-  };
+  private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly workflowAncestorTrustProvider:
@@ -9604,12 +9600,29 @@ export class Config {
 
   getBundledGeneratedUiStatus(): BundledGeneratedUiStatus {
     if (!this.bundledGeneratedUiActive) {
-      return { ...this.bundledGeneratedUiStatus };
+      return this.bundledGeneratedUiStatus
+        ? { ...this.bundledGeneratedUiStatus }
+        : { version: 1, enabled: false, reason: 'setting-disabled' };
     }
     const reason = this.generatedUiUnavailableReason();
     return reason
       ? { version: 1, enabled: false, reason }
       : { version: 1, enabled: true };
+  }
+
+  needsGeneratedUiRestart(): boolean {
+    const reason = this.bundledGeneratedUiStatus?.reason;
+    return (
+      !this.bundledGeneratedUiActive &&
+      !this.shutdownRequested &&
+      (reason === 'setting-disabled' ||
+        reason === 'policy-disabled' ||
+        reason === 'provider-conflict') &&
+      this.generatedUiUnavailableReason({
+        enabled: true,
+        requireAssets: false,
+      }) === undefined
+    );
   }
 
   /**
@@ -9620,37 +9633,34 @@ export class Config {
    */
   async applyGeneratedUiSetting(
     enabled: boolean,
+    { deferMcpReconcile = false }: { deferMcpReconcile?: boolean } = {},
   ): Promise<{ changed: boolean; restartRequired: boolean }> {
     if (!this.bundledGeneratedUiActive) {
-      const reason = this.bundledGeneratedUiStatus.reason;
       return {
         changed: false,
-        restartRequired:
-          enabled &&
-          (reason === 'setting-disabled' ||
-            reason === 'policy-disabled' ||
-            reason === 'provider-conflict') &&
-          this.generatedUiUnavailableReason({
-            enabled,
-            requireAssets: false,
-          }) === undefined,
+        restartRequired: enabled && this.needsGeneratedUiRestart(),
       };
     }
     const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
     this.bundledGeneratedUiSetting = enabled;
     const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
     if (changed) {
-      // The status already follows the setting; a server that fails to
-      // come back leaves its tool missing, as at startup.
-      try {
-        // Startup discovery may already have read the previous server list.
-        await this.waitForMcpReady();
-        await this.refreshMcpServers();
-      } catch (error) {
-        this.debugLogger.warn(
-          `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const reconciliation = (async () => {
+        try {
+          // Startup discovery may already have read the previous server list.
+          await this.waitForMcpReady();
+          if (this.shutdownRequested) return;
+          await this.refreshMcpServers();
+          if (deferMcpReconcile && !this.shutdownRequested) {
+            await this.llmClient?.setTools();
+          }
+        } catch (error) {
+          this.debugLogger.warn(
+            `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      })();
+      if (!deferMcpReconcile) await reconciliation;
     }
     return { changed, restartRequired: false };
   }
