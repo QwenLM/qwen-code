@@ -630,6 +630,7 @@ describe('Session', () => {
     recordToolResult: ReturnType<typeof vi.fn>;
     recordSlashCommand: ReturnType<typeof vi.fn>;
     recordBackgroundTaskCompleted: ReturnType<typeof vi.fn>;
+    recordBackgroundNotificationDelivery: ReturnType<typeof vi.fn>;
     recordNotification: ReturnType<typeof vi.fn>;
     recordNotificationStrict: ReturnType<typeof vi.fn>;
     recordExternalAgentRecordStrict: ReturnType<typeof vi.fn>;
@@ -1035,6 +1036,7 @@ describe('Session', () => {
       recordToolResult: vi.fn(),
       recordSlashCommand: vi.fn(),
       recordBackgroundTaskCompleted: vi.fn(),
+      recordBackgroundNotificationDelivery: vi.fn(),
       recordNotification: vi.fn(),
       recordNotificationStrict: vi.fn().mockResolvedValue(undefined),
       recordExternalAgentRecordStrict: vi.fn().mockResolvedValue({
@@ -7958,6 +7960,9 @@ describe('Session', () => {
         expect(
           mockChatRecordingService.recordNotificationStrict.mock.calls[0]![2],
         ).toMatchObject({ taskId: 'task-1' });
+        expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledExactlyOnceWith('task-1');
         expect(
           mockChatRecordingService.recordNotification,
         ).not.toHaveBeenCalled();
@@ -25570,6 +25575,9 @@ describe('Session', () => {
       expect(
         mockChatRecordingService.recordNotificationStrict,
       ).toHaveBeenCalledTimes(1);
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).not.toHaveBeenCalled();
       const queued = (
         session as unknown as {
           notificationQueue: Array<{ taskId: string }>;
@@ -25632,6 +25640,9 @@ describe('Session', () => {
           expect.objectContaining({ isSessionTurn: false }),
         );
       });
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).toHaveBeenCalledExactlyOnceWith('worker-reply');
       expect(
         mockChatRecordingService.recordNotification,
       ).not.toHaveBeenCalled();

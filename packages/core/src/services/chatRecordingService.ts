@@ -494,6 +494,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'attribution_snapshot'
     | 'notification'
     | 'background_task_completed'
+    | 'background_notification_delivery'
     | 'cron'
     | 'mid_turn_user_message'
     | 'custom_title'
@@ -566,6 +567,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
    * Pinned by the cap-refusal case in `client.test.ts`.
    */
   deliveredTurn?: boolean;
+  /** A daemon ACP notification saved before it joins a model turn. */
+  notificationAwaitingDelivery?: true;
   /**
    * Marks a `subtype: 'notification'` record that is really a Teammate turn
    * (the leader receiving a teammate message). Teammate envelopes record like
@@ -634,6 +637,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionApprovalModeRecordPayload
     | SessionWorkflowModeRecordPayload
     | NotificationRecordPayload
+    | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
     | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
@@ -710,6 +714,10 @@ export interface NotificationRecordPayload {
     droppedLines?: number;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
+}
+
+export interface BackgroundNotificationDeliveryRecordPayload {
+  taskId: string;
 }
 
 export interface UserPromptRecordPayload {
@@ -4040,14 +4048,23 @@ export class ChatRecordingService {
     displayText?: string,
     backgroundTask?: NotificationRecordPayload['backgroundTask'],
   ): Promise<void> {
-    await this.appendRecordStrict(
-      this.createNotificationRecord(
-        message,
-        'notification',
-        displayText,
-        backgroundTask,
-      ),
+    const record = this.createNotificationRecord(
+      message,
+      'notification',
+      displayText,
+      backgroundTask,
     );
+    if (displayText && backgroundTask)
+      record.notificationAwaitingDelivery = true;
+    await this.appendRecordStrict(record);
+  }
+
+  recordBackgroundNotificationDelivery(taskId: string): void {
+    this.appendRecord({
+      ...this.createBaseRecord('system'),
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId },
+    });
   }
 
   /**

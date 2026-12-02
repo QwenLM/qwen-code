@@ -472,6 +472,7 @@ describe('validateTranscriptRecord', () => {
     attribution_snapshot: true,
     notification: true,
     background_task_completed: true,
+    background_notification_delivery: true,
     cron: true,
     mid_turn_user_message: true,
     custom_title: true,

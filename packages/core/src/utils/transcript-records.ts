@@ -135,6 +135,7 @@ const KNOWN_RECORD_SUBTYPES = new Set([
   'attribution_snapshot',
   'notification',
   'background_task_completed',
+  'background_notification_delivery',
   'cron',
   'mid_turn_user_message',
   'realtime_message',

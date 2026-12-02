@@ -101,6 +101,52 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('does not let a pending ACP background notification displace the last message', () => {
+    const assistant = record('a1', 'assistant', [
+      { text: 'The note is ready.' },
+    ]);
+    const notification: ChatRecord = {
+      ...record(
+        'n1',
+        'user',
+        [{ text: 'A background task finished.' }],
+        'notification',
+      ),
+      provenance: 'system',
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: 'Background task finished',
+        backgroundTask: { taskId: 'notes', status: 'completed', kind: 'agent' },
+      },
+    };
+
+    expect(transcriptRows([assistant, notification], { last: 1 })).toEqual([
+      {
+        role: 'assistant',
+        text: 'The note is ready.',
+        toolUses: [],
+        uuid: 'a1',
+      },
+    ]);
+    const laterReply = record('a2', 'assistant', [{ text: 'One more note.' }]);
+    const delivery: ChatRecord = {
+      ...record('n2', 'system', undefined, 'background_notification_delivery'),
+      systemPayload: { taskId: 'notes' },
+    };
+    expect(
+      transcriptRows([assistant, notification, laterReply, delivery], {
+        after: 'a2',
+      }),
+    ).toEqual([
+      {
+        role: 'user',
+        text: 'A background task finished.',
+        toolUses: [],
+        uuid: 'n2',
+      },
+    ]);
+  });
+
   it.each([
     { status: 'error', error: undefined },
     { status: 'success', error: new Error('Mod returned an error result.') },
@@ -427,6 +473,32 @@ describe('transcriptRows', () => {
     ]);
   });
 
+  it('keeps quoted file delimiters and their body in an old ACP transcript', () => {
+    const parts = [
+      { text: 'Explain this example.' },
+      { text: '\n--- Content from referenced files ---' },
+      { text: '\nThe picnic starts at noon.' },
+      { text: '\n--- End of content ---' },
+    ];
+    const message: ChatRecord = {
+      ...record('user', 'user', parts, 'mid_turn_user_message'),
+      systemPayload: {
+        displayText: parts
+          .map(({ text }) => text)
+          .join('\n')
+          .trim(),
+      },
+    };
+
+    expect(transcriptRows([message], {})).toEqual([
+      {
+        role: 'user',
+        text: parts.map(({ text }) => text).join(''),
+        toolUses: [],
+      },
+    ]);
+  });
+
   it('still omits referenced file expansion in a marked ACP input', () => {
     const prompt = 'Review @notes.txt';
     const parts = [
@@ -448,6 +520,12 @@ describe('transcriptRows', () => {
     expect(transcriptRows([message], {})).toEqual([
       { role: 'user', text: prompt, toolUses: [] },
     ]);
+    expect(
+      transcriptRows(
+        [{ ...message, systemPayload: { displayText: prompt } }],
+        {},
+      ),
+    ).toEqual([{ role: 'user', text: prompt, toolUses: [] }]);
   });
 
   it('gives uuids on ranged reads and reads on from a row', () => {

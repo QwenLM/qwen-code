@@ -6,8 +6,10 @@
 
 import type { Part } from '@google/genai';
 import type {
+  BackgroundNotificationDeliveryRecordPayload,
   ChatRecord,
   MidTurnUserMessageRecordPayload,
+  NotificationRecordPayload,
   SlashCommandRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { isCompletedLocalSlashCommandInput } from '@qwen-code/qwen-code-core/services/session-api-history.js';
@@ -75,11 +77,8 @@ function userTextOf(parts: Part[], record: ChatRecord): string {
     record.subtype === 'mid_turn_user_message'
       ? (record.systemPayload as MidTurnUserMessageRecordPayload | undefined)
       : undefined;
-  const legacyDisplayText =
-    midTurn?.hasInlineTextAttachment === undefined &&
-    typeof midTurn?.displayText === 'string'
-      ? midTurn.displayText
-      : undefined;
+  const displayText =
+    typeof midTurn?.displayText === 'string' ? midTurn.displayText : undefined;
   const prompt = parts[0]?.text;
   if (
     record.subtype === 'mid_turn_user_message' &&
@@ -93,7 +92,8 @@ function userTextOf(parts: Part[], record: ChatRecord): string {
       return (
         !uri ||
         !prompt.includes(`@${uri}`) ||
-        legacyDisplayText?.includes(text.trim()) === true
+        (midTurn?.hasInlineTextAttachment === undefined &&
+          displayText?.includes(text.trim()) === true)
       );
     });
   }
@@ -107,6 +107,18 @@ function userTextOf(parts: Part[], record: ChatRecord): string {
     (part) => part.text === REFERENCED_FILES_TERMINATOR,
   );
   if (end <= start) return textOf(parts);
+  if (
+    midTurn?.hasReferencedFileExpansion === undefined &&
+    displayText?.includes(
+      parts
+        .slice(start, end + 1)
+        .map((part) => part.text)
+        .join('\n')
+        .trim(),
+    )
+  ) {
+    return textOf(parts);
+  }
   return textOf([...parts.slice(0, start), ...parts.slice(end + 1)]);
 }
 
@@ -178,8 +190,29 @@ export function transcriptRows(
   }
   const rows: ModSessionMessage[] = [];
   const uses = new Map<string, ModToolUse>();
+  const pendingNotifications = new Map<string, ChatRecord>();
   let previous: ChatRecord | undefined;
-  for (const record of records) {
+  for (let record of records) {
+    if (record.notificationAwaitingDelivery) {
+      const payload = record.systemPayload as
+        | NotificationRecordPayload
+        | undefined;
+      const taskId = payload?.backgroundTask?.taskId;
+      if (taskId) pendingNotifications.set(taskId, record);
+      continue;
+    }
+    if (record.subtype === 'background_notification_delivery') {
+      const payload = record.systemPayload as
+        | BackgroundNotificationDeliveryRecordPayload
+        | undefined;
+      const taskId = payload?.taskId;
+      if (!taskId) continue;
+      const notification = pendingNotifications.get(taskId);
+      if (!notification) continue;
+      pendingNotifications.delete(taskId);
+      // Publish at delivery so a follower can read it from its current cursor.
+      record = { ...notification, uuid: record.uuid };
+    }
     if (record.type === 'system') {
       if (
         record.subtype === 'slash_command' ||
