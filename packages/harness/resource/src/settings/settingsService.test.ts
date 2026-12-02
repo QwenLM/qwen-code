@@ -1191,6 +1191,29 @@ it('exposes managed policy settings without merging them into ordinary settings'
   expect(service.resolve({ projectPath: join(root, 'project') }).merged).not.toHaveProperty('rules');
 });
 
+it('reports the managed policy read state instead of collapsing it', () => {
+  const { service, userConfigDir, root } = fixture();
+  const policyPath = join(root, 'managed-settings.json');
+  service.initialize({ userConfigDir, policySettingsPath: policyPath });
+
+  expect(service.getPolicySettingsState()).toEqual({ status: 'absent' });
+
+  write(policyPath, { rules: [] });
+  expect(service.getPolicySettingsState()).toMatchObject({
+    status: 'valid',
+    path: policyPath,
+  });
+
+  writeFileSync(policyPath, '{"rules": [');
+  expect(service.getPolicySettingsState()).toMatchObject({
+    status: 'unreadable',
+    path: policyPath,
+  });
+
+  writeFileSync(policyPath, '');
+  expect(service.getPolicySettingsState()).toEqual({ status: 'absent' });
+});
+
 it('treats a missing policy file as withdrawn, and rejects a changed policy path', () => {
   const { service, userConfigDir, root } = fixture();
   service.initialize({

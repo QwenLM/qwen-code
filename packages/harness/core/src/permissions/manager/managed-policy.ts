@@ -6,6 +6,7 @@
 
 import type { SettingsService } from '@qwen-code/resource';
 import { CoreEvent, coreEvents } from '../../utils/events.js';
+import { runLogger } from '../../utils/runLogger.js';
 import { PERMISSION_MODES } from './decision/index.js';
 import type { PermissionMode, PermissionRules } from './decision/index.js';
 import type { ManagedPolicy } from './types.js';
@@ -36,6 +37,15 @@ function emptyRules(): PermissionRules {
 
 const EMPTY_POLICY: CompiledPolicy = {
   rules: emptyRules(),
+  modeRestrictions: new Map(),
+};
+
+/**
+ * 首次成功读到策略文件之前使用的保守策略。文件损坏时“保留 last-known”
+ * 不能等于“保留空策略”，否则坏文件仍然会放宽企业限制。
+ */
+const FAIL_CLOSED_POLICY: CompiledPolicy = {
+  rules: { allow: {}, deny: { policySettings: ['*'] }, ask: {} },
   modeRestrictions: new Map(),
 };
 
@@ -85,7 +95,8 @@ function compileManagedDocument(document: ManagedDocument): CompiledPolicy {
  * 被移除/清空意味着策略撤回，不能继续沿用 last-known。
  */
 export class SettingsManagedPolicy implements ManagedPolicy {
-  private lastPolicy: CompiledPolicy = EMPTY_POLICY;
+  private lastPolicy: CompiledPolicy = FAIL_CLOSED_POLICY;
+  private lastReadError: string | undefined;
 
   constructor(private readonly settings?: SettingsService) {}
 
@@ -109,14 +120,28 @@ export class SettingsManagedPolicy implements ManagedPolicy {
 
   private current(): CompiledPolicy {
     if (!this.settings) return EMPTY_POLICY;
-    const projected = this.settings.getPolicySettings();
-    if (!projected) {
+    const state = this.settings.getPolicySettingsState();
+    if (state.status === 'absent') {
+      // 策略文件被移除/清空是明确的撤回，不能继续沿用 last-known。
       this.lastPolicy = EMPTY_POLICY;
+      this.lastReadError = undefined;
       return this.lastPolicy;
     }
+    if (state.status === 'unreadable') {
+      // 文件存在但内容未知：这是故障，不是撤回。保留 last-known；首次读取
+      // 就失败时保留 FAIL_CLOSED_POLICY，坏文件不能放宽企业限制。
+      if (state.message !== this.lastReadError) {
+        this.lastReadError = state.message;
+        runLogger.warn(
+          `Managed policy ${state.path} could not be read; keeping the last known policy: ${state.message ?? 'unknown error'}`,
+        );
+      }
+      return this.lastPolicy;
+    }
+    this.lastReadError = undefined;
     try {
       this.lastPolicy = compileManagedDocument(
-        projected.value as ManagedDocument,
+        state.value as ManagedDocument,
       );
     } catch {
       return this.lastPolicy;

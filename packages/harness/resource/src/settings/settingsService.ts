@@ -85,6 +85,37 @@ function pathKey(path: string): string {
   return process.platform === 'win32' ? path.toLowerCase() : path;
 }
 
+/**
+ * 空文件、只有空白或只有注释的文件等价于“策略被显式清空”。读不了时按
+ * 未知处理，不能当成撤回。
+ */
+function isEmptiedPolicyFile(path: string): boolean {
+  try {
+    const raw = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
+    return stripJsonComments(raw).trim() === '';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Outcome of reading the enterprise policy file. `absent` is a deliberate
+ * withdrawal, `unreadable` is a fault whose content is unknown, and only
+ * `valid` carries a policy that may replace the last-known one.
+ */
+export type PolicySettingsState =
+  | { readonly status: 'absent' }
+  | {
+      readonly status: 'unreadable';
+      readonly path: string;
+      readonly message?: string;
+    }
+  | {
+      readonly status: 'valid';
+      readonly path: string;
+      readonly value: Record<string, unknown>;
+    };
+
 const defaultSchemas = new WeakMap<SettingsSchemaDefaults, SettingsSchemaType>();
 const defaultReferences = new WeakMap<
   SettingsSchemaDefaults,
@@ -268,18 +299,43 @@ export class SettingsService {
   }
 
   /**
-   * 企业托管策略的只读投影。策略文件与普通设置文件形状不同，不参与 merge；
-   * 读取失败按“无策略”处理，坏文件不会放宽限制（由调用方保留 last-known）。
+   * 企业托管策略的只读投影。策略文件与普通设置文件形状不同，不参与 merge。
+   * 返回读取结果的状态：文件不存在或被清空（撤回）、存在但读不出/解析不了
+   * （故障）、或有效内容。调用方据此区分“策略撤回”和“策略未知”，后者
+   * 不得放宽限制。
    */
-  getPolicySettings(): { path: string; value: Record<string, unknown> } | undefined {
+  getPolicySettingsState(): PolicySettingsState {
     this.assertAvailable();
-    if (!this.policySettingsPath) return undefined;
+    if (!this.policySettingsPath) return { status: 'absent' };
     const result = readSettings(this.policySettingsPath);
-    if (result.file.loadRejected || !result.file.rawJson) return undefined;
+    if (result.file.loadRejected) {
+      // 只有显式清空才是撤回；其余读取/解析失败内容未知，必须按故障处理。
+      if (isEmptiedPolicyFile(this.policySettingsPath)) {
+        return { status: 'absent' };
+      }
+      return {
+        status: 'unreadable',
+        path: this.policySettingsPath,
+        message: result.errors[0]?.message,
+      };
+    }
+    if (!result.file.rawJson) return { status: 'absent' };
     return {
+      status: 'valid',
       path: this.policySettingsPath,
       value: result.file.settings as Record<string, unknown>,
     };
+  }
+
+  /**
+   * 只关心策略内容的调用方使用的投影。`undefined` 同时表示“没有策略文件”
+   * 和“策略文件读不出来”；需要区分两者时用 {@link getPolicySettingsState}。
+   */
+  getPolicySettings(): { path: string; value: Record<string, unknown> } | undefined {
+    const state = this.getPolicySettingsState();
+    return state.status === 'valid'
+      ? { path: state.path, value: state.value }
+      : undefined;
   }
 
   private resolveEnvironment(values: SettingsValues): SettingsValues {
