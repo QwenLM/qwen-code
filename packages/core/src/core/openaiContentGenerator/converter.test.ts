@@ -1145,7 +1145,7 @@ describe('OpenAIContentConverter', () => {
             '<think>first</think>\n<thinking>second</thinking>Answer',
           ),
         ).toEqual([
-          thoughtPart('first'),
+          thoughtPart('first\n'),
           thoughtPart('second'),
           { text: 'Answer' },
         ]);
@@ -1189,6 +1189,58 @@ describe('OpenAIContentConverter', () => {
         const content = '<thinking>\nreasoning\n</thinking>';
 
         expect(nonStreamingParts(content)).toEqual([{ text: content }]);
+      });
+
+      it('fails a non-streaming unclosed leading block as a protocol leak', () => {
+        expectThrowType(
+          () => nonStreamingParts('<thinking>\nsecret'),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
+      it('uses the converter whitespace class inside tags', () => {
+        expect(
+          nonStreamingParts(
+            '<thinking\u3000>hidden</thinking\u3000>\n\nAnswer',
+          ),
+        ).toEqual([thoughtPart('hidden'), { text: '\n\nAnswer' }]);
+      });
+
+      it('demotes a block-only response on a non-streaming tool-call turn', () => {
+        const response = converter.convertOpenAIResponseToLlm(
+          {
+            choices: [
+              choice(
+                {
+                  content: '<thinking>hidden</thinking>',
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: {
+                        name: 'read_file',
+                        arguments: '{}',
+                      },
+                    },
+                  ],
+                },
+                'tool_calls',
+              ),
+            ],
+          } as OpenAI.Chat.ChatCompletion,
+          contentOnlyStream(),
+        );
+
+        expect(partsOf(response)).toEqual([
+          thoughtPart('hidden'),
+          {
+            functionCall: {
+              id: 'call_1',
+              name: 'read_file',
+              args: {},
+            },
+          },
+        ]);
       });
 
       it('leaves tags after visible prose and inside fenced code visible', () => {

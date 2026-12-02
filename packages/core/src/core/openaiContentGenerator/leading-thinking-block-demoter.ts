@@ -5,29 +5,27 @@
  */
 
 import type { Part } from '@google/genai';
+import { createDebugLogger } from '../../utils/debugLogger.js';
+import {
+  OPENING_THINKING_TAG_PATTERN,
+  THINKING_TAG_GLOBAL_PATTERN,
+  canBeOpeningThinkingTagPrefix,
+  canBeStandaloneThinkingTagPrefix,
+} from './thinking-tag-grammar.js';
 
-const OPENING_TAG = /^<(?:think|thinking)[ \t\r\n]*>/i;
-const THINKING_TAG = /<\/?(?:think|thinking)[ \t\r\n]*>/gi;
-/**
- * Bounds the leading-block buffer. A stream that opens a block and never
- * closes it, or closes it without ever following it with an answer, stays
- * undecided otherwise. Past this length the text is released verbatim and the
- * detector steps aside; the turn then keeps its pre-existing behavior.
- */
-export const MAX_LEADING_THINKING_BLOCK_LENGTH = 64 * 1024;
+const debugLogger = createDebugLogger('LEADING_THINKING_BLOCK_DEMOTER');
+
 /**
  * Mirrors the converter's quarantine cap for an unresolved tag prefix. Keeping
  * the same threshold means a stream that only ever wrote `<think` followed by
  * whitespace releases on the schedule it always did instead of being held by
- * this detector.
+ * this detector. A confirmed opening tag is not capped: the converter already
+ * holds those until the closing tag or stream end, because production leaks
+ * are longer than the prefix cap (issue #6666).
  */
-const MAX_TAG_PREFIX_LENGTH = 128;
+export const MAX_TAG_PREFIX_LENGTH = 128;
 
-type LeadingScan =
-  | { kind: 'none' }
-  | { kind: 'pending' }
-  | { kind: 'unclosed' }
-  | { kind: 'blocks'; thoughts: string[]; answer: string };
+type Phase = 'leading' | 'settled' | 'inBlock';
 
 function skipWhitespace(text: string, offset: number): number {
   let index = offset;
@@ -35,129 +33,50 @@ function skipWhitespace(text: string, offset: number): number {
   return index;
 }
 
-function couldStartOpeningTag(text: string, offset: number): boolean {
-  const candidate = text.slice(offset).toLowerCase();
-  return ['<think', '<thinking'].some((tag) => {
-    if (tag.startsWith(candidate)) return true;
-    if (!candidate.startsWith(tag)) return false;
-    return /^[ \t\r\n]*$/.test(candidate.slice(tag.length));
-  });
-}
-
-/**
- * Splits a response that begins with one or more balanced, consecutive
- * `think`/`<thinking>` blocks from the visible answer that follows them.
- * Anything after the first non-block byte stays opaque: later tags are not
- * parsed, so prose and fenced code are never rewritten.
- */
-function scanLeadingBlocks(text: string, final: boolean): LeadingScan {
-  let offset = skipWhitespace(text, 0);
-  const thoughts: string[] = [];
-  // Start of the visible answer if the sequence stops here. Keeping it at the
-  // closing tag, rather than at the first non-whitespace byte, preserves the
-  // separator the model wrote between reasoning and answer.
-  let answerStart = 0;
-
-  for (;;) {
-    if (offset >= text.length) {
-      return final ? { kind: 'none' } : { kind: 'pending' };
-    }
-
-    const opening = OPENING_TAG.exec(text.slice(offset));
-    if (!opening) {
-      if (couldStartOpeningTag(text, offset)) {
-        if (final) return { kind: 'none' };
-        if (
-          thoughts.length === 0 &&
-          text.slice(offset).length > MAX_TAG_PREFIX_LENGTH
-        ) {
-          return { kind: 'none' };
-        }
-        return { kind: 'pending' };
-      }
-      if (thoughts.length === 0) return { kind: 'none' };
-      return { kind: 'blocks', thoughts, answer: text.slice(answerStart) };
-    }
-
-    const innerStart = offset + opening[0].length;
-    let depth = 1;
-    let innerEnd = -1;
-    let closingStart = -1;
-    THINKING_TAG.lastIndex = innerStart;
-    for (
-      let match = THINKING_TAG.exec(text);
-      match;
-      match = THINKING_TAG.exec(text)
-    ) {
-      depth += match[0].startsWith('</') ? -1 : 1;
-      if (depth === 0) {
-        closingStart = match.index;
-        innerEnd = match.index + match[0].length;
-        break;
-      }
-    }
-
-    if (depth !== 0) {
-      if (!final) return { kind: 'pending' };
-      // A balanced block later in the sequence keeps the existing
-      // literal-content behavior for the remainder; only a leading block that
-      // never closes is the leak shape the converter rejects.
-      return thoughts.length === 0 ? { kind: 'unclosed' } : { kind: 'none' };
-    }
-
-    thoughts.push(text.slice(innerStart, closingStart));
-    answerStart = innerEnd;
-    offset = skipWhitespace(text, innerEnd);
-  }
+function findPartialTagStart(text: string, offset: number): number | null {
+  const start = text.lastIndexOf('<');
+  if (start < offset) return null;
+  return canBeStandaloneThinkingTagPrefix(text.slice(start)) ? start : null;
 }
 
 export class LeadingThinkingBlockDemoter {
   private pending = '';
   private decided = false;
   private unclosed = false;
+  private demote = false;
+  private hasAnswer = false;
+  private answerStart = 0;
+  private leadingWhitespace = '';
+  private thoughts: string[] = [];
+  private currentThought = '';
+  private phase: Phase = 'leading';
+  private cursor = 0;
+  private blockEnd = 0;
+  private depth = 0;
+  private tagScanOffset = 0;
 
   /**
    * Demotes a leading balanced block sequence only once a visible answer
    * follows it. Until then the text is buffered, because a block-only response
    * has to stay visible and cannot be re-classified after emission.
+   *
+   * `blockOnlyIsReasoning` marks a finish chunk that carries tool calls: such
+   * a turn has no visible answer, but its completed blocks are still reasoning
+   * rather than answer prose.
    */
-  parse(text: string, final: boolean): Part[] {
+  parse(text: string, final: boolean, blockOnlyIsReasoning = false): Part[] {
     if (this.decided) {
       return text ? [{ text }] : [];
     }
 
+    if (!this.pending && text) {
+      debugLogger.debug(
+        `leading thinking block: buffering (${text.length} chars)`,
+      );
+    }
     this.pending += text;
-    const scan = scanLeadingBlocks(this.pending, final);
-    if (
-      scan.kind === 'pending' &&
-      this.pending.length <= MAX_LEADING_THINKING_BLOCK_LENGTH
-    ) {
-      return [];
-    }
-
-    this.decided = true;
-    this.unclosed = scan.kind === 'unclosed';
-    const released = this.pending;
-    this.pending = '';
-
-    if (scan.kind !== 'blocks') {
-      return released ? [{ text: released }] : [];
-    }
-
-    // The scan starts past leading whitespace; release it as its own visible
-    // part so a demoted response does not silently drop bytes that preceded
-    // the first block.
-    const leadingWhitespace = released.slice(
-      0,
-      released.length - released.trimStart().length,
-    );
-    const parts: Part[] = [];
-    if (leadingWhitespace) parts.push({ text: leadingWhitespace });
-    for (const thought of scan.thoughts) {
-      if (thought.length > 0) parts.push({ text: thought, thought: true });
-    }
-    if (scan.answer) parts.push({ text: scan.answer });
-    return parts;
+    if (!this.advance(final, blockOnlyIsReasoning)) return [];
+    return this.settle();
   }
 
   /**
@@ -166,16 +85,185 @@ export class LeadingThinkingBlockDemoter {
    * final pass raises on a finished stream, rather than releasing the raw tag
    * as prose.
    */
-  flush(): { parts: Part[]; unclosed: boolean } {
-    const parts = this.parse('', true);
+  flush(blockOnlyIsReasoning = false): { parts: Part[]; unclosed: boolean } {
+    const parts = this.parse('', true, blockOnlyIsReasoning);
     return { parts, unclosed: this.unclosed };
   }
 
-  /** Releases buffered text verbatim when the stream ends before a verdict. */
+  hasUnclosedBlock(): boolean {
+    return this.unclosed;
+  }
+
+  /**
+   * Releases buffered text verbatim when the demoter is disabled mid-stream
+   * because the turn stopped being content-only.
+   */
   release(): string {
     const released = this.pending;
     this.pending = '';
     this.decided = true;
+    debugLogger.debug(
+      `leading thinking block: released ${released.length} chars before a verdict`,
+    );
     return released;
+  }
+
+  /** Returns true once the buffer has reached a verdict. */
+  private advance(final: boolean, blockOnlyIsReasoning: boolean): boolean {
+    for (;;) {
+      if (this.phase === 'inBlock') {
+        const result = this.scanBlock(final);
+        if (result === 'complete') {
+          const thought = this.currentThought;
+          this.thoughts.push(thought);
+          this.currentThought = '';
+          this.phase = 'settled';
+          this.cursor = this.blockEnd;
+          debugLogger.debug(
+            `leading thinking block: closed block ${this.thoughts.length} (${thought.length} chars)`,
+          );
+          continue;
+        }
+        if (result === 'need-more') return false;
+        if (this.thoughts.length === 0) this.unclosed = true;
+        this.decided = true;
+        return true;
+      }
+
+      const pos = skipWhitespace(this.pending, this.cursor);
+      if (pos >= this.pending.length) {
+        if (!final) return false;
+        if (blockOnlyIsReasoning && this.thoughts.length > 0) {
+          this.demote = true;
+          debugLogger.debug(
+            'leading thinking block: demoting block-only content on a tool-call finish',
+          );
+        }
+        this.decided = true;
+        return true;
+      }
+
+      const opening = OPENING_THINKING_TAG_PATTERN.exec(
+        this.pending.slice(pos),
+      );
+      if (opening) {
+        if (this.phase === 'leading') {
+          this.leadingWhitespace = this.pending.slice(0, pos);
+        } else {
+          this.appendSeparator(this.pending.slice(this.cursor, pos));
+        }
+        this.phase = 'inBlock';
+        this.depth = 1;
+        this.currentThought = '';
+        this.tagScanOffset = pos + opening[0].length;
+        continue;
+      }
+
+      const rest = this.pending.slice(pos);
+      if (canBeOpeningThinkingTagPrefix(rest)) {
+        if (
+          !final &&
+          this.phase === 'leading' &&
+          rest.length > MAX_TAG_PREFIX_LENGTH
+        ) {
+          debugLogger.debug(
+            `leading thinking block: released unresolved prefix (${rest.length} chars)`,
+          );
+          this.decided = true;
+          return true;
+        }
+        if (!final) return false;
+        if (this.thoughts.length === 0) {
+          this.unclosed = true;
+        }
+        this.decided = true;
+        return true;
+      }
+
+      if (this.thoughts.length === 0) {
+        this.decided = true;
+        return true;
+      }
+
+      this.hasAnswer = true;
+      this.answerStart = this.blockEnd;
+      this.demote = true;
+      this.decided = true;
+      return true;
+    }
+  }
+
+  private scanBlock(final: boolean): 'complete' | 'need-more' | 'unclosed' {
+    THINKING_TAG_GLOBAL_PATTERN.lastIndex = this.tagScanOffset;
+    for (;;) {
+      const match = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
+      if (!match) {
+        const partialStart = findPartialTagStart(
+          this.pending,
+          this.tagScanOffset,
+        );
+        const end = partialStart ?? this.pending.length;
+        this.currentThought += this.pending.slice(this.tagScanOffset, end);
+        this.tagScanOffset = end;
+        return final ? 'unclosed' : 'need-more';
+      }
+
+      this.currentThought += this.pending.slice(
+        this.tagScanOffset,
+        match.index,
+      );
+      const closing = match[0].startsWith('</');
+      this.depth += closing ? -1 : 1;
+      this.tagScanOffset = match.index + match[0].length;
+      if (this.depth === 0) {
+        this.blockEnd = this.tagScanOffset;
+        return 'complete';
+      }
+      this.currentThought += match[0];
+    }
+  }
+
+  private appendSeparator(separator: string): void {
+    if (!separator) return;
+    const last = this.thoughts.length - 1;
+    if (last >= 0) this.thoughts[last] += separator;
+  }
+
+  private settle(): Part[] {
+    const released = this.pending;
+    this.pending = '';
+
+    if (this.unclosed || !this.demote) {
+      debugLogger.debug(
+        `leading thinking block: released ${released.length} chars verbatim` +
+          (this.unclosed ? ' (unclosed)' : ''),
+      );
+      return released ? [{ text: released }] : [];
+    }
+
+    const parts: Part[] = [];
+    if (this.leadingWhitespace) {
+      parts.push({ text: this.leadingWhitespace });
+    }
+    let thoughtChars = 0;
+    for (const thought of this.thoughts) {
+      if (thought.length > 0) {
+        thoughtChars += thought.length;
+        parts.push({ text: thought, thought: true });
+      }
+    }
+    let answerChars = 0;
+    if (this.hasAnswer) {
+      const answer = released.slice(this.answerStart);
+      if (answer) {
+        answerChars = answer.length;
+        parts.push({ text: answer });
+      }
+    }
+    debugLogger.debug(
+      `leading thinking block: demoted ${this.thoughts.length} block(s), ` +
+        `${thoughtChars} thought chars, ${answerChars} answer chars`,
+    );
+    return parts;
   }
 }

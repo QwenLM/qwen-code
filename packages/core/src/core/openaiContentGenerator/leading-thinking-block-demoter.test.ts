@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LeadingThinkingBlockDemoter,
-  MAX_LEADING_THINKING_BLOCK_LENGTH,
+  MAX_TAG_PREFIX_LENGTH,
 } from './leading-thinking-block-demoter.js';
 
 const textPart = (text: string) => ({ text });
@@ -35,7 +35,7 @@ describe('LeadingThinkingBlockDemoter', () => {
         true,
       ),
     ).toEqual([
-      thoughtPart('first'),
+      thoughtPart('first\n'),
       thoughtPart('second'),
       textPart('Answer <think>literal</think>'),
     ]);
@@ -125,14 +125,66 @@ describe('LeadingThinkingBlockDemoter', () => {
     },
   );
 
-  it('releases the buffer once it passes the cap', () => {
+  it('releases an unresolved opening prefix past the cap', () => {
     const demoter = new LeadingThinkingBlockDemoter();
-    const oversized = `<think>${'x'.repeat(MAX_LEADING_THINKING_BLOCK_LENGTH)}`;
+    const prefix = `<think${' '.repeat(MAX_TAG_PREFIX_LENGTH)}`;
 
-    expect(demoter.parse(oversized, false)).toEqual([textPart(oversized)]);
-    expect(demoter.parse('</think>answer', false)).toEqual([
-      textPart('</think>answer'),
-    ]);
+    expect(prefix.length).toBeGreaterThan(MAX_TAG_PREFIX_LENGTH);
+    expect(demoter.parse(prefix, false)).toEqual([textPart(prefix)]);
+    expect(demoter.parse(' answer', false)).toEqual([textPart(' answer')]);
+  });
+
+  it('demotes a balanced block larger than the old buffer cap', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const body = 'x'.repeat(70 * 1024);
+    const content = `<thinking>${body}</thinking>\n\nAnswer`;
+    const parts = [];
+
+    for (let offset = 0; offset < content.length; offset += 4096) {
+      parts.push(...demoter.parse(content.slice(offset, offset + 4096), false));
+    }
+    parts.push(...demoter.parse('', true));
+
+    expect(parts).toEqual([thoughtPart(body), textPart('\n\nAnswer')]);
+  });
+
+  it('uses the converter whitespace class inside tags', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(
+      demoter.parse('<thinking\u3000>hidden</thinking\u3000>\n\nAnswer', true),
+    ).toEqual([thoughtPart('hidden'), textPart('\n\nAnswer')]);
+  });
+
+  it('reports an unresolved leading prefix at a clean end', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(demoter.parse('<thi', false)).toEqual([]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart('<thi')],
+      unclosed: true,
+    });
+  });
+
+  it('demotes a block-only response on a tool-call finish', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(demoter.parse('<thinking>hidden</thinking>', false)).toEqual([]);
+    expect(demoter.flush(true)).toEqual({
+      parts: [thoughtPart('hidden')],
+      unclosed: false,
+    });
+  });
+
+  it('keeps a balanced block followed by an unclosed one visible', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>a</thinking><thinking>b';
+
+    expect(demoter.parse(content, false)).toEqual([]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart(content)],
+      unclosed: false,
+    });
   });
 
   it('releases buffered text verbatim on request', () => {
