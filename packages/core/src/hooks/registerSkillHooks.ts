@@ -20,6 +20,7 @@ import {
   onFailureNoEffectReason,
   type HookEventName,
   type HookConfig,
+  type HookPhase,
   type CommandHookConfig,
   type HttpHookConfig,
 } from './types.js';
@@ -72,7 +73,7 @@ export function registerSkillHooks(
           hook as CommandHookConfig | HttpHookConfig,
           skill.skillRoot,
         );
-        const configKey = hookConfigKey(hookConfig, eventName);
+        const configKey = getSkillHookConfigKey(hookConfig, eventName);
 
         // Skip hooks this skill already registered earlier in the session.
         // Unloading a skill body (/unskill, eviction sync) never unregisters
@@ -84,7 +85,7 @@ export function registerSkillHooks(
             (entry) =>
               entry.matcher === matcherPattern &&
               entry.skillRoot === skill.skillRoot &&
-              hookConfigKey(entry.config, eventName) === configKey,
+              getSkillHookConfigKey(entry.config, eventName) === configKey,
           );
         if (alreadyRegistered) {
           debugLogger.debug(
@@ -129,11 +130,15 @@ export function registerSkillHooks(
  * on first registration. Prepared configs from frontmatter carry no
  * functions, so a structural key is stable across reload cycles.
  */
-function hookConfigKey(hook: HookConfig, eventName: HookEventName): string {
+export function getSkillHookConfigKey(
+  hook: HookConfig,
+  eventName: HookEventName,
+  phase?: HookPhase,
+): string {
   const onFailure =
     (hook.type === HookType.Command || hook.type === HookType.Http) &&
     hook.onFailure === 'block' &&
-    onFailureNoEffectReason(hook, eventName) === undefined
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
       ? 'block'
       : undefined;
   return `${hook.type}:${JSON.stringify({ ...hook, onFailure })}`;

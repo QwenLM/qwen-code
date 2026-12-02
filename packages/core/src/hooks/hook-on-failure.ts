@@ -5,16 +5,22 @@
  */
 
 import { HookEventName, HookType, onFailureNoEffectReason } from './types.js';
-import type { HookConfig, HookExecutionResult, HookOutput } from './types.js';
+import type {
+  HookConfig,
+  HookExecutionResult,
+  HookOutput,
+  HookPhase,
+} from './types.js';
 
 export function blocksOnFailure(
   config: HookConfig,
   eventName: HookEventName,
+  phase?: HookPhase,
 ): boolean {
   return (
     (config.type === HookType.Command || config.type === HookType.Http) &&
     config.onFailure === 'block' &&
-    onFailureNoEffectReason(config, eventName) === undefined
+    onFailureNoEffectReason(config, eventName, phase) === undefined
   );
 }
 
@@ -24,10 +30,11 @@ export function blocksOnFailure(
  */
 export function blockOnFailure(
   result: HookExecutionResult,
+  phase?: HookPhase,
 ): HookExecutionResult {
   const { hookConfig, eventName } = result;
   if (
-    !blocksOnFailure(hookConfig, eventName) ||
+    !blocksOnFailure(hookConfig, eventName, phase) ||
     (result.outcome !== 'non_blocking_error' && result.outcome !== 'timeout')
   ) {
     return result;
@@ -70,7 +77,10 @@ export function blockOnFailure(
       },
     };
   } else {
-    output = { decision: 'deny', reason };
+    output = {
+      decision: eventName === HookEventName.TodoCreated ? 'block' : 'deny',
+      reason,
+    };
   }
   return { ...result, success: false, outcome: 'blocking', output };
 }

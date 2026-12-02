@@ -1400,6 +1400,8 @@ Todo hooks run in two phases:
 - `validation`: runs before persistence. Use this phase for validation only; returning `block` or `deny` prevents the write.
 - `postWrite`: runs after persistence. Use this phase for side effects such as logging or syncing; `block` or `deny` is ignored in this phase.
 
+For `TodoCreated`, `onFailure: "block"` blocks a failed validation before the todo is written. After the write, identical hooks from different settings files or within the same skill are deduplicated even if only one copy sets `"block"`.
+
 **Event-specific fields**:
 
 ```json
@@ -1788,7 +1790,7 @@ For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 s
 
 `"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect. Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
 
-Identical hooks in several settings files run once. When `"block"` takes effect on the event, that copy runs separately from a copy with the default failure behavior, so another file cannot drop the block.
+Identical hooks in several settings files run once. When `"block"` takes effect on the event or phase, that copy runs separately from a copy with the default failure behavior, so another file cannot drop the block.
 
 ### Security Model
 

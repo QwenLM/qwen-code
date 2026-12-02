@@ -13,6 +13,7 @@ import { join, win32 } from 'node:path';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   HookEventName,
+  HookPhase,
   HookType,
 } from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
@@ -761,6 +762,10 @@ export class HookRunner {
     contextOrSignal?: FunctionHookContext | AbortSignal,
     options?: HookExecutionOptions,
   ): Promise<HookExecutionResult> {
+    const phase =
+      'phase' in input && input.phase === HookPhase.PostWrite
+        ? HookPhase.PostWrite
+        : undefined;
     return blockOnFailure(
       await this.runHook(
         hookConfig,
@@ -769,6 +774,7 @@ export class HookRunner {
         contextOrSignal,
         options,
       ),
+      phase,
     );
   }
 

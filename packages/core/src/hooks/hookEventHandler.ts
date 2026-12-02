@@ -13,7 +13,8 @@ import type { HookRunner } from './hookRunner.js';
 import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
-import { formatCommandHook, HookEventName } from './types.js';
+import { getSkillHookConfigKey } from './registerSkillHooks.js';
+import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
   HookInput,
@@ -932,7 +933,7 @@ export class HookEventHandler {
     return this.executeHooks(
       HookEventName.TodoCreated,
       input,
-      undefined,
+      { phase },
       signal,
     );
   }
@@ -1060,7 +1061,37 @@ export class HookEventHandler {
 
       // Merge hook configs from registry plan and session hooks
       const registryHookConfigs = plan?.hookConfigs || [];
-      const sessionHookConfigs = sessionHooks.map((entry) => entry.config);
+      const sessionHookConfigs: HookConfig[] = [];
+      const skillFailureModes =
+        eventName === HookEventName.TodoCreated &&
+        context?.phase === HookPhase.PostWrite
+          ? new Map<string, boolean>()
+          : undefined;
+      for (const entry of sessionHooks) {
+        const { config } = entry;
+        if (
+          skillFailureModes &&
+          entry.skillRoot !== undefined &&
+          (config.type === HookType.Command || config.type === HookType.Http)
+        ) {
+          const key = JSON.stringify([
+            entry.skillRoot,
+            entry.matcher,
+            entry.sequential,
+            getSkillHookConfigKey(config, eventName, HookPhase.PostWrite),
+          ]);
+          const blocksDuringValidation = blocksOnFailure(config, eventName);
+          const previousMode = skillFailureModes.get(key);
+          if (
+            previousMode !== undefined &&
+            previousMode !== blocksDuringValidation
+          ) {
+            continue;
+          }
+          skillFailureModes.set(key, blocksDuringValidation);
+        }
+        sessionHookConfigs.push(config);
+      }
       const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
 
       if (allHookConfigs.length === 0) {
