@@ -1791,3 +1791,28 @@ describe('background rounds catalog parity', () => {
     }
   });
 });
+
+const SHELL_HOVER_METRICS_KEYS = [
+  'tasks.hover.memory',
+  'tasks.hover.outputJustNow',
+  'tasks.hover.outputAgo',
+  'tasks.hover.outputSize',
+] as const;
+
+describe('shell hover metrics catalog parity', () => {
+  it('carries all shell hover metric keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    const vars = { size: '128 MB', age: '5s' };
+    for (const key of SHELL_HOVER_METRICS_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});

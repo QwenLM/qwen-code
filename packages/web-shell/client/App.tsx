@@ -124,6 +124,7 @@ import type {
   DaemonTranscriptBlockChangeSummary,
   DaemonTranscriptBlock,
   DaemonSessionMonitorTaskStatus,
+  DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionSubSessionTaskStatus,
@@ -21906,6 +21907,24 @@ export function App({
     [runVisibleBtw, t],
   );
 
+  const readComposerShellRuntime = useMemo(() => {
+    const sessionId = connection.sessionId;
+    if (!daemonAvailable || connection.status !== 'connected' || !sessionId) {
+      return undefined;
+    }
+    return async (
+      taskId: string,
+    ): Promise<DaemonSessionShellTaskRuntime | null> => {
+      const result = await sessionActions.getTaskRuntime(taskId);
+      return result.sessionId === sessionId ? result.runtime : null;
+    };
+  }, [
+    connection.sessionId,
+    connection.status,
+    daemonAvailable,
+    sessionActions,
+  ]);
+
   // The detail panel's "?" explains the task shown in the active tab. Shell
   // and monitor tabs carry their snapshot; a subagent tab resolves through
   // the registry by its spawning tool call. Workflow tabs name no run.
@@ -30185,6 +30204,7 @@ export function App({
                             isTaskOpen={isComposerTaskOpen}
                             onExplainTask={explainComposerTask}
                             onReturnToInput={handleReturnToEditor}
+                            onReadShellRuntime={readComposerShellRuntime}
                             activeScheduledCount={
                               sessionScheduledTasks.activeSessionCount
                             }

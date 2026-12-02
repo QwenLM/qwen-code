@@ -238,3 +238,57 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+.shellTooltip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 8px 10px;
+  pointer-events: none;
+}
+
+.shellTooltipCommand {
+  width: 100%;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: var(
+    --font-mono,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--popover-foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.shellTooltipMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.shellTooltipStat {
+  white-space: nowrap;
+}
+
+.shellTooltipDot {
+  opacity: 0.65;
+  user-select: none;
+}

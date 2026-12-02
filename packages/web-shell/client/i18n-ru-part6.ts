@@ -112,6 +112,11 @@ export const RU_PART6: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'рабочий процесс', 'рабочих процесса', 'рабочих процессов')}`,
   'tasks.pill.workflows': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'рабочий процесс', 'рабочих процесса', 'рабочих процессов')}`,
+  'tasks.hover.memory': (v) => `Память ${v?.size ?? ''}`,
+  'tasks.hover.outputJustNow': (v) => `Вывод ${v?.size ?? ''} (только что)`,
+  'tasks.hover.outputAgo': (v) =>
+    `Вывод ${v?.size ?? ''} (${v?.age ?? ''} назад)`,
+  'tasks.hover.outputSize': (v) => `Вывод ${v?.size ?? ''}`,
   'tasks.confirmStop':
     'ещё раз x, чтобы подтвердить остановку · завершит блокирующий ход',
   'tasks.shortcut.select': '↑/↓ выбрать',

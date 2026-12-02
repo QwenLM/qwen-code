@@ -1084,6 +1084,13 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsOnReadShellRuntime: null as
+        | ((
+            taskId: string,
+          ) => Promise<
+            import('@qwen-code/sdk/daemon').DaemonSessionShellTaskRuntime | null
+          >)
+        | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -2735,6 +2742,11 @@ vi.doMock('./components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      onReadShellRuntime?: (
+        taskId: string,
+      ) => Promise<
+        import('@qwen-code/sdk/daemon').DaemonSessionShellTaskRuntime | null
+      >;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
@@ -2742,6 +2754,8 @@ vi.doMock('./components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsOnReadShellRuntime =
+        props.onReadShellRuntime ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -16497,6 +16511,7 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsOnReadShellRuntime = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
@@ -70428,5 +70443,55 @@ describe('App mobile composer collapse', () => {
         container.querySelector('[data-web-shell-composer-usage]'),
       ).not.toBeNull(),
     );
+  });
+});
+
+describe('App composer shell hover runtime wiring', () => {
+  it('wires onReadShellRuntime to sessionActions.getTaskRuntime when connected and guards session mismatches', async () => {
+    const runtime = {
+      memoryBytes: 256 * 1024 * 1024,
+      outputBytes: 1024,
+      outputModifiedAt: 1_700_000_000_000,
+    };
+    mockSessionActions.getTaskRuntime.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'shell-1',
+      runtime,
+    });
+    mockSessionActions.getTaskRuntime.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-other',
+      taskId: 'shell-1',
+      runtime,
+    });
+
+    const { rerender } = renderApp();
+    await flush();
+
+    const firstReader = testState.latestTaskChipsOnReadShellRuntime;
+    expect(firstReader).not.toBeNull();
+    const matched = await firstReader?.('shell-1');
+    expect(mockSessionActions.getTaskRuntime).toHaveBeenCalledWith('shell-1');
+    expect(matched).toEqual(runtime);
+
+    const mismatched = await firstReader?.('shell-1');
+    expect(mismatched).toBeNull();
+
+    // Switching sessions replaces the callback identity so ComposerTaskChips drops prior cache.
+    act(() => {
+      Object.assign(mockConnection, { sessionId: 'session-2' });
+      rerender();
+    });
+    await flush();
+    expect(testState.latestTaskChipsOnReadShellRuntime).not.toBeNull();
+    expect(testState.latestTaskChipsOnReadShellRuntime).not.toBe(firstReader);
+
+    act(() => {
+      Object.assign(mockConnection, { status: 'disconnected' });
+      rerender();
+    });
+    await flush();
+    expect(testState.latestTaskChipsOnReadShellRuntime).toBeNull();
   });
 });

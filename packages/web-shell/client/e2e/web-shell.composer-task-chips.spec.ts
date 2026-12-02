@@ -893,3 +893,245 @@ test('a finished workflow leaves no chip behind', async ({
   await expect(page.locator('[data-workflow-dispatch="tests"]')).toBeVisible();
   await expect(page.getByTestId('composer-task-chips')).toHaveCount(0);
 });
+
+test('hovering a single shell chip shows command, elapsed time, and on-demand memory and output activity', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const shellTask: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-hover-single',
+    label: 'npm run build -- --watch',
+    description: 'npm run build -- --watch',
+    status: 'running',
+    startTime: now - 75_000,
+    runtimeMs: 75_000,
+    command: 'npm run build -- --watch',
+    cwd: '/workspace',
+  };
+  const events: DaemonEvent[] = [
+    userTextEvent('Start watching the build.', { id: 1 }),
+    toolCallEvent(
+      'shell-call',
+      'run_shell_command',
+      { command: shellTask.command, is_background: true },
+      { id: 2 },
+    ),
+    turnCompleteEvent('shell-hover-single', { id: 3 }),
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workflowTasks: [shellTask],
+    events,
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  const probedTaskIds: string[] = [];
+  await page.route(
+    `**/session/${scenario.sessionId}/tasks/*/runtime`,
+    async (route) => {
+      const parts = new URL(route.request().url()).pathname.split('/');
+      const taskId = decodeURIComponent(parts[parts.length - 2] ?? '');
+      probedTaskIds.push(taskId);
+      await route.fulfill({
+        json: {
+          v: 1,
+          sessionId: scenario.sessionId,
+          taskId,
+          runtime: {
+            memoryBytes: 342 * 1024 * 1024,
+            outputBytes: Math.round(12.4 * 1024),
+            outputModifiedAt: Date.now() - 4_000,
+          },
+        },
+      });
+    },
+  );
+
+  await page.goto(`/session/${scenario.sessionId}?theme=dark`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .getByRole('button', { name: '1 shell' });
+  await expect(chip).toBeVisible();
+  expect(await chip.getAttribute('title')).toBeNull();
+  expect(probedTaskIds).toEqual([]);
+
+  await chip.hover();
+  const tooltip = page.getByTestId('shell-task-tooltip');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.getByTestId('shell-task-tooltip-command')).toHaveText(
+    'npm run build -- --watch',
+  );
+  await expect(tooltip.getByTestId('shell-task-tooltip-meta')).toContainText(
+    'Memory 342 MB',
+  );
+  await expect(tooltip.getByTestId('shell-task-tooltip-meta')).toContainText(
+    /Output 12\.4 KB \(\d+s ago\)/,
+  );
+  expect(probedTaskIds).toEqual(['shell-hover-single']);
+
+  // Tooltip stays open at full opacity above the chip even after async metrics arrive.
+  await expect
+    .poll(
+      () =>
+        tooltip.evaluate((el) =>
+          Number.parseFloat(getComputedStyle(el).opacity),
+        ),
+      { timeout: 3000 },
+    )
+    .toBe(1);
+  await expect(tooltip).not.toHaveAttribute('data-state', 'closed');
+  const [chipBox, tooltipBox] = await Promise.all([
+    chip.boundingBox(),
+    tooltip.boundingBox(),
+  ]);
+  expect(chipBox).not.toBeNull();
+  expect(tooltipBox).not.toBeNull();
+  expect(tooltipBox!.y + tooltipBox!.height).toBeLessThanOrEqual(chipBox!.y);
+  expect(tooltipBox!.x).toBeGreaterThanOrEqual(0);
+
+  await testInfo.attach('single-shell-hover-dark', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+
+  // Moving away and re-hovering within the 5s cache window reuses the cached probe.
+  await page.mouse.move(10, 10);
+  await expect(tooltip).toHaveCount(0);
+  await chip.hover();
+  await expect(tooltip.getByTestId('shell-task-tooltip-meta')).toContainText(
+    'Memory 342 MB',
+  );
+  await page.waitForTimeout(250);
+  expect(probedTaskIds).toEqual(['shell-hover-single']);
+});
+
+test('hovering an expanded multi-shell row probes only that row and keeps command LTR in Arabic RTL', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const firstShell: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-multi-1',
+    label: 'vite --host 127.0.0.1 --port 5174',
+    description: 'vite --host 127.0.0.1 --port 5174',
+    status: 'running',
+    startTime: now - 35_000,
+    runtimeMs: 35_000,
+    command: 'vite --host 127.0.0.1 --port 5174',
+    cwd: '/workspace',
+  };
+  const secondShell: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-multi-2',
+    label: 'vitest run --watch client/components/ComposerTaskChips.test.tsx',
+    description:
+      'vitest run --watch client/components/ComposerTaskChips.test.tsx',
+    status: 'running',
+    startTime: now - 95_000,
+    runtimeMs: 95_000,
+    command: 'vitest run --watch client/components/ComposerTaskChips.test.tsx',
+    cwd: '/workspace',
+  };
+  const events: DaemonEvent[] = [
+    userTextEvent('Start dev server and watcher.', { id: 1 }),
+    toolCallEvent(
+      'shell-call-1',
+      'run_shell_command',
+      { command: firstShell.command, is_background: true },
+      { id: 2 },
+    ),
+    toolCallEvent(
+      'shell-call-2',
+      'run_shell_command',
+      { command: secondShell.command, is_background: true },
+      { id: 3 },
+    ),
+    turnCompleteEvent('shell-multi', { id: 4 }),
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workflowTasks: [firstShell, secondShell],
+    events,
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  const probedTaskIds: string[] = [];
+  await page.route(
+    `**/session/${scenario.sessionId}/tasks/*/runtime`,
+    async (route) => {
+      const parts = new URL(route.request().url()).pathname.split('/');
+      const taskId = decodeURIComponent(parts[parts.length - 2] ?? '');
+      probedTaskIds.push(taskId);
+      await route.fulfill({
+        json: {
+          v: 1,
+          sessionId: scenario.sessionId,
+          taskId,
+          runtime: {
+            memoryBytes: 512 * 1024 * 1024,
+            outputBytes: 0,
+          },
+        },
+      });
+    },
+  );
+
+  await page.addInitScript(() => {
+    window.localStorage.setItem('qwen-code-web-shell-language', 'ar');
+  });
+  await page.goto(`/session/${scenario.sessionId}?theme=light`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('[data-kind="shell"]');
+  await expect(chip).toBeVisible();
+  await chip.click();
+
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+  const tooltip = page.getByTestId('shell-task-tooltip');
+
+  // Opening the multi-shell list neither auto-opens a tooltip nor fan-out probes rows.
+  await page.waitForTimeout(400);
+  await expect(tooltip).toHaveCount(0);
+  expect(probedTaskIds).toEqual([]);
+
+  const secondRow = list.getByTestId('composer-task-open').nth(1);
+  await secondRow.hover();
+  await expect(tooltip).toBeVisible();
+  const commandNode = tooltip.getByTestId('shell-task-tooltip-command');
+  await expect(commandNode).toHaveText(secondShell.command);
+  expect(
+    await commandNode.evaluate((el) => getComputedStyle(el).direction),
+  ).toBe('ltr');
+  await expect(tooltip.getByTestId('shell-task-tooltip-meta')).toContainText(
+    'الذاكرة 512 MB',
+  );
+  await expect(tooltip.getByTestId('shell-task-tooltip-meta')).toContainText(
+    'لا توجد مخرجات بعد',
+  );
+  expect(probedTaskIds).toEqual(['shell-multi-2']);
+
+  await testInfo.attach('multi-shell-row-hover-ar-light', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+});

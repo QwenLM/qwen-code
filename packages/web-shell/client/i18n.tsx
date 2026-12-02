@@ -4767,6 +4767,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.pill.shells': (v) => `${v?.count ?? 0} shells`,
   'tasks.pill.workflow': (v) => `${v?.count ?? 0} workflow`,
   'tasks.pill.workflows': (v) => `${v?.count ?? 0} workflows`,
+  'tasks.hover.memory': (v) => `Memory ${v?.size ?? ''}`,
+  'tasks.hover.outputJustNow': (v) => `Output ${v?.size ?? ''} (just now)`,
+  'tasks.hover.outputAgo': (v) =>
+    `Output ${v?.size ?? ''} (${v?.age ?? ''} ago)`,
+  'tasks.hover.outputSize': (v) => `Output ${v?.size ?? ''}`,
   'tasks.explain.tooltip': 'Explain what this task is doing',
   'tasks.explain.aria': (v) => `Explain task: ${v?.label ?? ''}`,
   'tasks.explain.display': (v) =>
