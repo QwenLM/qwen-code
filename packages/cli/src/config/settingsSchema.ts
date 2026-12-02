@@ -4588,7 +4588,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: true,
         description:
-          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. A change made in Web Shell settings applies to running sessions at once, except that a session started with it off must be recreated to turn it on; other changes apply after restarting the owning session.',
+          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off from Web Shell settings applies to running sessions at once. To turn it back on, recreate any eligible session that did not activate the built-in feature at startup. Changes made outside Web Shell settings may require restarting the owning session.',
         showInDialog: true,
       },
       mods: {

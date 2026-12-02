@@ -3599,13 +3599,10 @@ export function createServeApp(
         ),
       // SSH workspaces never run Generated UI.
       generatedUiRuntimes: (userScope) =>
-        userScope
-          ? workspaceRegistry
-              .listAll()
-              .filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace)
-          : workspaceRegistry.primary.routeFileSystemFactory.sshWorkspace
-            ? []
-            : [{ bridge: primaryBridge, workspaceCwd: primaryBoundWorkspace }],
+        (userScope
+          ? workspaceRegistry.listAll()
+          : [workspaceRegistry.primary]
+        ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;

@@ -4124,6 +4124,10 @@ class QwenAgent implements Agent {
   private readonly registeredSessions = new Set<string>();
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
+  private readonly generatedUiReloads = new WeakMap<
+    Session,
+    { enabled: boolean; completion: Promise<boolean> }
+  >();
   private readonly historyMutationTails = new Map<string, Promise<void>>();
   private readonly startingSessionIds = new Set<string>();
   /**
@@ -8021,23 +8025,41 @@ class QwenAgent implements Agent {
         const enabled = isGeneratedUiSettingEnabled(
           merged.experimental?.generatedUi,
         );
-        const result = await config.applyGeneratedUiSetting(enabled);
-        restartRequired ||= result.restartRequired;
-        if (!result.changed) return;
+        const pending = this.generatedUiReloads.get(session);
+        if (pending?.enabled === enabled) return pending.completion;
+
+        const completion = (async () => {
+          const result = await config.applyGeneratedUiSetting(enabled);
+          if (result.changed) {
+            try {
+              await config.getLlmClient?.()?.setTools?.();
+              await session.refreshSkillsFromSettings({
+                reloadSettings: false,
+              });
+            } finally {
+              // The status changed even if a refresh failed.
+              await this.connection.extNotification(
+                'qwen/notify/session/mcp-changed',
+                { sessionId: id },
+              );
+            }
+          }
+          return result.restartRequired;
+        })();
+        this.generatedUiReloads.set(session, { enabled, completion });
         try {
-          await config.getLlmClient?.()?.setTools?.();
-          await session.refreshSkillsFromSettings({ reloadSettings: false });
+          return await completion;
         } finally {
-          // The status changed even if a refresh failed.
-          await this.connection.extNotification(
-            'qwen/notify/session/mcp-changed',
-            { sessionId: id },
-          );
+          if (this.generatedUiReloads.get(session)?.completion === completion) {
+            this.generatedUiReloads.delete(session);
+          }
         }
       }),
     );
     results.forEach((result, index) => {
-      if (result.status === 'rejected') {
+      if (result.status === 'fulfilled') {
+        restartRequired ||= result.value;
+      } else {
         restartRequired = true;
         debugLogger.warn(
           `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,

@@ -19,9 +19,9 @@ receiving `generated_ui_show` and the `generated-ui` skill.
   `experimental.intelligentUi` would add a settings migration for no change in
   behavior, and every user-facing surface already says Generated UI.
 - Turning the setting off in Web Shell applies to running sessions at once.
-- Turning it back on applies at once to sessions that started with the feature
-  on. A session that started with it off has no prepared server or skill, so
-  it picks the feature up only when recreated, and Web Shell says so.
+- Turning it back on applies at once if the bundled feature was active at
+  startup. A session that did not activate it needs to be recreated once
+  it is eligible, and Web Shell says so.
 - Only the daemon's settings routes push the value to running sessions. The
   schema keeps `requiresRestart: true`, so the terminal settings dialog, the
   editor schema and the settings reference still tell users who change it
@@ -56,10 +56,10 @@ directory; the setting becomes a live flag. Applying a new value:
   the bundled server leaves or rejoins the session's servers and its tool
   leaves or rejoins the tool registry. The server process can keep running;
   a late call fails because the tool is gone;
-- in a session that started with the feature off or blocked by policy,
-  turning it on asks for a new session only if the current client, runtime,
-  and tool policy allow the feature. An IM channel or headless session never
-  asks for a restart.
+- in a session that started with the feature off, was blocked by policy, or
+  had a same-name MCP server at startup, turning it on asks for a new session
+  only if the current client, runtime, tool policy and MCP servers allow the
+  feature. An IM channel or headless session never asks for a restart.
 
 ### ACP agent
 

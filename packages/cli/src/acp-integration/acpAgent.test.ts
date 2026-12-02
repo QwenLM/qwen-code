@@ -8053,7 +8053,30 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           generatedUiOnly: true,
         });
 
-      await expect(reload()).resolves.toEqual({ restartRequired: false });
+      let finishToolUpdate!: () => void;
+      const toolUpdate = new Promise<void>((resolve) => {
+        finishToolUpdate = resolve;
+      });
+      const setTools = innerConfig.getLlmClient().setTools;
+      setTools.mockClear();
+      setTools.mockImplementationOnce(() => toolUpdate);
+      const firstReload = reload();
+      await vi.waitFor(() => expect(setTools).toHaveBeenCalled());
+      let secondReloadFinished = false;
+      const secondReload = reload().then((result) => {
+        secondReloadFinished = true;
+        return result;
+      });
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(secondReloadFinished).toBe(false);
+      } finally {
+        finishToolUpdate();
+        await firstReload;
+        await secondReload;
+      }
+      await expect(firstReload).resolves.toEqual({ restartRequired: false });
+      await expect(secondReload).resolves.toEqual({ restartRequired: false });
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenNthCalledWith(
         1,
         false,

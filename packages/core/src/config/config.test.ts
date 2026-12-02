@@ -4452,6 +4452,26 @@ describe('Server Config (config.ts)', () => {
       expectUnavailable(config, 'setting-disabled');
     });
 
+    it('requests recreation after removing a same-name MCP server that blocked Generated UI at startup', async () => {
+      const config = await ready({
+        mcpServers: { 'generated-ui': { command: 'manual' } },
+      });
+      expectUnavailable(config, 'provider-conflict');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      await config.reinitializeMcpServers({});
+      await config.applyGeneratedUiSetting(false);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(config, 'provider-conflict');
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
+    });
+
     it.each([
       ['settings', { mcpServers: { 'generated-ui': { command: 'manual' } } }],
       [

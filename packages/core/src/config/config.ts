@@ -9615,9 +9615,8 @@ export class Config {
   /**
    * Applies a reloaded `experimental.generatedUi`. Only a session that started
    * with the feature active can change its status, which adds the bundled
-   * server to its MCP servers or drops it; one that started with the setting
-   * off never prepared the server or skill, so turning it on needs a new
-   * session.
+   * server to its MCP servers or drops it. A now-eligible session that did
+   * not activate the feature at startup needs to be recreated.
    */
   async applyGeneratedUiSetting(
     enabled: boolean,
@@ -9628,7 +9627,9 @@ export class Config {
         changed: false,
         restartRequired:
           enabled &&
-          (reason === 'setting-disabled' || reason === 'policy-disabled') &&
+          (reason === 'setting-disabled' ||
+            reason === 'policy-disabled' ||
+            reason === 'provider-conflict') &&
           this.generatedUiUnavailableReason({
             enabled,
             requireAssets: false,
