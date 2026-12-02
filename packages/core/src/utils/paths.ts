@@ -395,7 +395,9 @@ export function sanitizeCwd(cwd: string): string {
  * The longest a single path component may be, in bytes. `sanitizeCwd` maps
  * every non-alphanumeric to '-', so a project identifier can easily outgrow
  * what the filesystem accepts (NAME_MAX, 255 bytes on ext4/APFS/NTFS) and
- * every `mkdir` below it then fails with ENAMETOOLONG.
+ * every `mkdir` below it then fails with ENAMETOOLONG. This bounds one
+ * component. Windows installations that enforce a legacy full-path limit
+ * can still reject a longer complete path.
  */
 export const PROJECT_DIR_NAME_MAX = 255;
 /** 16 hex chars of the project hash, plus the '-' that joins them. */
