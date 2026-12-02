@@ -1699,6 +1699,7 @@ class HarnessCoordinatorTest {
             coordinator.close();
         }
         verify(harness).pullHolderBoot("tenant", "session");
+        verify(harness).supportsEventIngest();
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
