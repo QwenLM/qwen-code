@@ -66,8 +66,9 @@ other sessions and the controllers trusted to send them.
   whatever A claims.
 - The caller's composer chip on A shows the launch until B's turn ends,
   including while it waits for an approval or an answer.
-- When the browser can reach B, the person opens the child from the chip, and
-  approves, answers or stops it there.
+- With a verified connection to B, the person can open the child from the
+  chip, answer questions or stop the turn there. B's approval policy
+  determines whether that connection may approve a request.
 
 ## Non-goals for v1
 
@@ -172,6 +173,7 @@ one answer:
 | State                                                   | Resolve                     | Launch                                                                    |
 | ------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------- |
 | No secret, an unknown one, or a revoked grant           | 401                         | 401. On an open stream: an `error` event `revoked`, then the stream ends. |
+| The launch body fails v1 schema validation              | Not applicable              | 400 `invalid_launch_request`                                              |
 | The grant does not list the workspace                   | 403 `workspace_not_allowed` | Same                                                                      |
 | No registered workspace matches                         | 404 `workspace_not_found`   | Same                                                                      |
 | The workspace is not trusted                            | 403 `workspace_untrusted`   | Same                                                                      |
@@ -180,7 +182,8 @@ one answer:
 | The workspace was re-registered since resolution        | Not applicable              | 409 `workspace_changed`: A must ask for approval again.                   |
 | The target uses `consensus` approvals                   | 409 `consensus_unsupported` | Same, before dispatch                                                     |
 | B cannot confirm durable parent lineage                 | Not applicable              | 503 `parent_not_persisted`, before dispatch                               |
-| A cap is reached                                        | Not applicable              | 429 `too_many`                                                            |
+| A grant or workspace launch cap is reached              | Not applicable              | 429 `too_many`                                                            |
+| Shared stream admission is full                         | Not applicable              | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
 
 Resolve also returns B's workspace id, path and `workspaceGeneration`, the
 random UUID assigned when B registers that launcher. A sends the approved
@@ -194,8 +197,17 @@ refusal does.
 
 #### Running a launch
 
-The launch route builds a `RemoteSubSessionCaller` from the request and calls
-the target workspace's `launchForRemoteCaller`:
+After authenticating the grant, B validates the launch body against a closed
+v1 schema. It requires `protocolVersion`, the approved `workspaceId`,
+`workspaceCwd` and `workspaceGeneration`, plus `prompt`, `completion`,
+`approvalMode`, `callerSessionId` and `callerWorkspaceCwd`. The only optional
+fields are `callerTitle`, `name` and `model`. B rejects missing required
+fields, invalid values and unknown keys before invoking the launcher.
+In particular, a destination `sessionId` is invalid even when null.
+
+B constructs fresh launcher arguments from the validated fields and its own
+grant record. It calls the selected workspace's `launchForRemoteCaller`
+with a `RemoteSubSessionCaller`:
 
 - `approvalMode`: the declared mode, which `delegatedApprovalMode` bounds by
   the workspace's own mode.
@@ -224,8 +236,9 @@ Caps:
   teardown). B continues tracking dispatched turns through its own bridge
   after a tool or drain timeout, stream close, or grant revocation.
 - B holds at most 16 open launch streams per grant across all workspaces.
-  These streams count toward the listener's stream admission like other
-  long-lived streams. The Remote Access listener accepts 64 connections in all.
+  Each stream counts toward the shared daemon and listener limits, which B
+  checks before spawning. The Remote Access listener has a separate ceiling
+  of 64 TCP connections.
 
 The child's parent is recorded as `daemon-link:<grant id>:<caller session id>`.
 The bridge can return a live child after the parent write fails. Before
@@ -343,6 +356,10 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   selected runtime before opening the child. Approvals, answers and Stop
   (once #18832 lands) use that same attachment. A reconnect rechecks the
   binding. The generation is a routing identifier and grants no access.
+- With `local-only` approvals, a non-loopback connection can open the child
+  and see the pending request. If B rejects a vote with `remote_not_allowed`,
+  the panel keeps the request pending and directs the person to open the
+  session through B's loopback interface to approve it.
 - If the binding is missing, stale or cannot be matched, the chip and the
   remote link show where the session ran. They open no panel. A catalog
   match on the session UUID alone is insufficient, even if only one
@@ -402,9 +419,10 @@ Later, each when needed:
 
 ## Risks
 
-- **An open launch is one held connection on B.** The per-grant limit and the
-  stream admission keep linked daemons from crowding out the operator's
-  browser.
+- **Launches share stream capacity with Web Shell.** Several grants together
+  can fill the shared limit while each stays within its own cap. A new
+  browser event stream then receives 503 with `Retry-After`. The browser
+  can reconnect once capacity frees up. v1 reserves no browser stream slots.
 - **Lost contact leaves work running unseen from A.** It stays visible in B's
   own Web Shell, and A's notices say so and name the session.
 - **The check window above.**
@@ -415,6 +433,13 @@ Later, each when needed:
 - **PR①, unit:**
   - the stored hash and the secret printed once;
   - every row of the state table;
+  - Send an authenticated request directly to B with a destination
+    `sessionId` naming an existing session. Expect 400
+    `invalid_launch_request`, zero launcher calls and no prompt in that
+    session. Repeat with the forbidden field set to null.
+  - Fill the shared stream limit across grants while each stays below its
+    cap. Both a new launch and a new Web Shell event stream receive 503
+    with `Retry-After`. Release a slot and verify the browser can reconnect.
   - two callers under one grant share a cap. With the cap full, time out the
     tool wait and drop the stream while the child awaits approval. The next
     launch still gets 429. Ending the turn frees exactly one slot.
@@ -458,6 +483,9 @@ Later, each when needed:
   link open B and an approval reaches B.
   With only the other daemon connected, both show the notice. Re-registering
   the workspace between lookup and attach also keeps the panel closed.
+  On a `local-only` target, open the pending request over a non-loopback
+  connection, verify the refusal and guidance, then approve the same request
+  through B's loopback interface.
 
 ## Acceptance criteria
 
@@ -471,11 +499,13 @@ model calls `create_sub_session` with `daemon: "devbox"` and
   settles.
 - A's chip shows the launch until B's turn ends, including while it waits for
   an approval.
-- B dispatches only after confirming durable parent lineage. The restored
-  child still cannot delegate.
+- B accepts only fresh launches. A direct request naming an existing
+  destination session is rejected before dispatch. B confirms durable parent
+  lineage before dispatching, and the restored child still cannot delegate.
 - A waiting turn on B counts against both execution caps after A disconnects.
 - A browser can act on the child only through its verified workspace
-  generation. A `consensus` target refuses the launch before dispatch.
+  generation. Under `local-only`, the approval must reach B over loopback.
+  A `consensus` target refuses the launch before dispatch.
 - A sends credentials over non-loopback HTTP only with the link's explicit
   opt-in.
 - The child's mode is never above W's own mode on B.
