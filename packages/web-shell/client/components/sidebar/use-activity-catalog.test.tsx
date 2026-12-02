@@ -187,19 +187,29 @@ describe('activity controller', () => {
       promise.catch((error: unknown) => error);
     const preview = () =>
       settle(controller.loadPreview(controller.entries[0]!));
+    // clearAllMocks() keeps implementations and restoreAllMocks() only undoes
+    // spyOn spies, so restore the describe-scoped mock before leaving.
+    const workspaceByCwd = client.workspaceByCwd;
     client.workspaceByCwd = vi.fn(() => ({
       updateSessionOrganization: organizationWrite,
       archiveSessionsData: archived,
       unarchiveSessionsData: vi.fn(),
       getSessionTranscriptPage: page,
     })) as unknown as typeof client.workspaceByCwd;
-    await render();
-    page.mockRejectedValueOnce(
-      new DaemonHttpError(413, { code: 'transcript_too_large' }, 'too large'),
-    );
-    expect(await preview()).toBeInstanceOf(ActivityPreviewTooLargeError);
-    page.mockRejectedValueOnce(new DaemonHttpError(503, {}, 'offline'));
-    expect(await preview()).not.toBeInstanceOf(ActivityPreviewTooLargeError);
+    try {
+      await render();
+      page.mockRejectedValueOnce(
+        new DaemonHttpError(413, { code: 'transcript_too_large' }, 'too large'),
+      );
+      expect(await preview()).toBeInstanceOf(ActivityPreviewTooLargeError);
+      const offline = new DaemonHttpError(503, {}, 'offline');
+      page.mockRejectedValueOnce(offline);
+      // Pin the identity: a swallowed failure that resolves undefined must not
+      // pass the old not-instance assertion and silently lose the retry path.
+      expect(await preview()).toBe(offline);
+    } finally {
+      client.workspaceByCwd = workspaceByCwd;
+    }
   });
 
   it('replaces obsolete cursor chains and releases extra pages on close', async () => {
