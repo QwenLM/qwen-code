@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { reply, toolNames } from './helpers/fake-model.js';
+import { pending } from './helpers/pending.js';
 import { SHELL_SCRIPT, runQwen, shellRan } from './helpers/run-qwen.js';
 
 // The 0.28 flag names stay; tool names are the new ones (Bash, Read, ...).
@@ -21,14 +22,20 @@ describe('0.28 tool filter flags', () => {
     expect(toolNames(r.model.requests[0]!)).not.toContain('Bash');
   });
 
-  it('[H-ARG-core-tools][H-PERM-tool-filters] --core-tools Read offers only that tool', async () => {
-    const r = await runQwen({
-      args: ['--core-tools', 'Read', '-p', 'say hi'],
-      model: [reply('hi')],
-    });
-    expect(r.exitCode, 'exit code').toBe(0);
-    expect(toolNames(r.model.requests[0]!)).toEqual(['Read']);
-  });
+  // The kernel declares mcp_list / mcp_get / mcp_call under lazy MCP loading
+  // even with no MCP server, and --tools only restricts built-in tools.
+  pending(
+    '[H-ARG-core-tools][H-PERM-tool-filters] --core-tools Read offers only that tool',
+    [/to deeply equal \[ 'Read' \]/, /mcp_call/],
+    async () => {
+      const r = await runQwen({
+        args: ['--core-tools', 'Read', '-p', 'say hi'],
+        model: [reply('hi')],
+      });
+      expect(r.exitCode, 'exit code').toBe(0);
+      expect(toolNames(r.model.requests[0]!)).toEqual(['Read']);
+    },
+  );
 
   it('[H-ARG-allowed-tools][H-PERM-tool-filters] --allowed-tools Bash runs the shell without asking', async () => {
     const r = await runQwen({

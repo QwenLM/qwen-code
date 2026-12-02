@@ -126,6 +126,13 @@ async function handleMainError(
 
 /** Resolve process configuration before importing Core or product modules. */
 export async function runCli(options: CliOptions = {}): Promise<void> {
+  if (process.argv[2] === '--internal-pdf-process') {
+    const { runPDFProcess } = await import(
+      '../../../core/src/utils/pdfProcess.js'
+    );
+    await runPDFProcess();
+    return;
+  }
   if (process.argv[2] === '--internal-process-guard') {
     const { DETACHED_PROCESS_GUARD_SOURCE } = await import(
       '@qwen-code/core/process-guard'

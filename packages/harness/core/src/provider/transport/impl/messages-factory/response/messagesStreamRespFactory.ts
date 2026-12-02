@@ -26,9 +26,8 @@ import type {
  *   保留块按出现顺序重排为连续的中立 index，聚合器不出现空洞。
  * - 块起始：start 帧自带的初始内容（text / thinking / signature / 非空
  *   tool input）补发为 delta，不依赖服务端一定走增量。
- * - usage：message_start 的 usage 与 message_delta 的 usage 合并后下发
- *   （聚合器整体替换 usage，delta 只带输出计数时不能覆盖掉输入计数）；
- *   计数为 0 同样保留，null / 缺省不落键。
+ * - usage：先按字段合并 message_start 与 message_delta 的累计用量，再将未缓存输入
+ *   和缓存读写相加为完整输入。显式 0 覆盖旧值，null / 缺省保留上一帧的计数。
  * - stop_reason：end_turn / max_tokens / tool_use / refusal 直传；
  *   model_context_window_exceeded（兼容服务端）→ max_tokens；stop_sequence /
  *   pause_turn 等其余值收敛为 end_turn。
@@ -41,19 +40,19 @@ export async function* buildMessagesStreamEvents(
   /** wire index → 中立 index；未登记的 wire 块即被忽略的块。 */
   const indexMap = new Map<number, number>();
   let nextIndex = 0;
-  let usage: ModelStreamUsage | undefined;
+  let wireUsage: MessagesUsage | undefined;
 
   for await (const frame of frames) {
     switch (frame.type) {
       case 'message_start': {
-        usage = projectUsage(frame.message.usage);
+        wireUsage = frame.message.usage ?? undefined;
         yield {
           type: 'message_start',
           message: {
             id: frame.message.id ?? '',
             role: 'assistant',
             model: frame.message.model ?? '',
-            usage,
+            usage: projectUsage(wireUsage),
           },
         };
         break;
@@ -108,10 +107,8 @@ export async function* buildMessagesStreamEvents(
         break;
       }
       case 'message_delta': {
-        const deltaUsage = projectUsage(frame.usage);
-        if (deltaUsage) {
-          usage = { ...usage, ...deltaUsage };
-        }
+        wireUsage = mergeWireUsage(wireUsage, frame.usage);
+        const usage = projectUsage(wireUsage);
         yield {
           type: 'message_delta',
           delta: {
@@ -227,7 +224,7 @@ function throwIfErrorFrame(frame: { type: string }): void {
   const error = (frame as { error?: { type?: string; message?: string } })
     .error;
   const detail = [error?.type, error?.message].filter(Boolean).join(': ');
-  throw new ClientError(`Messages 流内错误：${detail || 'unknown error'}`, {
+  throw new ClientError(`Messages stream error: ${detail || 'unknown error'}`, {
     code: error?.type,
     responseBody: JSON.stringify(frame),
   });
@@ -250,20 +247,40 @@ function mapStopReason(
   }
 }
 
-function projectUsage(
-  usage:
-    | {
-        input_tokens?: number | null;
-        output_tokens?: number | null;
-        cache_creation_input_tokens?: number | null;
-        cache_read_input_tokens?: number | null;
-      }
-    | null
-    | undefined,
-): ModelStreamUsage | undefined {
+interface MessagesUsage {
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+}
+
+function mergeWireUsage(
+  previous: MessagesUsage | undefined,
+  next: MessagesUsage | null | undefined,
+): MessagesUsage | undefined {
+  if (!next) return previous;
+  return {
+    input_tokens: next.input_tokens ?? previous?.input_tokens,
+    output_tokens: next.output_tokens ?? previous?.output_tokens,
+    cache_creation_input_tokens:
+      next.cache_creation_input_tokens ?? previous?.cache_creation_input_tokens,
+    cache_read_input_tokens:
+      next.cache_read_input_tokens ?? previous?.cache_read_input_tokens,
+  };
+}
+
+function projectUsage(usage: MessagesUsage | undefined): ModelStreamUsage | undefined {
   if (!usage) return undefined;
   return {
-    ...(usage.input_tokens != null ? { inputTokens: usage.input_tokens } : {}),
+    // Messages reports cached input separately from the uncached input count.
+    ...(usage.input_tokens != null
+      ? {
+          inputTokens:
+            usage.input_tokens +
+            (usage.cache_read_input_tokens ?? 0) +
+            (usage.cache_creation_input_tokens ?? 0),
+        }
+      : {}),
     ...(usage.output_tokens != null
       ? { outputTokens: usage.output_tokens }
       : {}),

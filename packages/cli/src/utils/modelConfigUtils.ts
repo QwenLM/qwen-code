@@ -356,7 +356,11 @@ export function resolveCliGenerationConfig(
       // config that sets model.name in a higher scope with no baseUrl key at
       // all; the id-only fallback bounds the blast radius to a same-id provider.
       const persistedBaseUrl = settings.model?.baseUrl;
-      if (resolvedFromSettings && persistedBaseUrl) {
+      if (
+        resolvedFromSettings &&
+        persistedBaseUrl &&
+        authType !== AuthType.QWEN_SUBSCRIPTION
+      ) {
         const exactMatch = providers.find(
           (p) => p.id === resolvedModel && p.baseUrl === persistedBaseUrl,
         );
@@ -505,7 +509,12 @@ export function resolveCliGenerationConfig(
     baseUrl: resolved.config.baseUrl || '',
     generationConfig,
     ...(modelProvider
-      ? { registryBaseUrl: modelProvider.baseUrl ?? null }
+      ? {
+          registryBaseUrl:
+            authType === AuthType.QWEN_SUBSCRIPTION
+              ? resolved.config.baseUrl
+              : (modelProvider.baseUrl ?? null),
+        }
       : {}),
     sources: resolved.sources,
     warnings: [

@@ -21,7 +21,7 @@ import {
 } from '../utils/agentContext.js';
 
 describe('queueProcessor', () => {
-  let executeInput: ReturnType<typeof vi.fn>;
+  let executeInput: ReturnType<typeof vi.fn<Parameters<typeof processQueueIfReady>[0]['executeInput']>>;
   let queryGuard: QueryGuard;
 
   const processQueue = () =>

@@ -30,6 +30,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -39,7 +40,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -55,6 +55,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 @Qualifier("managedAgentTransactionManager")
@@ -101,7 +102,8 @@ public class ManagedSessionStoreController {
     @Transactional
     public ResponseEntity<Object> modelConfig(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
-            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers) {
+            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers,
+            HttpServletResponse response) {
         var authority = lifecycleAuthority(headers);
         if (request.kind() != null && !"legacy-close".equals(request.kind())) {
             throw new ManagedAgentException(400, "invalid_model_config_query", "Invalid model configuration query.");
@@ -114,8 +116,10 @@ public class ManagedSessionStoreController {
             store.authorizeLifecycle(tenant.tenantId(), sessionId, writerToken, owner, authority);
         }
         var config = modelConfigs.read(tenant.tenantId(), sessionId, request.expectedDigest());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(Map.of("digest", config.digest(), "config", config.wireValue()));
+        // TenantContextFilter pre-sets no-store on /internal/managed-session-store/v1/ paths;
+        // setHeader replaces it instead of ResponseEntity.cacheControl() appending a duplicate header.
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResponseEntity.ok(Map.of("digest", config.digest(), "config", config.wireValue()));
     }
 
     @PostMapping("/user-messages:claim")
@@ -363,6 +367,15 @@ public class ManagedSessionStoreController {
                         Integer.toString(resource.schemaVersion()))
                 .header("X-Qwen-Resource-Digest", resource.digest())
                 .body(resource.bytes());
+    }
+
+    @PostMapping("/resources:read-batch")
+    public List<StoredResource> readMessageBatch(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody ManagedSessionStoreModels.ReadMessageBatchRequest request) {
+        return store.readOwnerMessageBatch(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.resourceIds(), writerToken);
     }
 
     @PostMapping("/resources:allocate")

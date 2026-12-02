@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descri
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
-import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -36,7 +35,6 @@ public class SessionWorktreeService {
     private final WorkspaceExecutionStore execution;
     private final ManagedAgentSettings properties;
     private final TurnExecutionStore sessions;
-    private final HarnessCoordinator coordinator;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("session-worktree-" + UUID.randomUUID(), "session-worktree-renewal");
     private final String owner = runner.owner();
@@ -51,12 +49,11 @@ public class SessionWorktreeService {
     }
 
     public SessionWorktreeService(SessionWorktreeStore store, WorkspaceExecutionStore execution,
-            ManagedAgentSettings properties, TurnExecutionStore sessions, HarnessCoordinator coordinator) {
+            ManagedAgentSettings properties, TurnExecutionStore sessions) {
         this.store = store;
         this.execution = execution;
         this.properties = properties;
         this.sessions = sessions;
-        this.coordinator = coordinator;
     }
 
     public record Request(String baseRef) { }
@@ -207,10 +204,7 @@ public class SessionWorktreeService {
                     execution.releaseMaintenance(binding, row.operationId(), row.generation(), step);
                 }
             }
-            if (store.complete(row, owner, preparing ? "READY" : "REMOVED", identity, null)
-                    && preparing && store.active(row)) {
-                coordinator.warmSession(row.tenantId(), row.sessionId());
-            }
+            store.complete(row, owner, preparing ? "READY" : "REMOVED", identity, null);
         } catch (RuntimeException exception) {
             String code = code(exception);
             if (store.maintenanceHeld(row)) {
