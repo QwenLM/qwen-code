@@ -5,7 +5,10 @@
  */
 
 import type { Part } from '@google/genai';
-import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import type {
+  ChatRecord,
+  SlashCommandRecordPayload,
+} from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { isCompletedLocalSlashCommandInput } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import {
@@ -66,7 +69,15 @@ const textOf = (parts: Part[]) =>
     .map((part) => part.text)
     .join('');
 
-function userTextOf(parts: Part[]): string {
+function userTextOf(parts: Part[], isMidTurn: boolean): string {
+  const prompt = parts[0]?.text;
+  if (isMidTurn && prompt) {
+    // ACP puts the @URI in the prompt and the expanded file in a separate part.
+    parts = parts.filter(({ text }, index) => {
+      const uri = index > 0 && text?.match(/^File: ([^\n]+)\n/)?.[1];
+      return !uri || !prompt.includes(`@${uri}`);
+    });
+  }
   const start = parts.findIndex(
     (part) => part.text === REFERENCED_FILES_HEADER,
   );
@@ -86,6 +97,8 @@ function isLocalCommandInput(
   if (input?.type !== 'user' || input.subtype !== undefined) return false;
   if (result.subtype === 'session_clear')
     return result.promptId !== undefined && result.promptId === input.promptId;
+  if (result.promptId !== undefined && result.promptId !== input.promptId)
+    return false;
 
   const message = input.message;
   const parts = message?.parts ?? [];
@@ -129,6 +142,20 @@ export function transcriptRows(
   records: readonly ChatRecord[],
   range: ModMessagesRange,
 ): ModSessionMessage[] | { deny: string } {
+  const localCommandPromptIds = new Set<string>();
+  for (const record of records) {
+    if (
+      record.type !== 'system' ||
+      record.subtype !== 'slash_command' ||
+      record.promptId === undefined
+    )
+      continue;
+    const result = record.systemPayload as
+      | SlashCommandRecordPayload
+      | undefined;
+    if (result?.phase === 'result' && result.sentToModel === false)
+      localCommandPromptIds.add(record.promptId);
+  }
   const rows: ModSessionMessage[] = [];
   const uses = new Map<string, ModToolUse>();
   let previous: ChatRecord | undefined;
@@ -146,14 +173,21 @@ export function transcriptRows(
     if (
       !record.message ||
       record.subtype === 'realtime_message' ||
-      isInternalCodeModeToolResult(record)
+      isInternalCodeModeToolResult(record) ||
+      (record.type === 'user' &&
+        record.subtype === undefined &&
+        record.promptId !== undefined &&
+        localCommandPromptIds.has(record.promptId))
     )
       continue;
     previous = record;
     const parts = record.message.parts ?? [];
     const row: ModSessionMessage = {
       role: record.type === 'assistant' ? 'assistant' : 'user',
-      text: record.type === 'user' ? userTextOf(parts) : textOf(parts),
+      text:
+        record.type === 'user'
+          ? userTextOf(parts, record.subtype === 'mid_turn_user_message')
+          : textOf(parts),
       toolUses: [],
       uuid: record.uuid,
     };

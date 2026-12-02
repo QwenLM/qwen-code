@@ -55,6 +55,14 @@ const cases = [
     name: 'excludes a completed ACP /docs with a stored text attachment',
     scenario: 'docs',
   },
+  {
+    name: 'excludes ACP /goal status',
+    scenario: 'goal-status',
+  },
+  {
+    name: 'keeps a mid-turn attachment reference without its body in Mod reads',
+    scenario: 'inline-attachment',
+  },
 ] as const;
 
 describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
@@ -162,6 +170,12 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     let testingGoal = false;
     let automaticGoalStarted = false;
     let goalToolAttempts = 0;
+    const inlinePrompt = 'Read the fixture first.';
+    const inlineSteer = 'Also review the agenda. File: title of my note';
+    const inlineUri = 'attachment:///agenda.txt';
+    const inlineBody = 'Agenda item: compare the sample trends.';
+    let inlineToolIssued = false;
+    let inlineAttachmentDelivered = false;
     server = await startFakeOpenAIServer(async ({ body }) => {
       const messages = (body['messages'] ?? []) as Message[];
       const last = text(
@@ -207,9 +221,12 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       // and the answer is the last one's.
       if (
         body['stream'] === true &&
-        last.includes('Hello two') &&
-        messages.at(-1)?.role !== 'tool'
-      )
+        ((last.includes('Hello two') && messages.at(-1)?.role !== 'tool') ||
+          (scenario === 'inline-attachment' &&
+            last.includes(inlinePrompt) &&
+            !inlineToolIssued))
+      ) {
+        inlineToolIssued = true;
         return {
           toolCalls: [
             fakeToolCall(
@@ -219,6 +236,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
             ),
           ],
         };
+      }
       return body['stream'] === true
         ? { content: `Answer ${++answered}` }
         : { content: '{}' };
@@ -234,7 +252,9 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
-      ...(scenario === 'docs' && { QWEN_DISABLE_AUTO_TITLE: '1' }),
+      ...((scenario === 'docs' || scenario === 'goal-status') && {
+        QWEN_DISABLE_AUTO_TITLE: '1',
+      }),
       QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
       OPENAI_API_KEY: 'fixture',
       OPENAI_BASE_URL: server.baseUrl,
@@ -251,6 +271,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     let stderr = '';
     const logs: Array<{ sessionId: string; plugin: string; text: string }> = [];
     const agentMessages: string[] = [];
+    const goalUpdates: unknown[] = [];
     function openClient() {
       const child = spawn(process.execPath, [bundle, '--acp'], {
         cwd: workspace,
@@ -264,6 +285,8 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       const client = new ClientSideConnection(
         () => ({
           sessionUpdate: async ({ update }) => {
+            if (update._meta?.['goalState'] !== undefined)
+              goalUpdates.push(update._meta['goalState']);
             if (
               update.sessionUpdate === 'agent_message_chunk' &&
               update.content.type === 'text'
@@ -279,6 +302,35 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
             if (method === 'qwen/notify/session/mod-log')
               logs.push(params as (typeof logs)[number]);
           },
+          ...(scenario === 'inline-attachment' && {
+            extMethod: async (method: string) => {
+              if (
+                method !== 'craft/drainMidTurnQueue' ||
+                !inlineToolIssued ||
+                inlineAttachmentDelivered
+              )
+                return { items: [] };
+              inlineAttachmentDelivered = true;
+              return {
+                items: [
+                  {
+                    displayText: inlineSteer,
+                    content: [
+                      { type: 'text', text: inlineSteer },
+                      {
+                        type: 'resource',
+                        resource: {
+                          uri: inlineUri,
+                          mimeType: 'text/plain',
+                          text: inlineBody,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              };
+            },
+          }),
         }),
         ndJsonStream(
           Writable.toWeb(child.stdin),
@@ -409,6 +461,59 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect(resumedPrompts()).toBe(
           'acp-probe: prompts Before docs | After docs',
         );
+        return;
+      }
+      if (scenario === 'goal-status') {
+        expect((await promptFirst('Before status')).stopReason, stderr).toBe(
+          'end_turn',
+        );
+        const requestOffset = server.requests.length;
+        const goalOffset = goalUpdates.length;
+        expect((await promptFirst('/goal')).stopReason, stderr).toBe(
+          'end_turn',
+        );
+        await vi.waitFor(() =>
+          expect(goalUpdates.slice(goalOffset)).toContainEqual(
+            expect.objectContaining({ activity: 'idle', goal: null }),
+          ),
+        );
+        expect(server.requests.slice(requestOffset)).toEqual([]);
+        expect((await promptFirst('After status')).stopReason, stderr).toBe(
+          'end_turn',
+        );
+        const prompts = () =>
+          of(first.sessionId).find(
+            (log) =>
+              log.startsWith('acp-probe: prompts ') &&
+              log.endsWith('After status'),
+          );
+        await vi.waitFor(() => expect(prompts()).toBeDefined());
+        expect(prompts()).toBe(
+          'acp-probe: prompts Before status | After status',
+        );
+        return;
+      }
+      if (scenario === 'inline-attachment') {
+        expect((await promptFirst(inlinePrompt)).stopReason, stderr).toBe(
+          'end_turn',
+        );
+        expect(inlineAttachmentDelivered).toBe(true);
+        const modelReadAttachment = server.requests.some(({ body }) =>
+          ((body['messages'] ?? []) as Message[]).some(
+            (message) =>
+              message.role === 'user' &&
+              text(message.content).includes(inlineBody),
+          ),
+        );
+        expect(modelReadAttachment).toBe(true);
+        const prompts = () =>
+          of(first.sessionId).find((log) =>
+            log.startsWith('acp-probe: prompts '),
+          );
+        await vi.waitFor(() => expect(prompts()).toBeDefined());
+        expect(prompts()).toContain(inlineSteer);
+        expect(prompts()).toContain(`@${inlineUri}`);
+        expect(prompts()).not.toContain(inlineBody);
         return;
       }
       const second = await client.newSession({

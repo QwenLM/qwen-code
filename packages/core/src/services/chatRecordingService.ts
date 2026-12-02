@@ -4807,13 +4807,17 @@ export class ChatRecordingService {
    * history clean while allowing resume to replay UI output for commands like
    * /about.
    */
-  recordSlashCommand(payload: SlashCommandRecordPayload): void {
+  recordSlashCommand(
+    payload: SlashCommandRecordPayload,
+    promptId?: string,
+  ): void {
     try {
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'slash_command',
         systemPayload: payload,
+        ...(promptId !== undefined && { promptId }),
       };
 
       this.appendRecord(record);

@@ -319,6 +319,16 @@ export function getTranscriptMessageGroups(
         'Invalid slash command record',
       );
     }
+    const matchingLocalCommand =
+      slash?.phase === 'result' &&
+      slash.sentToModel === false &&
+      record.promptId !== undefined
+        ? groupsByPromptId.get(record.promptId)
+        : undefined;
+    if (matchingLocalCommand) {
+      matchingLocalCommand.recordIds.push(record.uuid);
+      continue;
+    }
     if (record.type === 'user' && record.subtype === undefined) {
       if (
         owner?.subtype === 'turn_attempt' &&
