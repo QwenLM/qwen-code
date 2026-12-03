@@ -1883,7 +1883,7 @@ function backwardPageBytesFit(
   return true;
 }
 
-// True when the first tool_result in [start, end) lost its owning call
+// True when the first tool result or execution receipt lost its owning call
 // below `start`, i.e. the selection begins mid-pair. Only the first result
 // needs checking: later results belong to calls at or after it, all inside
 // the page once the first pair is whole.
@@ -1893,7 +1893,11 @@ function selectionOrphansToolResult(
   end: number,
 ): boolean {
   for (let i = start; i < end; i++) {
-    if (index.byUuid.get(index.replayUuids[i]!)?.type !== 'tool_result') {
+    const entry = index.byUuid.get(index.replayUuids[i]!);
+    if (
+      entry?.type !== 'tool_result' &&
+      entry?.subtype !== 'tool_execution_receipt'
+    ) {
       continue;
     }
     for (let owner = i - 1; owner >= start; owner--) {
@@ -6103,6 +6107,7 @@ export class SessionTranscriptReader {
           entry?.subtype === 'memory_catalog_snapshot' ||
           entry?.subtype === 'permission_context_snapshot' ||
           entry?.subtype === 'goal_turn_end' ||
+          entry?.subtype === 'tool_execution_receipt' ||
           entry?.subtype === 'slash_command') &&
           (compressionPosition < 0 || position > compressionPosition))
       ) {

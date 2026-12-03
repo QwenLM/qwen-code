@@ -116,6 +116,7 @@ import {
   withoutAutoMemorySnapshots,
 } from '../memory/request-context.js';
 import {
+  buildSyntheticToolResponseParts,
   completedToolCallBoundary,
   recoveryHistoryBoundary,
   effectiveHistoryEnd,
@@ -237,8 +238,10 @@ import {
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
+  getApiHistoryExecutedToolCalls,
   isApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
+import { COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT } from '../utils/transcript-records.js';
 
 export { InvalidStreamError };
 
@@ -2146,9 +2149,12 @@ class LeadingProtocolTagLeakDetector {
  * `onAllToolCallsComplete` was a single-shot that already fired into an
  * `isResponding` early-return).
  */
-export const ORPHAN_TOOL_USE_REPAIR_REASON =
+const LEGACY_ORPHAN_TOOL_USE_REPAIR_REASON =
   'Tool execution result was not recorded — likely interrupted by network ' +
   'failure, abort, or process exit. Treat as failure and retry if needed.';
+export const ORPHAN_TOOL_USE_REPAIR_REASON =
+  'Tool execution result was not recorded — the session may have been interrupted. ' +
+  'Its outcome is unknown. Check whether the operation took effect before retrying.';
 
 /*
  * ============================================================================
@@ -2245,9 +2251,20 @@ export function isSynthesizedRepairPart(part: Part): boolean {
     return false;
   }
   const keys = Object.keys(response);
+  const error = (response as { error?: unknown }).error;
   return (
     keys.length === 1 &&
-    (response as { error?: unknown }).error === ORPHAN_TOOL_USE_REPAIR_REASON
+    (error === ORPHAN_TOOL_USE_REPAIR_REASON ||
+      error === LEGACY_ORPHAN_TOOL_USE_REPAIR_REASON)
+  );
+}
+
+function isReplaceableToolResponse(part: Part): boolean {
+  if (isSynthesizedRepairPart(part)) return true;
+  const response = part.functionResponse?.response;
+  return (
+    response?.['output'] === COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT &&
+    Object.keys(response).length === 1
   );
 }
 
@@ -2411,14 +2428,17 @@ function applyRepair(
   history: Content[],
   plan: RepairPlan,
   reason: string,
+  executedToolCalls?: ReadonlySet<string>,
 ): { insertedBefore: number } {
   if (plan.synthesizeIds.length === 0 && plan.removalTargets.length === 0) {
     return { insertedBefore: 0 };
   }
 
-  const syntheticParts: Part[] = plan.synthesizeIds.map(([callId, name]) => ({
-    functionResponse: { id: callId, name, response: { error: reason } },
-  }));
+  const syntheticParts = buildSyntheticToolResponseParts(
+    plan.synthesizeIds.map(([callId, name]) => ({ callId, name })),
+    reason,
+    executedToolCalls,
+  );
   const partsToInject: Part[] = [...syntheticParts, ...plan.hoistedParts];
 
   // (1) Splice removal targets, descending so indices stay valid.
@@ -2503,12 +2523,16 @@ export function repairOrphanedToolUseTurns(
       continue;
     }
 
-    const { insertedBefore } = applyRepair(history, plan, reason);
-    // Only synthesized ids feed `injected` — hoisted ids reference real
-    // frs that were ALREADY in history before this pass (just
-    // relocated), so the scheduler's dedup naturally handles them.
+    const executedToolCalls = getApiHistoryExecutedToolCalls(history[i]);
+    const { insertedBefore } = applyRepair(
+      history,
+      plan,
+      reason,
+      executedToolCalls,
+    );
+    // Only unknown outcomes count as synthesized failures.
     for (const [callId, name] of plan.synthesizeIds) {
-      injected.push({ callId, name });
+      if (!executedToolCalls?.has(callId)) injected.push({ callId, name });
     }
     droppedDuplicates.push(...plan.droppedDuplicates);
     // Advance past any freshly-inserted user turn so the outer loop
@@ -6906,7 +6930,7 @@ export class LlmChat {
       if (entry.role !== 'user') continue;
       for (const part of entry.parts ?? []) {
         const id = part.functionResponse?.id;
-        if (id && isSynthesizedRepairPart(part)) ids.add(id);
+        if (id && isReplaceableToolResponse(part)) ids.add(id);
       }
     }
     return ids;
@@ -6929,7 +6953,7 @@ export class LlmChat {
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         if (!part || part.functionResponse?.id !== callId) continue;
-        if (!isSynthesizedRepairPart(part)) return false;
+        if (!isReplaceableToolResponse(part)) return false;
         parts.splice(i, 1, ...realParts);
         return true;
       }

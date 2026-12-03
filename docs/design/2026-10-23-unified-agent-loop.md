@@ -136,6 +136,9 @@ The main-session round is `LlmClient.sendMessageStream`. AgentCore and speculati
 ### Continuation
 
 1. All responses of the batch go through `finalizeToolResponses` once, and each result is recorded once. Recording carries the Goal provenance, and `recordCompletedToolCall` runs for each call.
+
+   For local session recovery (#15799), the scheduler writes a receipt as soon as a top-level model tool finishes execution successfully. The receipt binds the call ID to its assistant record and carries no output. Normal finalization still supplies the only full result, in request order. When recovery finds a receipt without a final result, the continuation reports the successful execution and unavailable output. A call with neither record has an unknown outcome. Managed sessions continue to use their own journal.
+
 2. The surface may add input taken at the tool boundary after the results:
    - headless merges teammate messages and sends the turn as `Teammate`;
    - later, Ink drains its message queue and ACP calls `craft/drainMidTurnQueue`.

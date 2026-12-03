@@ -503,6 +503,7 @@ describe('validateTranscriptRecord', () => {
     realtime_message: true,
     turn_result: true,
     turn_attempt: true,
+    tool_execution_receipt: true,
     managed_session_header_v1: true,
     managed_session_event_v1: true,
     managed_session_commit_v1: true,

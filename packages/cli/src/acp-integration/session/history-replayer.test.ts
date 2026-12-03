@@ -472,6 +472,41 @@ describe('HistoryReplayer', () => {
       ]);
     });
 
+    it('carries a tool execution receipt into the final replay page', async () => {
+      const assistant: ChatRecord = {
+        ...createAssistantRecord(''),
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'finished', name: 'read_file', args: {} } },
+          ],
+        },
+      };
+      const receipt: ChatRecord = {
+        ...assistant,
+        uuid: 'receipt',
+        parentUuid: assistant.uuid,
+        type: 'system',
+        subtype: 'tool_execution_receipt',
+        provenance: 'system',
+        message: undefined,
+        systemPayload: { assistantUuid: assistant.uuid, callId: 'finished' },
+      };
+      const firstPage = await replayer.replayPage([assistant, receipt], {
+        finalizeDangling: false,
+      });
+
+      sendUpdateSpy.mockClear();
+      await replayer.replayPage([], {
+        pendingToolCalls: firstPage.pendingToolCalls,
+        finalizeDangling: true,
+      });
+
+      expect(sentUpdates()).toMatchObject([
+        { toolCallId: 'finished', status: 'completed' },
+      ]);
+    });
+
     it('should carry dangling function calls across replay pages', async () => {
       const record: ChatRecord = {
         ...createAssistantRecord(''),

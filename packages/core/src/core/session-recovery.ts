@@ -116,7 +116,7 @@ function buildVisibleNotice(
   if (synthesized > 0) {
     return (
       `Previous session appears to have stopped during tool execution. ` +
-      `Synthesized ${synthesized} failed tool result(s) so the history can continue safely.`
+      `The outcome of ${synthesized} tool call(s) is unknown. Check their effects before retrying.`
     );
   }
 
@@ -231,6 +231,7 @@ export function buildSessionRecoveryPlanFromApiHistory({
     parts: buildSyntheticToolResponseParts(
       interruption.danglingCalls,
       ORPHAN_TOOL_USE_REPAIR_REASON,
+      interruption.executedToolCalls,
     ),
     displayText: 'Continue interrupted tool turn',
   };

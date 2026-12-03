@@ -1917,6 +1917,52 @@ describe('createTranscriptReplayMachine', () => {
     expect([...machine.finalize()]).toEqual([]);
   });
 
+  it('keeps the execution receipt through replay pagination', () => {
+    const machine = createTranscriptReplayMachine();
+    updates(
+      machine,
+      record('assistant-1', 'assistant', {
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'first', name: 'write_file', args: {} } },
+            { functionCall: { id: 'second', name: 'read_file', args: {} } },
+          ],
+        },
+      }),
+    );
+    expect(
+      updates(
+        machine,
+        record('receipt', 'system', {
+          subtype: 'tool_execution_receipt',
+          provenance: 'system',
+          systemPayload: { assistantUuid: 'assistant-1', callId: 'first' },
+        }),
+      ),
+    ).toEqual([]);
+
+    const restored = createTranscriptReplayMachine({
+      initialState: machine.snapshot(),
+    });
+    expect([...restored.finalize()].map(({ update }) => update)).toMatchObject([
+      {
+        toolCallId: 'first',
+        status: 'completed',
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'text',
+              text: expect.stringContaining('final output was not recorded'),
+            },
+          },
+        ],
+      },
+      { toolCallId: 'second', status: 'failed' },
+    ]);
+  });
+
   it('skips finalize for selected ask_user_question call ids', () => {
     const machine = createTranscriptReplayMachine({
       skipFinalizeCallIds: new Set(['call-auq']),

@@ -2002,6 +2002,7 @@ export class CoreToolScheduler {
   private onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   private readonly invocationReleases = new Map<string, Promise<void>>();
   private onToolCallsUpdate?: ToolCallsUpdateHandler;
+  private recordToolExecution?: (callId: string) => Promise<void>;
   private getPreferredEditor: () => EditorType | undefined;
   private config: Config;
   private onEditorClose: () => void;
@@ -2091,6 +2092,7 @@ export class CoreToolScheduler {
     runtimeView?: RuntimeContentGeneratorView;
     owner?: HookExecutionOwner;
     sessionId: string;
+    recordToolExecution?: (callId: string) => Promise<void>;
     resolve: () => void;
     reject: (reason?: Error) => void;
   }> = [];
@@ -3335,6 +3337,9 @@ export class CoreToolScheduler {
   ): Promise<void> {
     const owner = captureHookExecutionOwner(this.config);
     const sessionId = this.config.getSessionId();
+    const recordToolExecution = this.config
+      .getChatRecordingService?.()
+      ?.captureToolExecutionRecorder?.();
     if (this.isRunning() || this.isScheduling) {
       if (signal.aborted) {
         return Promise.reject(new Error('Tool call cancelled while in queue.'));
@@ -3359,6 +3364,7 @@ export class CoreToolScheduler {
           runtimeView,
           owner,
           sessionId,
+          recordToolExecution,
           resolve: () => {
             signal.removeEventListener('abort', abortHandler);
             resolve();
@@ -3376,6 +3382,7 @@ export class CoreToolScheduler {
       runtimeView,
       owner,
       sessionId,
+      recordToolExecution,
     );
   }
 
@@ -3412,9 +3419,11 @@ export class CoreToolScheduler {
     runtimeView: RuntimeContentGeneratorView | undefined,
     owner: HookExecutionOwner | undefined,
     sessionId: string,
+    recordToolExecution: ((callId: string) => Promise<void>) | undefined,
   ): Promise<void> {
     this.activeRequest = request;
     this.activeSessionId = sessionId;
+    this.recordToolExecution = recordToolExecution;
     const items = Array.isArray(request) ? request : [request];
     for (const item of items) this.hookOwners.set(item.callId, owner);
     return runWithHookExecutionOwner(owner, () =>
@@ -3445,6 +3454,7 @@ export class CoreToolScheduler {
       next.runtimeView,
       next.owner,
       next.sessionId,
+      next.recordToolExecution,
     )
       .then(next.resolve)
       .catch(next.reject);
@@ -6593,6 +6603,7 @@ export class CoreToolScheduler {
   ): Promise<void> {
     const { callId, name: toolName } = scheduledCall.request;
     const batch = this.activeRequest;
+    const recordToolExecution = this.recordToolExecution;
     const canonicalName = canonicalToolName(toolName);
     const invocation = scheduledCall.invocation;
     const toolInput = scheduledCall.request.args as Record<string, unknown>;
@@ -7267,6 +7278,14 @@ export class CoreToolScheduler {
         : undefined;
       executionStatus = aborted ? 'cancelled' : failed ? 'error' : 'success';
       executionSettled = true;
+      if (
+        executionStatus === 'success' &&
+        !toolResult.interruptedBeforeCompletion &&
+        !scheduledCall.request.isClientInitiated &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        await recordToolExecution?.(callId);
+      }
       try {
         this.schedulerOptions.onToolExecutionSettled?.(
           callId,

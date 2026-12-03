@@ -15,7 +15,10 @@ import type {
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
-import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
+import {
+  isInternalCodeModeToolResult,
+  readToolExecutionReceipt,
+} from '../utils/transcript-records.js';
 import {
   appendAutoMemorySnapshot,
   AUTO_MEMORY_SNAPSHOT_METADATA,
@@ -31,6 +34,7 @@ import {
   getApiHistoryPromptId,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
+  markApiHistoryToolExecuted,
 } from '../utils/api-history-metadata.js';
 
 export {
@@ -351,6 +355,7 @@ export class SessionApiHistoryAccumulator {
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+  private lastAssistant?: { uuid: string; sessionId: string; content: Content };
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
@@ -358,6 +363,22 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'tool_execution_receipt') {
+        const receipt = readToolExecutionReceipt(record);
+        const assistant = this.lastAssistant;
+        if (
+          assistant &&
+          receipt &&
+          record.sessionId === assistant.sessionId &&
+          receipt.assistantUuid === assistant.uuid &&
+          assistant.content.parts?.some(
+            (part) => part.functionCall?.id === receipt.callId,
+          )
+        ) {
+          markApiHistoryToolExecuted(assistant.content, receipt.callId);
+        }
+        return;
+      }
       if (record.subtype === 'permission_context_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (
@@ -478,6 +499,7 @@ export class SessionApiHistoryAccumulator {
           : [],
       );
       this.lastMaterialRecord = undefined;
+      this.lastAssistant = undefined;
       return;
     }
 
@@ -514,6 +536,13 @@ export class SessionApiHistoryAccumulator {
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
       this.systemNotificationFlags.push(isSystemNotificationRecord(record));
+      if (record.type === 'assistant') {
+        this.lastAssistant = {
+          uuid: record.uuid,
+          sessionId: record.sessionId,
+          content: this.history[lengthBeforeAppend]!,
+        };
+      }
     }
     this.lastMaterialRecord = record;
   }

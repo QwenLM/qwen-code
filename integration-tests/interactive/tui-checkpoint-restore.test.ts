@@ -513,7 +513,7 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
       'Tool execution result was not recorded',
     );
     expect(JSON.stringify(messages)).not.toContain(
-      'Treat as failure and retry if needed',
+      'Check whether the operation took effect before retrying',
     );
     facts.restoredOriginalCallResult = restoredToolResults[0];
     const userWire = messages
@@ -634,7 +634,7 @@ it(`H11a real model edit creates, hot-restores and cold-resumes its product chec
       'Tool execution result was not recorded',
     );
     expect(JSON.stringify(coldMessages)).not.toContain(
-      'Treat as failure and retry if needed',
+      'Check whether the operation took effect before retrying',
     );
     await until(
       () =>

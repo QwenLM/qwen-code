@@ -523,6 +523,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'realtime_message'
     | 'turn_result'
     | 'turn_attempt'
+    | 'tool_execution_receipt'
     | 'managed_session_header_v1'
     | 'managed_session_event_v1'
     | 'managed_session_commit_v1'
@@ -648,6 +649,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | GoalStateRecordPayloadV2
     | GoalTurnEndRecordPayload
     | TurnResultRecordPayload
+    | ToolExecutionReceiptPayload
     | AgentMessageRecordPayload
     | AgentMentionRecordPayload;
 
@@ -708,6 +710,11 @@ export interface NotificationRecordPayload {
     droppedLines?: number;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
+}
+
+export interface ToolExecutionReceiptPayload {
+  assistantUuid: string;
+  callId: string;
 }
 
 export interface UserPromptRecordPayload {
@@ -1475,6 +1482,11 @@ export class ChatRecordingService {
   private cachedGitBranch:
     | { cwd: string; branch: string | undefined }
     | undefined;
+  private assistantToolBatch?: {
+    uuid: string;
+    sessionId: string;
+    callIds: Set<string>;
+  };
 
   /**
    * Approximate bytes of JSONL content accepted after the last
@@ -4320,6 +4332,15 @@ export class ChatRecordingService {
       if (data.message !== undefined) {
         record.message = createModelContent(data.message);
       }
+      const callIds = new Set(
+        record.message?.parts?.flatMap((part) =>
+          part.functionCall?.id ? [part.functionCall.id] : [],
+        ),
+      );
+      this.assistantToolBatch =
+        callIds.size > 0
+          ? { uuid: record.uuid, sessionId: record.sessionId, callIds }
+          : undefined;
 
       if (data.tokens) {
         record.usageMetadata = data.tokens;
@@ -4337,6 +4358,38 @@ export class ChatRecordingService {
     } catch (error) {
       debugLogger.error('Error saving assistant turn:', error);
     }
+  }
+
+  captureToolExecutionRecorder():
+    | ((callId: string) => Promise<void>)
+    | undefined {
+    const batch = this.assistantToolBatch;
+    if (!batch || this.managedSink || getCurrentAgentId()) return undefined;
+    const branchGeneration = this.branchGeneration;
+    return async (callId) => {
+      if (
+        this.assistantToolBatch !== batch ||
+        this.getSessionId() !== batch.sessionId ||
+        this.branchGeneration !== branchGeneration ||
+        !batch.callIds.delete(callId)
+      ) {
+        return;
+      }
+      try {
+        // A receipt confirms execution only. The final result is still
+        // subject to tool hooks and the whole batch's output budget.
+        await this.appendRecordStrict(
+          {
+            ...this.createBaseRecord('system'),
+            subtype: 'tool_execution_receipt',
+            systemPayload: { assistantUuid: batch.uuid, callId },
+          },
+          { expectedBranchGeneration: branchGeneration },
+        );
+      } catch (error) {
+        debugLogger.warn('Error recording completed tool execution:', error);
+      }
+    };
   }
 
   async recordRealtimeConversation(
@@ -5826,6 +5879,7 @@ export class ChatRecordingService {
 
   private advanceBranch(): void {
     this.branchGeneration += 1;
+    this.assistantToolBatch = undefined;
     const previous = this.branchCancellation;
     this.branchCancellation = undefined;
     previous?.abort();

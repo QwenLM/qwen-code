@@ -113,6 +113,39 @@ describe('findRestorableAskUserQuestion', () => {
 });
 
 describe('lastHistoryContentFromRecords', () => {
+  it('does not restore a question that already returned before the crash', () => {
+    const assistant = {
+      type: 'assistant',
+      uuid: 'assistant-1',
+      sessionId: 'session-1',
+      message: content(
+        'model',
+        fnCall('ask_user_question', AUQ_ARGS, 'call-auq'),
+      ),
+    };
+    const receipt = {
+      type: 'system',
+      subtype: 'tool_execution_receipt',
+      provenance: 'system',
+      sessionId: 'session-1',
+    };
+    const malformed = { ...receipt, systemPayload: 'invalid' };
+    const confirmed = {
+      ...receipt,
+      systemPayload: { assistantUuid: 'assistant-1', callId: 'call-auq' },
+    };
+    expect(
+      restorableAskUserQuestionCallIds(
+        lastHistoryContentFromRecords([assistant, malformed]),
+      ),
+    ).toEqual(new Set(['call-auq']));
+    expect(
+      restorableAskUserQuestionCallIds(
+        lastHistoryContentFromRecords([assistant, confirmed]),
+      ),
+    ).toBeUndefined();
+  });
+
   it('returns the last non-system message', () => {
     const last = lastHistoryContentFromRecords([
       { type: 'user', message: { role: 'user', parts: [{ text: 'pick' }] } },
