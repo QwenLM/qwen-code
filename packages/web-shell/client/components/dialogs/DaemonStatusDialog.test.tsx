@@ -3465,4 +3465,80 @@ describe('DaemonStatusDialog', () => {
       'Error',
     );
   });
+
+  it('replaces and clears bootstrap runtime issues instead of duplicating them (R10-1)', () => {
+    // The bootstrap handler answers both details during the cold window, so
+    // the same startup issue arrives in the cached full and the newer summary.
+    const starting = {
+      code: 'daemon_runtime_starting',
+      severity: 'warning' as const,
+      message: 'Daemon runtime is still starting.',
+    };
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [starting],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [starting],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(
+      container.textContent?.split('Daemon runtime is still starting.').length -
+        1,
+    ).toBe(1);
+
+    // A healthy poll must clear it, not leave the cached copy behind.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain(
+      'Daemon runtime is still starting.',
+    );
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+  });
 });

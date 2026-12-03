@@ -73,6 +73,11 @@ const REFRESH_INTERVAL_MS = 5000;
 // per-workspace rows, whose only distinction lives in the message. Codes absent
 // here are full-only (`pushFullIssues`) or unknown to this client, and are kept.
 const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
+  // The bootstrap status handler answers both details during the cold window
+  // and always emits one of these, so a later poll must replace or clear them
+  // instead of keeping the cached copy beside its own (R10-1).
+  'daemon_runtime_starting',
+  'daemon_runtime_failed',
   'session_capacity_high',
   'total_session_capacity_high',
   'connection_capacity_high',
