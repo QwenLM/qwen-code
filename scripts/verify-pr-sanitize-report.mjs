@@ -8,8 +8,19 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isEntryPoint } from './lib/entry-point.js';
 import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
-const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~:;&"]+$/;
-const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
+const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~;&"]+$/;
+const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~;&"]+)\]:/;
+const GFM_AUTOLINK_TEST_RE = /(?:https?|ftp):\/\/|www\.|(?:mailto|xmpp):/i;
+
+function isValidFootnoteLabel(label) {
+  return FOOTNOTE_LABEL_RE.test(label) && !GFM_AUTOLINK_TEST_RE.test(label);
+}
+
+function matchFootnoteDefHead(lineText) {
+  const m = lineText.match(FOOTNOTE_DEF_HEAD_RE);
+  if (!m || !isValidFootnoteLabel(m[1])) return null;
+  return m;
+}
 
 // Plain CommonMark/GFM parser (no footnote plugin) used as a non-recursive
 // oracle matching cmark-gfm's container lazy-continuation rules:
@@ -64,7 +75,7 @@ function endsInOpenParagraph(bodyLines) {
 }
 
 function isStandaloneParagraph(lineText) {
-  if (!lineText || FOOTNOTE_DEF_HEAD_RE.test(lineText)) return false;
+  if (!lineText || matchFootnoteDefHead(lineText)) return false;
   const tokens = parseBlocksOnly(`${lineText}\n`);
   return (
     tokens.length === 3 &&
@@ -84,7 +95,7 @@ function registerGfmFootnotes(parser) {
       const max = state.eMarks[startLine];
       if (pos + 4 > max) return false;
       const firstLine = state.src.slice(pos, max);
-      const m = firstLine.match(FOOTNOTE_DEF_HEAD_RE);
+      const m = matchFootnoteDefHead(firstLine);
       if (!m) return false;
       if (silent) return true;
 
@@ -175,7 +186,7 @@ function registerGfmFootnotes(parser) {
     const close = state.src.indexOf(']', pos + 2);
     if (close === -1 || close >= max) return false;
     const label = state.src.slice(pos + 2, close);
-    if (!FOOTNOTE_LABEL_RE.test(label)) return false;
+    if (!isValidFootnoteLabel(label)) return false;
     if (close + 1 < max) {
       const nextCh = state.src.charCodeAt(close + 1);
       if (nextCh === 0x28 || nextCh === 0x5b) return false;

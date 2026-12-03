@@ -6092,6 +6092,27 @@ describe('qwen-triage verify hardening', () => {
       ).placed,
     ).toEqual(['ui.png']);
 
+    // Colon-bearing footnote labels (`[^step:build]`) stay footnotes instead of
+    // turning into `[^step:build](FAIL)`, while URL/scheme-like labels stay
+    // neutralized so they cannot form GFM autolinks ahead of a code span.
+    const colonFn = sanitizeVerifyReport(
+      'See[^step:build].\n\n[^step:build]: FAIL\n',
+      '',
+    );
+    expect(colonFn.ok).toBe(true);
+    expect(colonFn.output).toContain('See[^step:build].');
+    expect(colonFn.output).toContain('\n[^step:build]: FAIL\n');
+    expect(colonFn.output).not.toContain('[^step:build](FAIL)');
+
+    const urlLabel = sanitizeVerifyReport(
+      'See[^https://evil.com]`<img src=x>`.\n',
+      '',
+    );
+    expect(urlLabel.ok).toBe(true);
+    expect(
+      marked.parse(urlLabel.output).replace(/<code>[\s\S]*?<\/code>/g, ''),
+    ).not.toMatch(/<img\b/i);
+
     // Review #7366138793 (3): single-word footnotes defined inside list items
     // or blockquotes stay footnotes instead of turning into `[^r](Linux)`.
     for (const [lname, lsrc] of [
