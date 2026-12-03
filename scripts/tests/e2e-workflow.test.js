@@ -1072,7 +1072,7 @@ describe('e2e workflow', () => {
     ['packages/managed-agent-server/pom.xml', false],
     ['packages/vscode-ide-companion/src/extension.ts', false],
     ['scripts/tests/e2e-workflow.test.js', false],
-    ['.github/pull_request_template.md', false],
+    ['.github/ISSUE_TEMPLATE/bug_report.yml', false],
     ['.github/workflows/e2e.yml', true],
     ['packages/core/src/skills/bundled/qc-helper/SKILL.md', true],
     ['packages/cli/src/commands/extensions/examples/context/QWEN.md', true],
