@@ -542,9 +542,74 @@ export type WebShellSidebarPrimaryNavItem =
   | 'artifacts'
   | 'managed';
 
+export interface WebShellSidebarCustomPageContext {
+  /** Close the custom page and return to the chat view. */
+  close: () => void;
+}
+
+export interface WebShellSidebarCustomItem {
+  /** Stable unique identifier for this custom navigation entry. */
+  id: string;
+  /** Display label used for button text, tooltip, aria-label, and panel landmark. */
+  label: string;
+  /** Icon node rendered inside the sidebar entry. */
+  icon: ReactNode;
+  /**
+   * Render custom full-pane content in the Web Shell main area while keeping
+   * the left sidebar visible. Navigating to Home, a session, or another built-in
+   * view leaves the custom page automatically.
+   */
+  renderContent?: (context: WebShellSidebarCustomPageContext) => ReactNode;
+  /**
+   * Optional click handler. Without `renderContent`, makes this an action or
+   * host-managed navigation item. With `renderContent`, also called on selection.
+   */
+  onClick?: () => void;
+  /**
+   * Controlled active state for entries without `renderContent`.
+   * Ignored when `renderContent` is provided (Web Shell manages active state).
+   */
+  active?: boolean;
+  /** Disable interaction on this sidebar entry. */
+  disabled?: boolean;
+}
+
+export const CUSTOM_SIDEBAR_PAGE_PREFIX = 'custom:';
+export type CustomSidebarPageKey =
+  `${typeof CUSTOM_SIDEBAR_PAGE_PREFIX}${string}`;
+
+export function toCustomSidebarPageKey(id: string): CustomSidebarPageKey {
+  return `${CUSTOM_SIDEBAR_PAGE_PREFIX}${id}`;
+}
+
+export function isCustomSidebarPageKey(
+  value: string | null | undefined,
+): value is CustomSidebarPageKey {
+  return (
+    typeof value === 'string' && value.startsWith(CUSTOM_SIDEBAR_PAGE_PREFIX)
+  );
+}
+
+export function normalizeCustomSidebarItems(
+  items?: readonly WebShellSidebarCustomItem[],
+): readonly WebShellSidebarCustomItem[] {
+  if (!items?.length) return [];
+  const seen = new Set<string>();
+  const result: WebShellSidebarCustomItem[] = [];
+  for (const item of items) {
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
+}
+
 export interface WebShellSidebarPrimaryNavOptions {
   /** Built-in primary nav entries to show. Embedded hosts default to New session only. */
   items?: readonly WebShellSidebarPrimaryNavItem[];
+  /** Structured custom entries appended to the primary navigation rail/list. */
+  customItems?: readonly WebShellSidebarCustomItem[];
   /** Additional custom content rendered after the built-in nav buttons. */
   render?: () => ReactNode;
 }
@@ -552,6 +617,8 @@ export interface WebShellSidebarPrimaryNavOptions {
 export interface WebShellSidebarFooterOptions {
   /** Built-in footer entries to expose. Entries use the canonical footer order. */
   items?: readonly WebShellSidebarFooterItem[];
+  /** Structured custom entries shown in the footer (or More menu in rail layout). */
+  customItems?: readonly WebShellSidebarCustomItem[];
   /** Additional custom content rendered before the built-in footer items (left side). */
   render?: () => ReactNode;
 }
@@ -849,6 +916,7 @@ interface WebShellSidebarProps {
     displayName?: string,
   ) => Promise<void> | void;
   onStandaloneNotice?: (message: string) => void;
+  onSelectCustomItem?: (item: WebShellSidebarCustomItem) => void;
 }
 
 function cx(...classes: Array<string | false | undefined>): string {
@@ -1467,6 +1535,7 @@ export function WebShellSidebar({
   projectFeaturesEnabled = true,
   onLoadStandaloneSession,
   onStandaloneNotice,
+  onSelectCustomItem,
 }: WebShellSidebarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
@@ -1566,6 +1635,26 @@ export function WebShellSidebar({
     () => new Set(primaryNavOptions?.items ?? DEFAULT_PRIMARY_NAV_ITEMS),
     [primaryNavOptions?.items],
   );
+  const primaryNavCustomItems = useMemo(
+    () => normalizeCustomSidebarItems(primaryNavOptions?.customItems),
+    [primaryNavOptions?.customItems],
+  );
+  const footerCustomItems = useMemo(
+    () =>
+      !footer || typeof footer !== 'object'
+        ? []
+        : normalizeCustomSidebarItems(footer.customItems).filter(
+            (item) => !primaryNavCustomItems.some(({ id }) => id === item.id),
+          ),
+    [footer, primaryNavCustomItems],
+  );
+  const showRailMore =
+    footer !== false &&
+    ([...footerItems].some((item) => item !== 'collapse') ||
+      footerCustomItems.length > 0);
+  useEffect(() => {
+    if (!showRailMore) setMoreOpen(false);
+  }, [showRailMore]);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -1584,6 +1673,7 @@ export function WebShellSidebar({
         primaryNavItems.has('goals') ||
         (primaryNavItems.has('artifacts') && Boolean(onOpenArtifacts)))) ||
     (primaryNavItems.has('managed') && Boolean(onOpenManagedSessions)) ||
+    primaryNavCustomItems.length > 0 ||
     Boolean(primaryNavOptions?.render);
   const sessionActionItems = useMemo(
     () => new Set(sessionActionsOptions?.items ?? DEFAULT_SESSION_ACTION_ITEMS),
@@ -6822,7 +6912,13 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
-      const prBadge = <SessionPrBadge prs={session.prs ?? []} compact />;
+      const prBadge = (
+        <SessionPrBadge
+          prs={session.prs ?? []}
+          sessionId={session.sessionId}
+          compact
+        />
+      );
       // Completed goals render no marker, matching the Goals listings' filter.
       const hasGoalMarker = hasVisibleGoal(session.goal);
       // Archived rows do not open on click, so their marker is a pure
@@ -9108,6 +9204,32 @@ export function WebShellSidebar({
           {!collapsed && !railLayout && <span>{t('managed.title')}</span>}
         </button>
       )}
+      {primaryNavCustomItems.map((item) => {
+        const isActive = item.renderContent
+          ? activePage === toCustomSidebarPageKey(item.id)
+          : Boolean(item.active);
+        return (
+          <button
+            key={item.id}
+            className={styles.pluginButton}
+            type="button"
+            title={railLayout ? undefined : item.label}
+            aria-label={item.label}
+            aria-current={isActive ? 'page' : undefined}
+            disabled={item.disabled}
+            data-web-shell-sidebar-custom-item={item.id}
+            onClick={() =>
+              openNavigation(() => {
+                if (onSelectCustomItem) onSelectCustomItem(item);
+                else item.onClick?.();
+              })
+            }
+          >
+            <span className={styles.navIcon}>{item.icon}</span>
+            {!collapsed && !railLayout && <span>{item.label}</span>}
+          </button>
+        );
+      })}
       {!railLayout && primaryNavOptions?.render?.()}
     </div>
   );
@@ -9315,6 +9437,32 @@ export function WebShellSidebar({
             {railLayout && <span>{t('sidebar.daemonStatus')}</span>}
           </button>
         )}
+        {footerCustomItems.map((item) => {
+          const isActive = item.renderContent
+            ? activePage === toCustomSidebarPageKey(item.id)
+            : Boolean(item.active);
+          return (
+            <button
+              key={item.id}
+              className={styles.collapseButton}
+              type="button"
+              title={item.label}
+              aria-label={item.label}
+              aria-current={isActive ? 'page' : undefined}
+              disabled={item.disabled}
+              data-web-shell-sidebar-custom-item={item.id}
+              onClick={() =>
+                openNavigation(() => {
+                  if (onSelectCustomItem) onSelectCustomItem(item);
+                  else item.onClick?.();
+                })
+              }
+            >
+              <span className={styles.navIcon}>{item.icon}</span>
+              {railLayout && <span>{item.label}</span>}
+            </button>
+          );
+        })}
         {railLayout ? (
           <div ref={setLocalFilesSlot} />
         ) : footerItems.has('localFiles') &&
@@ -10260,73 +10408,72 @@ export function WebShellSidebar({
                 {primaryNavigation}
               </div>
               <div className={styles.footer} data-web-shell-rail-footer>
-                {footer !== false &&
-                  [...footerItems].some((item) => item !== 'collapse') && (
-                    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          className={styles.collapseButton}
-                          aria-label={t('sidebar.more')}
-                        >
-                          <EllipsisIcon size={16} strokeWidth={1.2} />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        side={isRtl ? 'left' : 'right'}
-                        align="end"
-                        sideOffset={8}
-                        className={styles.moreMenu}
+                {showRailMore && (
+                  <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className={styles.collapseButton}
                         aria-label={t('sidebar.more')}
-                        data-web-shell-sidebar-more
-                        onInteractOutside={(event) => {
-                          const target =
-                            event.detail.originalEvent.composedPath()[0] ??
-                            event.target;
-                          if (
-                            target instanceof Element &&
-                            target.closest(
-                              '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-                            )
-                          )
-                            event.preventDefault();
-                        }}
                       >
-                        {footerContent}
-                      </PopoverContent>
-                      {showUpdate && (
-                        <UpdateControl
-                          client={workspace.client}
-                          collapsed={false}
-                          currentVersion={qwenCodeVersion}
-                          onError={onError}
-                          portalContainer={updateSlot}
+                        <EllipsisIcon size={16} strokeWidth={1.2} />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      side={isRtl ? 'left' : 'right'}
+                      align="end"
+                      sideOffset={8}
+                      className={styles.moreMenu}
+                      aria-label={t('sidebar.more')}
+                      data-web-shell-sidebar-more
+                      onInteractOutside={(event) => {
+                        const target =
+                          event.detail.originalEvent.composedPath()[0] ??
+                          event.target;
+                        if (
+                          target instanceof Element &&
+                          target.closest(
+                            '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
+                          )
+                        )
+                          event.preventDefault();
+                      }}
+                    >
+                      {footerContent}
+                    </PopoverContent>
+                    {showUpdate && (
+                      <UpdateControl
+                        client={workspace.client}
+                        collapsed={false}
+                        currentVersion={qwenCodeVersion}
+                        onError={onError}
+                        portalContainer={updateSlot}
+                      />
+                    )}
+                    {footerItems.has('localFiles') &&
+                      isPageOriginDaemon(workspace.baseUrl) && (
+                        <LocalFilesControl
+                          triggerClassName={styles.moreLocalFiles}
+                          workspaces={workspaces}
+                          portalContainer={localFilesSlot}
                         />
                       )}
-                      {footerItems.has('localFiles') &&
-                        isPageOriginDaemon(workspace.baseUrl) && (
-                          <LocalFilesControl
-                            triggerClassName={styles.moreLocalFiles}
-                            workspaces={workspaces}
-                            portalContainer={localFilesSlot}
-                          />
-                        )}
-                      {footerItems.has('desktopRelay') &&
-                        isPageOriginDaemon(workspace.baseUrl) && (
-                          <DesktopRelayControl
-                            triggerClassName={styles.moreLocalFiles}
-                            workspaces={workspaces}
-                            portalContainer={desktopRelaySlot}
-                            showWhenIdle={Boolean(
-                              footer?.items?.includes('desktopRelay') ||
-                                workspace.capabilities?.features?.includes(
-                                  'client_mcp_over_ws',
-                                ),
-                            )}
-                          />
-                        )}
-                    </Popover>
-                  )}
+                    {footerItems.has('desktopRelay') &&
+                      isPageOriginDaemon(workspace.baseUrl) && (
+                        <DesktopRelayControl
+                          triggerClassName={styles.moreLocalFiles}
+                          workspaces={workspaces}
+                          portalContainer={desktopRelaySlot}
+                          showWhenIdle={Boolean(
+                            footer?.items?.includes('desktopRelay') ||
+                              workspace.capabilities?.features?.includes(
+                                'client_mcp_over_ws',
+                              ),
+                          )}
+                        />
+                      )}
+                  </Popover>
+                )}
                 {collapseControl}
               </div>
             </nav>
