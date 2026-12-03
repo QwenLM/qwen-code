@@ -199,8 +199,6 @@ class BrokerSecurityTest {
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getAuth().setAllowInsecureBind(true);
             properties.getSessionStore().setEnabled(true);
-            properties.getHarness().setEnabled(true);
-            properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
             properties.getToolPublication().setEnabled(true);
             properties.getToolPublication()
                     .setServiceBaseUrl("http://10.0.0.10:4184");
@@ -211,7 +209,6 @@ class BrokerSecurityTest {
                     .contains("skipped=")
                     .contains("public-bind")
                     .contains("internal-binding-key")
-                    .contains("harness-transport")
                     .contains("publication-transport"));
         } finally {
             logger.detachAppender(appender);
@@ -418,24 +415,22 @@ class BrokerSecurityTest {
     }
 
     @Test
-    void refusesAPlaintextNonLoopbackHarnessUrl() throws Exception {
+    void harnessRequiresEnabledSessionStoreAndBindingKey() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setEnabled(true);
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
         assertThatThrownBy(() -> security(properties, "127.0.0.1"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("harness.base-url");
-        properties.getHarness().setBaseUrl("https://harness.internal:4170");
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
+                .hasMessageContaining("Session Store and binding key");
+        properties.getSessionStore().setEnabled(true);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(true);
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        // Abbreviated loopback spellings the client accepts (URI.getHost is
-        // null for them, so the authority fallback must classify them).
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(false);
-        properties.getHarness().setBaseUrl("http://127.1:4170");
+        properties.getSessionStore().setBindingKey("a".repeat(32));
         assertThatCode(() -> security(properties, "127.0.0.1"))
                 .doesNotThrowAnyException();
     }

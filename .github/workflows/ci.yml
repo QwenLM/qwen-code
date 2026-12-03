@@ -2881,6 +2881,19 @@ jobs:
         run: |-
           corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
 
+      # The scripts group executes workflow shell steps from vitest, and some
+      # of them use bash 4 expansions the 3.2 system bash rejects. Promote
+      # bash alone: /opt/homebrew/bin would shadow the Node 22 this job pins.
+      - name: 'Select a bash 4 for workflow step tests'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}"
+        run: |-
+          brew install bash
+          bash_bin="$(brew --prefix bash)/bin/bash"
+          "$bash_bin" -c 'test "${BASH_VERSINFO[0]}" -ge 4'
+          mkdir -p "$RUNNER_TEMP/bash4-bin"
+          ln -sf "$bash_bin" "$RUNNER_TEMP/bash4-bin/bash"
+          echo "$RUNNER_TEMP/bash4-bin" >> "$GITHUB_PATH"
+
       - name: 'Hosted portable process smoke'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}"
         timeout-minutes: 5
