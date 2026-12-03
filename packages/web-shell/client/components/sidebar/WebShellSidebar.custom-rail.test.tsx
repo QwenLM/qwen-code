@@ -310,6 +310,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         renderContent: () => <div />,
       },
     ];
+    let mockedRailHeight = 350;
     const originalClientHeight = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       'clientHeight',
@@ -317,7 +318,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
       configurable: true,
       get() {
-        return this.hasAttribute?.('data-web-shell-navigation-rail') ? 350 : 0;
+        return this.hasAttribute?.('data-web-shell-navigation-rail')
+          ? mockedRailHeight
+          : 0;
       },
     });
     try {
@@ -337,8 +340,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       const visibleCustom = rail.querySelectorAll(
         '[data-web-shell-sidebar-custom-item]',
       );
-      expect(visibleCustom.length).toBeGreaterThan(0);
-      expect(visibleCustom.length).toBeLessThan(customItems.length);
+      // clientHeight=350, fallback paddingY=20 => railHeight=330,
+      // availWithMore = 330 - 40 - (86 + 16) - 6 - 46 = 136 => floor((136 + 6) / 46) = 3.
+      expect(visibleCustom.length).toBe(3);
 
       const moreTrigger = rail.querySelector<HTMLButtonElement>(
         '[data-web-shell-rail-more-trigger]',
@@ -365,6 +369,48 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       expect(onSelectCustomItem).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'artifacts' }),
       );
+
+      // Height sensitivity check for `- paddingY`: at clientHeight=335,
+      // subtracting paddingY=20 gives availWithMore=121 => floor(127/46)=2,
+      // whereas omitting paddingY would yield availWithMore=141 => floor(147/46)=3.
+      mockedRailHeight = 335;
+      const narrower = mountSidebar({
+        activePage: 'custom:artifacts',
+        onSelectCustomItem,
+        primaryNav: {
+          items: ['newTask'],
+          customItems,
+        },
+        footer: {
+          items: ['settings', 'collapse'],
+        },
+      });
+      expect(
+        narrower.container.querySelectorAll(
+          '[data-web-shell-navigation-rail] [data-web-shell-sidebar-custom-item]',
+        ).length,
+      ).toBe(2);
+
+      // With footer={false} and no overflow, omit the rail footer wrapper so no
+      // empty flex item spends the 16px section gap.
+      mockedRailHeight = 600;
+      const noFooter = mountSidebar({
+        activePage: 'home',
+        onSelectCustomItem,
+        primaryNav: {
+          items: ['newTask'],
+          customItems,
+        },
+        footer: false,
+      });
+      expect(
+        noFooter.container.querySelector('[data-web-shell-rail-footer]'),
+      ).toBeNull();
+      expect(
+        noFooter.container.querySelectorAll(
+          '[data-web-shell-navigation-rail] [data-web-shell-sidebar-custom-item]',
+        ).length,
+      ).toBe(customItems.length);
     } finally {
       if (originalClientHeight) {
         Object.defineProperty(

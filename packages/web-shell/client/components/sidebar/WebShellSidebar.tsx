@@ -8974,6 +8974,8 @@ export function WebShellSidebar({
   );
   const railMoreButtonVisible =
     hasBaseMoreContent || overflowRailNavEntries.length > 0;
+  const railFooterVisible =
+    railSettingsVisible || railMoreButtonVisible || Boolean(collapseControl);
   useEffect(() => {
     if (!railMoreButtonVisible) setMoreOpen(false);
   }, [railMoreButtonVisible]);
@@ -10059,135 +10061,141 @@ export function WebShellSidebar({
                   </div>
                 )}
               </div>
-              <div className={styles.footer} data-web-shell-rail-footer>
-                {railSettingsVisible && (
-                  <button
-                    className={styles.collapseButton}
-                    type="button"
-                    data-web-shell-rail-settings
-                    aria-label={t('sidebar.settings')}
-                    aria-current={
-                      activePage === 'settings' ? 'page' : undefined
-                    }
-                    onClick={handleSettingsClick}
-                  >
-                    <span
-                      className={`${styles.navIcon} ${styles.settingsIcon}`}
+              {railFooterVisible && (
+                <div className={styles.footer} data-web-shell-rail-footer>
+                  {railSettingsVisible && (
+                    <button
+                      className={styles.collapseButton}
+                      type="button"
+                      data-web-shell-rail-settings
+                      aria-label={t('sidebar.settings')}
+                      aria-current={
+                        activePage === 'settings' ? 'page' : undefined
+                      }
+                      onClick={handleSettingsClick}
                     >
-                      <SettingsIcon size={16} strokeWidth={1.2} />
-                    </span>
-                  </button>
-                )}
-                {railMoreButtonVisible && (
-                  <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        className={styles.collapseButton}
-                        aria-label={t('sidebar.more')}
-                        aria-current={hasActiveOverflowNav ? 'page' : undefined}
-                        data-web-shell-rail-more-trigger
-                        data-has-overflow={
-                          overflowRailNavEntries.length > 0 ? 'true' : undefined
-                        }
+                      <span
+                        className={`${styles.navIcon} ${styles.settingsIcon}`}
                       >
-                        <EllipsisIcon size={16} strokeWidth={1.2} />
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      side={isRtl ? 'left' : 'right'}
-                      align="end"
-                      sideOffset={8}
-                      className={styles.moreMenu}
-                      aria-label={t('sidebar.more')}
-                      data-web-shell-sidebar-more
-                      onInteractOutside={(event) => {
-                        const target =
-                          event.detail.originalEvent.composedPath()[0] ??
-                          event.target;
-                        if (
-                          target instanceof Element &&
-                          target.closest(
-                            '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-                          )
-                        )
-                          event.preventDefault();
-                      }}
-                    >
-                      {overflowRailNavEntries.length > 0 && (
-                        <div
-                          className={styles.moreOverflowNav}
-                          data-web-shell-rail-overflow-nav
+                        <SettingsIcon size={16} strokeWidth={1.2} />
+                      </span>
+                    </button>
+                  )}
+                  {railMoreButtonVisible && (
+                    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          className={styles.collapseButton}
+                          aria-label={t('sidebar.more')}
+                          aria-current={
+                            hasActiveOverflowNav ? 'page' : undefined
+                          }
+                          data-web-shell-rail-more-trigger
+                          data-has-overflow={
+                            overflowRailNavEntries.length > 0
+                              ? 'true'
+                              : undefined
+                          }
                         >
-                          {overflowRailNavEntries.map((entry) => (
-                            <button
-                              key={entry.key}
-                              className={styles.footerButton}
-                              type="button"
-                              data-testid={entry.testId}
-                              data-web-shell-sidebar-custom-item={
-                                entry.customId
-                              }
-                              aria-label={entry.label}
-                              aria-current={entry.active ? 'page' : undefined}
-                              disabled={entry.disabled}
-                              onClick={entry.onClick}
-                            >
-                              <span className={styles.navIcon}>
-                                {entry.icon}
-                              </span>
-                              <span className={styles.footerButtonLabel}>
-                                {entry.label}
-                              </span>
-                              {entry.trailingBadge}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {overflowRailNavEntries.length > 0 &&
-                        hasBaseMoreContent && (
+                          <EllipsisIcon size={16} strokeWidth={1.2} />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side={isRtl ? 'left' : 'right'}
+                        align="end"
+                        sideOffset={8}
+                        className={styles.moreMenu}
+                        aria-label={t('sidebar.more')}
+                        data-web-shell-sidebar-more
+                        onInteractOutside={(event) => {
+                          const target =
+                            event.detail.originalEvent.composedPath()[0] ??
+                            event.target;
+                          if (
+                            target instanceof Element &&
+                            target.closest(
+                              '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
+                            )
+                          )
+                            event.preventDefault();
+                        }}
+                      >
+                        {overflowRailNavEntries.length > 0 && (
                           <div
-                            className={styles.moreMenuDivider}
-                            role="separator"
+                            className={styles.moreOverflowNav}
+                            data-web-shell-rail-overflow-nav
+                          >
+                            {overflowRailNavEntries.map((entry) => (
+                              <button
+                                key={entry.key}
+                                className={styles.footerButton}
+                                type="button"
+                                data-testid={entry.testId}
+                                data-web-shell-sidebar-custom-item={
+                                  entry.customId
+                                }
+                                aria-label={entry.label}
+                                aria-current={entry.active ? 'page' : undefined}
+                                disabled={entry.disabled}
+                                onClick={entry.onClick}
+                              >
+                                <span className={styles.navIcon}>
+                                  {entry.icon}
+                                </span>
+                                <span className={styles.footerButtonLabel}>
+                                  {entry.label}
+                                </span>
+                                {entry.trailingBadge}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {overflowRailNavEntries.length > 0 &&
+                          hasBaseMoreContent && (
+                            <div
+                              className={styles.moreMenuDivider}
+                              role="separator"
+                            />
+                          )}
+                        {hasBaseMoreContent && footerContent}
+                      </PopoverContent>
+                      {showUpdate && (
+                        <UpdateControl
+                          client={workspace.client}
+                          collapsed={false}
+                          currentVersion={qwenCodeVersion}
+                          onError={onError}
+                          portalContainer={updateSlot}
+                        />
+                      )}
+                      {footerItems.has('localFiles') &&
+                        isPageOriginDaemon(workspace.baseUrl) && (
+                          <LocalFilesControl
+                            triggerClassName={styles.moreLocalFiles}
+                            workspaces={workspaces}
+                            portalContainer={localFilesSlot}
                           />
                         )}
-                      {hasBaseMoreContent && footerContent}
-                    </PopoverContent>
-                    {showUpdate && (
-                      <UpdateControl
-                        client={workspace.client}
-                        collapsed={false}
-                        currentVersion={qwenCodeVersion}
-                        onError={onError}
-                        portalContainer={updateSlot}
-                      />
-                    )}
-                    {footerItems.has('localFiles') &&
-                      isPageOriginDaemon(workspace.baseUrl) && (
-                        <LocalFilesControl
-                          triggerClassName={styles.moreLocalFiles}
-                          workspaces={workspaces}
-                          portalContainer={localFilesSlot}
-                        />
-                      )}
-                    {footerItems.has('desktopRelay') &&
-                      isPageOriginDaemon(workspace.baseUrl) && (
-                        <DesktopRelayControl
-                          triggerClassName={styles.moreLocalFiles}
-                          workspaces={workspaces}
-                          portalContainer={desktopRelaySlot}
-                          showWhenIdle={Boolean(
-                            footerOptions?.items?.includes('desktopRelay') ||
-                              workspace.capabilities?.features?.includes(
-                                'client_mcp_over_ws',
-                              ),
-                          )}
-                        />
-                      )}
-                  </Popover>
-                )}
-                {collapseControl}
-              </div>
+                      {footerItems.has('desktopRelay') &&
+                        isPageOriginDaemon(workspace.baseUrl) && (
+                          <DesktopRelayControl
+                            triggerClassName={styles.moreLocalFiles}
+                            workspaces={workspaces}
+                            portalContainer={desktopRelaySlot}
+                            showWhenIdle={Boolean(
+                              footerOptions?.items?.includes('desktopRelay') ||
+                                workspace.capabilities?.features?.includes(
+                                  'client_mcp_over_ws',
+                                ),
+                            )}
+                          />
+                        )}
+                    </Popover>
+                  )}
+                  {collapseControl}
+                </div>
+              )}
             </nav>
             <PopoverContent
               role="tooltip"
