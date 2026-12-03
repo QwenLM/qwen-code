@@ -33,16 +33,39 @@ Run this block from each worktree root. Keep the two metafiles separate. The bui
   cd packages/web-templates || exit 1
   EXPORT_HTML_METAFILE="$PWD/document-metafile.json" node src/export-html/build.mjs || exit 1
   cd src/export-html/dist || exit 1
-  for asset in export-transcript-document.js export-transcript-document.css document.html; do
-    printf '%s: raw bytes ' "$asset"
-    wc -c < "$asset"
-    printf '%s: gzip -9 bytes ' "$asset"
-    gzip -n -9 -c "$asset" | wc -c
-  done
+  node --input-type=commonjs <<'NODE'
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { gzipSync } = require('node:zlib');
+const html = readFileSync('document.html', 'utf8');
+const tags = html.match(/<(?:link|script)\b[^>]*>/g) ?? [];
+for (const name of ['export-transcript-document.js', 'export-transcript-document.css', 'document.html']) {
+  const bytes = readFileSync(name);
+  if (name !== 'document.html') {
+    const tag = tags.find(tag => tag.includes('/' + name + '"'));
+    const digest = createHash('sha384').update(bytes).digest('base64');
+    if (!tag?.includes('integrity="sha384-' + digest + '"')) throw new Error('Integrity mismatch for ' + name);
+  }
+  console.log(name, 'raw:', bytes.length, 'gzip -9:', gzipSync(bytes, { level: 9 }).length);
+}
+NODE
 )
 ```
 
-Compare raw and gzip bytes for each asset across the two commits. The template size excludes the transcript data inserted during export. To compare final HTML sizes, export the same conversation in both revisions. For a size regression, inspect the two metafiles and the build's forbidden-input diagnostics. Inputs can include already bundled workspace entries, so their pre-minification sizes cannot be assigned directly to individual dependencies or added up to predict download size.
+Compare raw and gzip bytes for each asset across the two commits. The template size excludes the transcript data inserted during export. To compare final HTML sizes, export the same conversation in both revisions. For a size regression, compare the largest contributors in the two metafiles. From each worktree root:
+
+```sh
+(
+  cd packages/web-templates || exit 1
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { analyzeMetafile } from "esbuild";
+    console.log(await analyzeMetafile(readFileSync("document-metafile.json", "utf8")));
+  '
+)
+```
+
+Use the build's forbidden-input diagnostics alongside the reports. Inputs can include already bundled workspace entries, so their pre-minification sizes cannot be assigned directly to individual dependencies or added up to predict download size.
 
 ## Run the focused checks
 
@@ -53,6 +76,6 @@ From the root of each built worktree, run the Web Shell and CLI suites in their 
 (cd packages/cli && npx vitest run src/ui/utils/export/formatters/html.test.ts src/ui/utils/export/export-transcript-document.test.ts)
 ```
 
-For a browser comparison, export the same conversation with a fenced code block, a Mermaid fence, a list and a math expression. Open each export with its matching renderer assets. For an unpublished build, intercept the two version-pinned renderer requests in the browser test and fulfill them with that worktree's JS and CSS, preserving their bytes and content types. Confirm both loads pass integrity checks before comparing the rendered transcript. Check the code text, readable Mermaid source, math layout, theme switching and browser console.
+For a browser comparison, export the same conversation with a fenced code block, a Mermaid fence, a list and a math expression. Open each export with its matching renderer assets. The renderer URLs use the package version. An unpublished build can share that version with a published package whose asset bytes differ. In the browser test, intercept both requests and fulfill them with that worktree's JS and CSS, preserving their bytes and content types. Confirm both loads pass integrity checks before comparing the rendered transcript. Check the code text, readable Mermaid source, math layout, theme switching and browser console.
 
 Record the two commit IDs, Node.js and pnpm versions, per-asset sizes and deltas, build warnings, and the test and browser results you actually observed. The [original size investigation](https://github.com/QwenLM/qwen-code/pull/11038) provides the history of the transcript-only entry point.
