@@ -1500,6 +1500,40 @@ describe('refreshWorkspaceSessionPrStates', () => {
     ]);
   });
 
+  it('retires a merged binding without clearing its observed activity', async () => {
+    // The retirement write carries only `issues: []`, while the badge's
+    // attention signals live in `activity`. Neither direction may leak: an
+    // activity-bearing binding must still retire, and retiring it must not
+    // drop the activity the watch observed.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const url = 'https://github.com/o/r/pull/42';
+    await upsertSessionPr(prPath, { number: 42, url, state: 'merged' });
+    const activity = {
+      observedAt: '2026-11-09T00:00:00.000Z',
+      checks: 'failing' as const,
+      failingChecks: ['CI / build'],
+      latestComment: {
+        id: 'PRRC_1',
+        createdAt: '2026-11-09T01:00:00.000Z',
+        author: 'reviewer',
+      },
+    };
+    await updateSessionPrStates(prPath, new Map([[42, { url, activity }]]));
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'repo_unresolved' })
+      .mockResolvedValueOnce(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const saved = (await readSessionPrs(prPath))?.[0];
+    expect(saved?.issues).toEqual([]);
+    expect(saved?.activity).toEqual(activity);
+  });
+
   it('reports a workspace whose bindings name no repository at all', async () => {
     // The bind url gate only requires http(s): a non-PR url persists, and
     // pullRequestKey cannot derive a repository from it. Nothing can refresh
