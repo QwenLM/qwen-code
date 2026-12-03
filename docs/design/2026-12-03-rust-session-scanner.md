@@ -2,7 +2,7 @@
 
 [English](2026-12-03-rust-session-scanner.md) | [简体中文](2026-12-03-rust-session-scanner.zh-CN.md)
 
-- **Status:** In Implementation
+- **Status:** Implemented (PR #19011, commit `d98e19cb2b27`; follow-up hardening tracked in #19116)
 - **Date:** 2026-12-03
 - **Related Prior Art:** PR #18991 (`perf(lint): adopt Oxlint dual-track with ESLint concurrency and CI cache`), `packages/core/vendor/landlock-run/`
 
