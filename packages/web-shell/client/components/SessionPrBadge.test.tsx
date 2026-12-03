@@ -22,6 +22,26 @@ import { SessionPrBadge, openableSessionPrs } from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
 
+const openerState = vi.hoisted(() => ({
+  // Default mirrors a non-desktop shell: the hook declines and the browser
+  // handles the anchor natively.
+  handle: false,
+  callOnOpened: false,
+}));
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const mountedRoots: Root[] = [];
@@ -467,9 +487,149 @@ describe('SessionPrBadge', () => {
       expect(badge.querySelector('[data-web-shell-pr-attention]')).toBeNull();
     },
   );
-});
+  it('acknowledges on middle-click but not on a right-button auxclick', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const withComment = (id: string): DaemonSessionPrInfo => ({
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id,
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    });
+    const render = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    const aux = (button: number) =>
+      act(() => {
+        container.querySelector('a')!.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button,
+          }),
+        );
+      });
+    try {
+      // Middle-click ("open link in new tab") never fires a click event, so it
+      // must acknowledge on its own.
+      render('session-mid', base);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(1);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
 
-describe('openableSessionPrs', () => {
+      // Contrastive arm: a right-button auxclick acknowledges nothing.
+      render('session-right', base);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(2);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('clears the signal only after the desktop opener actually opened the PR', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const active: DaemonSessionPrInfo = {
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id: 'PRRC_open',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const renderEntry = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    // Baseline first: a comment already present at first sight is absorbed.
+    const render = (sessionId: string) => renderEntry(sessionId, active);
+    const baseline = (sessionId: string) => renderEntry(sessionId, base);
+    const click = () =>
+      act(() => {
+        container
+          .querySelector('a')!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+    try {
+      // Desktop opener takes over but the open FAILS (no onOpened callback):
+      // the attention signal must survive so the user can retry.
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      baseline('session-open-fail');
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      click();
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      baseline('session-open-ok');
+      render('session-open-ok');
+      click();
+      render('session-open-ok');
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+    }
+  });
+
   it('keeps only openable bindings, in binding order', () => {
     // Bound later but numbered lower, so a sort by number cannot pass.
     const first = pr(9517, 'merged');

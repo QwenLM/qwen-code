@@ -539,12 +539,24 @@ export function derivePrAttention(
   const ack = sessionId
     ? readStore()[canonicalPrAckKey(sessionId, pr.url)]
     : undefined;
+  // Inequality alone would alert on a snapshot OLDER than the acknowledged
+  // head (a stale projection after a watch-dir switch), and that badge could
+  // never be cleared: `selectNewerHead` refuses to move the ack backwards.
+  // Only alert when the rendered snapshot was observed strictly later than
+  // the acknowledged one; without timestamps fall back to inequality.
+  const ackHeadAt = ack?.headObservedAt ? Date.parse(ack.headObservedAt) : NaN;
+  const snapshotAt = Date.parse(activity.observedAt);
+  const headIsNewer =
+    Number.isFinite(ackHeadAt) && Number.isFinite(snapshotAt)
+      ? snapshotAt > ackHeadAt
+      : true;
   const hasRemoteUpdate = Boolean(
     sessionId &&
       ack &&
       activity.headSha &&
       ack.headSha !== undefined &&
-      ack.headSha !== activity.headSha,
+      ack.headSha !== activity.headSha &&
+      headIsNewer,
   );
   const latestComment = activity.latestComment;
   // When the first observation had no fresh comment read (`commentBaselined === false`),

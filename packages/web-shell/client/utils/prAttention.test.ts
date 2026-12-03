@@ -194,10 +194,20 @@ describe('prAttention', () => {
       );
       expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
       expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
-      // Contrastive check: `base` has headSha 'a' vs acknowledged 'b'. Only a
-      // surviving in-memory ack yields `hasRemoteUpdate === true`; a lost ack
-      // would derive `false` here (R3-5).
-      expect(derivePrAttention('s1', base).hasRemoteUpdate).toBe(true);
+      // Contrastive check: a snapshot observed AFTER the acknowledgement with
+      // a different head. Only a surviving in-memory ack yields
+      // `hasRemoteUpdate === true`; a lost ack derives `false` here (R3-5).
+      // It must be newer than the ack, because an older snapshot is now
+      // deliberately silent (the ack cannot move backwards).
+      const laterHead = pr({
+        activity: {
+          observedAt: '2026-12-01T10:09:00Z',
+          commentsObservedAt: '2026-12-01T10:09:00Z',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      expect(derivePrAttention('s1', laterHead).hasRemoteUpdate).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1106,6 +1116,76 @@ describe('prAttention', () => {
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+  it('does not alert on a snapshot older than the acknowledged head, and round-trips the watermarks through a cold read', () => {
+    const backing = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => void backing.set(k, v),
+      removeItem: (k: string) => void backing.delete(k),
+    });
+    try {
+      resetPrAttentionAckForTests();
+      const mk = (sha: string, at: string, commentId?: string) =>
+        pr({
+          number: 71,
+          url: 'https://github.com/QwenLM/qwen-code/pull/71',
+          activity: {
+            observedAt: at,
+            commentsObservedAt: at,
+            headSha: sha.repeat(40),
+            checks: 'passing',
+            ...(commentId
+              ? {
+                  latestComment: {
+                    id: commentId,
+                    createdAt: at,
+                    author: 'alice',
+                  },
+                }
+              : {}),
+          },
+        });
+      const acknowledged = mk('b', '2026-12-01T10:05:00Z', 'IC_b');
+      ensurePrAttentionBaseline('s71', mk('a', '2026-12-01T10:00:00Z'));
+      acknowledgePrAttention('s71', acknowledged);
+
+      // A stale projection (older observedAt, different head) must not alert:
+      // the ack cannot move backwards, so such a badge would be unclearable.
+      const stale = mk('a', '2026-12-01T10:00:00Z');
+      expect(derivePrAttention('s71', stale).hasRemoteUpdate).toBe(false);
+
+      // Cold read: drop the warm cache but keep the backing store, so the
+      // ordering and comment watermarks must survive parseRawStore.
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'qwen.webShell.prAttentionAck.v1',
+        }),
+      );
+      expect(derivePrAttention('s71', stale).hasRemoteUpdate).toBe(false);
+      const persisted = JSON.parse(
+        backing.get('qwen.webShell.prAttentionAck.v1') ?? '{}',
+      );
+      const key = canonicalPrAckKey('s71', acknowledged.url);
+      expect(persisted[key]?.headObservedAt).toBe('2026-12-01T10:05:00Z');
+      expect(persisted[key]?.commentId).toBe('IC_b');
+      expect(persisted[key]?.commentCreatedAt).toBe('2026-12-01T10:05:00Z');
+
+      // The comment watermark also survived: an older comment stays silent…
+      expect(
+        derivePrAttention('s71', mk('b', '2026-12-01T10:05:00Z', 'IC_a'))
+          .hasNewComment,
+      ).toBe(false);
+      // …while a genuinely newer head and comment still alert.
+      const newer = derivePrAttention(
+        's71',
+        mk('c', '2026-12-01T10:10:00Z', 'IC_c'),
+      );
+      expect(newer.hasRemoteUpdate).toBe(true);
+      expect(newer.hasNewComment).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

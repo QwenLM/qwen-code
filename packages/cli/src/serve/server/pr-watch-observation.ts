@@ -11,9 +11,11 @@ import {
   type fetchGitHubPullRequestCommentActivity,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import type {
-  SessionPrCommentActivity,
-  SessionPrReviewDecision,
+import {
+  SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
+  SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  type SessionPrCommentActivity,
+  type SessionPrReviewDecision,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
@@ -296,15 +298,21 @@ export function detectPrTransitions(
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
     const out: string[] = [];
     for (const raw of names) {
-      if (out.length >= 5) break;
+      if (out.length >= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT) break;
       const cleaned = Array.from(raw)
         .filter((ch) => {
-          const code = ch.charCodeAt(0);
-          return code > 31 && code !== 127;
+          const code = ch.codePointAt(0) ?? 0;
+          // C0/C1 control characters, plus the bidi overrides, isolates and
+          // zero-width marks that could reorder or hide a rendered tooltip.
+          if (code <= 31 || (code >= 127 && code <= 159)) return false;
+          if (code >= 0x200b && code <= 0x200f) return false;
+          if (code >= 0x202a && code <= 0x202e) return false;
+          if (code >= 0x2066 && code <= 0x2069) return false;
+          return code !== 0xfeff;
         })
         .join('')
         .trim()
-        .slice(0, 512);
+        .slice(0, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH);
       if (cleaned.length > 0) out.push(cleaned);
     }
     return out;

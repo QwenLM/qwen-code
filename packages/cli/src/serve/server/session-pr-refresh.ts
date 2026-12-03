@@ -348,9 +348,15 @@ async function recordListedPrStates(
               ? { pending: detection.state.pending }
               : {}),
           });
-          // This write is the key's first post-switch refresh, so it retires
-          // the suppression the observation would otherwise still apply.
-          prWatch.suppressTransitionFiles?.delete(stem);
+          // A listing is a partial observation: it carries headSha/checks
+          // forward, so it only establishes a baseline when the file had none.
+          // Retiring suppression on a carried-forward baseline would let the
+          // next view compare the pre-switch head against the current one and
+          // replay the gap. Leave that retirement to the view path, which
+          // persists the detector's whole state.
+          if (base.headSha === undefined) {
+            prWatch.suppressTransitionFiles?.delete(stem);
+          }
         },
       );
     } catch (error) {
@@ -399,18 +405,35 @@ interface WatchBindingProjection {
   activity?: SessionPrActivity;
 }
 
+/**
+ * Projects a watch snapshot onto a binding, never backwards. After a runtime
+ * watch-dir switch the newly selected directory can hold a snapshot older than
+ * the sidecar's (a key past the view cap, past the shared deadline, or whose
+ * view failed is not re-observed on the switch tick), and publishing it would
+ * regress `activity.observedAt`, the latest comment and the head — which the
+ * badge then reads as an unacknowledgeable remote update.
+ */
 async function watchProjectionForBinding(
   url: string,
   prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
+  sidecarObservedAt?: string,
 ): Promise<WatchBindingProjection | undefined> {
   if (!prWatch) return undefined;
   const identity = prWatchIdentityFromUrl(url);
   if (!identity) return undefined;
+  const sidecarAt = sidecarObservedAt ? Date.parse(sidecarObservedAt) : NaN;
   return prWatch.locks.runExclusive(
     prWatchFilePath(prWatch.watchDir, identity),
     async () => {
       const read = readPrWatchStateSync(prWatch.watchDir, identity);
       if (read.kind !== 'state') return undefined;
+      const snapshotTime = read.state.detailObservedAt ?? read.state.observedAt;
+      if (Number.isFinite(sidecarAt) && snapshotTime !== undefined) {
+        const snapshotAt = Date.parse(snapshotTime);
+        if (Number.isFinite(snapshotAt) && snapshotAt < sidecarAt) {
+          return undefined;
+        }
+      }
       const activity = activityFromWatchState(read.state);
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
@@ -453,7 +476,13 @@ export async function refreshWorkspaceSessionPrStates(
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
     /** GitHub only: bindings whose issue snapshot is refreshed this sweep. */
-    issueEntries: Array<{ number: number; url: string; merged: boolean }>;
+    issueEntries: Array<{
+      number: number;
+      url: string;
+      merged: boolean;
+      /** The sidecar's own snapshot time, so a watch projection never regresses it. */
+      activity?: { observedAt: string };
+    }>;
   }> = [];
   let scanned = 0;
   for (const archiveState of ['active', 'archived'] as const) {
@@ -495,10 +524,13 @@ export async function refreshWorkspaceSessionPrStates(
       // still needs one lookup when it predates the issue snapshot.
       const issueEntries = prs
         .filter((p) => p.state !== 'merged' || p.issues === undefined)
-        .map(({ number, url, state }) => ({
+        .map(({ number, url, state, activity }) => ({
           number,
           url,
           merged: state === 'merged',
+          ...(activity?.observedAt
+            ? { activity: { observedAt: activity.observedAt } }
+            : {}),
         }));
       if (pending.length > 0 || issueEntries.length > 0) {
         const urls = new Map<number, string[]>();
@@ -736,7 +768,11 @@ export async function refreshWorkspaceSessionPrStates(
         // for a beyond-window PR (`fetched.state === undefined`), fall back to
         // the watch snapshot's lifecycle state and activity as well.
         const watchProjection = !aoneRepo
-          ? await watchProjectionForBinding(entry.url, options.prWatch)
+          ? await watchProjectionForBinding(
+              entry.url,
+              options.prWatch,
+              entry.activity?.observedAt,
+            )
           : undefined;
         const resolvedState = fetched.state ?? watchProjection?.state;
         const resolvedActivity =
@@ -762,6 +798,7 @@ export async function refreshWorkspaceSessionPrStates(
         const watchProjection = await watchProjectionForBinding(
           entry.url,
           options.prWatch,
+          entry.activity?.observedAt,
         );
         if (
           watchProjection &&

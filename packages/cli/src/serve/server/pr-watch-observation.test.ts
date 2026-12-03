@@ -881,7 +881,9 @@ describe('observeWorkspacePrBindings', () => {
         failingChecks: [
           'CI / unit\u0007',
           'CI / lint\nline2',
-          'CI / build',
+          // C1 control, bidi override/isolate and zero-width marks must be
+          // stripped too: they can reorder or hide the rendered tooltip.
+          'CI / build\u0085\u202eevil\u2066\u200b\ufeff',
           'CI / e2e',
           'CI / types',
           'CI / extra-6',
@@ -900,7 +902,7 @@ describe('observeWorkspacePrBindings', () => {
       expect(stored.state.failingChecks).toEqual([
         'CI / unit',
         'CI / lintline2',
-        'CI / build',
+        'CI / buildevil',
         'CI / e2e',
         'CI / types',
       ]);

@@ -332,8 +332,20 @@ export function SessionPrBadge({
       {...(tabIndex !== undefined ? { tabIndex } : {})}
       onClick={(event) => {
         event.stopPropagation();
+        // Acknowledge only once the PR is actually opened: the desktop opener
+        // is async and can fail (it toasts), and clearing the badge on a
+        // failed open would lose the signal with no way to get it back.
+        const openedByShell = openExternalLink(event, latest.url, {
+          onOpened: () => acknowledgePrAttention(sessionId, latest),
+        });
+        if (!openedByShell) acknowledgePrAttention(sessionId, latest);
+      }}
+      onAuxClick={(event) => {
+        // Middle-click / "open link in new tab" opens the PR without a click
+        // event, so it acknowledges too.
+        if (event.button !== 1) return;
+        event.stopPropagation();
         acknowledgePrAttention(sessionId, latest);
-        openExternalLink(event, latest.url);
       }}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
