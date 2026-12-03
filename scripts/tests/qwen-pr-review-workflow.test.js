@@ -5554,8 +5554,14 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       'review-trust',
       'publish-review',
     ]);
-    expect(job.if).toContain("needs.publish-review.result != 'success' &&");
+    expect(job.if).toContain(
+      "(needs.publish-review.result != 'success' ||\n" +
+        " needs.publish-review.outputs.published == 'false') &&",
+    );
     expect(job.if).toContain("needs.publish-review.result == 'failure' ||");
+    expect(job.if).toContain(
+      "needs.publish-review.outputs.published == 'false' ||",
+    );
     expect(job.if).not.toContain('needs.review-pr.outputs.review_failed');
     // Failure-keyed, not != 'success': resolve dispatch runs skip review-pr
     // BY DESIGN and would otherwise mint false-alarm fallbacks.
@@ -5787,6 +5793,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       reviewedHead = '',
       jobs = '',
       trustResult = '',
+      publisherPublished = '',
     } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), 'fallback-comment-'));
@@ -5927,6 +5934,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
               RUN_STARTED_ATTEMPT: runStartedAttempt,
               REVIEW_PR_RESULT: reviewPrResult,
               REVIEW_TRUST_RESULT: trustResult,
+              PUBLISHER_PUBLISHED: publisherPublished,
               // The reviewed head, as the workflow passes review-pr's output:
               // the in-job steps receive it today, and the fallback step reads
               // it only on its not-published arm.
@@ -5964,12 +5972,29 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // upstream chain finished (run 32875478404) — and for neither is
     // "pipeline failed / retried automatically" true. Silence would regress
     // the timeout flavor, so the cancelled case gets its own body.
+    const startedJobs = hasJq
+      ? JSON.stringify({
+          total_count: 1,
+          jobs: [
+            {
+              name: 'review-pr',
+              runner_name: 'ubuntu-latest',
+              steps: [{ name: 'Run review' }],
+            },
+          ],
+        })
+      : '';
     const cancelled = runFallbackStep('default', {
       reviewPrResult: 'cancelled',
+      trustResult: 'success',
+      jobs: startedJobs,
     });
     expect(cancelled.status).toBe(0);
     expect(cancelled.posted.startsWith(`${marker}\n\n`)).toBe(true);
-    expect(cancelled.posted).toContain('cancelled');
+    expect(cancelled.posted).toContain(
+      'was cancelled before a review could be posted',
+    );
+    expect(cancelled.posted).not.toContain('was not published');
     // The claims the issue calls out must not ride a cancellation...
     expect(cancelled.posted).not.toContain('did not complete successfully');
     expect(cancelled.posted).not.toContain('The review pipeline failed');
@@ -5985,13 +6010,14 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(failed.posted).toContain('did not complete successfully');
   });
 
-  it('names a skipped publication instead of calling it a failure', () => {
-    // A publisher that skips concludes success (head moved, PR closed), so the
-    // gate lets the notice through — and it lands on this job's LAST body,
-    // which would otherwise claim the pipeline failed after a review did run
-    // and was correctly held back (doudouOUC must-fix 2).
+  it('names a skipped publication instead of calling it a failure, while a publisher failure stays a failure', () => {
+    // A publisher that skips concludes success and writes published=false
+    // (head moved, PR closed), so the gate opens on that output and selects
+    // the not-published body (doudouOUC must-fix 2, R8-1).
     const skipped = runFallbackStep('default', {
       reviewPrResult: 'success',
+      trustResult: 'success',
+      publisherPublished: 'false',
       reviewedHead: 'a'.repeat(40),
       prHead: 'b'.repeat(40),
     });
@@ -6004,6 +6030,18 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(skipped.posted).not.toContain('did not complete successfully');
     expect(skipped.posted).not.toContain('The review pipeline failed');
     expect(skipped.posted).toContain('actions/runs/12345)');
+
+    // A publisher crash (result == failure, published unset) must NOT claim
+    // the PR moved or closed — it must land on the generic failure body (R8-1).
+    const publisherFailed = runFallbackStep('default', {
+      reviewPrResult: 'success',
+      trustResult: 'success',
+      publisherPublished: '',
+      reviewedHead: 'a'.repeat(40),
+    });
+    expect(publisherFailed.status).toBe(0);
+    expect(publisherFailed.posted).toContain('did not complete successfully');
+    expect(publisherFailed.posted).not.toContain('was not published');
   });
 
   it.skipIf(!hasJq)(
@@ -6600,14 +6638,19 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // is the first place a re-added head comparison lands — the env and step
     // scans above never see it.
     wired.push(...references(fallbackJob.if));
-    // One reference is correct today, and it is classified here rather than
+    // Two non-comparison outputs are classified here deliberately rather than
     // filtered out by name: `expected_head_sha` is read to DESCRIBE a skip
-    // after the fact (the not-published body names the reviewed head), never
-    // to decide whether to post. The gate above stays success-keyed, so a
-    // skipped publication still posts. Any other reference, and any second
-    // use of this key, re-opens the head-scoped guard #9342 closed.
-    expect(wired).toEqual(['expected_head_sha']);
-    expect(references(fallbackJob.if)).toEqual([]);
+    // after the fact (the not-published body names the reviewed head), and
+    // `published` is the publisher's boolean skip outcome (R8-1) — neither
+    // compares a reviewed head. Any other reference re-opens the head-scoped
+    // guard #9342 closed.
+    expect(wired).toEqual([
+      'published',
+      'expected_head_sha',
+      'published',
+      'published',
+    ]);
+    expect(references(fallbackJob.if)).toEqual(['published', 'published']);
     // The single use is interpolation into that body — not a test of it.
     expect(step.run.match(/\$\{REVIEWED_HEAD\}/g)).toHaveLength(1);
     expect(step.run).not.toMatch(/\$\{REVIEWED_HEAD\}["']?\s*[!=]=/);

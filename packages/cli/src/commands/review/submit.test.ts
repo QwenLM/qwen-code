@@ -3528,9 +3528,75 @@ describe('trusted CI COMMENT-only publication', () => {
     const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
     expect(sent.event).toBe('COMMENT');
     expect(sent.body.length).toBeGreaterThan(0);
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":1');
     expect(sent.comments).toHaveLength(1);
-    expect(String(sent.comments[0].body)).toContain('Drops the error.');
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: Drops the error\./,
+    );
     ghViewMock.mockImplementation(() => '');
+  });
+
+  it('preserves cross-round ledger ids and ignores state-injected ledger overrides under COMMENT-only', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const prevReviews = file(
+      `prev-reviews-${seq++}.json`,
+      JSON.stringify([
+        {
+          id: 101,
+          submitted_at: '2026-12-01T00:00:00Z',
+          body: 'Round 1.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->',
+        },
+      ]),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            comments: [
+              {
+                path: 'a.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-1: still stands at HEAD.',
+              },
+              {
+                path: 'b.ts',
+                line: 20,
+                body: '**[Suggestion]** Leaks the file descriptor.',
+              },
+            ],
+            state: {
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+              ledgerPrNumber: 999999,
+              prevLedger: { round: 99, findings: [] },
+            },
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":2');
+    expect(sent.body).not.toContain('"round":100');
+    expect(sent.comments).toHaveLength(2);
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: still stands/,
+    );
+    expect(String(sent.comments[1].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R2-1: Leaks the file descriptor\./,
+    );
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
   });
 
   it('still refuses a hand-typed verdict under COMMENT-only', () => {

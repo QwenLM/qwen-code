@@ -17,6 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, 'review-publish-comment.mjs');
 const head = 'a'.repeat(40);
 const runUrl = 'https://ci.test/run/1';
+const pipelineReviewBody = 'Review body.\n\n_— model via Qwen Code /review_';
 
 function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'review-publish-'));
@@ -80,6 +81,9 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
       '    if [ "$empty" -eq 1 ]; then exit 0; fi',
       '    printf "%s\\n" "$listing"',
       '    ;;',
+      "  'pr comment'*)",
+      '    if [ -f "$GH_COMMENT_FAIL" ]; then exit 1; fi',
+      '    ;;',
       'esac',
     ].join('\n') + '\n',
   );
@@ -125,6 +129,8 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     join(input, 'qwen-review-pr-17-review.json'),
     JSON.stringify({ commit_id: head, comments: [], state: {} }),
   );
+  const outputFile = join(dir, 'github-output');
+  writeFileSync(outputFile, '');
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     LOG: log,
@@ -137,6 +143,8 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     GH_REVIEWS_LAG: join(dir, 'reviews-lag'),
     GH_USER_FAIL: join(dir, 'user-fail'),
     GH_VIEW_FAIL: join(dir, 'view-fail'),
+    GH_COMMENT_FAIL: join(dir, 'comment-fail'),
+    GITHUB_OUTPUT: outputFile,
     CI_CURRENT_HEAD: head,
     GITHUB_REPOSITORY: 'org/repo',
     PR_NUMBER: '17',
@@ -149,6 +157,7 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     dir,
     log,
     stateFile,
+    outputFile,
     env,
     run: (extra = {}) =>
       execFileSync(process.execPath, [script, input], {
@@ -157,6 +166,7 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
         encoding: 'utf8',
       }),
     logText: () => readFileSync(log, 'utf8'),
+    outputText: () => readFileSync(outputFile, 'utf8'),
   };
 }
 
@@ -179,6 +189,8 @@ test('validates artifact identity before invoking the trusted CLI', () => {
           planPath: 'agent-plan.json',
           findingsPath: 'agent-findings.json',
           lintDiffPath: 'agent-diff.txt',
+          ledgerPrNumber: 999,
+          prevLedger: { round: 99 },
         },
       }),
     );
@@ -221,7 +233,7 @@ test('keeps a salvaged review pinned to the old head', () => {
     // trusted head (here it is the stale head being salvaged).
     writeFileSync(
       f.env.GH_REVIEWS_AFTER,
-      `${JSON.stringify({ id: 11, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 11, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     f.run({
       REVIEW_COMPLETED: 'true',
@@ -309,7 +321,7 @@ test('skips a superseded head without submitting, and resumes once stale is allo
     // creates has to exist by the time the anchor check runs.
     writeFileSync(
       f.env.GH_REVIEWS_AFTER,
-      `${JSON.stringify({ id: 12, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 12, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     assert.match(f.logText(), /npm run dev/);
@@ -360,7 +372,7 @@ test('names a head that moved during the long submit', () => {
     );
     writeFileSync(
       f.env.GH_REVIEWS_AFTER,
-      `${JSON.stringify({ id: 31, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 31, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     f.run({ REVIEW_COMPLETED: 'true' });
     const log = f.logText();
@@ -516,7 +528,7 @@ test('the salvage notice carries the run URL and is deduplicated', () => {
     const landed = () =>
       writeFileSync(
         f.env.GH_REVIEWS_AFTER,
-        `${JSON.stringify({ id: 13, user: { login: 'bot' }, commit_id: head })}\n`,
+        `${JSON.stringify({ id: 13, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
       );
     landed();
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
@@ -555,7 +567,7 @@ test('a re-run never posts a second review for a head this account reviewed', ()
   try {
     writeFileSync(
       f.env.GH_REVIEWS,
-      `${JSON.stringify({ id: 7, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 7, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     // A skip is exit 0, so execFileSync not throwing is part of the assertion.
     const out = f.run({ REVIEW_COMPLETED: 'true' });
@@ -625,7 +637,7 @@ test('a re-run that lost the salvage notice still posts the notice', () => {
     );
     writeFileSync(
       f.env.GH_REVIEWS,
-      `${JSON.stringify({ id: 21, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 21, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     const log = f.logText();
@@ -659,7 +671,7 @@ test('a review that lands one listing late still publishes the salvage notice', 
     );
     writeFileSync(
       f.env.GH_REVIEWS_AFTER,
-      `${JSON.stringify({ id: 22, user: { login: 'bot' }, commit_id: head })}\n`,
+      `${JSON.stringify({ id: 22, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
     );
     // The head gate's read and the first follow-up read both come back empty.
     writeFileSync(f.env.GH_REVIEWS_LAG, '2');
@@ -691,6 +703,121 @@ test('a submit whose review never appears fails the publication', () => {
     assert.doesNotMatch(log, /gh pr comment/);
     // Three empty answers before giving up: two settle sleeps, no more.
     assert.equal(log.match(/sleep 2\n/g)?.length, 2);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a foreign approval from the shared bot account never suppresses submission', () => {
+  // The CI_BOT_PAT account also posts triage and release approvals; matching on
+  // author + commit alone silently discarded finished reviews (R8-2).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({ id: 41, user: { login: 'bot' }, commit_id: head, body: 'LGTM, looks ready to ship. ✅' })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.match(f.logText(), /npm run dev/);
+    assert.match(f.outputText(), /^published=true$/m);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a ledger-bearing review from this account suppresses duplicate submission', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({
+        id: 42,
+        user: { login: 'bot' },
+        commit_id: head,
+        body: 'No attribution footer.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[]} -->',
+      })}\n`,
+    );
+    const out = f.run({ REVIEW_COMPLETED: 'true' });
+    assert.doesNotMatch(f.logText(), /npm run dev/);
+    assert.match(out, /already published by this account/);
+    assert.match(f.outputText(), /^published=true$/m);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('docs-only relay failure warns without failing the publisher job', () => {
+  // The review itself already succeeded; a transient relay failure must not
+  // fail publish-review and trigger a false fallback notice (R8-3).
+  const f = fixture();
+  try {
+    f.run({ DOCS_ONLY: 'true', REVIEW_COMPLETED: 'true', BADGE_STATUS: '1' });
+    assert.match(f.logText(), /upsert-bot-comment\.sh/);
+    assert.match(f.outputText(), /^published=true$/m);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('salvage notice failure warns without failing after the review landed', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    writeFileSync(
+      f.env.GH_REVIEWS_AFTER,
+      `${JSON.stringify({ id: 43, user: { login: 'bot' }, commit_id: head, body: pipelineReviewBody })}\n`,
+    );
+    writeFileSync(f.env.GH_COMMENT_FAIL, '');
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    assert.match(f.logText(), /npm run dev/);
+    assert.match(f.outputText(), /^published=true$/m);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('writes published=false to GITHUB_OUTPUT when skipping a superseded head', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.match(f.outputText(), /^published=false$/m);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('passes prior own-account ledger reviews to submit for cross-round continuity', () => {
+  const f = fixture();
+  try {
+    const prevBody =
+      'Round 1.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"C","file":"a.ts","line":1,"title":"bug"}]} -->';
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({
+        id: 44,
+        state: 'COMMENTED',
+        submitted_at: '2026-12-01T00:00:00Z',
+        user: { login: 'bot' },
+        commit_id: 'b'.repeat(40),
+        body: prevBody,
+      })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    const log = f.logText();
+    assert.match(log, /--prev-reviews .*qwen-review-prev-reviews\.json/);
+    const staged = JSON.parse(
+      readFileSync(join(f.dir, 'qwen-review-prev-reviews.json'), 'utf8'),
+    );
+    assert.deepEqual(staged, [
+      { body: prevBody, submitted_at: '2026-12-01T00:00:00Z', id: 44 },
+    ]);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

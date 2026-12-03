@@ -116,6 +116,7 @@ import {
   severityOf,
 } from './lib/inline-counts.js';
 import { validateNewSideAnchors } from './lib/anchors.js';
+import { parseLedger, type Ledger } from './lib/ledger.js';
 import {
   commentMarker,
   footerVersion,
@@ -288,8 +289,45 @@ interface SubmitArgs {
   skillArgs?: string;
   userAuthorized: boolean;
   commentOnly?: boolean;
+  prevReviews?: string;
   host?: string;
   dryRun: boolean;
+}
+
+function readPrevLedgerFromReviews(
+  prevReviewsPath: string | undefined,
+): Ledger | undefined {
+  if (!prevReviewsPath) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(prevReviewsPath, 'utf8'));
+    if (!Array.isArray(parsed)) return undefined;
+    let best: { ledger: Ledger; at: string; id: number } | undefined;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as {
+        body?: unknown;
+        submitted_at?: unknown;
+        id?: unknown;
+      };
+      if (typeof record.body !== 'string') continue;
+      const ledger = parseLedger(record.body);
+      if (!ledger) continue;
+      const at =
+        typeof record.submitted_at === 'string' ? record.submitted_at : '';
+      const id = typeof record.id === 'number' ? record.id : 0;
+      if (
+        !best ||
+        ledger.round > best.ledger.round ||
+        (ledger.round === best.ledger.round &&
+          (at > best.at || (at === best.at && id > best.id)))
+      ) {
+        best = { ledger, at, id };
+      }
+    }
+    return best?.ledger;
+  } catch {
+    return undefined;
+  }
 }
 
 interface ReviewComment {
@@ -413,6 +451,7 @@ function compose(
   cliVersion: string,
   attribution: boolean,
   runtimeModelId: string | undefined,
+  trustedLedger?: { prNumber: number; prevLedger?: Ledger },
 ): {
   event: string;
   body: string;
@@ -474,15 +513,27 @@ function compose(
     env: _dropped,
     prBodyFetcher: _droppedFetcher,
     draftedComments: _droppedDrafted,
+    ledgerPrNumber: _droppedLedgerPr,
+    prevLedger: _droppedPrevLedger,
     ...rest
   } = state;
   void _dropped;
   void _droppedFetcher;
   void _droppedDrafted;
+  void _droppedLedgerPr;
+  void _droppedPrevLedger;
 
   const r = composeReview(
     {
       ...rest,
+      ...(trustedLedger
+        ? {
+            ledgerPrNumber: trustedLedger.prNumber,
+            ...(trustedLedger.prevLedger
+              ? { prevLedger: trustedLedger.prevLedger }
+              : {}),
+          }
+        : {}),
       // The state's own claim stands on BOTH platforms and is handed
       // through RAW: compose-review's boundary deliberately refuses a
       // malformed non-boolean here, and coercing the claim to a boolean
@@ -1523,6 +1574,13 @@ function submit(
   let fixedFindings: FixedFinding[];
   let draftedIds: Array<string | undefined> | undefined;
   let mintedIds: string[] | undefined;
+  const trustedLedger =
+    !aoneWrite && commentOnly && typeof payload.state?.planPath !== 'string'
+      ? {
+          prNumber: args.pr,
+          prevLedger: readPrevLedgerFromReviews(args.prevReviews),
+        }
+      : undefined;
   try {
     ({
       event,
@@ -1546,6 +1604,7 @@ function submit(
       // forgeable posture DESIGN.md records for the cache path.
       // The identity this round runs under — see lib/round-model.ts.
       roundModelIdFrom(process.env),
+      trustedLedger,
     ));
   } catch (err) {
     throw new Error(
@@ -2453,6 +2512,11 @@ export const submitCommand: CommandModule = {
         default: false,
         describe:
           'Authorized CI only: publish a new COMMENT review, never APPROVE or thread mutations.',
+      })
+      .option('prev-reviews', {
+        type: 'string',
+        describe:
+          'Authorized CI only: path to prior own-account PR reviews JSON for cross-round ledger continuity.',
       })
       .option('host', {
         type: 'string',

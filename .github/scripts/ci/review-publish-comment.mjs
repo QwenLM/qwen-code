@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 const repository = process.env.GITHUB_REPOSITORY;
@@ -46,10 +52,16 @@ function readPrState() {
     ]),
   );
 }
-// A step that exits here writes nothing and concludes green. That conclusion
-// is what the fallback job reads, so the reason is logged — and an explicit
-// exit 0 keeps the skip from reading as a crash.
+function writeOutput(key, value) {
+  const outputPath = process.env.GITHUB_OUTPUT;
+  if (!outputPath) return;
+  appendFileSync(outputPath, `${key}=${value}\n`);
+}
+// A step that exits here writes nothing and concludes green. Writing
+// `published=false` lets the fallback job distinguish a deliberate skip from a
+// real publication without reading exit 0 as a crash.
 function skip(reason) {
+  writeOutput('published', 'false');
   console.log(reason);
   process.exit(0);
 }
@@ -116,6 +128,16 @@ function alreadyPosted(marker = fallbackMarker) {
         comment.body.includes(runUrl),
     );
 }
+// The CI_BOT_PAT account is shared with release and triage approvals, so match
+// positively on provenance — the same predicate fallback-comment uses — rather
+// than author + commit alone (R8-2).
+function isPipelineReviewBody(body) {
+  return (
+    typeof body === 'string' &&
+    (body.includes('via Qwen Code /review') ||
+      body.includes('qwen-review-ledger'))
+  );
+}
 // A re-run of the same head must not mint a second review. The CLI's own
 // receipt lives under `.qwen/tmp` INSIDE the workspace, and this publisher
 // job checks out a fresh tree on every run, so the receipt never survives the
@@ -123,7 +145,7 @@ function alreadyPosted(marker = fallbackMarker) {
 // Paginated, scoped to the account this token posts as, and retried like
 // every other privileged read here: a transient 5xx read as "nothing posted"
 // is exactly how the duplicate is minted.
-function reviewsOnTrustedHead() {
+function botReviews() {
   const bot = ghWithRetry(['api', 'user', '--jq', '.login']);
   return ghWithRetry([
     'api',
@@ -135,10 +157,13 @@ function reviewsOnTrustedHead() {
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line))
-    .filter(
-      (review) =>
-        review.user?.login === bot && review.commit_id === expectedHead,
-    );
+    .filter((review) => review.user?.login === bot);
+}
+function reviewsOnTrustedHead(reviews = botReviews()) {
+  return reviews.filter(
+    (review) =>
+      review.commit_id === expectedHead && isPipelineReviewBody(review.body),
+  );
 }
 // A review created seconds ago can still be missing from the very next
 // listing (read-after-write lag), and the submit it belongs to has already
@@ -212,6 +237,7 @@ if (process.env.REVIEW_FAILED === 'true') {
   comment(
     `${fallbackMarker}\n\n${body} See [workflow logs](${process.env.RUN_URL}).`,
   );
+  writeOutput('published', 'true');
   process.exit(0);
 }
 if (process.env.DOCS_ONLY === 'true') {
@@ -225,7 +251,7 @@ if (process.env.DOCS_ONLY === 'true') {
       ? process.env.COMPLETION_LINE
       : 'See the workflow run for the review outcome.';
   const body = [
-    '<!-- qwen-review docs-only-medium -->',
+    docsMarker,
     '',
     `📄 **Docs-only change** — the automatic review completed at medium effort. ${completion} Reviewed head: \`${expectedHead}\`. Full report in the [workflow run](${process.env.RUN_URL}).`,
     '',
@@ -235,7 +261,14 @@ if (process.env.DOCS_ONLY === 'true') {
     '',
     '</details>',
   ].join('\n');
-  upsert(body);
+  try {
+    upsert(body);
+  } catch {
+    console.warn(
+      '::warning::Could not post the docs-only relay; the review itself succeeded.',
+    );
+  }
+  writeOutput('published', 'true');
   process.exit(0);
 }
 
@@ -291,6 +324,8 @@ if (state && typeof state === 'object') {
   delete state.planPath;
   delete state.findingsPath;
   delete state.lintDiffPath;
+  delete state.ledgerPrNumber;
+  delete state.prevLedger;
 }
 // The trusted CLI derives the verdict and body from the draft findings.
 writeFileSync(
@@ -298,7 +333,7 @@ writeFileSync(
   JSON.stringify({ commit_id, comments: inlineComments, state }),
   { mode: 0o600 },
 );
-function submit() {
+function submit(prevReviewsPath) {
   execFileSync(
     'npm',
     [
@@ -317,6 +352,7 @@ function submit() {
       'github.com',
       '--user-authorized',
       '--comment-only',
+      ...(prevReviewsPath ? ['--prev-reviews', prevReviewsPath] : []),
     ],
     { stdio: 'inherit', cwd: process.env.GITHUB_WORKSPACE || process.cwd() },
   );
@@ -337,18 +373,42 @@ function liveState() {
 // same norm as the notice dedup, because guessing "nothing posted" duplicates.
 // The salvage leg is the exception: it does not end at the review, so it falls
 // through with the submit skipped and still gets to its notice below.
-const publishedForHead = reviewsOnTrustedHead();
+const ownReviews = botReviews();
+const publishedForHead = reviewsOnTrustedHead(ownReviews);
 if (publishedForHead.length > 0 && process.env.ALLOW_STALE !== 'true') {
   console.log(
     `Review for ${expectedHead} is already published by this account; skipping the duplicate.`,
   );
+  writeOutput('published', 'true');
   process.exit(0);
 }
 
+const priorLedgerReviews = ownReviews
+  .filter(
+    (review) =>
+      review.state !== 'PENDING' &&
+      typeof review.body === 'string' &&
+      review.body.includes('qwen-review-ledger'),
+  )
+  .map(({ body, submitted_at, id }) => ({ body, submitted_at, id }));
+let prevReviewsPath;
+if (priorLedgerReviews.length > 0) {
+  prevReviewsPath = join(
+    process.env.RUNNER_TEMP || '/tmp',
+    'qwen-review-prev-reviews.json',
+  );
+  writeFileSync(prevReviewsPath, JSON.stringify(priorLedgerReviews), {
+    mode: 0o600,
+  });
+}
+
 if (process.env.ALLOW_STALE === 'true') {
-  if (publishedForHead.length === 0) submit();
+  if (publishedForHead.length === 0) submit(prevReviewsPath);
   const live = liveState();
-  if (!live) process.exit(0);
+  if (!live) {
+    writeOutput('published', 'true');
+    process.exit(0);
+  }
   if (publishedForHead.length === 0) {
     // The gate proved no review of ours was anchored here, so the submit that
     // just exited must be the one that landed (R5-1).
@@ -367,7 +427,14 @@ if (process.env.ALLOW_STALE === 'true') {
     ? process.env.MOVED_TO
     : live.headRefOid;
   const body = `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${movedTo}\`; a later review covers the new head. See [workflow logs](${runUrl}).`;
-  comment(body, `<!-- qwen-review-salvaged ${expectedHead} -->`);
+  try {
+    comment(body, `<!-- qwen-review-salvaged ${expectedHead} -->`);
+  } catch {
+    console.warn(
+      '::warning::Could not post the historical-head notice; the review itself succeeded.',
+    );
+  }
+  writeOutput('published', 'true');
   process.exit(0);
 }
 // A head that moves DURING the multi-minute submit pins the review to the old
@@ -375,13 +442,23 @@ if (process.env.ALLOW_STALE === 'true') {
 // live state so both are named instead of leaving a green run that presents a
 // stale review as current (R4-23); the note dedups on its marker, so a crash
 // between the submit and this line only costs the notice, never a duplicate.
-submit();
+submit(prevReviewsPath);
 const live = liveState();
-if (!live) process.exit(0);
-if (live.headRefOid !== expectedHead) {
-  comment(
-    `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${live.headRefOid}\`; a later review covers the new head. See [workflow logs](${runUrl}).`,
-    `<!-- qwen-review-salvaged ${expectedHead} -->`,
-  );
+if (!live) {
+  writeOutput('published', 'true');
+  process.exit(0);
 }
+if (live.headRefOid !== expectedHead) {
+  try {
+    comment(
+      `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${live.headRefOid}\`; a later review covers the new head. See [workflow logs](${runUrl}).`,
+      `<!-- qwen-review-salvaged ${expectedHead} -->`,
+    );
+  } catch {
+    console.warn(
+      '::warning::Could not post the historical-head notice; the review itself succeeded.',
+    );
+  }
+}
+writeOutput('published', 'true');
 process.exit(0);
