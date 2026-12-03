@@ -166,6 +166,8 @@ export interface DaemonWorkspaceContextValue {
   client: DaemonClient;
   token?: string;
   baseUrl: string;
+  /** Host REST fetch for requests that can outlive the provider's client. */
+  restFetch?: typeof globalThis.fetch;
   workspaceCwd?: string;
   status: DaemonWorkspaceStatus;
   error?: Error;

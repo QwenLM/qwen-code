@@ -4570,8 +4570,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.openSettings': 'فتح الإعدادات',
   'welcome.changeModel': '(/model للتغيير)',
   'welcome.defaultModel': 'نموذج غير معروف',
+  'welcome.exitShellForSuggestion':
+    'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
   'welcome.prompt': 'ما الذي تود فعله؟',
+  'welcome.taskSuggestions': 'اقتراحات المهام',
   'welcome.titlePrefix': 'مرحبًا بك في',
   'welcome.tipLabel': 'نصائح:',
 
