@@ -24,6 +24,21 @@ import {
 import styles from '../SessionPrStateIcon.module.css';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
 
+const openerState = vi.hoisted(() => ({ handle: false, callOnOpened: false }));
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
+
 const popoverContentProps = vi.hoisted(() => vi.fn());
 vi.mock('../ui/popover', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ui/popover')>();
@@ -455,6 +470,101 @@ describe('SessionDetailsTooltip', () => {
       ).not.toBeNull();
     } finally {
       act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the details signal when the desktop opener fails, clears it once opened (F3)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const base = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const active = {
+      ...base,
+      activity: {
+        ...base.activity,
+        observedAt: '2026-12-01T10:06:00Z',
+        commentsObservedAt: '2026-12-01T10:06:00Z',
+        latestComment: {
+          id: 'IC_f3',
+          createdAt: '2026-12-01T10:05:30Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const render = (sessionId: string, pr: typeof base) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{ sessionId, workspaceCwd: '/workspace', prs: [pr] }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+    try {
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      render('f3-fail', base);
+      await openDetails(container);
+      let details = document.querySelector('[role="dialog"]')!;
+      render('f3-fail', active);
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      // The opener took over but never opened: the signal must survive.
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      render('f3-ok', base);
+      await openDetails(container);
+      details = document.querySelector('[role="dialog"]')!;
+      render('f3-ok', active);
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+      container.remove();
       vi.useRealTimers();
     }
   });

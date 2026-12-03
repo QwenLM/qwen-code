@@ -874,6 +874,22 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
+  it('truncates a failing check name at the exported 512-character bound', async () => {
+    const long = 'x'.repeat(600);
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [long] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const stored = readPrWatchStateSync(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.failingChecks).toEqual(['x'.repeat(512)]);
+    }
+  });
+
   it('sanitizes control characters in failing check names and keeps failingChecksTotal', async () => {
     const view = vi.fn(async (url: string) =>
       okResult(url, {

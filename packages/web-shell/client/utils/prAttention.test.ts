@@ -1188,4 +1188,46 @@ describe('prAttention', () => {
       vi.unstubAllGlobals();
     }
   });
+  it('alerts when the head changes within the same observation timestamp (E8)', () => {
+    const backing = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => void backing.set(k, v),
+      removeItem: (k: string) => void backing.delete(k),
+    });
+    try {
+      resetPrAttentionAckForTests();
+      const at = '2026-12-01T10:05:00Z';
+      const mk = (sha: string) =>
+        pr({
+          number: 81,
+          url: 'https://github.com/QwenLM/qwen-code/pull/81',
+          activity: {
+            observedAt: at,
+            commentsObservedAt: at,
+            headSha: sha.repeat(40),
+            checks: 'passing',
+          },
+        });
+      ensurePrAttentionBaseline('s81', mk('a'));
+      acknowledgePrAttention('s81', mk('b'));
+      // Same observedAt, new head: a real update the strict '>' comparison
+      // used to silence — the shape the PR's own E2E spec drives.
+      expect(derivePrAttention('s81', mk('c')).hasRemoteUpdate).toBe(true);
+      // Contrastive arm: a strictly older snapshot stays silent.
+      const older = pr({
+        number: 81,
+        url: 'https://github.com/QwenLM/qwen-code/pull/81',
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      expect(derivePrAttention('s81', older).hasRemoteUpdate).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

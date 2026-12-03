@@ -5856,4 +5856,119 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await removeTempTree(watchDirB);
     }
   });
+  it('rebinds the suppression set when switching back after a failed enumeration (F2)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-pr-watch-f2-'));
+    const watchDirA = path.join(root, 'a');
+    await fsp.mkdir(watchDirA, { recursive: true });
+    // A regular file where a directory is expected: readdirSync throws ENOTDIR.
+    const blocker = path.join(root, 'blocker');
+    await fsp.writeFile(blocker, 'not a directory', 'utf8');
+    const unlistableDir = path.join(blocker, 'sub');
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: currentHead,
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    const advanceTick = async (n: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(n);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 2 selects the unlistable directory: the wildcard is computed for
+      // IT, and lastWatchDir stays on A because the enumeration failed.
+      currentDir = unlistableDir;
+      currentHead = 'b'.repeat(40);
+      await advanceTick(2);
+
+      // Tick 3 switches BACK to A. The wildcard must not survive into A.
+      currentDir = watchDirA;
+      await advanceTick(3);
+      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      expect(refreshed.kind).toBe('state');
+      if (refreshed.kind === 'state') {
+        expect(refreshed.state.headSha).toBe('b'.repeat(40));
+        expect(refreshed.state.pending ?? []).toEqual([]);
+      }
+
+      // Tick 4: a genuine later change in A must be detected again — the
+      // unscoped wildcard used to swallow every one of them forever.
+      currentHead = 'c'.repeat(40);
+      await advanceTick(4);
+      const after = readPrWatchStateSync(watchDirA, pr42);
+      expect(after.kind).toBe('state');
+      if (after.kind === 'state') {
+        expect(after.state.headSha).toBe('c'.repeat(40));
+        expect(
+          (after.state.pending ?? []).some((e) => e.type === 'head_change'),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(root);
+    }
+  });
 });

@@ -986,6 +986,8 @@ export function startSessionPrRefreshTimer(deps: {
   // shared deadline or a failed view can leave keys unrefreshed on the switch
   // tick, and those keys must stay silent until their own first refresh.
   let pendingSwitchFiles: Set<string> | undefined;
+  /** The directory `pendingSwitchFiles` was computed for; undefined = unbound. */
+  let pendingSwitchDir: string | undefined;
   let running = false;
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
@@ -1030,14 +1032,23 @@ export function startSessionPrRefreshTimer(deps: {
         if (watchDeps) {
           const dirSwitched =
             lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir;
-          if (dirSwitched) {
-            if (
-              activeWatchDir !== undefined &&
-              activeWatchDir !== watchDeps.watchDir
-            ) {
-              releaseOwnedPrWatchSync(activeWatchDir);
-              activeWatchDir = undefined;
-            }
+          if (
+            dirSwitched &&
+            activeWatchDir !== undefined &&
+            activeWatchDir !== watchDeps.watchDir
+          ) {
+            releaseOwnedPrWatchSync(activeWatchDir);
+            activeWatchDir = undefined;
+          }
+          // The pending set belongs to ONE directory. Recompute whenever the
+          // selected directory is not the one it was computed for — including
+          // switching back after a failed enumeration, where `lastWatchDir`
+          // never advanced and `dirSwitched` alone would leave the previous
+          // directory's wildcard swallowing every key here.
+          if (
+            (dirSwitched || pendingSwitchFiles !== undefined) &&
+            pendingSwitchDir !== watchDeps.watchDir
+          ) {
             // Every file already in the new directory carries a baseline this
             // daemon did not observe, so each one owes a silent refresh. Files
             // created after the switch baseline fresh and need no suppression.
@@ -1047,19 +1058,19 @@ export function startSessionPrRefreshTimer(deps: {
                   name.slice(0, -'.json'.length),
                 ),
               );
-              lastWatchDir = watchDeps.watchDir;
+              pendingSwitchDir = watchDeps.watchDir;
             } catch (error) {
               // An unreadable directory must neither crash the tick nor fall
-              // open: suppress every key and leave `lastWatchDir` unmoved so
-              // the next tick retries the enumeration.
+              // open: suppress every key here, and leave the set unbound so the
+              // next tick retries this directory and any switch recomputes.
               pendingSwitchFiles = new Set([PR_WATCH_SUPPRESS_ALL]);
+              pendingSwitchDir = undefined;
               process.stderr.write(
                 `[serve] PR watch: failed to list ${watchDeps.watchDir} after a watch-dir switch; suppressing transitions until it can be listed: ${String(error)}\n`,
               );
             }
-          } else {
-            lastWatchDir = watchDeps.watchDir;
           }
+          lastWatchDir = watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,

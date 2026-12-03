@@ -235,8 +235,18 @@ export function SessionDetailsContent({
               title={detailTitle}
               onClick={(event) => {
                 event.stopPropagation();
+                // Same rule as the badge: acknowledge only once the PR really
+                // opened, so a failed desktop open keeps the signal.
+                const openedByShell = openExternalLink(event, pr.url, {
+                  onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+                });
+                if (!openedByShell)
+                  acknowledgePrAttention(session.sessionId, pr);
+              }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.stopPropagation();
                 acknowledgePrAttention(session.sessionId, pr);
-                openExternalLink(event, pr.url);
               }}
             >
               {t('sidebar.sessionPr', { number: pr.number })}
