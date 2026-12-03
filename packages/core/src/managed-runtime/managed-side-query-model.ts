@@ -17,6 +17,7 @@ import {
 } from '../core/contentGenerator.js';
 import { ManagedSideQueryError } from './managed-side-query.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
+import { normalizeGeminiBaseUrl } from '../core/llm-content-generator/index.js';
 
 export interface ManagedSideQueryResult {
   outcome: string;
@@ -119,7 +120,7 @@ export async function generateManagedSideQuery(
       apiKey: model.apiKey,
       vertexai: false,
       httpOptions: {
-        baseUrl: model.baseUrl,
+        baseUrl: normalizeGeminiBaseUrl(model.baseUrl),
         timeout,
         retryOptions: { attempts: 1 },
       },
