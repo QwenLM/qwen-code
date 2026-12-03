@@ -223,8 +223,8 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
         return messageProjection.findMaterializationTargets(limit);
     }
 
-    public List<DispatchTarget> findDispatchable(long now, int limit) {
-        return turnExecution.findDispatchable(now, limit);
+    public List<DispatchTarget> findDispatchable(int limit) {
+        return turnExecution.findDispatchable(limit);
     }
 
     public boolean hasDueHarnessRecoveryParked(long now) {
@@ -235,11 +235,15 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
         return turnExecution.findHarnessRecoveryParked(now, bootIds, limit);
     }
 
-    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
-        return turnExecution.findRuntimeRecoveryParked(now, limit);
+    public List<DispatchTarget> findRuntimeRecoveryParked(int limit) {
+        return turnExecution.findRuntimeRecoveryParked(limit);
     }
 
-    public List<DispatchTarget> findPullHeldCancels(long now, int limit) {
-        return turnHandOff.findPullHeldCancels(now, limit);
+    public List<DispatchTarget> findPullHeldCancels(int limit) {
+        return turnHandOff.findPullHeldCancels(limit);
+    }
+
+    public long databaseNow() {
+        return turnExecution.databaseNow();
     }
 }

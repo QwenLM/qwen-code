@@ -166,6 +166,11 @@ final class AgentStoreRows {
                                 Math.multiplyExact(row.getLong(1), 1000), row.getLong(2) / 1000));
     }
 
+    boolean holdsTurnLease(TurnRecord turn, String owner) {
+        return owner.equals(turn.dispatchOwner()) && turn.dispatchLeaseUntil() != null
+                && turn.dispatchLeaseUntil() >= lifecycleDatabaseTime();
+    }
+
     Optional<SessionRecord> findSession(String tenantId,
             String sessionId) {
         List<SessionRecord> rows =

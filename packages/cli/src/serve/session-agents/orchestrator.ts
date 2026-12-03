@@ -1478,6 +1478,7 @@ export class SessionAgentOrchestrator {
         lastSequence: 0,
       };
       run.lease = lease;
+      live.frame.executionMode = 'managed-host';
       live.author = authorFor(agent, hostId, program);
       live.remote = { hostId, program, decisions: [] };
       live.frame.activityAt = now;
@@ -2061,6 +2062,9 @@ export class SessionAgentOrchestrator {
         sessionId,
         runId: run.id,
         author,
+        ...(agent.execution?.mode === 'managed-host'
+          ? { executionMode: agent.execution.mode }
+          : {}),
         status: run.status,
         activityAt: this.now(),
       },

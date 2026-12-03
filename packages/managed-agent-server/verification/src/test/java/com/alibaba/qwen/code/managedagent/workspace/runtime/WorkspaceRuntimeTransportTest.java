@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
@@ -437,6 +438,45 @@ class WorkspaceRuntimeTransportTest {
         assertThat(fixture.transport().acknowledge(fixture.lease(), fixture.session(), ref, receipt)
                 .toCompletableFuture().join()).isEqualTo(Map.of("state", "settled"));
         verify(fixture.ownership()).assertHeld(any(), any(), same(fixture.runtime()), same(fixture.bindings()));
+    }
+
+    @Test
+    void externalForegroundShellStillRefusesPublicationAndCapturePaths() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var grant = new RuntimePublicationGrant("publication-1", "fixture-token", "http://127.0.0.1:1", Map.of());
+        Map<String, Object> reference = Map.of("runtimeProtocol", 3, "sessionId", "session-a",
+                "promptId", "prompt-1", "callId", "call-1", "executionCallId", "execution-1",
+                "toolName", "run_shell_command", "input", Map.of("command", "echo fixture"),
+                "inputDigest", "sha256:" + "a".repeat(64));
+
+        when(fixture.http().statusV3(fixture.lease(), fixture.session(), reference, 0L))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "running")));
+        when(fixture.http().cancelV3(fixture.lease(), fixture.session(), reference))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("state", "cancelled")));
+
+        unavailable(() -> fixture.transport().installPublication(fixture.lease(), fixture.session(), grant));
+        unavailable(() -> fixture.transport().executeV4(fixture.lease(), fixture.session(), reference, Map.of(), null));
+        unavailable(() -> fixture.transport().status(fixture.lease(), fixture.session(), reference, 0L));
+        unavailable(() -> fixture.transport().cancel(fixture.lease(), fixture.session(), reference));
+        assertThat(fixture.transport().execute(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join())
+                .containsEntry("executionStatus", "not_started")
+                .containsEntry("error", Map.of("type", "workspace_unavailable",
+                        "message", "Workspace execution was refused before dispatch."));
+        // The read-only v3 pair must keep delegating for this lane:
+        // RuntimeExecutionDispatcher polls statusV3 because, for a Shell that
+        // outlived its execute timeout, that poll is the only way its result
+        // arrives, and the cancellation path calls cancelV3 the same way.
+        // Routing either through the worker-capture fence would leave every
+        // refusal above green while the foreground result poll started failing.
+        assertThat(fixture.transport().statusV3(fixture.lease(), fixture.session(), reference, 0L)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "running"));
+        assertThat(fixture.transport().cancelV3(fixture.lease(), fixture.session(), reference)
+                .toCompletableFuture().join()).isEqualTo(Map.of("state", "cancelled"));
+        verify(fixture.http()).statusV3(fixture.lease(), fixture.session(), reference, 0L);
+        verify(fixture.http()).cancelV3(fixture.lease(), fixture.session(), reference);
+        verifyNoMoreInteractions(fixture.http());
     }
 
     @Test

@@ -67,6 +67,10 @@ class HarnessObservationOwnershipTest {
         initialStore.recordAdmission(tenant, sessionId, turnId, "initial-owner", epoch, 1);
         assertThat(initialStore.markTurnRecoveryBlocked(tenant, sessionId, turnId, "initial-owner",
                 AgentStateStore.HARNESS_RECOVERY_BLOCKED, "Awaiting original journal")).isTrue();
+        // The recheck is due on the database clock, so the simulated arrival of
+        // that time must move retry_after in the database, not the store Clock.
+        jdbc.update("UPDATE ma_turn SET retry_after = 0 WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                tenant, sessionId, turnId);
         var parked = initialStore.findTurn(tenant, sessionId, turnId).orElseThrow();
         jdbc.update("UPDATE ma_session SET harness_instance_id = 'original', harness_owner_boot_id = ?,"
                 + " harness_placement_epoch = 2, harness_placement_state = 'ACTIVE' WHERE tenant_id = ? AND session_id = ?",

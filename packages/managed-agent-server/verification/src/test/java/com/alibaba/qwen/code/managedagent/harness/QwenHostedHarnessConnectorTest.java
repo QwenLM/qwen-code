@@ -3087,8 +3087,9 @@ class QwenHostedHarnessConnectorTest {
         verify(execution).verifyMountForProbe(session.workspace());
     }
 
-    @Test
-    void takeoverSnapshotIsReportedUntilItsContinuationIsAdmitted() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void takeoverSnapshotIsReportedUntilRecoveryAdmission(boolean cancel) {
         HostedHarnessClient client = mock(HostedHarnessClient.class);
         HostedHarnessCapabilities capabilities =
                 mock(HostedHarnessCapabilities.class);
@@ -3103,22 +3104,31 @@ class QwenHostedHarnessConnectorTest {
         when(client.capabilities()).thenReturn(capabilities);
         when(client.loadSession(any(LoadHarnessSession.class)))
                 .thenReturn(session);
-        when(client.continueManagedRuntime(any(), any(), any(), any()))
-                .thenReturn(receipt);
         when(session.getHarnessBootId()).thenReturn(BOOT_ID);
         when(session.getRuntimeRecovery()).thenReturn(recovery);
         QwenHostedHarnessConnector connector = connector(client);
 
         assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
                 false).runtimeRecovery()).isEqualTo(expectedRecovery);
-        // Re-entered before the continuation was admitted: still pending.
         assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
                 false).runtimeRecovery()).isEqualTo(expectedRecovery);
-        connector.continueManagedRuntime("tenant-a", SESSION_ID,
-                "44444444-4444-4444-8444-444444444444", "checkpoint",
-                "activation");
-        // Re-entered after admission (stream gap, lost reply): the Turn is
-        // already continuing, so it must not be retracted and continued again.
+        if (cancel) {
+            when(client.cancelManagedRuntime(any())).thenReturn(receipt);
+            connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "other-checkpoint", "takeover-activation");
+            assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
+                    false).runtimeRecovery()).isEqualTo(expectedRecovery);
+            connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "takeover-checkpoint", "other-activation");
+            assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
+                    false).runtimeRecovery()).isEqualTo(expectedRecovery);
+            connector.cancelManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "takeover-checkpoint", "takeover-activation");
+        } else {
+            when(client.continueManagedRuntime(any(), any(), any(), any())).thenReturn(receipt);
+            connector.continueManagedRuntime("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID,
+                    "takeover-checkpoint", "takeover-activation");
+        }
         assertThat(connector.recoverManagedRuntime("tenant-a", SESSION_ID,
                 false).runtimeRecovery()).isNull();
         verify(client).loadSession(any(LoadHarnessSession.class));

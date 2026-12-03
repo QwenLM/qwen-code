@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -35,6 +36,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         String extensionCache = settings.isExternalWorkspaceExecutionConfigured()
                 ? settings.getManagedExtensions().getCacheDirectory() : null;
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
+        RuntimeBindingRepository bindings = optionalBindings(dependencies);
         ExternalRuntimeClient client = dependencies.externalRuntime().orElseGet(() -> new ExternalHttpRuntimeClient(
                 URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
                 broker.getExternalRequestTimeout()));
@@ -42,9 +44,20 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 .orElseGet(() -> transport instanceof HttpRuntimeTransport http ? http : new HttpRuntimeTransport());
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport, extensionCache)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport);
+                        broker.getExternalStartupTimeout(), externalTransport, bindings);
+    }
+
+    private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {
+        if (dependencies == null) {
+            return null;
+        }
+        try {
+            return dependencies.bindings();
+        } catch (IllegalStateException unavailable) {
+            return null;
+        }
     }
 
     @Override
