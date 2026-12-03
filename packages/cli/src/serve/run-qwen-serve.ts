@@ -9418,6 +9418,7 @@ async function runQwenServeImpl(
       serveAppLifecycle,
       liveDiscoveryStableBaseDir,
       workspaceRegistry,
+      subSessionWorkspaces,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
       ...(workspaceTrustHotReloadAvailable

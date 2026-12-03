@@ -346,7 +346,22 @@ export type SubSessionWorkspaceResolution =
       workspaceGeneration: string;
       assertCurrent(): void;
     }
-  | { kind: 'refused'; reason: string };
+  | {
+      kind: 'refused';
+      reason: string;
+      code:
+        | 'not_ready'
+        | 'draining'
+        | 'workspace_not_found'
+        | 'workspace_untrusted';
+    };
+
+/** A workspace another session or daemon can start a sub-session in. */
+export interface SubSessionTargetWorkspace {
+  workspaceId: string;
+  workspaceCwd: string;
+  displayName?: string;
+}
 
 export interface CreateSubSessionLauncherOptions {
   getArchiveCoordinator?: () => SessionArchiveCoordinator | undefined;
@@ -402,10 +417,12 @@ export function createSubSessionWorkspaceIndex(
     WorkspaceRuntime,
     { launcher: SubSessionLauncher; workspaceGeneration: string }
   >();
-  const nameable = (registry: WorkspaceRegistry): string =>
+  const targets = (registry: WorkspaceRegistry) =>
     registry
       .list()
-      .filter((runtime) => runtime.trusted && launchers.has(runtime))
+      .filter((runtime) => runtime.trusted && launchers.has(runtime));
+  const nameable = (registry: WorkspaceRegistry): string =>
+    targets(registry)
       .map((runtime) =>
         runtime.displayName
           ? `${runtime.displayName} (${runtime.workspaceCwd})`
@@ -421,7 +438,11 @@ export function createSubSessionWorkspaceIndex(
     resolve(selector: string): SubSessionWorkspaceResolution {
       const registry = getRegistry();
       if (!registry) {
-        return { kind: 'refused', reason: 'Workspaces are not available yet.' };
+        return {
+          kind: 'refused',
+          code: 'not_ready',
+          reason: 'Workspaces are not available yet.',
+        };
       }
       const runtime =
         registry.getByWorkspaceId(selector) ??
@@ -430,14 +451,28 @@ export function createSubSessionWorkspaceIndex(
           : undefined);
       const registered = runtime && launchers.get(runtime);
       if (!runtime || !registered) {
+        // A workspace that is draining or being replaced has no active
+        // runtime; one whose launcher is not registered is still starting.
+        const entry = runtime
+          ? undefined
+          : (registry.getEntryByWorkspaceId(selector) ??
+            registry.getEntryByWorkspaceCwd(selector));
         return {
           kind: 'refused',
+          code: runtime
+            ? 'not_ready'
+            : entry?.state === 'draining'
+              ? 'draining'
+              : entry && entry.state !== 'removed'
+                ? 'not_ready'
+                : 'workspace_not_found',
           reason: `No registered workspace matches "${selector}". Workspaces you can use: ${nameable(registry)}.`,
         };
       }
       if (!runtime.trusted) {
         return {
           kind: 'refused',
+          code: 'workspace_untrusted',
           reason: `Workspace ${runtime.workspaceCwd} is not trusted. Workspaces you can use: ${nameable(registry)}.`,
         };
       }
@@ -456,6 +491,18 @@ export function createSubSessionWorkspaceIndex(
           }
         },
       };
+    },
+    listTargets(): SubSessionTargetWorkspace[] {
+      const registry = getRegistry();
+      return registry
+        ? targets(registry).map((runtime) => ({
+            workspaceId: runtime.workspaceId,
+            workspaceCwd: runtime.workspaceCwd,
+            ...(runtime.displayName
+              ? { displayName: runtime.displayName }
+              : {}),
+          }))
+        : [];
     },
     isTrusted(workspaceCwd: string, bridge: AcpSessionBridge): boolean {
       const runtime = getRegistry()?.getByWorkspaceCwd(workspaceCwd);

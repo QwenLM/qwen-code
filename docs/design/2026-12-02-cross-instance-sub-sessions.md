@@ -4,7 +4,7 @@
 
 Status: proposal, not implemented (2026-12-02). It extends
 [sub-sessions in another workspace](2026-11-16-cross-workspace-sub-sessions.md)
-from one daemon to two. Step 0 is PR #18957, open. Statements about current
+from one daemon to two. Step 0 is PR #18974, open. Statements about current
 code were read from `main` at `c2a77137e0` and have not been run unless marked
 otherwise.
 
@@ -125,8 +125,10 @@ ahead of these routes refuses a request by listener. So they are reachable on
 a primary listener bound to a network address and on the Remote Access
 listener. That listener has its own CORS allowlist, token and connection
 limit, and a request without an `Origin`, as a daemon-to-daemon request is,
-passes the CORS check. PR① verifies this with a request through the Remote
-Access listener.
+passes the CORS check. Run on 0.28.7: a request without a token reached the
+Agent Host enrollment route, which sits before the gate, through the Remote
+Access listener and through a primary listener bound to a network address,
+while a route behind the gate answered 401 on both.
 
 ### Trust model
 
@@ -148,9 +150,11 @@ Access listener.
 
 #### Link grants
 
-`qwen daemon link grant <label> [--workspace <path-or-id>]...` creates a random
-secret, prints it once, and stores only its SHA-256 hash with the label and the
-optional workspace list in `~/.qwen/daemon-link-grants.json` (mode 0600). The
+`qwen daemon link grant <label> [--workspace <path-or-id>]...` creates a
+256-bit secret from a cryptographically secure random source and prints it
+once, alone on standard output, so a script can capture it. It stores only the
+secret's SHA-256 hash with the label and the optional workspace list in
+`~/.qwen/daemon-link-grants.json` (mode 0600). The
 coordinator stores Agent Host secrets the same way, by hash only. Revoking a
 grant refuses its next request and ends its open streams. Their turns keep
 running.
@@ -170,20 +174,21 @@ Both resolve through the daemon's existing workspace index: only registered,
 trusted workspaces, with no fallback to the primary runtime. Each state has
 one answer:
 
-| State                                                   | Resolve                     | Launch                                                                    |
-| ------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------- |
-| No secret, an unknown one, or a revoked grant           | 401                         | 401. On an open stream: an `error` event `revoked`, then the stream ends. |
-| The launch body fails v1 schema validation              | Not applicable              | 400 `invalid_launch_request`                                              |
-| The grant does not list the workspace                   | 403 `workspace_not_allowed` | Same                                                                      |
-| No registered workspace matches                         | 404 `workspace_not_found`   | Same                                                                      |
-| The workspace is not trusted                            | 403 `workspace_untrusted`   | Same                                                                      |
-| Workspaces not loaded yet, or the workspace is starting | 503 `not_ready`             | Same                                                                      |
-| The daemon or the workspace is draining                 | 503 `draining`              | Same. On an open stream: an `error` event `draining`.                     |
-| The workspace was re-registered since resolution        | Not applicable              | 409 `workspace_changed`: A must ask for approval again.                   |
-| The target uses `consensus` approvals                   | 409 `consensus_unsupported` | Same, before dispatch                                                     |
-| B cannot confirm durable parent lineage                 | Not applicable              | 503 `parent_not_persisted`, before dispatch                               |
-| A grant or workspace launch cap is reached              | Not applicable              | 429 `too_many`                                                            |
-| Shared stream admission is full                         | Not applicable              | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
+| State                                                   | Resolve                            | Launch                                                                    |
+| ------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------- |
+| No secret, an unknown one, or a revoked grant           | 401                                | 401. On an open stream: an `error` event `revoked`, then the stream ends. |
+| The protocol version is not 1                           | 400 `unsupported_protocol_version` | Same                                                                      |
+| The body fails v1 schema validation                     | 400 `invalid_resolve_request`      | 400 `invalid_launch_request`                                              |
+| The grant does not list the workspace                   | 403 `workspace_not_allowed`        | Same                                                                      |
+| No registered workspace matches                         | 404 `workspace_not_found`          | Same                                                                      |
+| The workspace is not trusted                            | 403 `workspace_untrusted`          | Same                                                                      |
+| Workspaces not loaded yet, or the workspace is starting | 503 `not_ready`                    | Same                                                                      |
+| The daemon or the workspace is draining                 | 503 `draining`                     | Same. On an open stream: an `error` event `draining`.                     |
+| The workspace was re-registered since resolution        | Not applicable                     | 409 `workspace_changed`: A must ask for approval again.                   |
+| The target uses `consensus` approvals                   | 409 `consensus_unsupported`        | Same, before dispatch                                                     |
+| B cannot confirm durable parent lineage                 | Not applicable                     | 503 `parent_not_persisted`, before dispatch                               |
+| A grant or workspace launch cap is reached              | Not applicable                     | 429 `too_many`                                                            |
+| Shared stream admission is full                         | Not applicable                     | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
 
 Resolve also returns B's workspace id, path and `workspaceGeneration`, the
 random UUID assigned when B registers that launcher. A sends the approved
@@ -193,7 +198,9 @@ issued, so a browser opening the new child later cannot reliably vote. In v1
 B checks the target policy at resolve and again before dispatch.
 
 Refusals that name workspaces list the ones this grant can use, like the local
-refusal does.
+refusal does. A grant that lists workspaces learns nothing about the others:
+any selector it does not list gets `workspace_not_allowed`, whether or not such
+a workspace exists, and a refusal's message names only the selector.
 
 #### Running a launch
 
@@ -303,7 +310,7 @@ it sends the launch, then maps B's stream:
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
   cancelled), the record keeps following B's turn. B follows a `first-turn`
-  turn past the tool's wait only with PR #18957.
+  turn past the tool's wait only with PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. So v1 needs no idempotency key.
@@ -370,12 +377,16 @@ recognize only `qwen-session://` and cannot open a remote link locally.
 
 ## Steps
 
-0. **First-turn launches in the chip, same daemon:** #18943, PR #18957 (open).
+0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (open).
    It is useful on its own, and steps 1 and 2 rely on it for `first-turn`
    records.
-1. **PR① B.** Grants and their commands, the two routes, caps by grant, the
-   parent marker and the source label. It can be checked with `curl` against
-   one daemon, including through the Remote Access listener.
+1. **PR① B, in two parts.**
+   - PR①a: grants and their commands, and the resolve route. It leaves the
+     launcher unchanged and can be checked with `curl` against one daemon,
+     including through the Remote Access listener.
+   - PR①b: the launch route, caps by grant, the parent marker and the source
+     label. It changes how the launcher holds its slots and follows a turn,
+     which #18974 also changes, so it lands after #18974.
 2. **PR② A.**
    - Links and their commands, the `daemon` parameter with its rules and
      approval text, and asynchronous resolution.
@@ -430,7 +441,8 @@ Later, each when needed:
 
 ## Verification
 
-- **PR①, unit:**
+- **PR①, unit.** PR①a covers the first two items for the resolve column; the
+  rest is PR①b.
   - the stored hash and the secret printed once;
   - every row of the state table;
   - Send an authenticated request directly to B with a destination

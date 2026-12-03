@@ -2795,6 +2795,7 @@ describe('sub-sessions in another workspace', () => {
               }
             : {
                 kind: 'refused',
+                code: 'workspace_not_found',
                 reason: `No registered workspace matches "${selector}".`,
               },
     });
@@ -3795,7 +3796,11 @@ describe('sub-sessions in another workspace', () => {
         discardEmptyDirectory: async () => undefined,
       },
       isTrusted: () => true,
-      resolveWorkspace: () => ({ kind: 'refused', reason: 'unreachable' }),
+      resolveWorkspace: () => ({
+        kind: 'refused',
+        code: 'workspace_not_found',
+        reason: 'unreachable',
+      }),
     });
     await expect(
       launcher.launch({
@@ -3842,13 +3847,24 @@ describe('sub-session workspace index', () => {
     ...(displayName ? { displayName } : {}),
   });
 
-  function indexOf(runtimes: Array<ReturnType<typeof runtime>>) {
+  function indexOf(
+    runtimes: Array<ReturnType<typeof runtime>>,
+    entries: Array<{
+      workspaceId: string;
+      workspaceCwd: string;
+      state: string;
+    }> = [],
+  ) {
     const registry = {
       list: () => runtimes,
       getByWorkspaceId: (id: string) =>
         runtimes.find((r) => r.workspaceId === id),
       getByWorkspaceCwd: (cwd: string) =>
         runtimes.find((r) => r.workspaceCwd === cwd),
+      getEntryByWorkspaceId: (id: string) =>
+        entries.find((e) => e.workspaceId === id),
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        entries.find((e) => e.workspaceCwd === cwd),
     };
     const index = createSubSessionWorkspaceIndex(() => registry as never);
     const launchers = runtimes.map((r) => {
@@ -3937,14 +3953,61 @@ describe('sub-session workspace index', () => {
     ]);
     expect(index.resolve('/tmp/nowhere')).toEqual({
       kind: 'refused',
+      code: 'workspace_not_found',
       reason:
         'No registered workspace matches "/tmp/nowhere". Workspaces you can use: Main (/tmp/ws-a).',
     });
     expect(index.resolve('/tmp/ws-b')).toEqual({
       kind: 'refused',
+      code: 'workspace_untrusted',
       reason:
         'Workspace /tmp/ws-b is not trusted. Workspaces you can use: Main (/tmp/ws-a).',
     });
+    expect(index.listTargets()).toEqual([
+      {
+        workspaceId: 'id-ws-a',
+        workspaceCwd: '/tmp/ws-a',
+        displayName: 'Main',
+      },
+    ]);
+  });
+
+  it('tells a draining or starting workspace apart from an unknown one', () => {
+    const { index } = indexOf(
+      [runtime('/tmp/ws-a', true)],
+      [
+        {
+          workspaceId: 'id-ws-d',
+          workspaceCwd: '/tmp/ws-d',
+          state: 'draining',
+        },
+        {
+          workspaceId: 'id-ws-t',
+          workspaceCwd: '/tmp/ws-t',
+          state: 'transitioning',
+        },
+      ],
+    );
+    expect(index.resolve('id-ws-d')).toMatchObject({ code: 'draining' });
+    expect(index.resolve('/tmp/ws-t')).toMatchObject({ code: 'not_ready' });
+    expect(index.resolve('id-nowhere')).toMatchObject({
+      code: 'workspace_not_found',
+    });
+    expect(
+      createSubSessionWorkspaceIndex(() => undefined).resolve('id-ws-a'),
+    ).toMatchObject({ code: 'not_ready' });
+  });
+
+  it('reports a workspace whose launcher is not registered yet as not ready', () => {
+    const starting = runtime('/tmp/ws-s', true);
+    const registry = {
+      list: () => [starting],
+      getByWorkspaceId: () => starting,
+      getByWorkspaceCwd: () => starting,
+    };
+    const index = createSubSessionWorkspaceIndex(() => registry as never);
+    expect(index.resolve('id-ws-s')).toMatchObject({ code: 'not_ready' });
+    expect(index.listTargets()).toEqual([]);
   });
 });
 

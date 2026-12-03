@@ -2,7 +2,7 @@
 
 [English](2026-12-02-cross-instance-sub-sessions.md) | [简体中文](2026-12-02-cross-instance-sub-sessions.zh-CN.md)
 
-状态：提案，尚未实现（2026-12-02）。它把[在另一个 workspace 中运行子会话](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)从一个 daemon 扩展到两个 daemon。第 0 步是 PR #18957，尚未合并。文中关于现有代码的陈述读自 `main` 的 `c2a77137e0`，除非特别注明，都没有实际运行验证。
+状态：提案，尚未实现（2026-12-02）。它把[在另一个 workspace 中运行子会话](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)从一个 daemon 扩展到两个 daemon。第 0 步是 PR #18974，尚未合并。文中关于现有代码的陈述读自 `main` 的 `c2a77137e0`，除非特别注明，都没有实际运行验证。
 
 ## 问题
 
@@ -66,7 +66,7 @@ A 通过 HTTP 把每次远端启动发给 B。B 为此开放两条窄路由，A 
 - **更简单。** 流开着就说明启动还活着。事件按顺序到达，`sent` 的完成通知也从这条流回来。不需要注册、租约和长轮询，B 也不用回连 A。
 - **代价。** B 必须能被 A 连到。只能主动往外连的目标以后需要第二种传输，放在 A 上同一个代理启动器后面。
 
-B 的这两条路由和 Agent Host 的传输路由一样，挂在 bearer 鉴权门之前。从代码读到：daemon 在每个监听器上服务同一个 Express 应用，这些路由之前也没有任何环节按监听器拒绝请求，所以它们在绑定到网络地址的主监听器上和 Remote Access 监听器上都能访问。Remote Access 监听器有自己的 CORS 允许名单、token 和连接上限，而不带 `Origin` 的请求（daemon 之间的请求就是这样）能通过 CORS 检查。PR① 会经 Remote Access 监听器实际请求一次来验证这一点。
+B 的这两条路由和 Agent Host 的传输路由一样，挂在 bearer 鉴权门之前。从代码读到：daemon 在每个监听器上服务同一个 Express 应用，这些路由之前也没有任何环节按监听器拒绝请求，所以它们在绑定到网络地址的主监听器上和 Remote Access 监听器上都能访问。Remote Access 监听器有自己的 CORS 允许名单、token 和连接上限，而不带 `Origin` 的请求（daemon 之间的请求就是这样）能通过 CORS 检查。已在 0.28.7 上实际运行验证：不带 token 的请求经 Remote Access 监听器、以及经绑定到网络地址的主监听器，都到达了挂在鉴权门之前的 Agent Host 注册路由，而鉴权门之后的路由在两者上都回答 401。
 
 ### 信任模型
 
@@ -82,7 +82,7 @@ B 的这两条路由和 Agent Host 的传输路由一样，挂在 bearer 鉴权�
 
 #### 关联授权
 
-`qwen daemon link grant <label> [--workspace <path-or-id>]...` 生成一个随机密钥，只打印一次，并把它的 SHA-256 哈希连同标签和可选的 workspace 列表存进 `~/.qwen/daemon-link-grants.json`（权限 0600）。协调端存 Agent Host 密钥也是同样的做法，只存哈希。撤销后，这个授权的下一个请求就会被拒绝，它已经打开的流也会结束，但其中的轮次继续运行。
+`qwen daemon link grant <label> [--workspace <path-or-id>]...` 用密码学安全的随机源生成一个 256 位密钥，只打印一次，而且标准输出上只有这个密钥，方便脚本直接取用。它只把密钥的 SHA-256 哈希连同标签和可选的 workspace 列表存进 `~/.qwen/daemon-link-grants.json`（权限 0600）。协调端存 Agent Host 密钥也是同样的做法，只存哈希。撤销后，这个授权的下一个请求就会被拒绝，它已经打开的流也会结束，但其中的轮次继续运行。
 
 #### 路由
 
@@ -95,24 +95,25 @@ B 的这两条路由和 Agent Host 的传输路由一样，挂在 bearer 鉴权�
 
 两条路由都通过 daemon 现有的 workspace 索引解析：只认已注册且受信任的 workspace，不回退到 primary 运行时。每种状态只有一种应答：
 
-| 状态                                            | 解析                        | 启动                                                       |
-| ----------------------------------------------- | --------------------------- | ---------------------------------------------------------- |
-| 没有密钥、密钥未知或授权已撤销                  | 401                         | 401。已打开的流上：先发 `error` 事件 `revoked`，再结束流。 |
-| 启动请求体未通过 v1 字段校验                    | 不适用                      | 400 `invalid_launch_request`                               |
-| 授权没有列出这个 workspace                      | 403 `workspace_not_allowed` | 同左                                                       |
-| 没有匹配的已注册 workspace                      | 404 `workspace_not_found`   | 同左                                                       |
-| workspace 不受信任                              | 403 `workspace_untrusted`   | 同左                                                       |
-| workspace 列表尚未加载，或该 workspace 正在启动 | 503 `not_ready`             | 同左                                                       |
-| daemon 或该 workspace 正在排空                  | 503 `draining`              | 同左。已打开的流上：发 `error` 事件 `draining`。           |
-| 解析之后 workspace 被重新注册                   | 不适用                      | 409 `workspace_changed`：A 必须重新请求批准。              |
-| 目标使用 `consensus` 审批                       | 409 `consensus_unsupported` | 同左，在派发前拒绝                                         |
-| B 无法确认父会话标记已持久化                    | 不适用                      | 503 `parent_not_persisted`，在派发前拒绝                   |
-| 达到授权或 workspace 的启动上限                 | 不适用                      | 429 `too_many`                                             |
-| 共享流名额已满                                  | 不适用                      | 503 `sse_connection_limit_exceeded`，带 `Retry-After`      |
+| 状态                                            | 解析                               | 启动                                                       |
+| ----------------------------------------------- | ---------------------------------- | ---------------------------------------------------------- |
+| 没有密钥、密钥未知或授权已撤销                  | 401                                | 401。已打开的流上：先发 `error` 事件 `revoked`，再结束流。 |
+| 协议版本不是 1                                  | 400 `unsupported_protocol_version` | 同左                                                       |
+| 请求体未通过 v1 字段校验                        | 400 `invalid_resolve_request`      | 400 `invalid_launch_request`                               |
+| 授权没有列出这个 workspace                      | 403 `workspace_not_allowed`        | 同左                                                       |
+| 没有匹配的已注册 workspace                      | 404 `workspace_not_found`          | 同左                                                       |
+| workspace 不受信任                              | 403 `workspace_untrusted`          | 同左                                                       |
+| workspace 列表尚未加载，或该 workspace 正在启动 | 503 `not_ready`                    | 同左                                                       |
+| daemon 或该 workspace 正在排空                  | 503 `draining`                     | 同左。已打开的流上：发 `error` 事件 `draining`。           |
+| 解析之后 workspace 被重新注册                   | 不适用                             | 409 `workspace_changed`：A 必须重新请求批准。              |
+| 目标使用 `consensus` 审批                       | 409 `consensus_unsupported`        | 同左，在派发前拒绝                                         |
+| B 无法确认父会话标记已持久化                    | 不适用                             | 503 `parent_not_persisted`，在派发前拒绝                   |
+| 达到授权或 workspace 的启动上限                 | 不适用                             | 429 `too_many`                                             |
+| 共享流名额已满                                  | 不适用                             | 503 `sse_connection_limit_exceeded`，带 `Retry-After`      |
 
 解析还会返回 B 上的 workspace id、路径和 `workspaceGeneration`（B 注册该启动器时生成的随机 UUID）。A 在启动请求中带回获得批准的绑定，B 在派发前复核代次和授权范围。`consensus` bridge 在发出审批请求时就固定了有投票权的客户端，之后从浏览器打开新会话的人可能无法投票。因此 v1 在解析和派发前都检查目标的审批策略。
 
-提到 workspace 的拒绝信息，会列出这个授权能用的 workspace，和本地的拒绝信息一样。
+提到 workspace 的拒绝信息，会列出这个授权能用的 workspace，和本地的拒绝信息一样。列出了 workspace 的授权，得不到其他 workspace 的任何信息：它没列出的 selector 一律得到 `workspace_not_allowed`，不管这样的 workspace 是否存在；拒绝信息里也只提到 selector 本身。
 
 #### 执行一次启动
 
@@ -161,7 +162,7 @@ B 使用通过校验的字段和自己的授权记录构造新的启动参数，
 | `settled`    | 最终状态                        | 结束这条记录，流随之结束。                     |
 | `error`      | 错误码、消息、是否可能已启动    | 以 B 给出的原因让这次启动失败。                |
 
-- **谁持有这条流。** 持有者是 A 的启动器，不是这次工具调用。工具停止等待后（五分钟到了，或调用方这一轮被取消），记录会继续跟随 B 的这一轮。只有合入 PR #18957 后，B 才会在工具停止等待后继续跟随 `first-turn` 的这一轮。
+- **谁持有这条流。** 持有者是 A 的启动器，不是这次工具调用。工具停止等待后（五分钟到了，或调用方这一轮被取消），记录会继续跟随 B 的这一轮。只有合入 PR #18974 后，B 才会在工具停止等待后继续跟随 `first-turn` 的这一轮。
 - **不重发。** A 从不重发启动请求。请求发出之后失败的，报告为"可能已在 B 上启动"，和现在派发在写入中途超时时的说法一致。所以 v1 不需要幂等键。
 - **存活判断。** B 每 15 秒写一次保活。A 在 60 秒没收到任何字节、连接关闭或请求失败时，判定为失联。工具等待首轮结果仍然最多五分钟，和本地启动一样。
 - **失联之后。**
@@ -189,8 +190,10 @@ PR② 只向显式请求支持远端记录的客户端返回远端行。标记�
 
 ## 步骤
 
-0. **同一个 daemon 内，`first-turn` 启动进标记：** #18943，PR #18957（尚未合并）。它本身就有用，第 1、2 步的 `first-turn` 记录也依赖它。
-1. **PR① B 端。** 授权及其命令、两条路由、按授权计的并发上限、父会话标记和来源标签。可以对一个 daemon 用 `curl` 验收，包括经过 Remote Access 监听器。
+0. **同一个 daemon 内，`first-turn` 启动进标记：** #18943，PR #18974（尚未合并）。它本身就有用，第 1、2 步的 `first-turn` 记录也依赖它。
+1. **PR① B 端，分两部分。**
+   - PR①a：授权及其命令，以及解析路由。它不改动启动器，可以对一个 daemon 用 `curl` 验收，包括经过 Remote Access 监听器。
+   - PR①b：启动路由、按授权计的并发上限、父会话标记和来源标签。它会改变启动器持有名额和跟随一轮的方式，而 #18974 也在改这部分，所以它在 #18974 之后合入。
 2. **PR② A 端。**
    - 关联及其命令、`daemon` 参数及其规则和批准文本、异步解析。
    - 代理启动器、存活判断和失联处理。
@@ -227,7 +230,7 @@ PR② 只向显式请求支持远端记录的客户端返回远端行。标记�
 
 ## 验证
 
-- **PR①，单元测试：**
+- **PR①，单元测试。** PR①a 覆盖前两项中解析那一列，其余由 PR①b 覆盖。
   - 存的是哈希，密钥只打印一次；
   - 状态表的每一行；
   - 直接向 B 发送通过授权验证的请求，用目标字段 `sessionId` 指定一个现有会话。预期返回 400 `invalid_launch_request`，启动器调用次数为零，现有会话没有收到 prompt。把该字段设为 null，再验证一次。
