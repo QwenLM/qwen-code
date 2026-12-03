@@ -2935,6 +2935,25 @@
   object-fit: cover;
 }
 
+.imageUploadStatus {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  padding: 2px;
+  background: var(--chat-editor-bg-primary);
+  color: var(--chat-editor-text-primary);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.imageUploadStatus progress {
+  width: 100%;
+  height: 4px;
+}
+
 .imageRemove,
 .fileChipRemove {
   width: 16px;

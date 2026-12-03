@@ -7,6 +7,7 @@ import {
   useState,
   useCallback,
   useMemo,
+  useSyncExternalStore,
   type ReactNode,
   type ClipboardEventHandler,
   type DragEventHandler,
@@ -54,6 +55,15 @@ import {
 } from './useIsTouchComposer';
 import type { CommandInfo } from '../adapters/types';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
+import {
+  discardPastedImage,
+  getPastedImageUploadVersion,
+  markPastedImagesSubmitted,
+  pastedImageUploadsBlockSubmit,
+  startPastedImageUpload,
+  subscribePastedImageUploads,
+  type PreparePastedImage,
+} from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
@@ -1358,6 +1368,7 @@ export interface UseComposerCoreOptions {
   onComposerTagClick?: ComposerTagClickHandler;
   onFileTagClick?: ComposerTagClickHandler;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /**
    * Invoked when the user selects the @ panel's "Upload file" item, with the
    * directory currently being browsed and a callback that re-inserts the
@@ -1923,6 +1934,7 @@ export function useComposerCore(
     onComposerTagClick,
     onFileTagClick,
     onImageIngestionNotice,
+    preparePastedImage,
     onFileUploadRequest,
     workspaceUploadBusy = false,
     editorTheme,
@@ -2394,6 +2406,13 @@ export function useComposerCore(
   const searchDraftRef = useRef('');
   const [pastedImages, setPastedImages] = useState<PromptImage[]>([]);
   const pastedImagesRef = useRef<PromptImage[]>([]);
+  const preparePastedImageRef = useRef(preparePastedImage);
+  preparePastedImageRef.current = preparePastedImage;
+  useSyncExternalStore(
+    subscribePastedImageUploads,
+    getPastedImageUploadVersion,
+    getPastedImageUploadVersion,
+  );
   const [pastedFiles, setPastedFiles] = useState<PromptFile[]>([]);
   const pastedFilesRef = useRef<PromptFile[]>([]);
   // The text draft lives in localStorage; attachments need the roomier origin
@@ -2459,26 +2478,32 @@ export function useComposerCore(
     imageDragDepthRef.current = 0;
     setImageDragActive(false);
   }, []);
-  const resetImageIngestion = useCallback((updateState = true) => {
-    const previousLane = imageIngestionLaneRef.current;
-    imageIngestionLaneRef.current = createImageIngestionLane(
-      previousLane.generation + 1,
-    );
-    pastedImagesRef.current = [];
-    pastedFilesRef.current = [];
-    for (const reader of previousLane.activeReaders) {
-      reader.abort();
-    }
-    previousLane.activeReaders.clear();
-    imageDragDepthRef.current = 0;
-    if (updateState) {
-      setPastedImages([]);
-      setPastedFiles([]);
-      setPendingImageBatchCount(0);
-      setImageDragActive(false);
-    }
-    publishDraftIngestionRef.current();
-  }, []);
+  const resetImageIngestion = useCallback(
+    (updateState = true, keepUploads = false) => {
+      const previousLane = imageIngestionLaneRef.current;
+      imageIngestionLaneRef.current = createImageIngestionLane(
+        previousLane.generation + 1,
+      );
+      if (!keepUploads) {
+        for (const image of pastedImagesRef.current) discardPastedImage(image);
+      }
+      pastedImagesRef.current = [];
+      pastedFilesRef.current = [];
+      for (const reader of previousLane.activeReaders) {
+        reader.abort();
+      }
+      previousLane.activeReaders.clear();
+      imageDragDepthRef.current = 0;
+      if (updateState) {
+        setPastedImages([]);
+        setPastedFiles([]);
+        setPendingImageBatchCount(0);
+        setImageDragActive(false);
+      }
+      publishDraftIngestionRef.current();
+    },
+    [],
+  );
   const restoreDraftAttachments = useCallback(
     (
       key: string | undefined,
@@ -2701,7 +2726,7 @@ export function useComposerCore(
     t,
   ]);
   const enqueueExtractedTransfer = useCallback(
-    (transfer: ExtractedFileTransfer) => {
+    (transfer: ExtractedFileTransfer, pasted = false) => {
       if (!transfer.claimed) return false;
       if (!attachmentsEnabledRef.current) {
         emitImageIngestionNotice(
@@ -2742,6 +2767,12 @@ export function useComposerCore(
           if (imageResult.accepted.length > 0) {
             const next = [...pastedImagesRef.current, ...imageResult.accepted];
             pastedImagesRef.current = next;
+            const prepare = pasted ? preparePastedImageRef.current : undefined;
+            if (prepare) {
+              for (const image of imageResult.accepted) {
+                startPastedImageUpload(image, prepare);
+              }
+            }
             setPastedImages(next);
           }
           if (fileResult.accepted.length > 0) {
@@ -2819,7 +2850,10 @@ export function useComposerCore(
   );
   const enqueueImageTransfer = useCallback(
     (dataTransfer: DataTransfer, source: 'paste' | 'drop') =>
-      enqueueExtractedTransfer(extractFileTransfer(dataTransfer, source)),
+      enqueueExtractedTransfer(
+        extractFileTransfer(dataTransfer, source),
+        source === 'paste',
+      ),
     [enqueueExtractedTransfer],
   );
   const ingestFiles = useCallback(
@@ -2909,7 +2943,7 @@ export function useComposerCore(
               transfer.imageCandidates.length === 1 &&
               transfer.fileCandidates.length === 0 &&
               transfer.rejected.length === 0 &&
-              enqueueExtractedTransfer(transfer)
+              enqueueExtractedTransfer(transfer, true)
             ) {
               event.preventDefault();
               event.stopPropagation();
@@ -3025,10 +3059,11 @@ export function useComposerCore(
     return () => {
       composerMountedRef.current = false;
       saveCurrentDraftRef.current();
+      const keepUploads = sharedDraftRef.current?.session.isShared;
       sharedDraftRef.current?.unsubscribe();
       sharedDraftRef.current = null;
       activeDraftAttachmentRestoreRef.current = null;
-      resetImageIngestion(false);
+      resetImageIngestion(false, keepUploads);
     };
   }, [resetImageIngestion]);
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
@@ -3281,6 +3316,7 @@ export function useComposerCore(
       activeDraftAttachmentRestoreRef.current !== null ||
       (sharedDraftRef.current?.session.pendingBatches ??
         imageIngestionLaneRef.current.pendingBatches) > 0 ||
+      pastedImageUploadsBlockSubmit(pastedImagesRef.current) ||
       workspaceUploadBusyRef.current,
     [],
   );
@@ -3914,7 +3950,8 @@ export function useComposerCore(
         applyingSharedDraftRef.current = false;
       }
     } else if (attachmentsEnabledRef.current) {
-      if (change === 'clear') resetImageIngestion();
+      // The old draft can clear after its images moved to a new session.
+      if (change === 'clear') resetImageIngestion(true, true);
       const attachments = session.attachments;
       pastedImagesRef.current = attachments.images;
       pastedFilesRef.current = attachments.files;
@@ -4709,6 +4746,7 @@ export function useComposerCore(
           (loadComposerDraft(key) ?? '') === draftTextAtSubmit &&
           composerDraftEdits.get(key) === draftAssignment.editsAtSubmit
         ) {
+          for (const image of pastedImagesAtSubmit) discardPastedImage(image);
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
@@ -4740,6 +4778,7 @@ export function useComposerCore(
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
         saveComposerDraft(currentIdentity.draftStorageKey, '');
+      for (const image of pastedImagesAtSubmit) discardPastedImage(image);
       forgetDraftAttachments(submissionIdentity.draftStorageKey);
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
@@ -4899,6 +4938,7 @@ export function useComposerCore(
         return true;
       }
       if (pastedImagesRef.current.length > 0) {
+        discardPastedImage(pastedImagesRef.current.at(-1)!);
         const next = pastedImagesRef.current.slice(0, -1);
         pastedImagesRef.current = next;
         setPastedImages(next);
@@ -5630,6 +5670,7 @@ export function useComposerCore(
 
     if (!sessionChanged && !workspaceChanged) return;
     const previousReferences = referenceDraft(view);
+    const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
       cancelDeferredDraftReferences();
       sharedDraftRef.current?.unsubscribe();
@@ -5726,7 +5767,7 @@ export function useComposerCore(
       return;
     }
 
-    if (draftStorageChanged) resetImageIngestion();
+    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
     endBrowseAndSearch();
 
     const currentText = view
@@ -6836,29 +6877,21 @@ export function useComposerCore(
   );
 
   const retryLast = useCallback(() => {
-    if (
-      disabledRef.current ||
-      submitDisabledRef.current ||
-      activeDraftAttachmentRestoreRef.current !== null ||
-      (sharedDraftRef.current?.session.pendingBatches ??
-        imageIngestionLaneRef.current.pendingBatches) > 0 ||
-      workspaceUploadBusyRef.current
-    ) {
-      return;
-    }
+    if (submitGuardsBlock()) return;
     const last = historyActionsRef.current.getLastEntry(
       (e) => !e.startsWith('/') && !e.startsWith('!'),
     );
     if (!last) return;
     const accepted = onSubmitRef.current(last);
     if (accepted === false) return;
+    for (const image of pastedImagesRef.current) discardPastedImage(image);
     pastedImagesRef.current = [];
     pastedFilesRef.current = [];
     restoredInputAnnotationsRef.current = [];
     setPastedImages([]);
     setPastedFiles([]);
     forgetDraftAttachments(draftIdentityRef.current.storageKey);
-  }, [forgetDraftAttachments]);
+  }, [forgetDraftAttachments, submitGuardsBlock]);
 
   const replaceEditorText = useCallback(
     (text: string) => {
@@ -6905,6 +6938,7 @@ export function useComposerCore(
     };
 
     if (input.clearAttachments) {
+      for (const image of pastedImagesRef.current) discardPastedImage(image);
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];
@@ -7049,16 +7083,7 @@ export function useComposerCore(
 
   const submitSearchMatch = useCallback(
     (match: string) => {
-      if (
-        disabledRef.current ||
-        submitDisabledRef.current ||
-        activeDraftAttachmentRestoreRef.current !== null ||
-        (sharedDraftRef.current?.session.pendingBatches ??
-          imageIngestionLaneRef.current.pendingBatches) > 0 ||
-        workspaceUploadBusyRef.current
-      ) {
-        return;
-      }
+      if (submitGuardsBlock()) return;
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       closeSearch(false);
@@ -7089,6 +7114,7 @@ export function useComposerCore(
       shellHistoryActionsRef.current.push(text);
       shellHistoryActionsRef.current.reset();
       historyDraftComposerTagsRef.current.shell = null;
+      for (const image of images) discardPastedImage(image);
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];
@@ -7103,6 +7129,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      submitGuardsBlock,
     ],
   );
 
@@ -7162,6 +7189,8 @@ export function useComposerCore(
 
   const removeImage = useCallback(
     (index: number) => {
+      const image = pastedImagesRef.current[index];
+      if (image) discardPastedImage(image);
       const next = pastedImagesRef.current.filter((_, idx) => idx !== index);
       pastedImagesRef.current = next;
       setPastedImages(next);
@@ -7217,6 +7246,7 @@ export function useComposerCore(
     submitDisabled ||
     draftAttachmentsRestoring ||
     pendingImageBatchCount > 0 ||
+    pastedImageUploadsBlockSubmit(pastedImages) ||
     workspaceUploadBusy;
   const canSubmit = !submitBlocked && hasContent;
   const showShortcutHints =
@@ -7230,6 +7260,7 @@ export function useComposerCore(
 
   const restoreImages = useCallback(
     (images: readonly PromptImage[]) => {
+      markPastedImagesSubmitted(images, false);
       const next = [...pastedImagesRef.current, ...images];
       pastedImagesRef.current = next;
       setPastedImages(next);
