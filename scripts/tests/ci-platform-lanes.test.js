@@ -1630,7 +1630,6 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
-    const FULL_CACHE_STEPS = new Set(['Restore the ESLint cache']);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1638,43 +1637,10 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name) &&
-            !FULL_CACHE_STEPS.has(x.name),
+            !prelude.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
-    const restoreEslintCache = stepByName.get('Restore the ESLint cache');
-    const saveEslintCache = stepByName.get('Save the ESLint cache');
-    // The cache only pays off on the full scan, and the save arm must not
-    // re-upload on every push. Pin both gates whole: the exhaustive
-    // `ci_profile == 'full'` filter below exempts the restore step, so before
-    // these literals an edit that dropped a lane or the miss arm stayed green.
-    const ESLINT_CACHE_GATE =
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && github.event_name != 'pull_request' }}";
-    const SAVE_ESLINT_CACHE_GATE =
-      "${{ steps.eslint_lint.outcome == 'success' && github.event_name != 'pull_request' && steps.eslint_cache.outputs.cache-matched-key == '' }}";
-    expect(restoreEslintCache?.id).toBe('eslint_cache');
-    expect(String(restoreEslintCache?.if)).toBe(ESLINT_CACHE_GATE);
-    expect(stepByName.get('Run ESLint')?.id).toBe('eslint_lint');
-    expect(String(saveEslintCache?.if)).toBe(SAVE_ESLINT_CACHE_GATE);
-    // Restore resolves by prefix, save names the entry; both must hash the same
-    // inputs or a save lands under a prefix no restore can reach.
-    expect(saveEslintCache?.with?.key).toBe(restoreEslintCache?.with?.key);
-    expect(restoreEslintCache?.uses).toBe(
-      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
-    );
-    expect(restoreEslintCache?.with?.path).toBe('.eslint-cache');
-    expect(saveEslintCache?.uses).toBe(
-      'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830',
-    );
-    expect(saveEslintCache?.with?.path).toBe('.eslint-cache');
-    const stepOrder = steps.map((x) => x.name);
-    expect(stepOrder.indexOf('Restore the ESLint cache')).toBe(
-      stepOrder.indexOf('Run ESLint') - 1,
-    );
-    expect(stepOrder.indexOf('Save the ESLint cache')).toBe(
-      stepOrder.indexOf('Run ESLint') + 1,
-    );
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;

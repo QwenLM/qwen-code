@@ -12,7 +12,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   readdirSync,
@@ -783,33 +782,6 @@ describe.skipIf(process.platform === 'win32')(
       const result = run(['eslint']);
       expect(result.status, result.stderr).toBe(0);
       expect(result.calls).toEqual([{ name: 'npm', args: ['run', 'lint:ci'] }]);
-    });
-
-    it('relocates a restored cache before the full lane runs ESLint', () => {
-      // runESLint() is the only production caller of the relocation helpers.
-      // Without these assertions, deleting either call kept every suite green:
-      // the stubbed npm never touches the cache, so only the pre/post state
-      // shows whether the restored entries were rewritten for this checkout.
-      const oldRoot = join(root, 'runner-a', 'qwen-code');
-      const repoRoot = realpathSync(repo);
-      const cacheFile = join(repo, '.eslint-cache', 'cache');
-      const rootFile = join(repo, '.eslint-cache', 'root');
-      const cachedFile = join(oldRoot, 'packages', 'core', 'src', 'a.ts');
-      mkdirSync(dirname(cacheFile), { recursive: true });
-      writeFileSync(cacheFile, JSON.stringify([{ [cachedFile]: '1' }]));
-      writeFileSync(rootFile, `${oldRoot}\n`);
-      baseSha = '';
-
-      const result = run(['eslint']);
-
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.calls).toEqual([{ name: 'npm', args: ['run', 'lint:ci'] }]);
-      const relocated = readFileSync(cacheFile, 'utf8');
-      expect(relocated).not.toContain(oldRoot);
-      expect(relocated).toContain(
-        join(repoRoot, 'packages', 'core', 'src', 'a.ts'),
-      );
-      expect(readFileSync(rootFile, 'utf8').trim()).toBe(repoRoot);
     });
   },
 );

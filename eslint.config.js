@@ -53,12 +53,41 @@ const extraneousDependencyOptions = {
   peerDependencies: true,
 };
 
+const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
+  `${import.meta.dirname}/.oxlintrc.json`,
+);
+const oxlintDelegatedRules = new Set(
+  oxlintConfigs.flatMap((config) =>
+    Object.entries(config.rules ?? {})
+      .filter(([, value]) => value === 'off' || value === 0)
+      .map(([rule]) => rule),
+  ),
+);
+const UNUSED_DISABLE_DIRECTIVE_RE =
+  /^Unused eslint-disable directive \(no problems were reported from (.+)\)\.$/;
+
+function isDelegatedUnusedDisableDirective(message) {
+  if (message.ruleId !== null) return false;
+  const match = UNUSED_DISABLE_DIRECTIVE_RE.exec(message.message);
+  if (!match) return false;
+  const rules = [...match[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return (
+    rules.length > 0 && rules.every((rule) => oxlintDelegatedRules.has(rule))
+  );
+}
+
+const filterDelegatedUnusedDisablesProcessor = {
+  preprocess: (text) => [text],
+  postprocess: ([messages]) =>
+    messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
+  supportsAutofix: true,
+};
+
 export default tseslint.config(
   {
     // Global ignores
     ignores: [
       'node_modules/*',
-      '.eslint-cache/**',
       'packages/**/dist/**',
       // Built host bundle; the glob above needs a literal `dist` segment.
       'packages/web-shell/dist-managed-host/**',
@@ -92,27 +121,11 @@ export default tseslint.config(
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
-  // Custom hooks frequently live in `.ts` modules (e.g. `useComposerCore.ts`),
-  // so react-hooks stays active across TS and TSX. Keep `react` registered
-  // globally so inline `eslint-disable react/*` comments stay resolvable, while
-  // scoping `eslint-plugin-react`'s heavy rules to JSX/TSX files only.
   reactHooks.configs['recommended-latest'],
-  {
-    plugins: {
-      react: reactPlugin,
-    },
-  },
-  {
-    files: ['**/*.{jsx,tsx}'],
-    ...reactPlugin.configs.flat.recommended,
-  },
-  {
-    files: ['**/*.{jsx,tsx}'],
-    ...reactPlugin.configs.flat['jsx-runtime'],
-  },
+  reactPlugin.configs.flat.recommended,
+  reactPlugin.configs.flat['jsx-runtime'], // Add this if you are using React 17+
   {
     // Settings for eslint-plugin-react
-    files: ['**/*.{jsx,tsx}'],
     settings: {
       react: {
         version: 'detect',
@@ -120,12 +133,10 @@ export default tseslint.config(
     },
   },
   {
-    // Rules delegated to Oxlint still keep their plugin definitions loaded so
-    // existing eslint-disable comments stay valid; disable unused-directive
-    // warnings in ESLint for those delegated rules.
-    linterOptions: {
-      reportUnusedDisableDirectives: 'off',
-    },
+    // Keep unused eslint-disable directive enforcement active for every rule
+    // still owned by ESLint; filter out only unused-directive warnings whose
+    // rules are delegated to Oxlint via `oxlintConfigs`.
+    processor: filterDelegatedUnusedDisablesProcessor,
   },
   {
     // Import specific config
@@ -733,5 +744,5 @@ export default tseslint.config(
   },
   // Disable rules already enforced by Oxlint (must stay last so every block
   // above yields its delegated rules while keeping plugin definitions loaded).
-  ...oxlint.buildFromOxlintConfigFile(`${import.meta.dirname}/.oxlintrc.json`),
+  ...oxlintConfigs,
 );
