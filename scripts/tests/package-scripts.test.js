@@ -1113,6 +1113,29 @@ describe('package scripts', () => {
     expect(created).toContain('new file mode');
   });
 
+  it('keeps the chokidar preflight needle on an added line of every handler', () => {
+    const buildScript = readFileSync(
+      path.join(root, 'scripts/build.js'),
+      'utf8',
+    );
+    const needle = buildScript.match(
+      /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
+    )?.[1];
+    expect(needle).toBeDefined();
+
+    // Unlike the ink sentinel, the chokidar patch edits an existing file, so
+    // the needle only proves the patch is applied while it is an added line.
+    // Deriving it from the patch would not help: the preflight must not read
+    // patches/, which CI build caches and fixture repositories lack.
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
+    expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
+  });
+
   it('keeps the root build above the heap ceiling that broke the CLI compile', () => {
     const { build } = readPackageJson().scripts;
     const cap = heapCap(build);
