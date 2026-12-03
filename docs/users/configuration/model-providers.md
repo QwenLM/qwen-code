@@ -586,6 +586,42 @@ Things to know about this endpoint:
 - **The built-in model lookup sees only the segment after the last `/`.** `deepseek/deepseek-v4-1-flash` resolves as `deepseek-v4-1-flash`. For any other id, compare what the lookup gives with the catalog and set the fields that differ.
 - **Set `modalities` for `deepseek/deepseek-v4-1-flash`.** The lookup gives it a 1,000,000-token window and a 384,000-token output limit (Straitly's catalog lists 1,048,576 tokens for both), and the default output request stays below that output limit, but the lookup treats it as text-only while the catalog lists text and image input. The example turns image input on.
 
+### AtmoRouter
+
+[AtmoRouter](https://atmorouter.dev) serves an OpenAI-compatible endpoint at `https://atmorouter.dev/v1` and authenticates with an API key sent as a Bearer token, so it works with the `openai` protocol and Chat Completions, with no extra code. Create a key at [atmorouter.dev](https://atmorouter.dev). Model ids are `vendor/model`. The public catalog at `GET https://atmorouter.dev/v1/models` needs no key and lists each model's `context_length`, `max_output_tokens` (`0` means no cap is listed) and `modality` (`text`, or `text,image` for models that take images).
+
+```json
+{
+  "env": {
+    "ATMOROUTER_API_KEY": "<your AtmoRouter API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "zai/glm-5.4",
+        "name": "GLM 5.4 (AtmoRouter)",
+        "envKey": "ATMOROUTER_API_KEY",
+        "baseUrl": "https://atmorouter.dev/v1",
+        "generationConfig": { "modalities": { "image": true } }
+      },
+      {
+        "id": "ds/deepseek-v4-pro",
+        "name": "DeepSeek V4 Pro (AtmoRouter)",
+        "envKey": "ATMOROUTER_API_KEY",
+        "baseUrl": "https://atmorouter.dev/v1"
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "zai/glm-5.4" }
+}
+```
+
+Things to know about this endpoint:
+
+- **Set `modalities` from the catalog, not the model family.** The built-in model lookup sees only the segment after the last `/`. It has no `glm-5.4` entry in the snapshot bundled with the CLI, so `zai/glm-5.4` is treated as text-only until the models.dev catalog refresh has run (and always with `QWEN_CODE_MODELS_DEV=off`), while the AtmoRouter catalog lists `text,image`; the example sets `image` explicitly so image input works on first run. The lookup goes the other way for `ds/deepseek-flash`: it marks `deepseek-flash` image-capable while the catalog lists `text` only, so give that entry `"modalities": {}`.
+- **No `contextWindowSize` needed for these two.** `glm-5.4` resolves to a 1,000,000-token window and a 131,072-token output limit, the same as the catalog. `deepseek-v4-pro` resolves to a 1,000,000-token window and a 384,000-token output limit, below the 393,216 the catalog lists. The default output request stays below both output limits. If you add an id whose catalog `context_length` is smaller than what the lookup assumes, pin `contextWindowSize` to the catalog value.
+
 ### OpenAI Responses API (`openai-responses`)
 
 Use `openai` with `wireApi: "responses"` to target OpenAI's `/v1/responses` endpoint. When the endpoint returns encrypted reasoning with visible thought text, it replays prior-turn reasoning across turns and `--resume` via `reasoning.encrypted_content`. Compatible endpoints that stream `response.reasoning_text.delta` also display their reasoning, but endpoints without `encrypted_content` cannot replay the opaque reasoning state. Use `reasoning.effort` (not `extra_body.enable_thinking`, which the Chat Completions wires use) to control reasoning intensity.
