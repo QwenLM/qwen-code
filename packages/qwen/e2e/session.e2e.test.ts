@@ -6,7 +6,6 @@
 
 import { describe, expect, it } from 'vitest';
 import { reply, userText, type ChatRequest } from './helpers/fake-model.js';
-import { pending } from './helpers/pending.js';
 import { newSandbox, runQwen } from './helpers/run-qwen.js';
 import type { LegacyScenario } from './helpers/sandbox.js';
 
@@ -59,9 +58,6 @@ describe('sessions created by this version', () => {
 });
 
 describe('sessions written by 0.29.2', () => {
-  const RESUME_TODAY = [/Invalid session identifier/];
-  const CONTINUE_TODAY = [/No conversation found to continue/];
-
   const cases: Array<[LegacyScenario, (request: ChatRequest) => void]> = [
     [
       'text',
@@ -103,36 +99,28 @@ describe('sessions written by 0.29.2', () => {
   ];
 
   for (const [scenario, check] of cases) {
-    pending(
-      `[H-SES-cross-version][H-ARG-resume] --resume <id> resumes a 0.29.2 ${scenario} session`,
-      RESUME_TODAY,
-      async () => {
-        const sandbox = await newSandbox();
-        const id = await sandbox.seedLegacySession(scenario);
-        const r = await runQwen({
-          sandbox,
-          args: ['--resume', id, '-p', 'NEXT-PROMPT'],
-          model: [reply('ok')],
-        });
-        expect(r.exitCode).toBe(0);
-        check(r.model.requests[0]!);
-      },
-    );
+    it(`[H-SES-cross-version][H-ARG-resume] --resume <id> resumes a 0.29.2 ${scenario} session`, async () => {
+      const sandbox = await newSandbox();
+      const id = await sandbox.seedLegacySession(scenario);
+      const r = await runQwen({
+        sandbox,
+        args: ['--resume', id, '-p', 'NEXT-PROMPT'],
+        model: [reply('ok')],
+      });
+      expect(r.exitCode).toBe(0);
+      check(r.model.requests[0]!);
+    });
 
-    pending(
-      `[H-SES-cross-version][H-ARG-continue] --continue picks up a 0.29.2 ${scenario} session`,
-      CONTINUE_TODAY,
-      async () => {
-        const sandbox = await newSandbox();
-        await sandbox.seedLegacySession(scenario);
-        const r = await runQwen({
-          sandbox,
-          args: ['--continue', '-p', 'NEXT-PROMPT'],
-          model: [reply('ok')],
-        });
-        expect(r.exitCode).toBe(0);
-        check(r.model.requests[0]!);
-      },
-    );
+    it(`[H-SES-cross-version][H-ARG-continue] --continue picks up a 0.29.2 ${scenario} session`, async () => {
+      const sandbox = await newSandbox();
+      await sandbox.seedLegacySession(scenario);
+      const r = await runQwen({
+        sandbox,
+        args: ['--continue', '-p', 'NEXT-PROMPT'],
+        model: [reply('ok')],
+      });
+      expect(r.exitCode).toBe(0);
+      check(r.model.requests[0]!);
+    });
   }
 });
