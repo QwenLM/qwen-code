@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -211,6 +213,117 @@ describe('ts-file-size-ratchet helpers', () => {
       ),
     ).toBe(true);
   });
+
+  it('keeps pins below largeFileThreshold enforced and rejects malformed manifests or non-normalized pin keys', () => {
+    const shrunkManifest = {
+      largeFileThreshold: 5000,
+      globalMaxLines: 10000,
+      pins: {
+        'packages/cli/src/shrunk.ts': 4500,
+      },
+    };
+    expect(
+      evaluateRatchet(
+        shrunkManifest,
+        new Map([['packages/cli/src/shrunk.ts', 4500]]),
+      ),
+    ).toEqual([]);
+    expect(
+      evaluateRatchet(
+        shrunkManifest,
+        new Map([['packages/cli/src/shrunk.ts', 4501]]),
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'packages/cli/src/shrunk.ts grew to 4501 lines, above its ratchet ceiling 4500',
+      ),
+    ]);
+
+    expect(evaluateRatchet(null, new Map())).toEqual([
+      expect.stringContaining('must be an object containing a `pins` map'),
+    ]);
+    const invalidFields = evaluateRatchet(
+      {
+        largeFileThreshold: 0,
+        globalMaxLines: 100.5,
+        pins: {
+          'packages\\cli\\src\\win.ts': -5,
+        },
+      },
+      new Map([['packages/cli/src/win.ts', 10]]),
+    );
+    expect(
+      invalidFields.some((v) =>
+        v.includes('largeFileThreshold must be a positive integer'),
+      ),
+    ).toBe(true);
+    expect(
+      invalidFields.some((v) =>
+        v.includes('globalMaxLines must be an integer >= largeFileThreshold'),
+      ),
+    ).toBe(true);
+    expect(
+      invalidFields.some((v) =>
+        v.includes('must have a positive integer ceiling'),
+      ),
+    ).toBe(true);
+
+    const nonNormalizedPin = evaluateRatchet(
+      {
+        largeFileThreshold: 5000,
+        globalMaxLines: 10000,
+        pins: {
+          'packages\\cli\\src\\win.ts': 6000,
+        },
+      },
+      new Map([['packages/cli/src/win.ts', 5500]]),
+    );
+    expect(
+      nonNormalizedPin.some((v) =>
+        v.includes('stale ratchet pin "packages\\cli\\src\\win.ts"'),
+      ),
+    ).toBe(true);
+  });
+
+  it('exits non-zero with actionable diagnostics when the standalone CLI detects a violation', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ts-ratchet-cli-'));
+    try {
+      mkdirSync(join(tmp, 'scripts'), { recursive: true });
+      for (const root of SOURCE_ROOTS) {
+        mkdirSync(join(tmp, root), { recursive: true });
+      }
+      copyFileSync(
+        resolve(REPO_ROOT, 'scripts/ts-file-size-ratchet.mjs'),
+        join(tmp, 'scripts/ts-file-size-ratchet.mjs'),
+      );
+      writeFileSync(
+        join(tmp, 'packages/core/src/overgrown.ts'),
+        'export const x = 1;\n'.repeat(12),
+      );
+      writeFileSync(
+        join(tmp, 'scripts/ts-file-size-ratchet.json'),
+        JSON.stringify({
+          largeFileThreshold: 10,
+          globalMaxLines: 20,
+          pins: {
+            'packages/core/src/overgrown.ts': 10,
+          },
+        }),
+      );
+
+      const failRun = spawnSync(
+        process.execPath,
+        [join(tmp, 'scripts/ts-file-size-ratchet.mjs')],
+        { cwd: tmp, encoding: 'utf8' },
+      );
+      expect(failRun.status).toBe(1);
+      expect(failRun.stderr).toContain(
+        'packages/core/src/overgrown.ts grew to 12 lines, above its ratchet ceiling 10',
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('repository TypeScript production file-size ratchet', () => {
@@ -227,5 +340,15 @@ describe('repository TypeScript production file-size ratchet', () => {
     const sizes = measureProductionFiles(REPO_ROOT);
     expect(sizes.size).toBeGreaterThan(1000);
     expect(evaluateRatchet(manifest, sizes)).toEqual([]);
+  });
+
+  it('passes when invoked as a standalone CLI against the repository', () => {
+    const run = spawnSync(
+      process.execPath,
+      [resolve(REPO_ROOT, 'scripts/ts-file-size-ratchet.mjs')],
+      { cwd: tmpdir(), encoding: 'utf8' },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain('TS file-size ratchet passed:');
   });
 });

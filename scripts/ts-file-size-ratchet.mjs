@@ -19,7 +19,7 @@
  * See docs/design/2026-12-03-ts-file-size-ratchet.md.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -218,10 +218,18 @@ export function loadDefaultManifest(
   return JSON.parse(readFileSync(manifestPath, 'utf8'));
 }
 
-if (
-  process.argv[1] &&
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
-) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invokedPath;
+  try {
+    invokedPath = realpathSync(process.argv[1]);
+  } catch {
+    invokedPath = resolve(process.argv[1]);
+  }
+  return pathToFileURL(invokedPath).href === import.meta.url;
+}
+
+if (isMainModule()) {
   const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const manifest = loadDefaultManifest(repoRoot);
   const sizes = measureProductionFiles(repoRoot);

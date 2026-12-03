@@ -7,11 +7,11 @@
 - Status: implemented; verification runs in `npm run test:scripts`.
 - Date: 2026-12-03
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
-- Baseline: `origin/main` `3604e0164e5`.
+- Baseline: `origin/main` `f2fd49af7eb`.
 
 ## Problem
 
-Several core TypeScript and TSX modules have grown past 10,000–30,000 lines (`packages/web-shell/client/App.tsx` at 31,185 lines, `packages/cli/src/acp-integration/session/Session.ts` at 21,907 lines, `packages/cli/src/acp-integration/acpAgent.ts` at 19,614 lines, `packages/acp-bridge/src/session-control-plane.ts` at 18,349 lines, `packages/core/src/config/config.ts` at 15,085 lines, `packages/cli/src/serve/routes/session.ts` at 14,474 lines). While `packages/managed-agent-server` already protects its Java stores and broker with `ClassSizeRatchetTest`, TypeScript packages had no equivalent guard: new features could quietly add hundreds of lines to existing god files or grow new files past 5,000 lines without any failing check.
+Several core TypeScript and TSX modules have grown past 10,000–30,000 lines (`packages/web-shell/client/App.tsx` at 31,321 lines, `packages/cli/src/acp-integration/session/Session.ts` at 21,955 lines, `packages/cli/src/acp-integration/acpAgent.ts` at 19,615 lines, `packages/acp-bridge/src/session-control-plane.ts` at 18,356 lines, `packages/core/src/config/config.ts` at 15,093 lines, `packages/cli/src/serve/routes/session.ts` at 14,474 lines). While `packages/managed-agent-server` already protects its Java stores and broker with `ClassSizeRatchetTest`, TypeScript packages had no equivalent guard: new features could quietly add hundreds of lines to existing god files or grow new files past 5,000 lines without any failing check.
 
 ## Goals and non-goals
 
@@ -30,7 +30,7 @@ Non-goals:
 
 Mirror `packages/managed-agent-server`'s `ClassSizeRatchetTest` with three artifacts:
 
-1. `scripts/ts-file-size-ratchet.json` — the checked-in manifest recording `largeFileThreshold` (`5000`), `globalMaxLines` (`31185`), and sorted per-file ceilings for all 34 production files at or above 5,000 lines.
+1. `scripts/ts-file-size-ratchet.json` — the checked-in manifest recording `largeFileThreshold` (`5000`), `globalMaxLines` (`31321`), and sorted per-file ceilings for all 34 production files at or above 5,000 lines.
 2. `scripts/ts-file-size-ratchet.mjs` — a zero-dependency Node module (and runnable CLI) that walks the six configured source roots, counts newline bytes (`0x0a`, matching `wc -l`), and evaluates four rules plus manifest invariants:
    - **Global ceiling**: no measured production file exceeds `globalMaxLines`.
    - **Per-file ceiling**: no pinned file exceeds its ceiling in `pins`.
@@ -52,13 +52,13 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 
 ## Constraints and risks
 
-- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (34 files out of 3,927 measured production files, <1%) so ordinary modules remain unaffected.
+- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (34 files out of 3,936 measured production files, <1%) so ordinary modules remain unaffected.
 - **No auto-tightening**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
 
 ## Verification and acceptance criteria
 
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` passes all unit tests (all four rules + filter boundaries + manifest invariants) and the live repository gate.
-- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,927`) and pinned count (`34`).
+- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,936`) and pinned count (`34`).
 - `npm run lint:ci` and Prettier checks pass with zero warnings.
 
 ## Follow-up
