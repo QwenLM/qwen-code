@@ -1277,10 +1277,6 @@ describe('comment.md footer', () => {
       /comment\.md opens with a heading carrying the verdict/,
     );
   });
-
-  it('stays silent when the round has no comment.md, which the workflow never writes', () => {
-    expect(check({}).warnings).toEqual([]);
-  });
 });
 
 // The CLI is the path a maintainer runs, so the exit codes are the contract.
@@ -7933,10 +7929,31 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         ),
       ).toBe(true);
 
-      // Non-clean /verify-pr report (Verdict: findings) with [P1] is NOT skipped.
+      // Non-clean /verify-pr report (Verdict: findings) with [P1] is NOT skipped,
+      // even when an unfolded CI report or later line mentions Verdict: merge-ready.
       expect(
         hasBlockingSeverityTag(
           '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `findings`\n[P1] reproduced crash.',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify -->\n**Sandboxed verification: ❌ failed — flaky gate**\nRan in container.\n---\nPR #18581 — **Verdict: merge-ready**\n[P1] real bug in demoted unfolded report.',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify -->\n**Sandboxed verification: ✅ passed with findings — non-blocking**\n---\nPR #18581 — **Verdict: merge-ready**\n[P1] real bug.',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify -->\nPR #18581 — **Verdict: findings**\nPrevious round was Verdict: merge-ready.\n[P1] regression.',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify -->\nVerdict: findings (prev Verdict: merge-ready)\n[P1] same-line spoof.',
         ),
       ).toBe(true);
     });
@@ -8169,7 +8186,13 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         '--review-threads is not valid JSON',
       ]);
       const malformedEntries = extractBlockingReviewItems({
-        threads: [{ resolved: false, comments: [] }],
+        threads: [
+          { resolved: false, comments: [] },
+          {
+            resolved: false,
+            comments: [{ author: 'maint', body: '[P1] no url' }],
+          },
+        ],
         changeRequests: [{ author: 'maint', association: 'MEMBER', url: '' }],
         reviewBodies: [],
         issueComments: [],

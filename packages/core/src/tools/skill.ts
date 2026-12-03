@@ -244,7 +244,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           !skill ||
           !this.config.isSkillEnabled(skill) ||
           loaded?.content !==
-            buildSkillLlmContent(path.dirname(skill.filePath), skill.body)
+            buildSkillLlmContent(
+              path.dirname(skill.filePath),
+              skill.body,
+              skill,
+              this.config,
+            )
         ) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
@@ -512,6 +517,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
             buildSkillLlmContent(
               path.dirname(turnSkill.filePath),
               turnSkill.body,
+              turnSkill,
+              this.config,
             )
           );
         }
@@ -580,6 +587,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       const output = buildSkillLlmContent(
         path.dirname(skill.filePath),
         skill.body,
+        skill,
+        this.config,
       );
       skillByName.set(skill.name, { name: skill.name, output, config: skill });
     }
@@ -1085,7 +1094,12 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       }
 
       const baseDir = path.dirname(skill.filePath);
-      const llmContent = buildSkillLlmContent(baseDir, skill.body);
+      const llmContent = buildSkillLlmContent(
+        baseDir,
+        skill.body,
+        skill,
+        this.config,
+      );
       this.onSkillLoaded(this.params.skill, llmContent, skill);
 
       if (!this.getPinnedSkill) void this.recordAutoSkillUsageBestEffort(skill);

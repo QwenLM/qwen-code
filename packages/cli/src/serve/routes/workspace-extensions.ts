@@ -538,7 +538,7 @@ type ResolveController = (
 export function registerWorkspaceExtensionRoutes(
   app: Application,
   deps: RegisterWorkspaceExtensionRoutesDeps,
-): void {
+): () => Promise<void> {
   const {
     boundWorkspace,
     bridge,
@@ -862,8 +862,13 @@ export function registerWorkspaceExtensionRoutes(
     ).stopExtensionGenerationReconciler = () => clearInterval(generationPoller);
   }
 
-  const registerFor = (base: string, resolve: ResolveController): void => {
-    registerManagedPackagePreparation(app, base, resolve, mutate);
+  const registerFor = (base: string, resolve: ResolveController) => {
+    const stopPreparation = registerManagedPackagePreparation(
+      app,
+      base,
+      resolve,
+      mutate,
+    );
     // GET {base} — read-only installed extension status.
     app.get(base, async (req, res) => {
       const assertGenerationOpen = deps.captureGenerationAssertion?.();
@@ -1789,10 +1794,11 @@ export function registerWorkspaceExtensionRoutes(
         sendBridgeError(res, err, { route: `DELETE ${base}/:name` });
       }
     });
+    return stopPreparation;
   };
 
   // Legacy singular routes bound to the primary workspace (behavior unchanged).
-  registerFor('/workspace/extensions', (_req, res, requireTrust) => {
+  const resolvePrimary: ResolveController = (_req, res, requireTrust) => {
     try {
       deps.captureGenerationAssertion?.()?.();
     } catch (error) {
@@ -1804,7 +1810,8 @@ export function registerWorkspaceExtensionRoutes(
       return null;
     }
     return primaryController;
-  });
+  };
+  const stopPreparation = registerFor('/workspace/extensions', resolvePrimary);
 
   const extensionById = (
     manager: ExtensionManager,
@@ -2787,4 +2794,5 @@ export function registerWorkspaceExtensionRoutes(
       },
     );
   }
+  return stopPreparation;
 }

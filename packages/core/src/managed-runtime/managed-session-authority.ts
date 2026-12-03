@@ -1199,6 +1199,12 @@ export class LocalManagedSessionAuthority {
     return this.receiptsByExecutionCall.get(executionCallId);
   }
 
+  /** Whether the message had already streamed when this event committed. */
+  hasMessageDeltaBefore(messageId: string, sequence: number): boolean {
+    const first = this.streamedDeltaFirstSequence.get(messageId);
+    return first !== undefined && first < sequence;
+  }
+
   private indexCommittedEvent(event: ManagedSessionEvent): void {
     const previous = this.latestByKind.get(event.kind);
     if (previous === undefined || event.sequence >= previous.sequence) {

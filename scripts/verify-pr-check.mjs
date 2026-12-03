@@ -2106,16 +2106,26 @@ function isCleanVerifyReportComment(body, author = undefined) {
     VERIFY_REPORT_HEADER_RE.test(trimmed) ||
     VERIFY_ATTRIBUTION_FOOTER_RE.test(trimmed);
   if (!isVerifyReport) return false;
-  const headLines = visibleProse(trimmed)
+  const visibleLines = visibleProse(trimmed)
     .split('\n')
-    .map((l) => l.trim())
+    .map((l) => l.trim().replace(/[*_`]/g, ''))
     .filter(Boolean)
-    .slice(0, 4)
-    .join(' ')
-    .replace(/[*_`]/g, '');
-  return /(?:\bverdict|判定)\s*[:：]\s*merge-ready\b|\bsandboxed\s+verification\s*:\s*(?:✅\s*)?passed\b(?!\s+with\s+findings\b)/i.test(
-    headLines,
+    .slice(0, 4);
+  const ciHeader = visibleLines.find((l) =>
+    /\bsandboxed\s+verification\s*:/i.test(l),
   );
+  if (ciHeader) {
+    return /\bsandboxed\s+verification\s*:\s*(?:✅\s*)?passed\b(?!\s+with\s+findings\b)/i.test(
+      ciHeader,
+    );
+  }
+  const verdictLine = visibleLines.find((l) =>
+    /(?:\bverdict|判定)\s*[:：]/i.test(l),
+  );
+  if (!verdictLine) return false;
+  const firstVerdict =
+    /(?:\bverdict|判定)\s*[:：]\s*([^\s—–,;()[\].。]+)/i.exec(verdictLine);
+  return firstVerdict !== null && /^merge-ready$/i.test(firstVerdict[1]);
 }
 
 /**
@@ -2253,6 +2263,7 @@ export function extractBlockingReviewItems(
       errors.push('--review-threads contains a malformed thread entry');
       continue;
     }
+    if (thread.comments.length === 0) continue;
     const firstComment = thread.comments.find(
       (c) =>
         isPlainObject(c) && typeof c.url === 'string' && c.url.trim() !== '',

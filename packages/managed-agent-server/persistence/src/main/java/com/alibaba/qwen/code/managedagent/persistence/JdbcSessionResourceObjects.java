@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -51,8 +52,10 @@ public class JdbcSessionResourceObjects {
         // surrounding controller transaction).
         this.finalizeTx = new TransactionTemplate(manager);
         this.finalizeTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.finalizeTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.quarantineTx = new TransactionTemplate(manager);
         this.quarantineTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.quarantineTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     @Autowired
@@ -113,7 +116,7 @@ public class JdbcSessionResourceObjects {
                 bytes.length, text(row.get("sha256")), bytes);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Allocation allocate(String tenantId, String sessionId, AllocateRequest request) {
         ManagedAgentSettings.SessionResources config = config();
         JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);
@@ -160,7 +163,7 @@ public class JdbcSessionResourceObjects {
                 request.digest());
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void upload(String tenantId, String sessionId, String resourceId, byte[] bytes) {
         config();
         Map<String, Object> row = lockAllocation(tenantId, sessionId, resourceId);

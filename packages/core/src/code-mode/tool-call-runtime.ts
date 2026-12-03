@@ -22,6 +22,7 @@ export interface CodeModeToolResult {
   status: 'success';
   output: string;
   content?: CodeModeImageContent[];
+  truncated?: boolean;
 }
 
 export function extractCodeModeImageContent(
