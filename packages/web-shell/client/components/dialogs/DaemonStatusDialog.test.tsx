@@ -3050,4 +3050,248 @@ describe('DaemonStatusDialog', () => {
       'Channel worker for workspace /b is exited.',
     );
   });
+
+  it('drops a rollup issue the fresher summary no longer reports, and never re-adds the raw overload row (R6-3 discriminators)', () => {
+    // A recovered code is what separates replacement from an identity-keyed
+    // merge: the worker row is absent from the fresher summary, so keeping it
+    // would render a recovered workspace as still exited.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).not.toContain(
+      'Channel worker for workspace /a is exited.',
+    );
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+
+    // The summary's own `system_overloaded` row must stay suppressed: the
+    // localized card above already accounts for it.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:25:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (event_loop_lag)',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '3 permission request(s) are pending.',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 1150,
+            sampledAtMs: Date.parse('2026-12-01T09:25:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).not.toContain(
+      'System overloaded (event_loop_lag)',
+    );
+    expect(container.textContent).toContain(
+      '3 permission request(s) are pending.',
+    );
+  });
+
+  it('keeps Error when a stale overload full report carries no other issue (R4-1 sharp shape)', () => {
+    // The committed R4-1 case also carries a full-only issue, which alone keeps
+    // the badge off OK. This shape isolates the live summary issue.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'error',
+        issues: [
+          {
+            code: 'acp_channel_down',
+            severity: 'error',
+            message: 'ACP channel down',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+    expect(container.textContent).toContain('ACP channel down');
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+  });
+
+  it('treats the rollup itself as a fresh overload source when timestamps are unparseable (R6-3 identity disjunct)', () => {
+    // No summary report: `overloadReport === rollupReport` is the only thing
+    // that can make the source fresh, because both timestamps parse to NaN.
+    summaryState = { report: undefined, loading: false, error: undefined };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: 'not-a-timestamp',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: 1_000,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+  });
 });
