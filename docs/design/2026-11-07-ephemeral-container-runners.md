@@ -526,22 +526,30 @@ base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 67 Linux staging cases using independently
+compatibility backport verified with 80 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
 conjunct in a mixed-width fixture, and verify complete spec/helper injection
-and temporary-file cleanup. Additional cases exercise compact current-width syntax (including multiple rules in one compact coarse block), grouped or multiline selectors targeting `.sidebar`, nested media inside a sidebar rule, explicit unknown-layout skipping (both preserved and newly injected), dangling-symlink target rejection, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target (directory or dangling symlink) stops its group with one warning and does not
+(including adding both `mobile-session-list.spec.ts` and `exec-tool-code-view.spec.ts` when `sessionListDensityFixture.ts` already exists)
+and temporary-file cleanup. Additional cases exercise compact current-width syntax (including multiple rules in one compact coarse block and compact `}@media` transitions), historical `@media (hover: none) and (pointer: coarse)` transition baselines (in either feature order) alongside bare `@media (hover: none)` rejection, non-85% coarse overrides and later root overrides after coarse, grouped or multiline selectors targeting `.sidebar`, nested media inside a sidebar rule, strict inline-action array-literal and single-match checks, explicit unknown-layout skipping (both preserved and newly injected), dangling-symlink target rejection, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target (directory or dangling symlink) stops its group with one warning and does not
 trigger a later backport.
 
 The before arm separately receives the base's layout and touch-menu
 signatures from staging. Width evidence is limited to direct `width` and
 `min-width` declarations on recognized `.sidebar` or `.sidebar.mobileOpen`
-rules. Conditional current width is accepted only from a root-level pure
-`@media(pointer:coarse)` block, in single- or multi-line form, with each rule
-evaluated independently even when multiple rules share one line. A known 70%
-width on a root-level selector remains usable when unrelated media rules
-appear elsewhere in the stylesheet. Selector lists or other unsupported
+rules evaluated in a single source-order pass (`!important` and logical
+`inline-size`/`min-inline-size` overrides fail closed to `unknown`).
+Conditional current width is accepted only from a root-level pure
+`@media(pointer:coarse)` block or the historical root-level
+`@media(hover:none)and(pointer:coarse)` (in either feature order), in single- or
+multi-line form, with each rule evaluated independently even when multiple rules
+share one line; bare `@media(hover:none)` remains unknown. A non-85% width
+declared inside a recognized coarse block, or a root `.sidebar` width rule
+appearing after a coarse 85% block, fails closed to `unknown`. A known 70% or
+85% width on a root-level selector remains usable when unrelated media rules
+appear elsewhere in the stylesheet, while mixed root 70% and 85% widths stay
+`unknown`. Selector lists or other unsupported
 selectors whose subject targets `.sidebar` (single- or multi-line), as well as
 a target selector's width in an unrecognized nested context or a `@media` block
 nested inside a sidebar rule, make the layout unknown; descendant rules
@@ -549,7 +557,9 @@ targeting child elements under `.sidebar` do not supply or falsify sidebar
 width. Widths on unrelated
 selectors or in unrelated properties do not supply layout evidence.
 Additional viewport, media, support, container or layer constraints, nested
-pointer queries, and unrecognized width or inline-action combinations also
+pointer queries, and unrecognized width or inline-action combinations (including
+missing/duplicate `DEFAULT_INLINE_ACTION_ITEMS:` matches, missing `=`, or
+non-literal initializers) also
 remain unknown. A known current layout without inline Pin keeps its 85%
 and action-sheet checks; a confirmed historical 70% layout with inline Pin keeps
 its legacy width and inline-Pin checks. The desktop session-title width check

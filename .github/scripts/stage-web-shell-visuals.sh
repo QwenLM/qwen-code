@@ -6,45 +6,42 @@ base_current_layout='unknown'
 base_include_session_list=0
 sidebar_css='packages/web-shell/client/components/sidebar/WebShellSidebar.module.css'
 
-_css_rule_matches() {
-  local regex="$1"
-  local file="$2"
+_sidebar_width_state() {
+  local file="$1"
   local awk_source
-  [ -f "${file}" ] || return 1
-  awk_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/stage-web-shell-layout.awk"
-  local -a mode=()
-  if [ -n "${3:-}" ]; then
-    mode=(-v selector_kind_filter="$3")
-  fi
-  awk "${mode[@]}" -f "${awk_source}" "${file}" | grep -E -- "${regex}" >/dev/null
-}
-
-current_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]85\)'
-legacy_width_re='calc\(var\(--web-shell-sidebar-container-width,[[:space:]]*100vw\)[[:space:]]*\*[[:space:]]*0[.]70?\)'
-
-_inline_action_state() {
-  local declaration normalized assignment items
-  [ -f 'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' ] || {
+  [ -f "${file}" ] || {
     printf 'unknown\n'
     return
   }
-  declaration="$(grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' \
-    'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx' || true)"
+  awk_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/stage-web-shell-layout.awk"
+  awk -f "${awk_source}" "${file}" || printf 'unknown\n'
+}
+
+_inline_action_state() {
+  local sidebar_tsx='packages/web-shell/client/components/sidebar/WebShellSidebar.tsx'
+  local match_count declaration normalized assignment statement items
+  [ -f "${sidebar_tsx}" ] || {
+    printf 'unknown\n'
+    return
+  }
+  match_count="$(grep -cF -- 'DEFAULT_INLINE_ACTION_ITEMS:' "${sidebar_tsx}" || true)"
+  if [ "${match_count}" -ne 1 ]; then
+    printf 'unknown\n'
+    return
+  fi
+  declaration="$(grep -A2 -F -- 'DEFAULT_INLINE_ACTION_ITEMS:' "${sidebar_tsx}" || true)"
   normalized="${declaration//[[:space:]]/}"
   assignment="${normalized#*=}"
-  case "${assignment}" in
-    *\[*]*) ;;
+  statement="${assignment%%;*}"
+  case "${statement}" in
+    \[*\]) ;;
     *)
       printf 'unknown\n'
       return
       ;;
   esac
-  items="${assignment#*\[}"
-  if [ "${items}" = "${assignment}" ]; then
-    printf 'unknown\n'
-    return
-  fi
-  items="${items%%\]*}"
+  items="${statement#\[}"
+  items="${items%\]}"
   if [ -z "${items}" ]; then
     printf 'non-inline\n'
   elif [ "${items}" = "'pin'" ]; then
@@ -59,34 +56,13 @@ if [ -f 'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx' ] 
   base_touch_actions=1
 fi
 
-current_width_matches=0
-legacy_width_matches=0
-if _css_rule_matches '(^|[[:space:]])@media([[:space:]]|\()' "${sidebar_css}"; then
-  if _css_rule_matches "${current_width_re}" "${sidebar_css}" coarse; then
-    current_width_matches=1
-    if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" coarse; then
-      legacy_width_matches=1
-    fi
-  elif _css_rule_matches "${legacy_width_re}" "${sidebar_css}" root; then
-    legacy_width_matches=1
-  fi
-else
-  if _css_rule_matches "${current_width_re}" "${sidebar_css}" root; then
-    current_width_matches=1
-  fi
-  if _css_rule_matches "${legacy_width_re}" "${sidebar_css}" root; then
-    legacy_width_matches=1
-  fi
-fi
-
 # Unknown layouts must not silently select historical expectations.
+layout_width_state="$(_sidebar_width_state "${sidebar_css}")"
 inline_action_state="$(_inline_action_state)"
-if [ "${current_width_matches}" -eq 1 ] && \
-  [ "${legacy_width_matches}" -eq 0 ] && \
+if [ "${layout_width_state}" = 'current' ] && \
   [ "${inline_action_state}" = 'non-inline' ]; then
   base_current_layout=1
-elif [ "${legacy_width_matches}" -eq 1 ] && \
-  [ "${current_width_matches}" -eq 0 ] && \
+elif [ "${layout_width_state}" = 'legacy' ] && \
   [ "${inline_action_state}" = 'legacy-pin' ]; then
   base_current_layout=0
 fi
@@ -116,30 +92,39 @@ else
       compatible_e2e_delta=0
       echo "::warning::could not compare e2e inputs (status ${e2e_status_diff_status}); preserving the base scenario and helpers."
     else
-      case "${e2e_delta}" in
-        packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts) ;;
-        $'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\npackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts')
-          if [ "${e2e_status_delta}" != $'A\tpackages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts\nM\tpackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' ] && \
-            [ "${e2e_status_delta}" != $'M\tpackages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts\nA\tpackages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts' ]; then
+      # Allow wholly new supported scenarios/helpers (any subset), a standalone
+      # deletion or update of mobile-session-list.spec.ts, or an updated mobile
+      # scenario paired only with the newly added exec scenario.
+      has_mobile_modify=0
+      has_mobile_delete=0
+      has_density_add=0
+      delta_count=0
+      while IFS=$'\t' read -r change_status changed_path; do
+        delta_count=$((delta_count + 1))
+        case "${change_status}:${changed_path}" in
+          A:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts | \
+            A:packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts) ;;
+          A:packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts)
+            has_density_add=1
+            ;;
+          M:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts)
+            has_mobile_modify=1
+            ;;
+          D:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts)
+            has_mobile_delete=1
+            ;;
+          *)
             compatible_e2e_delta=0
-          fi
-          ;;
-        *)
-          # Only wholly new, known scenarios/helpers can be added together;
-          # a modified dependency must not be mixed with the base.
-          while IFS=$'\t' read -r change_status changed_path; do
-            case "${change_status}:${changed_path}" in
-              A:packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts | \
-                A:packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts | \
-                A:packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts) ;;
-              *)
-                compatible_e2e_delta=0
-                break
-                ;;
-            esac
-          done <<< "${e2e_status_delta}"
-          ;;
-      esac
+            break
+            ;;
+        esac
+      done <<< "${e2e_status_delta}"
+      if [ "${has_mobile_modify}" -eq 1 ] && [ "${has_density_add}" -eq 1 ]; then
+        compatible_e2e_delta=0
+      fi
+      if [ "${has_mobile_delete}" -eq 1 ] && [ "${delta_count}" -ne 1 ]; then
+        compatible_e2e_delta=0
+      fi
     fi
     if [ "${compatible_e2e_delta}" -eq 0 ]; then
       echo '::warning::coupled e2e changes preserve the available base scenario and helpers.'

@@ -1465,6 +1465,7 @@ describe('credential-free jobs on the disposable pool', () => {
       headDeletesFixture = false,
       runtimeDeltaPath,
       hasBaseFixture = true,
+      hasBaseDensityHelper = hasBaseFixture,
       usesRealFixture = false,
       baseHasCurrentContract = false,
       scenarioHasBaseProtocol = true,
@@ -1477,6 +1478,7 @@ describe('credential-free jobs on the disposable pool', () => {
       legacyLayout = false,
       inlinePin = legacyLayout,
       inlineActionItems = inlinePin ? " ['pin'];" : ' [];',
+      inlineActionDeclarationOverride = null,
       directoryTarget = false,
       danglingSymlinkTarget = false,
       label,
@@ -1567,7 +1569,10 @@ describe('credential-free jobs on the disposable pool', () => {
         if (hasBaseFixture) {
           write(fixture, baseFixtureContents);
         }
-        if ((usesRealFixture || baseHasCurrentContract) && hasBaseFixture) {
+        if (
+          (usesRealFixture || baseHasCurrentContract) &&
+          hasBaseDensityHelper
+        ) {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
             readFileSync(
@@ -1677,6 +1682,35 @@ describe('credential-free jobs on the disposable pool', () => {
             '}',
           ].join('\n'),
           'compact-coarse': coarseWidth(0.85),
+          'hover-coarse-transition': [
+            sidebarWidth(0.7),
+            `@media (hover: none) and (pointer: coarse) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'coarse-hover-transition': [
+            sidebarWidth(0.7),
+            `@media (pointer: coarse) and (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'hover-none-only': [
+            sidebarWidth(0.7),
+            `@media (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'default-70-coarse-90': [sidebarWidth(0.7), coarseWidth(0.9)].join(
+            '\n',
+          ),
+          'coarse-85-then-root-70': [coarseWidth(0.85), sidebarWidth(0.7)].join(
+            '\n',
+          ),
+          'compact-brace-media':
+            '.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.7)}@media(pointer:coarse){.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.85)}}',
+          'mixed-root-unrelated-media': [
+            sidebarWidth(0.7),
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
+          'root-85-unrelated-media': [
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
           'coarse-grouped-selector': [
             '@media (pointer: coarse) {',
             sidebarWidth(0.85),
@@ -1736,9 +1770,11 @@ describe('credential-free jobs on the disposable pool', () => {
           layoutCss,
         );
         const inlineActionDeclaration =
-          inlineActionItems === null
-            ? ''
-            : `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActionItems}`;
+          inlineActionDeclarationOverride !== null
+            ? inlineActionDeclarationOverride
+            : inlineActionItems === null
+              ? ''
+              : `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActionItems}`;
         write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
           `${inlineActionDeclaration}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
@@ -2591,6 +2627,131 @@ describe('credential-free jobs on the disposable pool', () => {
       usesRealFixture: true,
       legacyLayout: true,
       label: 'legacy base injection preserves its historical UI contract',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'hover-coarse-transition',
+      label:
+        'historical hover-none plus coarse modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'coarse-hover-transition',
+      label:
+        'reversed coarse plus hover-none modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      layoutVariant: 'hover-none-only',
+      expectedBaseLayout: 'unknown',
+      label: 'bare hover-none without pointer-coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'default-70-coarse-90',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a non-85 coarse width override does not fall back to a root 70 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-85-then-root-70',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a root width declaration after a coarse 85 block does not certify current layout',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'compact-brace-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'compact media immediately following a closing brace is still evaluated',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'mixed-root-unrelated-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'mixed root 70 and 85 widths stay unknown even when unrelated media is present',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'root-85-unrelated-media',
+      label: 'unrelated media does not hide a known root 85 width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      hasBaseDensityHelper: true,
+      usesRealFixture: true,
+      label:
+        'adding both mobile and exec specs with an existing density helper stages both cleanly',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS:',
+        '  readonly WebShellSidebarSessionInlineActionItem[]',
+        '  // legacy pin',
+        "  = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a multiline type annotation pushing = past the grep window stays unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] =',
+        '  resolveDefaultInlineItems();',
+        'const UNRELATED: string[] = [];',
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a function-call inline-action initializer does not borrow an unrelated empty array',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride:
+        'DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[];',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a type declaration without = does not treat type brackets as an empty list',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        '// DEFAULT_INLINE_ACTION_ITEMS: = [];',
+        "export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'duplicate inline-action matches remain unknown rather than picking one',
     });
     runStaging({
       hasActionSheet: false,

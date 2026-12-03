@@ -424,7 +424,8 @@ retain the current 85% and action-sheet assertions.
 `baseIncludeSessionList` is computed after staging. Coarse-pointer width rules
 are considered separately from fine-only conditions, and unrecognized inline-action forms do not prove that inline Pin is absent. Before capture includes the
 mobile scene only when the layout is recognized, that scene exists as a
-regular file, and the final fixture declares base-layout capabilities; copy success alone does not make an incompatible spec eligible. Additional unsupported media/support constraints keep layout unknown, and a production/runtime delta keeps a missing mobile scenario out of the base. Degradation
+regular file, and—for a current layout—the final fixture declares base-layout
+capabilities; copy success alone does not make an incompatible spec eligible. Additional unsupported media/support constraints keep layout unknown, and a production/runtime delta keeps a missing mobile scenario out of the base. Degradation
 that retains a protocol-unaware current-layout fixture skips only its
 incompatible before scene. Unknown or missing output makes the selector exclude
 only that scene, including when base already carries the old spec, while other before
@@ -439,23 +440,36 @@ or other unsuitable scenario target stops that group with one warning rather
 than retrying a failed replacement. A compatible single-scenario backport keeps
 its own atomic sibling-copy replacement.
 
-Layout recognition only accepts width/min-width declarations on the recognized
-sidebar selectors. Conditional current widths come from a root-level pure
-coarse query (including an equivalent single-line block with one or more rules),
-while unrelated media cannot hide a known root-level legacy width. Selector
+Layout recognition evaluates direct width/min-width declarations on the
+recognized sidebar selectors in a single source-order pass (`!important` and
+`inline-size`/`min-inline-size` fail closed to `unknown`). Conditional current
+widths come from a root-level pure `@media(pointer:coarse)` query or the
+historical root-level `@media(hover:none)and(pointer:coarse)` (in either
+feature order, including equivalent single-line blocks with one or more rules
+or compact `}@media`), while bare `@media(hover:none)` stays `unknown`. A
+non-85% coarse override, a root sidebar width after a coarse 85% block, or
+mixed root 70% and 85% widths fail closed to `unknown`, while unrelated media
+cannot hide a known root-level 70% or 85% width. Selector
 lists or other unsupported selectors whose subject targets `.sidebar`
 (single- or multi-line), unrecognized nested contexts, `@media` blocks nested
-inside a sidebar rule, and unrelated selectors or properties cannot establish
+inside a sidebar rule, unrelated selectors or properties, and ambiguous
+inline-action declarations (missing/duplicate matches, missing `=`, or
+non-literal initializers) cannot establish
 compatibility independently; descendant rules targeting child elements under
 `.sidebar` do not falsify sidebar width. The desktop session-title assertion
 keeps `>120` on current/after layouts and applies an explicit `>100`
 compatibility bound only on confirmed `LEGACY_BASE_LAYOUT` captures (historical
 baseline `39f15664e3a` rendered 108px with inline Pin). Every missing-scenario
-injection now depends on the same exclusion-aware runtime comparison, and a
+injection now depends on the same exclusion-aware runtime comparison, wholly
+new subsets of supported scenarios/helpers (including adding both mobile and
+exec specs when the density helper already exists) are allowed together, and a
 modified or deleted exec scenario retains coupled base inputs.
 
-The real Git regressions now cover 67 staging invocations, including these
-failure paths, grouped/multiline selectors, compact multi-rule blocks, nested
+The real Git regressions now cover 80 staging invocations, including these
+failure paths, historical `hover: none` + `pointer: coarse` transition layouts,
+non-85% coarse and post-coarse root overrides, compact `}@media`, strict
+inline-action literal checks, simultaneous mobile+exec additions,
+grouped/multiline selectors, compact multi-rule blocks, nested
 media inside sidebar rules, dangling-symlink target rejection, unknown-layout
 injection skipping, mixed-width and comment-only layouts, the historical 0.7
 spelling, supported/unknown helper changes, and the base-before selection with a

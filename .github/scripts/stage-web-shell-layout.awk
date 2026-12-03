@@ -54,6 +54,52 @@ function selector_targets_sidebar(list,   i, ch, paren, bracket, part, subject) 
   return 0
 }
 
+function record_declaration(   name, val, is_current, is_legacy) {
+  if (declaration == "" || property_name_pending) return
+  name = tolower(declaration_name)
+  if (name == "inline-size" || name == "min-inline-size") {
+    unsupported = 1
+    return
+  }
+  if (name != "width" && name != "min-width") return
+  if (selector_kind == "unknown") {
+    unsupported = 1
+    return
+  }
+  val = tolower(declaration_value)
+  gsub(/[[:space:]]+/, "", val)
+  if (val ~ /!important/) {
+    unsupported = 1
+    return
+  }
+  is_current = (val ~ /calc\(var\(--web-shell-sidebar-container-width,100vw\)\*0\.85\)/)
+  is_legacy = (val ~ /calc\(var\(--web-shell-sidebar-container-width,100vw\)\*0\.70?\)/)
+  if (is_current && is_legacy) {
+    unsupported = 1
+    return
+  }
+  if (selector_kind == "coarse") {
+    if (is_current) {
+      saw_coarse = 1
+    } else {
+      unsupported = 1
+    }
+  } else if (selector_kind == "root") {
+    if (saw_coarse) {
+      unsupported = 1
+      return
+    }
+    if (is_current) {
+      saw_root_current = 1
+    } else if (is_legacy) {
+      saw_root_legacy = 1
+    } else if (selector_exact == ".sidebar.mobileOpen" ||
+        saw_root_current || saw_root_legacy) {
+      saw_root_other = 1
+    }
+  }
+}
+
 BEGIN {
   in_comment = 0
   quote = ""
@@ -62,12 +108,17 @@ BEGIN {
   media_header = ""
   selector_buf = ""
   selector_kind = ""
+  selector_exact = ""
   selector_depth = 0
   declaration = ""
+  declaration_name = ""
+  declaration_value = ""
   property_name_pending = 0
-  property_matches = 0
-  unsupported_pointer_query = 0
-  if (coarse_only) selector_kind_filter = "coarse"
+  saw_coarse = 0
+  saw_root_current = 0
+  saw_root_legacy = 0
+  saw_root_other = 0
+  unsupported = 0
 }
 {
   text = $0
@@ -102,10 +153,12 @@ BEGIN {
     out = out c
   }
 
-  visible = ""
   for (i = 1; i <= length(out); i++) {
     c = substr(out, i, 1)
-    if (media_header == "" && substr(out, i, 6) == "@media") {
+    if (media_header == "" && selector_depth == 0 &&
+        selector_buf ~ /^[[:space:]]*$/ &&
+        substr(tolower(out), i, 6) == "@media" &&
+        substr(out, i + 6, 1) ~ /^([[:space:]]|\(|$)/) {
       media_header = c
       selector_buf = ""
     } else if (media_header != "") {
@@ -116,30 +169,28 @@ BEGIN {
       media_header = ""
       selector_buf = ""
       sub(/\{[[:space:]]*$/, "", query)
-      query_normalized = query
+      query_normalized = tolower(query)
       gsub(/[[:space:]]+/, "", query_normalized)
-      if (selector_kind_filter != "" &&
-          selector_depth > 0 && depth >= selector_depth) {
-        unsupported_pointer_query = 1
-      } else if (selector_kind_filter != "" &&
-          query_normalized == "@media(pointer:coarse)") {
+      if (query_normalized == "@media(pointer:coarse)" ||
+          query_normalized == "@media(hover:none)and(pointer:coarse)" ||
+          query_normalized == "@media(pointer:coarse)and(hover:none)") {
         if (depth != 0) {
-          unsupported_pointer_query = 1
+          unsupported = 1
         }
         coarse_depth = depth + 1
-      } else if (selector_kind_filter != "" && coarse_depth > 0) {
-        unsupported_pointer_query = 1
+      } else if (coarse_depth > 0) {
+        unsupported = 1
       }
-    } else if (c == "{" && media_header == "" && selector_kind_filter != "") {
+    } else if (c == "{" && media_header == "") {
       if (selector_depth > 0 && depth >= selector_depth) {
-        unsupported_pointer_query = 1
+        unsupported = 1
       } else {
         selector = selector_buf
         gsub(/[[:space:]]+/, " ", selector)
         gsub(/^ | $/, "", selector)
         if (coarse_depth > 0 &&
-            selector ~ /^@(supports|container|layer)([[:space:]]|\(|$)/) {
-          unsupported_pointer_query = 1
+            tolower(selector) ~ /^@(supports|container|layer)([[:space:]]|\(|$)/) {
+          unsupported = 1
         } else if (selector == ".sidebar" || selector == ".sidebar.mobileOpen") {
           if (depth == 0) {
             selector_kind = "root"
@@ -148,43 +199,41 @@ BEGIN {
           } else {
             selector_kind = "unknown"
           }
+          selector_exact = selector
           selector_depth = depth + 1
           declaration = ""
+          declaration_name = ""
+          declaration_value = ""
           property_name_pending = 1
-          property_matches = 0
         } else if (selector_targets_sidebar(selector)) {
           selector_kind = "unknown"
+          selector_exact = ""
           selector_depth = depth + 1
           declaration = ""
+          declaration_name = ""
+          declaration_value = ""
           property_name_pending = 1
-          property_matches = 0
         }
       }
       selector_buf = ""
     }
     if (selector_depth > 0 && depth == selector_depth) {
-      if (c == "{" || c == ";") {
+      if (c == ";" || c == "}") {
+        record_declaration()
         declaration = ""
+        declaration_name = ""
+        declaration_value = ""
         property_name_pending = 1
-        property_matches = 0
       } else if (c == ":" && property_name_pending) {
         declaration_name = declaration
         gsub(/[[:space:]]+/, "", declaration_name)
-        property_matches = declaration_name == "width" ||
-            declaration_name == "min-width"
+        declaration_value = ""
         property_name_pending = 0
       } else if (property_name_pending) {
         declaration = declaration c
+      } else {
+        declaration_value = declaration_value c
       }
-      if (property_matches && c != "{") {
-        if (selector_kind == "unknown") {
-          unsupported_pointer_query = 1
-        } else if (selector_kind == selector_kind_filter) {
-          visible = visible c
-        }
-      }
-    } else if (selector_kind_filter == "") {
-      visible = visible c
     } else if (selector_depth == 0 && media_header == "") {
       if (c == "{" || c == "}" || c == ";") {
         selector_buf = ""
@@ -198,10 +247,12 @@ BEGIN {
       depth--
       if (selector_depth > 0 && depth < selector_depth) {
         selector_kind = ""
+        selector_exact = ""
         selector_depth = 0
         declaration = ""
+        declaration_name = ""
+        declaration_value = ""
         property_name_pending = 0
-        property_matches = 0
       }
       if (coarse_depth > 0 && depth < coarse_depth) {
         coarse_depth = 0
@@ -214,9 +265,20 @@ BEGIN {
   if (selector_depth == 0 && media_header == "" && selector_buf != "") {
     selector_buf = selector_buf " "
   }
-  if (visible != "") print visible
 }
 END {
   if (in_comment || quote != "" || depth != 0 || media_header != "" ||
-      unsupported_pointer_query) exit 2
+      unsupported) {
+    print "unknown"
+    exit 0
+  }
+  if (saw_coarse && !saw_root_other) {
+    print "current"
+  } else if (saw_root_current && !saw_root_legacy && !saw_root_other) {
+    print "current"
+  } else if (saw_root_legacy && !saw_root_current && !saw_root_other) {
+    print "legacy"
+  } else {
+    print "unknown"
+  }
 }
