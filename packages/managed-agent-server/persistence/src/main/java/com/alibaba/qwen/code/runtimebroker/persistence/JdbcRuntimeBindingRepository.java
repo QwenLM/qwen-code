@@ -976,7 +976,7 @@ public final class JdbcRuntimeBindingRepository
         requireRequest(request);
         return JdbcRepositorySupport.transaction(dataSource, connection -> {
             String key = JdbcRepositorySupport.requestKey(request);
-            Slot slot = selectSlot(connection, key, true);
+            Slot slot = selectSlot(connection, key, false);
             if (slot == null) {
                 return null;
             }
@@ -985,7 +985,7 @@ public final class JdbcRuntimeBindingRepository
                 return null;
             }
             RuntimeBindingRecord record = selectById(connection,
-                    slot.activeBindingId, true);
+                    slot.activeBindingId, false);
             if (record == null || !record.isActive()
                     || !record.getRequest().equals(request)) {
                 throw new IllegalStateException(
@@ -1103,8 +1103,10 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    BindingControl control = lockBindingControl(connection, expected.getBindingId(), false);
-                    lockPlacementDomain(connection, expected.getRequest().getScope().getTenantId());
+                    RuntimeScope scope = expected.getRequest().getScope();
+                    int wait = "session".equals(scope.getIsolationClass()) ? 10 : 0;
+                    lockPlacementDomain(connection, scope.getTenantId(), wait);
+                    BindingControl control = lockBindingControl(connection, expected.getBindingId(), false, scope.getTenantId());
                     String key = JdbcRepositorySupport.requestKey(expected.getRequest());
                     Slot slot = selectSlot(connection, key, true);
                     if (slot == null) {
@@ -1181,7 +1183,6 @@ public final class JdbcRuntimeBindingRepository
         String ownerId = BrokerValues.requireId(owner, "owner");
         Duration duration = JdbcRepositorySupport.requireDuration(
                 leaseDuration);
-        RuntimeBindingRecord hint = findById(id);
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
@@ -1275,6 +1276,11 @@ public final class JdbcRuntimeBindingRepository
 
     private BindingControl lockBindingControl(Connection connection, String bindingId, boolean lease)
             throws SQLException {
+        return lockBindingControl(connection, bindingId, lease, null);
+    }
+
+    private BindingControl lockBindingControl(Connection connection, String bindingId, boolean lease,
+            String lockedPlacementTenant) throws SQLException {
         if (connection.getAutoCommit()) {
             throw controlUnavailable();
         }
@@ -1304,7 +1310,13 @@ public final class JdbcRuntimeBindingRepository
         }
         // compareAndSet, or a lease change without a root: placement precedes the
         // root for the gap-lock reason (design part (a)).
-        lockPlacementDomain(connection, tenant, 10);
+        if (lockedPlacementTenant == null) {
+            lockPlacementDomain(connection, tenant, 10);
+        } else if (!tenant.equals(lockedPlacementTenant)) {
+            // compareAndSet locked expected's tenant; a cross-tenant hint will fail
+            // sameIdentity without touching a foreign tenant's Session root.
+            return null;
+        }
         lockSessionRootForControl(connection, tenant, session);
         return null;
     }

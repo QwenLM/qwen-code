@@ -563,6 +563,12 @@ function planNamesPr(planPath: string | undefined): boolean {
   }
 }
 
+function hasPrForLedger(input: ComposeReviewInput): boolean {
+  return (
+    planNamesPr(input.planPath) || isPositivePrNumber(input.ledgerPrNumber)
+  );
+}
+
 /**
  * Does this plan carry the focused navigation profile? Read for the
  * mechanism-health note alone: that profile withholds the ledger anchor BY
@@ -1477,6 +1483,19 @@ export interface ComposeReviewInput {
    */
   planPath?: string;
   /**
+   * Trusted-caller PR number for ledger marker and id emission when no plan
+   * file is present (e.g. the fork-lane COMMENT-only publisher, which strips
+   * untrusted container paths). Stripped from untrusted state JSON by CLI
+   * callers.
+   */
+  ledgerPrNumber?: number;
+  /**
+   * Trusted-caller prior ledger recovered from this account's previous PR
+   * reviews when no plan directory is present. Stripped from untrusted state
+   * JSON by CLI callers.
+   */
+  prevLedger?: Partial<Ledger>;
+  /**
    * The cumulative reverse-audit findings file at loop end — the same file
    * every round's `agent-prompt --findings` received, after the final merge.
    * compose-review reads it itself for the one fact Step 6's confirmed-only
@@ -2315,7 +2334,11 @@ export function composeReview(
   // one review. The approach baseline and the previous volume ride out of
   // the same read for the same reason — a marker pairing one round's number
   // with another's baseline or count is a record nobody can read back.
-  const prevFacts = prevLedgerFacts(input.planPath, runtimeModelId);
+  const prevFacts = prevLedgerFacts(
+    input.planPath,
+    runtimeModelId,
+    input.prevLedger,
+  );
   const prevRound = prevFacts.round;
   // The convergence verdict, decided HERE — beside the one side-file read
   // that owns `prevRound` — and never inside the body composer, so this
@@ -3029,6 +3052,7 @@ const EMPTY_PREV_FACTS = {
 function prevLedgerFacts(
   planPath: string | undefined,
   runtimeModelId?: string,
+  prevLedgerOverride?: Partial<Ledger>,
 ): {
   round: number;
   src0: number;
@@ -3083,31 +3107,38 @@ function prevLedgerFacts(
   anchored: boolean;
 } {
   try {
-    if (!planPath) return EMPTY_PREV_FACTS;
-    const plan = JSON.parse(readFileSync(planPath, 'utf8')) as {
+    let plan: {
       prNumber?: unknown;
       /**
        * This run's incremental ruling, recorded by the `--since` re-run
        * (`fetch-pr`) when one happened; absent when no anchor was passed.
        */
       incremental?: unknown;
-    };
-    const pr = plan?.prNumber;
-    if (!isPositivePrNumber(pr)) return EMPTY_PREV_FACTS;
-    const prev = JSON.parse(
-      readFileSync(
-        join(dirname(planPath), `qwen-review-pr-${pr}-prev-ledger.json`),
-        'utf8',
-      ),
-      // `foreign` is a side-file field, not a marker field: it records how
-      // THIS machine obtained the list, which is nothing the marker riding a
-      // public body could be trusted to state about itself.
-    ) as Ledger & {
+    } = {};
+    let prev: Ledger & {
       foreign?: unknown;
       merged?: unknown;
       anonymousAdoption?: unknown;
       anchorFromRound?: unknown;
     };
+    if (planPath) {
+      plan = JSON.parse(readFileSync(planPath, 'utf8')) as typeof plan;
+      const pr = plan?.prNumber;
+      if (!isPositivePrNumber(pr)) return EMPTY_PREV_FACTS;
+      prev = JSON.parse(
+        readFileSync(
+          join(dirname(planPath), `qwen-review-pr-${pr}-prev-ledger.json`),
+          'utf8',
+        ),
+        // `foreign` is a side-file field, not a marker field: it records how
+        // THIS machine obtained the list, which is nothing the marker riding a
+        // public body could be trusted to state about itself.
+      ) as typeof prev;
+    } else if (prevLedgerOverride) {
+      prev = prevLedgerOverride as typeof prev;
+    } else {
+      return EMPTY_PREV_FACTS;
+    }
     const round =
       Number.isInteger(prev.round) && prev.round > 0 ? prev.round : 0;
     const src0 =
@@ -3335,7 +3366,11 @@ function buildPostedLedger(
     })
   | null {
   const planPath = input.planPath;
-  if (planPath === undefined || !planNamesPr(planPath)) return null;
+  if (!hasPrForLedger(input)) return null;
+  const gateCriticals =
+    planPath !== undefined
+      ? scriptLintGate(planPath, input.lintDiffPath).criticals
+      : [];
   const split = splitDeferralChannel(
     input.deferredSuggestions,
     criticalDeferralLicensed,
@@ -3362,7 +3397,7 @@ function buildPostedLedger(
       // every round.
       ...withoutGateReposts(
         ingestEntryList(input.bodyCriticals, 'bodyCriticals'),
-        scriptLintGate(planPath, input.lintDiffPath).criticals,
+        gateCriticals,
       ),
       // The same split the body performed: a relocated Critical is a
       // posted, counted blocker and must enter the work list — carrying
@@ -3378,18 +3413,7 @@ function buildPostedLedger(
       // posted, counted blocker too — leaving it out let the next
       // round's persistence half read "no prior Critical" over a round
       // that posted one (#9526).
-      //
-      // A SECOND invocation, not the body composer's result — the two
-      // live in different functions and nothing passes the value across.
-      // What makes them agree is that `scriptLintGate` is pure in
-      // `planPath`, `lintDiffPath` and its inputs (the plan JSON, the
-      // report, the diff) are immutable for the length of one synchronous
-      // compose; it is NOT the single-origin discipline `postedInline`
-      // gets one line below. So the standing hazard is an edit, not a
-      // race: anything that filters, caps, or carves out what the BODY
-      // pushes must change this list too, or the posted body and the
-      // carried work list stop describing the same round (R4-1).
-      ...scriptLintGate(planPath, input.lintDiffPath).criticals,
+      ...gateCriticals,
     ],
     carriedWorkList,
   );
@@ -3444,22 +3468,21 @@ function ledgerMarkerFor(
   mintedIds: string[];
 } {
   try {
-    if (!input.planPath) {
-      return { marker: null, draftedIds: [], mintedIds: [] };
-    }
-    if (!planNamesPr(input.planPath)) {
+    if (!hasPrForLedger(input)) {
       return { marker: null, draftedIds: [], mintedIds: [] };
     }
     if (postedLedger === null) {
       return { marker: null, draftedIds: [], mintedIds: [] };
     }
-    const plan = JSON.parse(readFileSync(input.planPath, 'utf8')) as {
-      fetchedSha?: unknown;
-      srcDiffLines?: unknown;
-      fullSrcDiffLines?: unknown;
-      incremental?: { effective?: unknown };
-      reviewModelId?: unknown;
-    };
+    const plan = input.planPath
+      ? (JSON.parse(readFileSync(input.planPath, 'utf8')) as {
+          fetchedSha?: unknown;
+          srcDiffLines?: unknown;
+          fullSrcDiffLines?: unknown;
+          incremental?: { effective?: unknown };
+          reviewModelId?: unknown;
+        })
+      : {};
     // The anchor rides only when this round's SCOPE was clean. An anchor
     // written past unreviewed scope scopes the NEXT round's incremental diff
     // past it, and no later round ever re-covers the gap — so every cap that
@@ -6825,7 +6848,7 @@ function composeReviewBody(
   const bodyBudget =
     BODY_MAX_CHARS -
     BODY_SAFETY_MARGIN -
-    (planNamesPr(input.planPath) ? MARKER_RESERVE : 0);
+    (hasPrForLedger(input) ? MARKER_RESERVE : 0);
 
   /** What a rank drops, in the author's words — the note names it. */
   const RANK_NAMES: Record<number, { en: string; zh: string }> = {
@@ -9661,6 +9684,8 @@ export const composeReviewCommand: CommandModule = {
     // Same reasoning: the ledger's contents are the comments this run drafted,
     // read from `--comments` below — not something a state JSON may assert.
     delete parsed.draftedComments;
+    delete parsed.ledgerPrNumber;
+    delete parsed.prevLedger;
     // The inline counts are counted, not accepted — `submit` has refused them
     // since the count-beside-the-comments bug, and this boundary refusing them
     // too is what makes the Step 6 line and the posted verdict the same
