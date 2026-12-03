@@ -36,6 +36,7 @@ export const ACTIVITY_MESSAGES_EN: Record<string, Message> = {
   'activity.more': 'Show more',
   'activity.previewFailed': 'Preview unavailable',
   'activity.previewRetry': 'Retry preview',
+  'activity.previewTooLarge': 'Preview unavailable: transcript too large',
   'activity.today': 'Today',
   'activity.yesterday': 'Yesterday',
 };
@@ -75,6 +76,7 @@ export const ACTIVITY_MESSAGES_ZH: Record<string, Message> = {
   'activity.more': '展开显示',
   'activity.previewFailed': '预览暂时不可用',
   'activity.previewRetry': '重试预览',
+  'activity.previewTooLarge': '预览不可用：会话记录过大',
   'activity.today': '今天',
   'activity.yesterday': '昨天',
 };
@@ -115,6 +117,8 @@ export const ACTIVITY_MESSAGES_RU: Record<string, Message> = {
   'activity.more': 'Показать ещё',
   'activity.previewFailed': 'Предпросмотр недоступен',
   'activity.previewRetry': 'Повторить предпросмотр',
+  'activity.previewTooLarge':
+    'Предпросмотр недоступен: журнал сеанса слишком велик',
   'activity.today': 'Сегодня',
   'activity.yesterday': 'Вчера',
 };

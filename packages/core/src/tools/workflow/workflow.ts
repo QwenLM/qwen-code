@@ -10,6 +10,7 @@
  * fan-out via `parallel()` / `pipeline()` throttled at the dispatch layer.
  */
 
+import { codeModeFields } from '../../code-mode/tool-call-runtime.js';
 import {
   readWorkflowSourceRef,
   type WorkflowSourceRef,
@@ -629,6 +630,10 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         handle.budget,
       );
       return {
+        ...codeModeFields(() => ({
+          ...publicRunHandle(handle),
+          run_status: sanitizeLine(status),
+        })),
         workflowRunId: handle.runId,
         ...(handle.scriptPath ? { scriptPath: handle.scriptPath } : {}),
         ...(handle.journalPath ? { journalPath: handle.journalPath } : {}),
@@ -707,6 +712,18 @@ class WorkflowToolInvocation extends BaseToolInvocation<
         ...(handle.scriptPath ? { scriptPath: handle.scriptPath } : {}),
         ...(handle.journalPath ? { journalPath: handle.journalPath } : {}),
         ...(handle.sourceRef ? { sourceRef: handle.sourceRef } : {}),
+        ...codeModeFields(() => {
+          const fields = publicRunHandle(handle);
+          if (outcome.result === undefined) return fields;
+          if (typeof outcome.result === 'string')
+            return { ...fields, result: llmText };
+          try {
+            return { ...fields, result: JSON.parse(llmText) as unknown };
+          } catch {
+            // A fallback description for a non-serializable value is already in output.
+            return fields;
+          }
+        }),
         // Two parts: the script's return value is left exactly as it was,
         // and the run handle follows as a separate part. Note what this does
         // NOT mean — `convertToFunctionResponse` joins the text parts with a
@@ -949,6 +966,18 @@ function buildRunTrailer(
     );
   }
   return lines.join('\n');
+}
+
+function publicRunHandle(handle: WorkflowRunHandle) {
+  return {
+    run_id: sanitizeLine(handle.runId),
+    ...(handle.scriptPath
+      ? { script_path: sanitizeLine(handle.scriptPath) }
+      : {}),
+    ...(handle.journalPath
+      ? { journal_path: sanitizeLine(handle.journalPath) }
+      : {}),
+  };
 }
 
 /**
@@ -1810,6 +1839,8 @@ export class WorkflowTool extends BaseDeclarativeTool<
   WorkflowParams,
   WorkflowToolResult
 > {
+  override readonly codeModeResultSignature =
+    'run_id?: string; run_status?: string; script_path?: string; journal_path?: string; result?: unknown; truncated?: boolean';
   /**
    * What this tool's description says about the authoring reference, decided
    * once here. The failure hint and the keyword reminder read it instead of

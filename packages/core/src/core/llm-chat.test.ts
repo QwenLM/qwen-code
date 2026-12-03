@@ -44,7 +44,10 @@ import { DefaultOpenAICompatibleProvider } from './openaiContentGenerator/provid
 import { FinishReason } from './genai-compat.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '../qwen/subscription-errors.js';
-import { getPlanModeSystemReminder } from './prompts.js';
+import {
+  getPlanModeSystemReminder,
+  QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
+} from './prompts.js';
 import {
   LlmChat,
   LlmRequestPreparationError,
@@ -1067,6 +1070,25 @@ describe('LlmChat', async () => {
         model: 'model-b',
         runtimeView: { contentGenerator: mockContentGenerator },
       });
+    });
+
+    it('scopes inherited Qwen4 Max style to the dispatched model', async () => {
+      const prompt = `Defaults${QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE}\nContext`;
+      chat.setSystemInstruction(prompt);
+      chat.scopeInheritedSystemInstructionToModel();
+
+      await send('qwen4-max');
+      await send('qwen4-flash');
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+        authType: AuthType.USE_OPENAI,
+        model: 'gateway-alias',
+        extra_body: { model: 'qwen4-max' },
+      });
+      await send('gateway-alias');
+
+      expect(
+        sentRequests().map(([request]) => request.config?.systemInstruction),
+      ).toEqual([prompt, 'Defaults\nContext', prompt]);
     });
 
     it('preserves explicit instructions and does not resolve fixed chats', async () => {

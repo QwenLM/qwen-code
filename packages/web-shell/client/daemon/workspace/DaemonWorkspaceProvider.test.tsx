@@ -346,6 +346,48 @@ describe('DaemonWorkspaceProvider', () => {
     expect(composerContext).toBe(daemonContext);
   });
 
+  it('publishes capabilities only for the current daemon client', async () => {
+    const seen: Array<{
+      baseUrl: string;
+      workspaceCwd: string | undefined;
+    }> = [];
+    function Harness() {
+      const context = useDaemonWorkspace();
+      seen.push({
+        baseUrl: context.baseUrl,
+        workspaceCwd: context.capabilities?.workspaceCwd,
+      });
+      return null;
+    }
+    await renderWithProvider(<Harness />);
+    await act(async () => {});
+    expect(seen.at(-1)?.workspaceCwd).toBe('/mock-workspace');
+
+    const nextBaseUrl = 'http://127.0.0.1:4171';
+    sdkMocks.capabilities.mockResolvedValue({
+      v: 1,
+      mode: 'acp',
+      features: [],
+      workspaceCwd: '/other-workspace',
+    });
+    await act(async () => {
+      root?.render(
+        <DaemonWorkspaceProvider baseUrl={nextBaseUrl}>
+          <Harness />
+        </DaemonWorkspaceProvider>,
+      );
+    });
+
+    expect(seen).not.toContainEqual({
+      baseUrl: nextBaseUrl,
+      workspaceCwd: '/mock-workspace',
+    });
+    expect(seen.at(-1)).toEqual({
+      baseUrl: nextBaseUrl,
+      workspaceCwd: '/other-workspace',
+    });
+  });
+
   it('leaves the composer context undefined without a client', async () => {
     let composerContext: DaemonWorkspaceContextValue | undefined;
     let seen = false;

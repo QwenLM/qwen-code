@@ -11,7 +11,7 @@ import { basename, resolve } from 'node:path';
 function affectsAllFiles(file) {
   const name = basename(file);
   return (
-    /^(?:eslint[.-]|\.eslintrc|\.eslintignore|prettier\.config\.|\.prettierrc|\.prettierignore|tsconfig.*\.json$|\.yamllint|\.shellcheckrc$|actionlint\.)/.test(
+    /^(?:eslint[.-]|\.eslintrc|\.eslintignore|\.oxlintrc(?:\.json)?$|oxlint\.config\.|prettier\.config\.|\.prettierrc|\.prettierignore|tsconfig.*\.json$|\.yamllint|\.shellcheckrc$|actionlint\.)/.test(
       name,
     ) ||
     /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|\.npmrc|\.gitignore|\.gitattributes|\.editorconfig)$/.test(

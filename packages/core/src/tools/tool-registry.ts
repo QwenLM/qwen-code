@@ -555,6 +555,9 @@ export class ToolRegistry {
 
   unregisterTool(name: string): void {
     this.tools.delete(name);
+    this.factories.delete(name);
+    this.permissionDeferred.delete(name);
+    this.revealedDeferred.delete(name);
   }
 
   /**
@@ -596,6 +599,15 @@ export class ToolRegistry {
   }
 
   private isToolAvailable(name: string): boolean {
+    const tool = this.tools.get(name);
+    // Background MCP discovery can still register the tool after a startup toggle.
+    if (
+      tool instanceof DiscoveredMCPTool &&
+      this.config.isBundledGeneratedUiServer?.(tool.serverName) &&
+      !this.config.getBundledGeneratedUiStatus().enabled
+    ) {
+      return false;
+    }
     return (
       name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
     );
@@ -1079,9 +1091,6 @@ export class ToolRegistry {
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
     const plan = this.getCodeModeBindingPlan(allowedNames);
-    const searchAvailable =
-      !!this.getTool(ToolNames.TOOL_SEARCH) &&
-      (!allowedNames || allowedNames.has(ToolNames.TOOL_SEARCH));
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
@@ -1094,7 +1103,7 @@ export class ToolRegistry {
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan, searchAvailable)
+          ? buildExecDeclaration(tool, plan)
           : tool.schema,
       );
   }

@@ -203,11 +203,13 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
 import {
   getCustomSystemPrompt,
   getManualPlanExitSystemReminder,
+  QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
 } from './prompts.js';
 import {
   isFlushedToolCallPark,
@@ -3119,6 +3121,8 @@ export class LlmChat {
     currentUserContent?: Content,
     history = this.history,
   ): Content[] {
+    // Keep the stored history intact so rewinding uses the current setting.
+    history = projectBundledGeneratedUiSkill(history, this.config);
     const curatedHistory = extractCuratedHistory(
       this.config.getAutoMemoryContext?.()
         ? history
@@ -3659,6 +3663,24 @@ export class LlmChat {
 
   setSystemInstructionResolver(resolver: (model: string) => string): void {
     this.systemInstructionResolver = resolver;
+  }
+
+  scopeInheritedSystemInstructionToModel(): void {
+    const prompt = this.generationConfig.systemInstruction;
+    if (
+      typeof prompt !== 'string' ||
+      !prompt.includes(QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE)
+    ) {
+      return;
+    }
+
+    const unstyledPrompt = prompt.replace(
+      QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
+      '',
+    );
+    this.setSystemInstructionResolver((model) =>
+      model.toLowerCase() === 'qwen4-max' ? prompt : unstyledPrompt,
+    );
   }
 
   private resolveSystemInstruction(model: string): string {
