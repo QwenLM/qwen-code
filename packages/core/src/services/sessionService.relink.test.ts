@@ -9,6 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+
+vi.mock('../utils/atomicFileWrite.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/atomicFileWrite.js')>();
+  return { ...actual, atomicWriteFileSync: vi.fn(actual.atomicWriteFileSync) };
+});
 import * as processLiveness from '../utils/process-liveness.js';
 import { SessionWriterLease } from './session-writer-lease.js';
 import { SessionService } from './sessionService.js';
@@ -878,12 +885,19 @@ describe('SessionService project relinking', () => {
     const lookup = await service.findRelinkCandidate(SESSION_ID);
     expect(lookup.status).toBe('candidate');
     if (lookup.status !== 'candidate') throw new Error('expected candidate');
-    const originalRename = fs.renameSync;
-    let calls = 0;
-    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      calls += 1;
-      if (calls === 2) throw new Error('forced in-place rewrite failure');
-      return originalRename(from, to);
+    const write = vi.mocked(atomicWriteFileSync);
+    const originalWrite = write.getMockImplementation();
+    if (!originalWrite) throw new Error('atomic write mock is unavailable');
+    let transcriptWritten = false;
+    let failureInjected = false;
+    write.mockImplementation((filePath, data, options) => {
+      if (filePath === runtimePath && !failureInjected) {
+        failureInjected = true;
+        expect(transcriptWritten).toBe(true);
+        throw new Error('forced in-place rewrite failure');
+      }
+      originalWrite(filePath, data, options);
+      if (filePath === transcriptPath) transcriptWritten = true;
     });
 
     try {
@@ -891,8 +905,9 @@ describe('SessionService project relinking', () => {
         'forced in-place rewrite failure',
       );
     } finally {
-      rename.mockRestore();
+      write.mockImplementation(originalWrite);
     }
+    expect(failureInjected).toBe(true);
 
     expect(fs.readFileSync(transcriptPath)).toEqual(transcriptBefore);
     expect(fs.readFileSync(runtimePath)).toEqual(runtimeBefore);
