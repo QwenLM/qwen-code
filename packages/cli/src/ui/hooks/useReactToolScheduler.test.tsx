@@ -8,6 +8,7 @@
 import * as interactiveMods from '../../services/interactive-mod-session.js';
 import { InteractiveModToolScheduler } from '../../services/interactive-mod-tool-scheduler.js';
 import { getToolCallRuntime } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
+import { QUEUED_TOOL_CANCELLATION_MESSAGE } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import { getHookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import * as loggers from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
@@ -187,7 +188,7 @@ describe('useReactToolScheduler', () => {
   it('handles a queued tool cancellation at the fire-and-forget boundary', async () => {
     const scheduleSpy = vi
       .spyOn(CoreToolScheduler.prototype, 'schedule')
-      .mockRejectedValueOnce(new Error('Tool call cancelled while in queue.'));
+      .mockRejectedValueOnce(new Error(QUEUED_TOOL_CANCELLATION_MESSAGE));
     const abortController = new AbortController();
     abortController.abort();
     const onComplete = vi.fn();
