@@ -1155,6 +1155,7 @@ export async function main() {
       // Close over the live LoadedSettings: the YOLO-exit re-gate must see
       // blocks a `/hooks` reload replaced, not the startup snapshot.
       () => getProjectHooksForApproval(settings),
+      settings.user.path,
     );
     markAcpStartup('configConstructionEnd');
     profileCheckpoint('after_load_cli_config');
