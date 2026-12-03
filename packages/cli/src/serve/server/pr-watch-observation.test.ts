@@ -874,6 +874,34 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
+  it('never splits an astral character at the 512-unit bound', async () => {
+    // 511 BMP chars + one astral char = 513 UTF-16 units: a unit-offset slice
+    // would keep the high surrogate alone and persist a lone surrogate.
+    const straddling = 'x'.repeat(511) + '\u{1F600}';
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [straddling] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const st = readPrWatchStateSync(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    expect(st.kind).toBe('state');
+    if (st.kind === 'state') {
+      expect(st.state.failingChecks).toEqual(['x'.repeat(511)]);
+    }
+  });
+
+  it('keeps an astral character that fits the 512-unit bound exactly', async () => {
+    const exact = 'x'.repeat(510) + '\u{1F600}';
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [exact] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const st = readPrWatchStateSync(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    expect(st.kind).toBe('state');
+    if (st.kind === 'state') {
+      expect(st.state.failingChecks).toEqual([exact]);
+    }
+  });
+
   it('truncates a failing check name at the exported 512-character bound', async () => {
     const long = 'x'.repeat(600);
     const view = vi.fn(async (url: string) =>

@@ -299,7 +299,7 @@ export function detectPrTransitions(
     const out: string[] = [];
     for (const raw of names) {
       if (out.length >= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT) break;
-      const cleaned = Array.from(raw)
+      const joined = Array.from(raw)
         .filter((ch) => {
           const code = ch.codePointAt(0) ?? 0;
           // C0/C1 control characters, plus the bidi overrides, isolates and
@@ -311,8 +311,24 @@ export function detectPrTransitions(
           return code !== 0xfeff;
         })
         .join('')
-        .trim()
-        .slice(0, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH);
+        .trim();
+      // The bound counts UTF-16 units (that is what the sidecar validator
+      // measures), but cutting at a unit offset can split an astral character
+      // and persist a lone surrogate. Stop at the last whole code point that
+      // still fits.
+      let units = 0;
+      let end = 0;
+      for (const ch of joined) {
+        if (
+          units + ch.length >
+          SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH
+        ) {
+          break;
+        }
+        units += ch.length;
+        end += ch.length;
+      }
+      const cleaned = joined.slice(0, end);
       if (cleaned.length > 0) out.push(cleaned);
     }
     return out;
