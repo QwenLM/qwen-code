@@ -2207,6 +2207,13 @@ export const ZH: Messages = {
   'scheduledTasks.group.nameRequired': '请输入新分组名称。',
   'scheduledTasks.routing.loading': '正在加载模型和分组…',
   'scheduledTasks.delivery.channel': '投递频道',
+  'scheduledTasks.delivery.addChannel': '添加投递频道',
+  'scheduledTasks.delivery.chooseChannel': '请选择频道',
+  'scheduledTasks.delivery.removeChannel': (v) => `移除 ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    '将成功完成的定时任务的最终回复发送到每个已选目标。',
+  'scheduledTasks.delivery.limit': (v) =>
+    `最多可选择 ${v?.count ?? 0} 个频道。`,
   'scheduledTasks.delivery.configuredGroupHint': '消息会发送到此频道配置的群。',
   'scheduledTasks.delivery.configuredEndpointHint':
     '消息会发送到此频道配置的端点。',

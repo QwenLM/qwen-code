@@ -1765,8 +1765,19 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.group.nameRequired': 'أدخل اسمًا للمجموعة الجديدة.',
   'scheduledTasks.routing.loading': 'جارٍ تحميل النماذج والمجموعات…',
   'scheduledTasks.delivery.channel': 'قناة التسليم',
+  'scheduledTasks.delivery.addChannel': 'إضافة قناة للتسليم',
+  'scheduledTasks.delivery.chooseChannel': 'اختر قناة',
+  'scheduledTasks.delivery.removeChannel': (v) =>
+    `إزالة ${v?.['channel'] ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'أرسل الرد النهائي للتشغيل المجدول الناجح إلى كل وجهة محددة.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `الحد الأقصى لعدد القنوات هو ${v?.['count'] ?? 0}.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'تُرسل الرسائل إلى المجموعة المهيّأة لهذه القناة.',
+  'scheduledTasks.delivery.configuredEndpointHint':
+    'تُرسل الرسائل إلى نقطة النهاية المهيّأة لهذه القناة.',
+  'scheduledTasks.delivery.endpoint': 'نقطة النهاية',
   'scheduledTasks.delivery.configuredHint':
     'تُرسل الرسائل إلى الوجهة المهيّأة لهذه القناة.',
   'scheduledTasks.delivery.useConfiguredDestination': 'استخدام الوجهة المهيّأة',

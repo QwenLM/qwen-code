@@ -2086,7 +2086,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.group.nameRequired': '請輸入新分組名稱。',
   'scheduledTasks.routing.loading': '正在載入模型和分組…',
   'scheduledTasks.delivery.channel': '投遞頻道',
+  'scheduledTasks.delivery.addChannel': '新增投遞頻道',
+  'scheduledTasks.delivery.chooseChannel': '請選擇頻道',
+  'scheduledTasks.delivery.removeChannel': (v) => `移除 ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    '將成功完成的定時任務的最終回覆傳送到每個已選目標。',
+  'scheduledTasks.delivery.limit': (v) =>
+    `最多可選擇 ${v?.count ?? 0} 個頻道。`,
   'scheduledTasks.delivery.configuredGroupHint': '訊息會傳送到此頻道配置的群。',
+  'scheduledTasks.delivery.configuredEndpointHint':
+    '訊息會傳送到此頻道配置的端點。',
+  'scheduledTasks.delivery.endpoint': '端點',
   'scheduledTasks.delivery.configuredHint': '訊息會傳送到此頻道配置的目標。',
   'scheduledTasks.delivery.useConfiguredDestination': '使用已配置的目標',
   'scheduledTasks.delivery.differentConfiguredDestination':
