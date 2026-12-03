@@ -67,7 +67,7 @@ owner 无法结算或修改执行。
 
 派发所有权只能通过 `claimDispatch` 和 `renewDispatch` 转移。有效 claim 排斥
 其他 owner；过期后新 owner 递增 generation，使旧 owner 的更新失效；该接管
-规则只适用于执行从未到达 Runtime 的记录。接管 `EXECUTING` 或
+规则只适用于执行从未到达 Runtime 的记录。尝试认领已过期的 `EXECUTING` 或
 `CANCEL_REQUESTED` 记录不会重新派发：物理 Tool 调用可能仍在运行，因此记录
 转为 `UNKNOWN`，保留过期 claim 供对账，且不授予所有权。`UNKNOWN` 记录不能
 claim 或续租。租约是否过期由 Repository 的时钟判定；多实例适配器必须在
@@ -81,10 +81,14 @@ claim 或续租。租约是否过期由 Repository 的时钟判定；多实例�
 `resolveUnknown` 快照会失效、必须重新读取。在 claim 持有者以真实结果或物理
 停止证据结算之前，取消意图只是建议性的。
 
-恢复路径是 `resolveUnknown`，也是离开 `UNKNOWN` 的唯一出口。它要求完整不可
+显式对账使用 `resolveUnknown`。它要求完整不可
 变身份、当前记录 version 和 `UNKNOWN` 状态，且刻意不需要派发 claim：被接管
 栅栏置为 `UNKNOWN` 的记录，其 claim 按构造已过期，因此适配器不得为它追加
 租约谓词。结算后的记录保留最后一次 claim 供对账。
+
+[接管 Session](managed-runtime-takeover-scan.zh-CN.md) 时，若原 Runtime generation 提供终态证据，
+`resolveUnsettled` 可直接结算 `EXECUTING`、`CANCEL_REQUESTED` 或 `UNKNOWN` 记录。
+它校验身份、version 和状态，并保留原派发 claim。
 
 已结算记录必须包含允许的 execution status、结果和结算时间，并且结算后不可变。
 结果 sequence 不能倒退。活跃 execution 查询以 Runtime Session 为范围，并排除
@@ -106,12 +110,12 @@ workspace 值。调用引用与结果属于 Broker 私有载荷；若没有独�
 - 同一幂等键的并发创建收敛为一次 execution。
 - 有效派发 claim 排斥其他 owner；对从未到达 Runtime 的记录，过期 claim 只能
   以更高 generation 被接管。
-- 结算与 dispatcher 变更要求调用方出示存储的 owner 与 generation 且租约未过期；
+- 在受隔离的派发路径上，结算与 dispatcher 变更要求调用方出示存储的 owner 与 generation 且租约未过期；
   即使 version 匹配，出示旧 generation 的旧 owner 或从未认领的调用方也会被拒绝。
 - 状态迁移不得倒退回 `PREPARED`，且只有 `DISPATCHING` 记录才能被改写为
   `DISPATCHING`；dispatcher 自报的 `EXECUTING` → `UNKNOWN` 保持合法。
-- 接管已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 会将 execution 标记为
-  `UNKNOWN`，而不是重新派发；只有 `resolveUnknown` 能将其结算。
+- 对已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 重试派发会将其隔离到 `UNKNOWN`。
+  接管 Session 时，只要原 Runtime 提供终态证据，一次写入即可直接结算这两种状态。
 - 取消意图不依赖派发 claim，未派发的 execution 立即结算，意图在所有权接管后
   保留，且后续 replacement 不能清除该意图。
 - 结果 sequence 在创建时与 compare-and-set 中都不得倒退。
@@ -125,7 +129,7 @@ workspace 值。调用引用与结果属于 Broker 私有载荷；若没有独�
 - 不能使用过期 generation 续租或修改派发所有权。
 - 在受隔离路径上，不出示存储的派发 owner 与 generation 的调用方不能结算或修改
   execution。
-- 已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 转为 `UNKNOWN`，而不是新的
+- 对已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 重试派发会转为 `UNKNOWN`，而不是新的
   派发。
 - 不持有派发 claim 也能记录取消意图，且意图在所有权接管后保留。
 - 不可变 execution 身份不能通过 compare-and-set 被替换。
