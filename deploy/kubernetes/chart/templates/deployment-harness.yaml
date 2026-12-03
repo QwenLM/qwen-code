@@ -1,10 +1,13 @@
+{{- $internalTlsEnabled := include "managed-agent.internalTlsEnabled" . -}}
 {{- $internalOrigin := include "managed-agent.internalOrigin" . -}}
 {{- $secret := include "managed-agent.secret" . -}}
+{{- $tlsCa := "" -}}
+{{- if $internalTlsEnabled -}}
 {{- $tlsSecretName := include "managed-agent.internalTlsSecret" . -}}
 {{- $tlsSecret := lookup "v1" "Secret" .Release.Namespace $tlsSecretName -}}
-{{- $tlsCa := "" -}}
 {{- if $tlsSecret -}}
 {{- $tlsCa = get (default (dict) $tlsSecret.data) "ca.crt" | default "" -}}
+{{- end -}}
 {{- end -}}
 {{- $rawReplicas := .Values.harness.replicas -}}
 {{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
@@ -74,8 +77,13 @@ spec:
                   fieldPath: metadata.name
             - name: QWEN_MANAGED_HARNESS_WORK_URL
               value: {{ $internalOrigin | quote }}
+            {{- if $internalTlsEnabled }}
             - name: NODE_EXTRA_CA_CERTS
               value: /run/qwen-internal-tls/ca.crt
+            {{- else }}
+            - name: QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP
+              value: 'true'
+            {{- end }}
             - name: QWEN_HOME
               value: /home/node/.qwen
             - name: QWEN_RUNTIME_DIR
@@ -126,9 +134,11 @@ spec:
               mountPath: /workspace
             - name: harness-tmp
               mountPath: /tmp
+            {{- if $internalTlsEnabled }}
             - name: internal-tls-ca
               mountPath: /run/qwen-internal-tls
               readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -139,6 +149,7 @@ spec:
           emptyDir: {}
         - name: harness-tmp
           emptyDir: {}
+        {{- if $internalTlsEnabled }}
         - name: internal-tls-ca
           secret:
             secretName: {{ include "managed-agent.internalTlsSecret" . }}
@@ -146,3 +157,4 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- end }}
