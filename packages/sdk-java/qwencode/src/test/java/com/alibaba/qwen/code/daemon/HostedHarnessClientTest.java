@@ -2082,6 +2082,24 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void rejectsARefFromAnotherHarnessGeneration() {
+        createSessionRoute();
+        HarnessSessionRef oldSession;
+        try (HostedHarnessClient oldClient = newClient()) {
+            oldSession = createSession(oldClient);
+        }
+
+        capabilitiesBody.set(capabilitiesJson(DIGEST, OTHER_BOOT_ID));
+        try (HostedHarnessClient client = newClient()) {
+            HostedHarnessGenerationException failure = assertThrows(
+                    HostedHarnessGenerationException.class,
+                    () -> client.getStatus(oldSession));
+            assertEquals(OTHER_BOOT_ID, failure.getExpectedBootId());
+            assertEquals(BOOT_ID, failure.getActualBootId());
+        }
+    }
+
+    @Test
     void rejectsAResponseFromAnotherHarnessGeneration() {
         server.createContext("/session", exchange -> sendJson(exchange, 200,
                 sessionJson(), true, OTHER_BOOT_ID));

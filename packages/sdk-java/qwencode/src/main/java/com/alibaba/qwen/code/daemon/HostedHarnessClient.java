@@ -2840,7 +2840,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (!capabilities.getBootId().equals(
                 session.getHarnessBootId())) {
             throw new HostedHarnessGenerationException(
-                    session.getHarnessBootId(), capabilities.getBootId());
+                    capabilities.getBootId(), session.getHarnessBootId());
         }
         return session;
     }
