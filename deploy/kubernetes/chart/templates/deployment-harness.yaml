@@ -1,12 +1,18 @@
 {{- $internalOrigin := include "managed-agent.internalOrigin" . -}}
 {{- $secret := include "managed-agent.secret" . -}}
+{{- $tlsSecretName := include "managed-agent.internalTlsSecret" . -}}
+{{- $tlsSecret := lookup "v1" "Secret" .Release.Namespace $tlsSecretName -}}
+{{- $tlsCa := "" -}}
+{{- if $tlsSecret -}}
+{{- $tlsCa = get (default (dict) $tlsSecret.data) "ca.crt" | default "" -}}
+{{- end -}}
 {{- $rawReplicas := .Values.harness.replicas -}}
 {{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
-{{- fail "Set harness.replicas to a positive integer." -}}
+{{- fail "Set harness.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 {{- $replicas := int $rawReplicas -}}
-{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) -}}
-{{- fail "Set harness.replicas to a positive integer." -}}
+{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
+{{- fail "Set harness.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -32,6 +38,9 @@ spec:
         app.kubernetes.io/component: harness
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if $tlsCa }}
+        checksum/internal-tls-ca: {{ $tlsCa | sha256sum }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}

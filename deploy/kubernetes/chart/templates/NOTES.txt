@@ -1,5 +1,8 @@
 Managed Agent exposes a signed API on Service {{ .Release.Name }} (port 8080).
 Control-plane replicas run in Deployment {{ .Release.Name }} ({{ .Values.server.replicas }} replica(s)) and pull-only Hosted Harnesses run independently in Deployment {{ .Release.Name }}-harness ({{ .Values.harness.replicas }} replica(s)), communicating over internal HTTPS Service {{ .Release.Name }}-internal (port 8081) using TLS Secret {{ include "managed-agent.internalTlsSecret" . }}.
+{{- if and .Values.internalTls.existingSecret (empty (lookup "v1" "Secret" .Release.Namespace (include "managed-agent.internalTlsSecret" .))) }}
+Note: Helm could not inspect external TLS Secret {{ .Values.internalTls.existingSecret }} during rendering; ensure it exists in namespace {{ .Release.Namespace }} with ca.crt, tls.crt, and tls.key valid for {{ .Release.Name }}-internal.
+{{- end }}
 {{ if .Values.runtime.enabled }}
 Trusted single-node Workspace files and foreground Shell are enabled (server pinned to 1 replica with Recreate).
 Close every tool Session and confirm physical holders are clear before replacing the server Pod.

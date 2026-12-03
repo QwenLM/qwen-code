@@ -2,11 +2,11 @@
 {{- $secret := include "managed-agent.secret" . -}}
 {{- $rawReplicas := .Values.server.replicas -}}
 {{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
-{{- fail "Set server.replicas to a positive integer." -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 {{- $replicas := int $rawReplicas -}}
-{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) -}}
-{{- fail "Set server.replicas to a positive integer." -}}
+{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 {{- if and .Values.runtime.enabled (ne $replicas 1) -}}
 {{- fail "runtime.enabled requires server.replicas=1 (LOCAL Runtime is pinned to one node and RWO PVCs)." -}}
