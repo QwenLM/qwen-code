@@ -88,6 +88,43 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
 const releaseStepScript = readWorkflow('.github/scripts/run-release-step.sh');
 
 describe('package scripts', () => {
+  it('runs Oxlint in every package-local lint script that delegates to ESLint', () => {
+    // The root flat config hands the rules in `.oxlintrc.json` to Oxlint and
+    // disables them in ESLint, so an ESLint-only package script reports a clean
+    // run without enforcing them. Packages that ship their own flat config
+    // never load that block and stay ESLint-only.
+    const manifests = new Set();
+    for (const pattern of readPackageJson().workspaces ?? []) {
+      if (pattern.startsWith('!')) continue;
+      if (!pattern.endsWith('/*')) {
+        manifests.add(path.join(root, pattern, 'package.json'));
+        continue;
+      }
+      const parent = path.join(root, pattern.slice(0, -2));
+      if (!existsSync(parent)) continue;
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          manifests.add(path.join(parent, entry.name, 'package.json'));
+        }
+      }
+    }
+
+    const offenders = [];
+    for (const manifest of [...manifests].filter(existsSync)) {
+      const directory = path.dirname(manifest);
+      if (readdirSync(directory).some((n) => /^eslint\.config\./.test(n))) {
+        continue;
+      }
+      const { scripts = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+      for (const name of ['lint', 'lint:fix']) {
+        const script = scripts[name];
+        if (!script || !/\beslint\b/.test(script)) continue;
+        if (!/\boxlint\b/.test(script)) offenders.push(`${manifest}:${name}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps documented CI variable defaults in sync with workflows', () => {
     const guide = readWorkflow('docs/developers/development/ci-variables.md');
     const docRows = new Map(
