@@ -320,6 +320,12 @@ export abstract class DeclarativeTool<
   TResult extends ToolResult,
 > implements ToolBuilder<TParams, TResult>
 {
+  declare readonly codeModeResultKind?:
+    | 'paths'
+    | 'entries'
+    | 'matches'
+    | 'shell';
+
   constructor(
     readonly name: string,
     readonly displayName: string,

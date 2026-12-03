@@ -718,7 +718,7 @@ describe('tool response finalization', () => {
       expect(settled).not.toContain('/tmp/shell-call.txt');
       expect(
         codeModeResultText(
-          ToolNames.SHELL,
+          true,
           settled,
           parts,
           shellReceipt(receipt, output, { exit_code: 7 }),

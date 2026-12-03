@@ -5,7 +5,6 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ToolNames } from '../tools/tool-names.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
 import type { ToolResult } from '../tools/tools.js';
@@ -113,12 +112,12 @@ export function getCodeModeResultProjection(
 }
 
 export function codeModeResultText(
-  name: string,
+  isNativeShell: boolean,
   output: string,
   parts: Part[],
   project?: ProjectCodeModeResult,
 ): CodeModeResultFields & { output: string } {
-  if (name !== ToolNames.SHELL) return project?.(output) ?? { output };
+  if (!isNativeShell) return project?.(output) ?? { output };
   // Status-only shell operations, e.g. an intercepted sed edit, have no process output.
   const shell = project?.(output) ?? { output: '', notices: [output] };
   if (shell.output_file) return shell;

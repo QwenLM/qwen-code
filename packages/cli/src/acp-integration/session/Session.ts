@@ -827,6 +827,7 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  isCodeModeShell?: true;
   projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
@@ -20149,7 +20150,18 @@ export class Session implements SessionContext {
                           cancelExecution,
                           { once: true },
                         );
-                        void execute().then(resolve, reject);
+                        const execution =
+                          tool.codeModeResultKind ||
+                          'codeModeOutputSchema' in tool
+                            ? runWithToolCallSource(
+                                {
+                                  kind: 'code_mode',
+                                  signal: activeToolAbortSignal,
+                                },
+                                execute,
+                              )
+                            : execute();
+                        void execution.then(resolve, reject);
                       },
                     );
                   } finally {
@@ -20249,7 +20261,7 @@ export class Session implements SessionContext {
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
                     const project = nested.projectCodeModeResult;
-                    const shell = nestedName === ToolNames.SHELL;
+                    const shell = nested.isCodeModeShell === true;
                     if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
@@ -20283,7 +20295,7 @@ export class Session implements SessionContext {
                       name: nestedName,
                       status: 'success' as const,
                       ...codeModeResultText(
-                        nestedName,
+                        shell,
                         settledText,
                         nestedParts,
                         project,
@@ -20315,18 +20327,7 @@ export class Session implements SessionContext {
                     } else if (executing.size >= maxConcurrency) {
                       await Promise.race(executing);
                     }
-                    const needsSource =
-                      nestedName === ToolNames.SHELL ||
-                      nestedName === ToolNames.GLOB ||
-                      nestedName === ToolNames.LS ||
-                      nestedName === ToolNames.GREP ||
-                      (nestedTool && 'codeModeOutputSchema' in nestedTool);
-                    result = needsSource
-                      ? runWithToolCallSource(
-                          { kind: 'code_mode', signal: nestedSignal },
-                          runNested,
-                        )
-                      : runNested();
+                    result = runNested();
                     const settled = result
                       .then(
                         () => undefined,
@@ -20905,6 +20906,8 @@ export class Session implements SessionContext {
               : undefined;
           return {
             parts: modelResponseParts,
+            ...(codeModeContext &&
+              tool.codeModeResultKind === 'shell' && { isCodeModeShell: true }),
             ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded

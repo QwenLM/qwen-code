@@ -245,6 +245,22 @@ describe('CodeModeOnly exposure', () => {
     for (const name of declared) {
       expect(['exec', 'direct-only']).toContain(getToolExposure(name!));
     }
+    expect(eager).toContain('Pass a glob path directly to read_file');
+    expect(eager).toContain('For run_shell_command');
+
+    for (const name of Object.keys(nativeFields)) {
+      registry.registerTool(new MockTool({ name }));
+    }
+    const overrides = registry.getCodeModeBindingPlan();
+    for (const name of Object.keys(nativeFields)) {
+      const binding = overrides.bindings.find((entry) => entry.name === name)!;
+      expect(describeCodeModeBinding(binding)).toContain(
+        'Promise<CodeModeToolResult>;',
+      );
+    }
+    const description = buildExecDescription(overrides);
+    expect(description).not.toContain('Pass a glob path directly to read_file');
+    expect(description).not.toContain('For run_shell_command');
   });
 
   it('declares search fields and resolves local MCP output schema references', () => {
@@ -254,6 +270,8 @@ describe('CodeModeOnly exposure', () => {
       'mcp__reports__get',
       'read_file',
     );
+    bindings.bindings[0].codeModeResultKind = 'paths';
+    bindings.bindings[1].codeModeResultKind = 'matches';
     bindings.bindings[2].mcpOutput = {
       schema: {
         type: 'object',

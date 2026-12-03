@@ -42,7 +42,7 @@ if (files.paths.length) {
 
 部分工具已在内部生成可组合的数据，例如 LSP 的位置、网页搜索来源、读取文件的行范围、团队任务 ID 和状态、定时任务 ID、生成图片的路径。部分 Agent 列表、目标与记忆工具已经返回 JSON 文本。这些工具继续使用通用返回类型。界面上的差异、未经裁剪的内部记录和 MCP App 的私有元数据有各自的可见性规则。
 
-每个会话按启用的注册工具和允许名单生成签名。`exec` 是入口。`tool_search`、`agent`、向用户提问、切换计划模式或工作树等控制工具继续从顶层调用。隐藏的 `tool_call` 路由不可在 JavaScript 中调用。列目录等可选工具只在已启用时出现在声明中。
+每个会话按启用的注册工具和允许名单生成签名。`exec` 是入口。以下控制工具在注册后从顶层调用：`tool_search`、`agent`、`ask_user_question`、`structured_output`、`enter_plan_mode`、`exit_plan_mode`、`send_message`、`enter_worktree`、`exit_worktree`、`create_sub_session`、`autofix_pr`、`speak_to_user`、`wait_threads`。隐藏的 `tool_call` 路由不可在 JavaScript 中调用。列目录等可选工具只在已启用时出现在声明中。
 
 ## 传递过程
 
