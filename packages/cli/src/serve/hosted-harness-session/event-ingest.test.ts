@@ -61,7 +61,7 @@ function fixture(
           return events.length;
         },
         sessionHeader: { sessionKey: { sessionId: 'session-1' } },
-        readEvents: ({
+        readCommittedEvents: async ({
           afterSequence,
           limit,
         }: {
@@ -71,9 +71,15 @@ function fixture(
           events
             .filter((event) => event.sequence > afterSequence)
             .slice(0, limit),
-        eventsInSequenceRange: (from: number, to: number) =>
-          events.filter(
-            (event) => event.sequence >= from && event.sequence <= to,
+        streamedDeltaMessageIds: (throughSequence: number) =>
+          new Set(
+            events
+              .filter(
+                (event) =>
+                  event.sequence <= throughSequence &&
+                  event.kind === 'message.delta',
+              )
+              .map((event) => event.payload['messageId'] as string),
           ),
       },
     },

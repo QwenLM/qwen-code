@@ -318,21 +318,19 @@ export function registerHostedObservationRoutes({
     let busy = false;
     // Seeded once per stream, then updated as deltas flow: a committed
     // message whose text streamed must not project a second chunk.
-    const streamedDeltaIds = new Set(
-      session.managed.authority
-        .eventsInSequenceRange(1, after)
-        .filter((event) => event.kind === 'message.delta')
-        .map((event) => event.payload['messageId'] as string),
-    );
+    const streamedDeltaIds =
+      session.managed.authority.streamedDeltaMessageIds(after);
     const pump = async (): Promise<void> => {
       if (busy || res.destroyed || res.writableEnded) return;
       if (cursor >= session.managed.authority.committedSequence) return;
       busy = true;
       try {
-        for (const event of session.managed.authority.readEvents({
-          afterSequence: cursor,
-          limit: 256,
-        })) {
+        for (const event of await session.managed.authority.readCommittedEvents(
+          {
+            afterSequence: cursor,
+            limit: 256,
+          },
+        )) {
           const envelope = await eventEnvelope(
             session,
             event,
@@ -510,17 +508,13 @@ export function registerHostedObservationRoutes({
     void (async () => {
       try {
         const events: unknown[] = [];
-        const page = session.managed.authority.readEvents({
+        const page = await session.managed.authority.readCommittedEvents({
           afterSequence: cursor,
           limit,
         });
         const last = page.at(-1)?.sequence ?? cursor;
-        const streamedDeltaIds = new Set(
-          session.managed.authority
-            .eventsInSequenceRange(1, last)
-            .filter((event) => event.kind === 'message.delta')
-            .map((event) => event.payload['messageId'] as string),
-        );
+        const streamedDeltaIds =
+          session.managed.authority.streamedDeltaMessageIds(last);
         for (const event of page)
           events.push(await eventEnvelope(session, event, streamedDeltaIds));
         res.json({
