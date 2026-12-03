@@ -150,7 +150,7 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   ships no `zstd` binary, which silently changes how `actions/cache`
   identifies an entry. Facts established this way are deterministic, like a
   build result — they need no A/B.
-- **Time budget ≈ 110 minutes** of agent time (hard 120-minute kill; install
+- **Time budget ≈ 250 minutes** of agent time (hard 260-minute kill; install
   and build happen before your clock starts and do not eat it). Pick scope
   first (below); when time runs out, ship the report with what ran.
   This budget is large on purpose. It is enough to bisect a threshold
@@ -1485,7 +1485,7 @@ Use the same uploader as CI, from the trusted checkout:
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
   --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
-  <evidence-file> ...
+  <evidence-file.png> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,
@@ -1852,14 +1852,12 @@ List each one the round did not run under _Not covered_, with its workflow
 and job. Instance: the verify lane provisions a JDK only for diffs under
 `packages/sdk-java/` and `packages/managed-agent-server/`, while
 `.github/scripts/managed-agent-gate-scope.mjs` also gives
-`packages/cli/src/serve/` and `packages/core/src/managed-runtime/` the
-`daemon` coverage that runs the `Real daemon E2E / Java 11` job in
-`sdk-java.yml`, so a round with no JDK lists that job under _Not covered_
-for a diff under those paths even when no Java changed. That script splits
-its input on NUL: the gate pipes it the output of
-`git diff --name-only --no-renames -z`. Measured example: a real commit
-touching `packages/cli/src/serve/` and design docs classified as `daemon`
-that way, and as `none` from a newline-separated list.
+`scripts/check-failsafe-reports.js` the `java` coverage that runs the Linux
+Java 21 SDK job in `sdk-java.yml`. A round with no JDK lists that job under
+_Not covered_ for a diff to that script. The scope script splits its input on
+NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`. A
+mixed diff to `scripts/check-failsafe-reports.js` and design docs classifies
+as `java` that way, and as `none` from a newline-separated list.
 
 **Module instructions bind the round, its budget included.** A nested
 `AGENTS.md` may cap local verification time, sometimes naming invoked skills.

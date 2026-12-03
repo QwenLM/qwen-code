@@ -5,6 +5,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import {
   chmodSync,
   cpSync,
@@ -18,6 +19,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -114,6 +116,77 @@ function job(name) {
   return nextJob === -1
     ? workflow.slice(start)
     : workflow.slice(start, start + 1 + nextJob);
+}
+
+function ecsProxyEnv() {
+  return {
+    HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}',
+  };
+}
+
+// `triage` shares its runs-on kill-switch with the proxy: under
+// MAINTAINER_ECS_RUNNER_DISABLED it runs on ubuntu-latest, which has no host
+// bridge, so the endpoint must collapse to empty rather than refuse.
+function ecsProxyEnvOnKillSwitch() {
+  const gate = (name) =>
+    `\${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.${name} || '' }}`;
+  return {
+    HTTP_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    HTTPS_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    ALL_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    NO_PROXY: gate('QWEN_ECS_CONTAINER_NO_PROXY'),
+  };
+}
+
+// The alias step uses `${name^^}`, so executing the body verbatim needs bash 4,
+// which the macOS scripts lane installs. Only that execution is gated; the
+// wiring assertions above it stay unconditional.
+function bashMajorVersion() {
+  const major = spawnSync('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"'], {
+    encoding: 'utf8',
+  });
+  return Number.parseInt(major.stdout, 10) || 0;
+}
+
+function expectLowercaseProxyBootstrap(configuredJob) {
+  const bootstrap = configuredJob.steps.find(
+    (candidate) => candidate.name === 'Configure lowercase proxy aliases',
+  );
+  expect(bootstrap).toBeDefined();
+  expect(configuredJob.steps[0]).toBe(bootstrap);
+  expect(bootstrap.run).toContain('for name in http https all no; do');
+  expect(bootstrap.run).toContain('upper="${name^^}_PROXY"');
+  return bootstrap.run;
+}
+
+function publishLowercaseProxyBootstrap(bootstrapRun) {
+  const temp = mkdtempSync(join(tmpdir(), 'qwen-proxy-aliases-'));
+  const githubEnv = join(temp, 'github-env');
+  try {
+    execFileSync('bash', ['-euo', 'pipefail', '-c', bootstrapRun], {
+      env: {
+        ...process.env,
+        GITHUB_ENV: githubEnv,
+        HTTP_PROXY: 'http://bridge.invalid:3128',
+        HTTPS_PROXY: 'http://bridge.invalid:3128',
+        ALL_PROXY: 'http://bridge.invalid:3128',
+        NO_PROXY: 'localhost,127.0.0.1',
+      },
+      stdio: 'pipe',
+    });
+    const entries = readFileSync(githubEnv, 'utf8').trim().split('\n');
+    expect(entries).toEqual([
+      'http_proxy=http://bridge.invalid:3128',
+      'https_proxy=http://bridge.invalid:3128',
+      'all_proxy=http://bridge.invalid:3128',
+      'no_proxy=localhost,127.0.0.1',
+    ]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 // Executed-harness factory shared by the claim and finalize lifecycle tests
@@ -8618,8 +8691,8 @@ describe('qwen-triage verify hardening round 2', () => {
     );
     expect(rule).toContain('with its workflow and job');
 
-    // The instance holds only while the lane's JDK trigger stays narrower
-    // than the daemon coverage that runs a JDK job in sdk-java.yml.
+    // The example needs a JDK in CI but falls outside the verify lane's
+    // automatic toolchain provisioning.
     const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
     const javaTrigger = resolve.match(
       /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
@@ -8628,25 +8701,16 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(rule).toContain(
       'the verify lane provisions a JDK only for diffs under `packages/sdk-java/` and `packages/managed-agent-server/`',
     );
-    const laneJdk = new RegExp(javaTrigger);
-    for (const dir of [
-      'packages/cli/src/serve/',
-      'packages/core/src/managed-runtime/',
-    ]) {
-      expect(rule).toContain(`\`${dir}\``);
-      expect(managedAgentCoverage([`${dir}index.ts`])).toBe('daemon');
-      expect(laneJdk.test(`${dir}index.ts`)).toBe(false);
-    }
+    const outsideVerify = 'scripts/check-failsafe-reports.js';
+    expect(rule).toContain(`\`${outsideVerify}\``);
+    expect(managedAgentCoverage([outsideVerify])).toBe('java');
+    expect(new RegExp(javaTrigger).test(outsideVerify)).toBe(false);
+    expect(rule).toContain('Linux Java 21 SDK job in `sdk-java.yml`');
     expect(rule).toContain(
-      '`daemon` coverage that runs the `Real daemon E2E / Java 11` job in `sdk-java.yml`',
+      'A round with no JDK lists that job under _Not covered_',
     );
-    expect(rule).toContain(
-      'so a round with no JDK lists that job under _Not covered_ for a diff under those paths even when no Java changed',
-    );
-    const daemonJob = parse(sdkJavaWorkflow).jobs['daemon-e2e'];
-    expect(daemonJob.name).toBe('Real daemon E2E / Java 11');
-    expect(daemonJob.if).toBe(
-      "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
+    expect(parse(sdkJavaWorkflow).jobs.test.strategy.matrix.include).toContain(
+      '{"os":"ubuntu-latest","java":"21"}',
     );
 
     // The script reads NUL-separated paths, so a round that feeds it a
@@ -8667,11 +8731,11 @@ describe('qwen-triage verify hardening round 2', () => {
         input,
         encoding: 'utf8',
       }).stdout.trim();
-    const mixed = ['docs/design/x.md', 'packages/cli/src/serve/a.ts'];
-    expect(classify(mixed.join('\0'))).toBe('daemon');
+    const mixed = ['docs/design/x.md', outsideVerify];
+    expect(classify(mixed.join('\0'))).toBe('java');
     expect(classify(mixed.join('\n'))).toBe('none');
     expect(rule).toContain(
-      'classified as `daemon` that way, and as `none` from a newline-separated list',
+      'as `java` that way, and as `none` from a newline-separated list',
     );
   });
 
@@ -12441,7 +12505,7 @@ describe('qwen-triage tmux lane parity', () => {
   // flag does not override script-shell or hooks.
   it('runs the tmux global install away from the checked-out tree', () => {
     expect(stepIn('tmux-testing', 'Install tmux runner tools')).toContain(
-      '(cd "${RUNNER_TEMP:?}" && npm install -g',
+      '(cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g',
     );
   });
 
@@ -12691,6 +12755,238 @@ describe('qwen-triage tmux lane parity', () => {
 });
 
 describe('qwen-triage pnpm store producer', () => {
+  it('resumes a partial JDK download in a new curl process', async () => {
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    let requests = [];
+    const payload = Buffer.alloc(256 * 1024, 7);
+    const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
+      if (requests.length === 1) {
+        response.writeHead(200, {
+          'content-length': payload.length,
+          'accept-ranges': 'bytes',
+        });
+        response.write(payload.subarray(0, 128 * 1024));
+        setTimeout(() => response.destroy(), 2500).unref();
+        return;
+      }
+      const offset = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1]);
+      if (offset !== 128 * 1024) {
+        response.writeHead(416).end();
+        return;
+      }
+      response.writeHead(206, {
+        'content-length': payload.length - offset,
+        'content-range': `bytes ${offset}-${payload.length - 1}/${payload.length}`,
+      });
+      response.end(payload.subarray(offset));
+    });
+    const temp = mkdtempSync(join(tmpdir(), 'qwen-jdk-resume-'));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      for (const installStep of [producerStep, verifyStep]) {
+        requests = [];
+        rmSync(join(temp, 'jdk.tar.gz'), { force: true });
+        const start = installStep.run.indexOf('jdk_downloaded=false\n');
+        const end = installStep.run.includes('if "$jdk_downloaded" \\\n')
+          ? installStep.run.indexOf('if "$jdk_downloaded" \\\n', start)
+          : installStep.run.includes('[ "$jdk_downloaded" = true ]\n')
+            ? installStep.run.indexOf('[ "$jdk_downloaded" = true ]\n', start)
+            : installStep.run.indexOf('"$jdk_downloaded" || exit 1\n', start);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const script = installStep.run
+          .slice(start, end)
+          .replace(/--max-time (300|120)/, '--max-time 1')
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n"$jdk_downloaded"');
+        await new Promise((resolve, reject) => {
+          const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
+            env: {
+              ...process.env,
+              work: temp,
+              temurin_url: `http://127.0.0.1:${port}/jdk.tar.gz`,
+              PATH: '/usr/bin:/bin',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('error', reject);
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`JDK download failed (${code}): ${stderr}`));
+          });
+        });
+        expect(requests.length).toBeGreaterThanOrEqual(2);
+        expect(requests[0]).toBeNull();
+        expect(requests).toContain('bytes=131072-');
+        expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to a full download when a hop answers a ranged request with 200', async () => {
+    // A hop that ignores Range answers 200 with the whole body; curl reports
+    // 33 ("server does not seem to support byte ranges") and resume can never
+    // make progress. The loop has to drop the partial and restart from zero,
+    // which is what the `curl --retry` it replaced did — otherwise all four
+    // attempts replay the same failure and the toolchain is lost.
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    let requests = [];
+    const payload = Buffer.alloc(256 * 1024, 7);
+    const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
+      // No accept-ranges, no 206: every request gets the full body.
+      response.writeHead(200, { 'content-length': payload.length });
+      response.end(payload);
+    });
+    const temp = mkdtempSync(join(tmpdir(), 'qwen-jdk-range-'));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      for (const installStep of [producerStep, verifyStep]) {
+        requests = [];
+        // A leftover partial makes the first attempt send Range: bytes=N-.
+        writeFileSync(join(temp, 'jdk.tar.gz'), Buffer.alloc(128 * 1024, 1));
+        const marker = '[ "$jdk_downloaded" = true ]\n';
+        const start = installStep.run.indexOf('jdk_downloaded=false\n');
+        expect(start).toBeGreaterThanOrEqual(0);
+        const end = installStep.run.indexOf(marker, start);
+        expect(end).toBeGreaterThan(start);
+        const script = installStep.run
+          .slice(start, end)
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n' + marker);
+        await new Promise((resolve, reject) => {
+          const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
+            env: {
+              ...process.env,
+              work: temp,
+              temurin_url: `http://127.0.0.1:${port}/jdk.tar.gz`,
+              PATH: '/usr/bin:/bin',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('error', reject);
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`JDK download failed (${code}): ${stderr}`));
+          });
+        });
+        // The first attempt resumed the planted partial; the retry started from
+        // zero, so it carried no Range and the file is the full payload.
+        expect(requests[0]).toBe('bytes=131072-');
+        expect(requests[1]).toBeNull();
+        expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  // An unset variable stays empty so existing directly connected runners
+  // retain their behavior; protected hosts opt in with these repo vars.
+  // `triage` is the only lane with the kill-switch fallback, so it is the
+  // only one whose proxy must collapse on the hosted arm.
+  it('passes the optional host proxy into every shared ECS container', () => {
+    const workflows = parse(workflow);
+    const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
+      (text) => parse(text),
+    );
+    const bootstraps = [];
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      expect(workflows.jobs[jobName].env).toEqual(
+        jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
+      );
+      expect(workflows.jobs[jobName].container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(workflows.jobs[jobName]));
+    }
+    for (const producer of producers) {
+      expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
+      expect(producer.jobs.save.container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(producer.jobs.save));
+    }
+    // `container.env` stays clear above, so the aliases have to reach the step
+    // environment file; a bootstrap that writes nothing leaves apt unproxied.
+    // Only this half needs bash 4, so only this half is gated.
+    if (bashMajorVersion() < 4) return;
+    for (const bootstrap of bootstraps) {
+      publishLowercaseProxyBootstrap(bootstrap);
+    }
+  });
+
+  it('keeps the container bridge out of model traffic and PR test workloads', () => {
+    const workflows = parse(workflow);
+    const resolve = workflows.jobs.verify.steps.find(
+      (candidate) => candidate.id === 'pr',
+    );
+    expect(resolve.run).toContain(
+      'env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file"',
+    );
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      const agent = workflows.jobs[jobName].steps.find((candidate) =>
+        candidate.run?.includes('configure_qwen_network() {'),
+      );
+      const configure = agent.run.slice(
+        agent.run.indexOf('configure_qwen_network() {'),
+        agent.run.indexOf(
+          'configure_qwen_network',
+          agent.run.indexOf('configure_qwen_network() {') + 1,
+        ),
+      );
+      expect(configure).toContain(
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+      );
+      const preserveProxy = configure.indexOf('export QWEN_CI_HTTP_PROXY=');
+      const scrub = configure.indexOf('unset HTTPS_PROXY');
+      expect(preserveProxy).toBeGreaterThanOrEqual(0);
+      expect(scrub).toBeGreaterThan(preserveProxy);
+    }
+  });
+
+  it('lets the isolated corepack fetch use the configured proxy', () => {
+    const cache = parse(cacheProducerWorkflow);
+    const populate = cache.jobs.save.steps.find(
+      (candidate) => candidate.name === 'Populate pnpm store',
+    );
+    expect(populate.run).toContain('corepack pnpm install');
+    expect(populate.env.NODE_USE_ENV_PROXY).toBe('1');
+  });
+
   it('saves with the same key and path the triage lanes restore', () => {
     expect(cacheProducerWorkflow).toContain('actions/cache/save@');
     // Prettier may choose single or double quotes depending on inner
@@ -13086,10 +13382,127 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps ten minutes of headroom above the java- and webkit-inclusive worst case', () => {
+  it('keeps 8 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('223 leaves 10m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('223');
+    expect(verify).toContain('405 leaves 8m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('405');
+  });
+
+  it('caps install/build above its measured cost including the retry', () => {
+    const doc = parse(workflow);
+    const prepare = doc.jobs.verify.steps.find((s) => s.id === 'prepare');
+    expect(prepare['timeout-minutes']).toBe(30);
+    expect(job('verify')).toContain('~14.5m median / ~14.8m p90 measured');
+    expect(job('verify')).toContain('prepare cap is');
+  });
+
+  // The published worst case is only a real bound if each browser/Java prepare
+  // download is capped at its TERM+KILL ceiling. Java downloads keep --retry
+  // for resilience but under an outer hard timeout; both Chromium legs carry
+  // the same timeout as WebKit. Each assertion is anchored to its own command
+  // and counted, so deleting one wrapper — or restoring an unbounded
+  // per-attempt retry — reds it rather than passing on a sibling's copy.
+  it('bounds the browser and Java prepare downloads at their ceilings', () => {
+    const toolchain = stepIn('verify', 'Install Java toolchain');
+    // Both downloads: the outer timeout binds the whole retry loop (305s).
+    expect(toolchain).toMatch(
+      /timeout -k 5 300 bash -c '\s+jdk_downloaded=false/,
+    );
+    expect(toolchain).toContain('timeout -k 5 300 curl -fsSL --retry 2');
+    const tools = stepIn('verify', 'Install verify runner tools');
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps chromium',
+    );
+    const browser = stepIn('verify', 'Install evidence browser');
+    // Anchor to the Chromium leg (the step also holds WebKit's identical
+    // prefix), so deleting Chromium's wrapper reds the test.
+    expect(browser).toMatch(
+      /timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_CLI" install chromium/,
+    );
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps webkit',
+    );
+    expect(browser).toMatch(
+      /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
+    );
+    expect(tools).toContain(
+      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+    );
+    expect(tools).toContain(
+      "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
+    );
+  });
+
+  it('lets a stalled Java download retry inside its bounded envelope', async () => {
+    const GNU_TIMEOUT = '/usr/bin/timeout';
+    if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
+    const source = stepIn('verify', 'Install Java toolchain');
+    const downloads = [
+      {
+        path: '/Maven',
+        pattern:
+          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/maven\.tar\.gz"/,
+      },
+    ].map(({ path, pattern }) => {
+      const production = source.match(pattern)?.[1];
+      expect(production, `${path} download wrapper`).toBeDefined();
+      return { path, production };
+    });
+    const attempts = new Map(downloads.map(({ path }) => [path, 0]));
+    const server = http.createServer((request, response) => {
+      const count = (attempts.get(request.url) ?? 0) + 1;
+      attempts.set(request.url, count);
+      if (count === 1) return;
+      response.end('ok\n');
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const children = [];
+    const watchdogs = [];
+    try {
+      await Promise.all(
+        downloads.map(async ({ path, production }) => {
+          const wrapper = `${production
+            .replace('timeout -k 5 300', 'timeout -k 1 6')
+            .replace('--retry-delay 2', '--retry-delay 1')
+            .replace(
+              '--max-time 120',
+              '--max-time 1',
+            )} http://127.0.0.1:${port}${path}`;
+          const args = wrapper.split(' ');
+          const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+          children.push(child);
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          watchdogs.push(setTimeout(() => child.kill('SIGKILL'), 15_000));
+          const result = await new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('close', (code, signal) => resolve({ code, signal }));
+          });
+          expect(result.signal, `${path}: ${stderr}`).toBeNull();
+          expect(result.code, `${path}: ${stderr}`).toBe(0);
+          expect(attempts.get(path), `${path}: ${stderr}`).toBe(2);
+        }),
+      );
+    } finally {
+      for (const watchdog of watchdogs) {
+        clearTimeout(watchdog);
+      }
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    }
   });
 });
 
@@ -13162,7 +13575,12 @@ describe('verify lane path-gated WebKit', () => {
 
   it('clears stale WebKit path marker, downloads WebKit unprivileged, and hands QWEN_VERIFY_WEBKIT to the agent', () => {
     const prepare = stepIn('verify', 'Install and build PR app');
-    expect(prepare).toContain('rm -f /opt/verify-webkit/browser-path');
+    // Best-effort cleanup: the flakiness gate replays this step as the non-root
+    // test harness, where the root-only /opt/verify-webkit makes a bare `rm -f`
+    // die under `set -e` before prepare.log is written.
+    expect(prepare).toContain(
+      'rm -f /opt/verify-webkit/browser-path 2>/dev/null || true',
+    );
 
     const doc = parse(workflow);
     const browserStep = doc.jobs.verify.steps.find(

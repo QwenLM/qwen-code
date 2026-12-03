@@ -3153,8 +3153,7 @@ describe('managed-agent-server e2e runner', () => {
     // of stranding the README's spelling.
     const readme = read('packages/managed-agent-server/README.md');
     const fencedBlocks = fencedShellBlocks(readme);
-    const command =
-      'qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web';
+    const command = 'qwen serve --profile hosted-harness --no-web';
     const launchBlocks = fencedBlocks.filter((block) =>
       block.includes(command),
     );
@@ -3166,15 +3165,11 @@ describe('managed-agent-server e2e runner', () => {
       [
         `${QWEN_SERVER_TOKEN_ENV}="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \\`,
         `${HOSTED_HARNESS_CAPABILITY_DIGEST_ENV}="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \\`,
+        `QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \\`,
+        `QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \\`,
         command,
       ].join('\n') + '\n',
     );
-    // A `$VAR` reference defers to a name the reader was told to export in
-    // the Prerequisites section; a renamed or dropped export there expands
-    // to empty in the reader's shell and the launch dies at startup, so
-    // every name the launch block references must be assigned inside that
-    // section — an assignment in a fence anywhere else in the README never
-    // reaches the reader's shell.
     const prereqStart = readme.indexOf('## Prerequisites');
     const prereqEnd = readme.indexOf('## Public Session lifecycle');
     expect(prereqStart).toBeGreaterThan(-1);
@@ -3197,24 +3192,36 @@ describe('managed-agent-server e2e runner', () => {
         `the launch block references $${match[1]}, which the Prerequisites section does not assign`,
       ).toBe(true);
     }
-    // The validator's input is parsed from the pinned block so the fixture
-    // cannot drift from the documented launch: an edit that drops --no-web
-    // or widens --hostname must redden this oracle, not only the exact-text
-    // pin above. mode stays the constant serve.ts hardcodes — the launch
-    // carries no flag for it — and the deferred `$VAR` credentials stand in
-    // as conforming values so the validator judges the launch's shape rather
-    // than the placeholder spelling.
-    expect(() =>
-      validateHostedHarnessProfile({
-        profile: 'hosted-harness',
-        hostname: /--hostname\s+(\S+)/.exec(launchBlocks[0])[1],
-        port: Number(/--port\s+(\d+)/.exec(launchBlocks[0])[1]),
-        mode: 'http-bridge',
-        token: 'documented-value',
-        serveWebShell: !launchBlocks[0].includes('--no-web'),
-        hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
-      }),
-    ).not.toThrow();
+    expect(launchBlocks[0]).not.toContain('--hostname');
+    expect(launchBlocks[0]).not.toContain('--port');
+    const previousWorkUrl = process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+    const previousInstanceId = process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+    process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = 'http://127.0.0.1:8080';
+    process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = 'local-harness';
+    try {
+      expect(() =>
+        validateHostedHarnessProfile({
+          profile: 'hosted-harness',
+          hostname: '127.0.0.1',
+          port: 0,
+          mode: 'http-bridge',
+          token: 'documented-value',
+          serveWebShell: !launchBlocks[0].includes('--no-web'),
+          hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        }),
+      ).not.toThrow();
+    } finally {
+      if (previousWorkUrl === undefined) {
+        delete process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+      } else {
+        process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = previousWorkUrl;
+      }
+      if (previousInstanceId === undefined) {
+        delete process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+      } else {
+        process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = previousInstanceId;
+      }
+    }
   });
 
   it('pairs the 4171 base-url export with a startup-order note in the dual-path entry', () => {
@@ -3230,10 +3237,6 @@ describe('managed-agent-server e2e runner', () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const slice = readme.slice(start, end);
-    // The export must point at the port the documented launch binds, not at
-    // a second copy of the number: a launch-block port bump mirrored into
-    // the launch pin above would otherwise leave this assertion green while
-    // Spring keeps calling the old port and every Managed Turn fails.
     const launchBlocks = fencedShellBlocks(readme).filter((fenced) =>
       fenced.includes('qwen serve --profile hosted-harness'),
     );
@@ -3241,19 +3244,18 @@ describe('managed-agent-server e2e runner', () => {
       launchBlocks,
       'the README must fence exactly one hosted-harness launch block',
     ).toHaveLength(1);
-    const port = /--port\s+(\d+)/.exec(launchBlocks[0])[1];
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must configure Pull work-poll wiring',
+    ).toContain("QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness'");
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must point the work poll at Spring',
+    ).toContain("QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080'");
     expect(
       slice,
-      'the Spring base URL must point at the port the launch block binds',
-    ).toContain(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    // The caveat sentence is hard-wrapped in the README, so match across the
-    // line break; the fallback is the restart clause, not the bare word
-    // `restart` that any unrelated sentence in the slice could supply.
-    expect(slice.replace(/\s+/g, ' ')).toMatch(
-      /read once at JVM startup|restart it with the override/i,
-    );
+      'the README must no longer ask for a removed Spring Harness base URL',
+    ).not.toContain('QWEN_MANAGED_AGENT_HARNESS_BASE_URL');
     // The by-hand recipe re-anchors Spring to the Prerequisites environment.
     // Without a store descriptor the Harness answers every attach with
     // 400 invalid_managed_session_store, so the store must come on with the
@@ -3275,23 +3277,6 @@ describe('managed-agent-server e2e runner', () => {
       prerequisites,
       'Prerequisites must export the workspace ID that scopes the store',
     ).toMatch(/^export QWEN_MANAGED_AGENT_WORKSPACE_ID='[^']+'$/m);
-    // The base URL is read once at JVM startup: exported below the restart
-    // cue it never reaches the reader's JVM, and every Turn fails while the
-    // recipe reads complete. The cue is hard-wrapped, so compare on the
-    // collapsed slice, and require both positions so neither can pass as -1.
-    const flat = slice.replace(/\s+/g, ' ');
-    const cue = flat.indexOf('restart it with the override');
-    const baseUrlExport = flat.indexOf(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    expect(cue, 'the slice must keep the Spring restart cue').toBeGreaterThan(
-      -1,
-    );
-    expect(baseUrlExport).toBeGreaterThan(-1);
-    expect(
-      baseUrlExport,
-      'the Harness base-url export must precede the Spring restart cue',
-    ).toBeLessThan(cue);
   });
 
   it('keeps the review-corrections merge gates behind the CI-gated Hosted proofs', () => {

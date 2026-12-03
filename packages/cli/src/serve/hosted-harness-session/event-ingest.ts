@@ -66,16 +66,11 @@ export function startHostedEventIngest(options: {
 
   const batch = async (): Promise<{ events: unknown[]; through: number }> => {
     if (seededThrough !== cursor) {
-      streamedDeltaIds = new Set(
-        authority
-          .eventsInSequenceRange(1, cursor)
-          .filter((event) => event.kind === 'message.delta')
-          .map((event) => event.payload['messageId'] as string),
-      );
+      streamedDeltaIds = authority.streamedDeltaMessageIds(cursor);
     }
     const events: unknown[] = [];
     let through = cursor;
-    for (const event of authority.readEvents({
+    for (const event of await authority.readCommittedEvents({
       afterSequence: cursor,
       limit: MAX_EVENTS,
     })) {
@@ -241,7 +236,8 @@ export function registerHostedEventPushRoute(
   epoch: string,
 ): void {
   app.post('/session/:id/events/push', (req, res) => {
-    const session = identity(req, sessions);
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
     if (!session) return error(res, 404, 'hosted_session_not_found');
     const body = object(req.body);
     const turnId = body?.['turnId'];

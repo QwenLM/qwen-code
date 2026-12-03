@@ -257,6 +257,7 @@ describe('settings presentation aliases', () => {
       'setting:status-in-title': 'ui.showStatusInTitle',
       'setting:response-speed': 'ui.showResponseTokensPerSecond',
       'setting:followup-suggestions': 'ui.enableFollowupSuggestions',
+      'setting:followup-suggestion-count': 'ui.followupSuggestionCount',
       'setting:tool-call-details': 'ui.showToolCallDetails',
       'setting:shell-output-limit': 'ui.shellOutputMaxLines',
       'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',

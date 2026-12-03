@@ -15,6 +15,7 @@ import {
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
@@ -453,6 +454,39 @@ it('refuses the resident capability with Session isolation', async () => {
     },
   }));
   await expect(broker.acquire()).rejects.toThrow('scope');
+});
+
+it('admits the external Shell capability with Session isolation and refuses Workspace isolation', async () => {
+  let isolationClass: 'session' | 'workspace' = 'session';
+  const broker = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await broker.acquire();
+  expect(broker.capabilityDigest).toBe(EXTERNAL_SHELL_CAPABILITY_DIGEST);
+
+  isolationClass = 'workspace';
+  const workspaceIsolated = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
 });
 
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {

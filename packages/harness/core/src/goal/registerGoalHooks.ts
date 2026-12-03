@@ -32,7 +32,11 @@ export function getGoalHooksConfiguration(config: Config): Partial<
             type: HookType.Runtime,
             name: 'goal-loop-stop',
             action: (input, options) =>
-              config.getGoalManager().goalLoopStopHook(input, options),
+              config.getGoalManager().goalLoopStopHook(
+                input,
+                options,
+                config.taskRegistry?.all() ?? [],
+              ),
             source: ConfigSource.System,
           },
         ],

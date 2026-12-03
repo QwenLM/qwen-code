@@ -11,23 +11,32 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { act } from 'react';
 import { waitFor } from '../../test-utils/async.js';
+import { editorSettingsManager } from '../editors/editorSettingsManager.js';
+import {
+  coreEvents,
+  isEditorAvailable,
+  isEditorAvailableAsync,
+} from '@qwen-code/core';
 
 vi.mock('@qwen-code/core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/core')>();
+  const actual = await importOriginal<typeof import('@qwen-code/core')>();
   return {
     ...actual,
-    isEditorAvailable: () => true, // Mock to behave predictably in CI
+    isEditorAvailable: vi.fn(() => {
+      throw new Error('synchronous probe during render');
+    }),
+    isEditorAvailableAsync: vi.fn(async () => true),
   };
 });
 
 // Mock editorSettingsManager
 vi.mock('../editors/editorSettingsManager.js', () => ({
   editorSettingsManager: {
-    getAvailableEditorDisplays: () => [
+    getAvailableEditorDisplays: vi.fn(async () => [
+      { name: 'None', type: 'not_set', disabled: false },
       { name: 'VS Code', type: 'vscode', disabled: false },
       { name: 'Vim', type: 'vim', disabled: false },
-    ],
+    ]),
   },
 }));
 
@@ -49,10 +58,24 @@ describe('EditorSettingsDialog', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(
+      editorSettingsManager.getAvailableEditorDisplays,
+    ).mockResolvedValue([
+      { name: 'None', type: 'not_set', disabled: false },
+      { name: 'VS Code', type: 'vscode', disabled: false },
+      { name: 'Vim', type: 'vim', disabled: false },
+    ]);
+    vi.mocked(isEditorAvailableAsync).mockResolvedValue(true);
   });
 
-  const renderWithProvider = async (ui: React.ReactElement) =>
-    renderWithProviders(ui);
+  const renderWithProvider = async (ui: React.ReactElement) => {
+    let view!: Awaited<ReturnType<typeof renderWithProviders>>;
+    await act(async () => {
+      view = await renderWithProviders(ui);
+    });
+    await view.waitUntilReady();
+    return view;
+  };
 
   // skip: 现存失败
   it.skip('renders correctly with tab-based scope selection', async () => {
@@ -78,7 +101,7 @@ describe('EditorSettingsDialog', () => {
 
   it('calls onSelect when an editor is selected', async () => {
     const onSelect = vi.fn();
-    const { lastFrame } = await renderWithProvider(
+    const { lastFrame, stdin, waitUntilReady } = await renderWithProvider(
       <EditorSettingsDialog
         onSelect={onSelect}
         settings={mockSettings}
@@ -87,6 +110,11 @@ describe('EditorSettingsDialog', () => {
     );
 
     expect(lastFrame()).toContain('VS Code');
+    await act(async () => {
+      stdin.write('\r');
+    });
+    await waitUntilReady();
+    expect(onSelect).toHaveBeenCalledWith('vscode', SettingScope.User);
   });
 
   it('switches between User and Project scope tabs on Tab key', async () => {
@@ -164,6 +192,122 @@ describe('EditorSettingsDialog', () => {
 
     const frame = lastFrame() || '';
     expect(frame).toContain('(Also modified');
+  });
+
+  it('renders and exits while both the list and preferred editor probes are pending', async () => {
+    vi.mocked(editorSettingsManager.getAvailableEditorDisplays).mockReturnValue(
+      new Promise(() => {}),
+    );
+    vi.mocked(isEditorAvailableAsync).mockReturnValue(new Promise(() => {}));
+    const onExit = vi.fn();
+    const feedback = vi.spyOn(coreEvents, 'emitFeedback');
+    const view = await renderWithProvider(
+      <EditorSettingsDialog
+        settings={mockSettings}
+        onSelect={vi.fn()}
+        onExit={onExit}
+      />,
+    );
+    expect(view.lastFrame()).toContain('Detecting editors');
+    expect(view.lastFrame()).not.toContain('Not installed');
+    expect(isEditorAvailable).not.toHaveBeenCalled();
+    expect(feedback).not.toHaveBeenCalled();
+    view.rerender(
+      <EditorSettingsDialog
+        settings={mockSettings}
+        onSelect={vi.fn()}
+        onExit={onExit}
+      />,
+    );
+    await act(async () => {
+      view.stdin.write('\t');
+    });
+    await view.waitUntilReady();
+    expect(
+      editorSettingsManager.getAvailableEditorDisplays,
+    ).toHaveBeenCalledTimes(1);
+    expect(isEditorAvailableAsync).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      view.stdin.write('\x1b');
+    });
+    await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+    feedback.mockRestore();
+  });
+
+  it('keeps newer preferred editor results when an earlier probe completes late', async () => {
+    let finishOld!: (available: boolean) => void;
+    vi.mocked(isEditorAvailableAsync).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOld = resolve;
+      }),
+    );
+    const view = await renderWithProvider(
+      <EditorSettingsDialog
+        settings={mockSettings}
+        onSelect={vi.fn()}
+        onExit={vi.fn()}
+      />,
+    );
+    const changedSettings = {
+      forScope: mockSettings.forScope,
+      merged: { general: { preferredEditor: 'vim' } },
+    } as unknown as LoadedSettings;
+    await act(async () => {
+      view.rerender(
+        <EditorSettingsDialog
+          settings={changedSettings}
+          onSelect={vi.fn()}
+          onExit={vi.fn()}
+        />,
+      );
+    });
+    await view.waitUntilReady();
+    await act(async () => {
+      finishOld(false);
+    });
+    await view.waitUntilReady();
+    expect(view.lastFrame()).toContain('Vim.');
+  });
+
+  it('handles detection failures and ignores completion after unmount', async () => {
+    vi.mocked(
+      editorSettingsManager.getAvailableEditorDisplays,
+    ).mockRejectedValueOnce(new Error('probe failed'));
+    vi.mocked(isEditorAvailableAsync).mockRejectedValueOnce(
+      new Error('preference failed'),
+    );
+    const view = await renderWithProvider(
+      <EditorSettingsDialog
+        settings={mockSettings}
+        onSelect={vi.fn()}
+        onExit={vi.fn()}
+      />,
+    );
+    expect(view.lastFrame()).toContain('Unable to detect editors');
+    expect(view.lastFrame()).toContain('Unable to detect');
+    view.unmount();
+
+    let finish!: (
+      items: Awaited<
+        ReturnType<typeof editorSettingsManager.getAvailableEditorDisplays>
+      >,
+    ) => void;
+    vi.mocked(editorSettingsManager.getAvailableEditorDisplays).mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = await renderWithProvider(
+      <EditorSettingsDialog
+        settings={mockSettings}
+        onSelect={vi.fn()}
+        onExit={vi.fn()}
+      />,
+    );
+    pending.unmount();
+    await act(async () => {
+      finish([{ name: 'None', type: 'not_set', disabled: false }]);
+    });
   });
 
   // skip: 现存失败

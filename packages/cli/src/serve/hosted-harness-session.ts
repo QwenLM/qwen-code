@@ -65,6 +65,9 @@ export function registerHostedHarnessSessionRoutes(
 ): {
   owns: (id: string) => boolean;
   accepting: () => boolean;
+  beginDrain: () => void;
+  instanceState: () => 'ACCEPTING' | 'QUIESCING' | 'DRAINED';
+  isDrained: () => boolean;
   freeClaimSlots: () => number;
   stopWriterRenewal: (id: string) => void;
   beginOperation?: () => () => void;
@@ -338,6 +341,12 @@ export function registerHostedHarnessSessionRoutes(
 
   return {
     accepting: acceptingWork,
+    beginDrain: () => {
+      instance?.beginDrain();
+    },
+    instanceState: () => instance?.snapshot().state ?? 'ACCEPTING',
+    isDrained: () =>
+      instance ? instance.snapshot().state === 'DRAINED' : sessions.size === 0,
     freeClaimSlots: () => {
       if (!acceptingWork()) return 0;
       const max = options?.maxSessions;

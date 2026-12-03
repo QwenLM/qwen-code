@@ -251,6 +251,11 @@ const ACTIVE_TOOLBAR_ACTIONS = [
 const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
+const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
+
+function followupKey(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
 
 interface ChatEditorProps {
   onSubmit: (
@@ -418,6 +423,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  /** Ranked prompts displayed as chips above the composer. Clicking one
+   * submits its text through this composer's own submit route. */
+  followupSuggestions?: string[];
   sessionId?: string;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
@@ -2216,6 +2224,7 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      followupSuggestions = EMPTY_FOLLOWUP_SUGGESTIONS,
       sessionId,
       sessionName,
       composerInput,
@@ -2232,6 +2241,11 @@ export const ChatEditor = memo(
       compactOverlays = false,
       onCollapseComposer,
     } = props;
+
+    const followupChipFiringRef = useRef(false);
+    useEffect(() => {
+      followupChipFiringRef.current = false;
+    }, [followupSuggestions]);
 
     const {
       renderComposerToolbarStart: ToolbarStart,
@@ -4049,8 +4063,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -4665,6 +4681,52 @@ export const ChatEditor = memo(
       touchFollowupCompletionRaw.length > core.mobileComposer.value.length
         ? touchFollowupCompletionRaw
         : null;
+
+    const followupChipsRow = followupSuggestions.length > 0 && (
+      <div
+        className={styles.followupChips}
+        data-web-shell-followup-chips
+        role="group"
+        aria-label={t('chat.followupSuggestions')}
+      >
+        <div className={styles.followupChipList}>
+          {followupSuggestions.map((text) => (
+            <button
+              key={followupKey(text)}
+              type="button"
+              className={styles.followupChip}
+              data-web-shell-followup-chip
+              disabled={core.submitBlocked}
+              title={text}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                // A bubble would reach the composer surface handler and
+                // refocus it, popping the keyboard back up on touch.
+                event.stopPropagation();
+                if (followupChipFiringRef.current) return;
+                followupChipFiringRef.current = true;
+                const commit = onDismissFollowup ?? (() => {});
+                try {
+                  // Keep the row alive when the submit is refused; the
+                  // latch is released after this gesture so the click can
+                  // be retried once the host is ready.
+                  core.selectFollowupChip(text, commit);
+                } finally {
+                  // Same latch scope as the followup hook's
+                  // `onFireFollowup`: a same-tick double click still
+                  // submits once, but the row is never dead afterwards.
+                  queueMicrotask(() => {
+                    followupChipFiringRef.current = false;
+                  });
+                }
+              }}
+            >
+              <span className={styles.followupChipText}>{text}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
 
     const primaryInput = (
       <>
@@ -5613,6 +5675,7 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
+            {followupChipsRow}
             <div className={styles.inputRow}>
               {isSimple && renderAddMenu()}
               {primaryInput}

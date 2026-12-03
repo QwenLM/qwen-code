@@ -5,12 +5,26 @@
  */
 
 import * as os from 'node:os';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import {
+  SUBSCRIPTION_MODELS_CACHED,
+  SUBSCRIPTION_MODELS_UNAVAILABLE,
+} from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import {
+  requireTrustedWorkspaceRuntime,
+  resolveWorkspaceRuntimeFromParam,
+  sendGenerationClosedError,
+} from '../workspace-route-runtime.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   findModelConfiguration,
   findModelConfigurationForDeletion,
   isConversationModelConfiguration,
   isImageModelConfiguration,
   listModelConfigurations,
+  listImageModelConfigurations,
 } from '../model-configuration.js';
 import type { Application, Request, Response } from 'express';
 import {
@@ -21,6 +35,7 @@ import {
 import {
   LoadedSettings,
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
 } from '../../config/settings.js';
 import { buildRuntimeEnvironment } from '../../config/environment.js';
@@ -44,7 +59,6 @@ import {
   type WorkspaceSettingsWrite,
 } from '../workspace-service/types.js';
 import type { ServeModelProviderRuntimeSyncResult } from '../types.js';
-import { sendGenerationClosedError } from '../workspace-route-runtime.js';
 
 type PersistSettings = (
   workspace: string,
@@ -64,6 +78,7 @@ function scopeToWire(scope: SettingScope): string {
 
 export interface WorkspaceModelsRouteDeps {
   boundWorkspace: string;
+  workspaceRegistry?: WorkspaceRegistry;
   env?: Readonly<Record<string, string | undefined>>;
   baseEnv?: Readonly<Record<string, string | undefined>>;
   isWorkspaceTrusted?: () => boolean;
@@ -159,6 +174,98 @@ export function registerWorkspaceModelsRoutes(
     broadcastSettingsChanged,
     parseAndValidateClientId,
   } = deps;
+
+  const imageModels = async (
+    res: Response,
+    cwd: string,
+    trusted: boolean | undefined,
+    environment: Readonly<NodeJS.ProcessEnv>,
+    assertOpen: () => void,
+  ) => {
+    const controller = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      assertOpen();
+      const session = new QwenSubscriptionSession();
+      const identity = session.getIdentity();
+      let modelCatalogWarning: string | undefined;
+      let includeSubscription = true;
+      if (identity) {
+        try {
+          const result = await session.getScenes(controller.signal);
+          if (result.cached) modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          if (
+            error instanceof SubscriptionOAuthError &&
+            (error.stage || !error.status || error.status < 500)
+          ) {
+            includeSubscription = false;
+            modelCatalogWarning = subscriptionErrorMessage(error);
+          } else {
+            modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+          }
+        }
+      }
+      assertOpen();
+      if (session.getIdentity() !== identity) {
+        includeSubscription = false;
+        modelCatalogWarning = subscriptionErrorMessage(
+          new SubscriptionOAuthError('session_changed', 401),
+        );
+      }
+      const loaded = readSettingsSnapshot(cwd, {
+        environment,
+        workspaceTrusted: trusted !== false,
+      });
+      res.json({
+        models: listImageModelConfigurations(loaded, includeSubscription),
+        ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
+      });
+    } catch (error) {
+      if (controller.signal.aborted || sendGenerationClosedError(res, error))
+        return;
+      res
+        .status(
+          error instanceof SubscriptionOAuthError ? (error.status ?? 401) : 500,
+        )
+        .json({
+          error:
+            error instanceof SubscriptionOAuthError
+              ? subscriptionErrorMessage(error)
+              : SUBSCRIPTION_MODELS_UNAVAILABLE,
+        });
+    }
+  };
+  app.get('/workspace/image-models', (_req, res) => {
+    const assertOpen = deps.captureGenerationAssertion?.() ?? (() => {});
+    return imageModels(
+      res,
+      boundWorkspace,
+      deps.isWorkspaceTrusted?.(),
+      deps.env ?? {},
+      assertOpen,
+    );
+  });
+  if (deps.workspaceRegistry) {
+    app.get('/workspaces/:workspace/image-models', (req, res) => {
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry!,
+        req,
+        res,
+      );
+      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+      return imageModels(
+        res,
+        runtime.workspaceCwd,
+        runtime.trusted,
+        runtime.env.effectiveEnv ?? {},
+        () => runtime.generationGuard?.assertOpen(),
+      );
+    });
+  }
 
   app.get('/workspace/models', (_req, res) => {
     try {
@@ -561,6 +668,7 @@ export function registerWorkspaceModelsRoutes(
             });
           }
           for (const key of [
+            'voiceModel',
             'imageModel',
             'advisorModel',
             'visionModel',
@@ -581,6 +689,12 @@ export function registerWorkspaceModelsRoutes(
             const endpoint =
               separator < 0 ? undefined : value.slice(separator + 1);
             if (
+              key === 'voiceModel' &&
+              !selector?.authType &&
+              endpoint === undefined
+            )
+              continue;
+            if (
               selector?.modelId === removedModelId &&
               (!selector.authType || selector.authType === parsed.authType) &&
               (endpoint === undefined || endpoint === (removedBaseUrl ?? '')) &&
@@ -589,19 +703,21 @@ export function registerWorkspaceModelsRoutes(
                   (!selector.authType || authType === selector.authType) &&
                   (endpoint === undefined ||
                     endpoint === (model.baseUrl ?? '')) &&
-                  (key === 'imageModel'
-                    ? isImageModelConfiguration(model)
-                    : key === 'fastModel'
-                      ? !model.imageOnly &&
-                        !model.voiceOnly &&
-                        !model.realtimeOnly &&
-                        !model.visionOnly
-                      : key === 'visionModel'
+                  (key === 'voiceModel'
+                    ? true
+                    : key === 'imageModel'
+                      ? isImageModelConfiguration(model, authType)
+                      : key === 'fastModel'
                         ? !model.imageOnly &&
                           !model.voiceOnly &&
                           !model.realtimeOnly &&
-                          !model.fastOnly
-                        : isConversationModelConfiguration(model)),
+                          !model.visionOnly
+                        : key === 'visionModel'
+                          ? !model.imageOnly &&
+                            !model.voiceOnly &&
+                            !model.realtimeOnly &&
+                            !model.fastOnly
+                          : isConversationModelConfiguration(model)),
               )
             ) {
               writes.push({ scope: selectionScope, key, value: '' });

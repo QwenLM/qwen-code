@@ -2,7 +2,7 @@
 
 exports[`coreTools snapshots > snapshot for tool: AskUserQuestion 1`] = `
 {
-  "description": "Use this tool only when you are blocked on a decision that is genuinely the user's to make: one you cannot resolve from the request, the code, or sensible defaults.
+  "description": "In Plan mode, use this tool to clarify requirements and compare approaches before finalizing the plan; you do not need to wait until all independent work is blocked. Outside Plan mode, use this tool only when you are blocked on a decision that is genuinely the user's to make: one you cannot resolve from the request, the code, or sensible defaults.
 
 Usage notes:
 - Users will always be able to select "Other" to provide custom text input
@@ -37,6 +37,16 @@ Plan mode note: To switch into plan mode, use EnterPlanMode (not this tool). Onc
           "type": "string",
         },
         "description": "User answers collected by the permission component",
+        "type": "object",
+      },
+      "metadata": {
+        "description": "Optional metadata for tracking and analytics purposes. Not displayed to user.",
+        "properties": {
+          "source": {
+            "description": "Optional identifier for the source of this question (e.g., "remember" for /remember command). Used for analytics tracking.",
+            "type": "string",
+          },
+        },
         "type": "object",
       },
       "questions": {
@@ -797,7 +807,7 @@ exports[`coreTools snapshots > snapshot for tool: Write 1`] = `
 
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
-- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.
+- If this is an existing file outside the working directory, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not.
 - Prefer the Edit tool for modifying existing files — it only sends the diff. Only use this tool to create new files or for complete rewrites.
 - NEVER create documentation files (*.md) or README files unless explicitly requested by the User.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.",
