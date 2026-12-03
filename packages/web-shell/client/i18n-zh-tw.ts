@@ -1184,6 +1184,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'at.category.extensions.description': '引用已啟用擴充',
   'at.category.files': '檔案',
   'at.category.files.description': '引用工作區檔案',
+  'at.category.sessions': '工作階段',
+  'at.category.sessions.description': '引用工作區先前的工作階段',
   'at.files.upload': '上傳檔案',
   'at.files.upload.description': '上傳檔案到此資料夾',
   'composer.upload.pending': '等待中',
@@ -6041,7 +6043,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'collab.runtime.joinCli': '也可以在這臺電腦的終端裡執行：',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式介面',
   'settings.description.experimental.generatedUi':
-    '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。重新建立所屬會話後生效。',
+    '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。關閉後立即作用於執行中的會話；在關閉狀態下啟動的會話，需要重新建立才能開啟。',
 
   'settings.models.editWindow': '供應商視窗上限',
   'settings.modelPreferences.title': '模型預設設定',

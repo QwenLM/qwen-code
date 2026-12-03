@@ -4046,8 +4046,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
