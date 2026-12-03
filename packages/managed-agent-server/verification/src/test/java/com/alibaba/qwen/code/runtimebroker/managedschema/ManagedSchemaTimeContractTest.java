@@ -58,6 +58,7 @@ class ManagedSchemaTimeContractTest {
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
             "ma_terminal_ticket=expires_at,gmt_create",
             "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified",
+            "ma_harness_contract=lease_until,gmt_create,gmt_modified",
             "ma_acp_connection=control_lease_until,closed_at,expires_at,gmt_create,gmt_modified",
             "ma_acp_session_binding=stream_lease_until,stream_closed_at,prompt_admitted_at,gmt_create,gmt_modified",
             "ma_acp_control_request=gmt_create,gmt_modified");
@@ -86,7 +87,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(108, count);
+        assertEquals(111, count);
         assertAll(checks);
     }
 
