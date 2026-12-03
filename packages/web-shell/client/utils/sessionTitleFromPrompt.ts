@@ -7,6 +7,7 @@ const BUILTIN_COMPOSER_TAG_KINDS = new Set<string | undefined>([
   'extension',
   'file',
   'mcp',
+  'session',
   'skill',
 ]);
 

@@ -31,6 +31,11 @@ describe('titleFromPrompt', () => {
         { ...annotation, reference: { id: 'file', kind: 'file' } },
       ]),
     ).toBe(text);
+    expect(
+      titleFromPrompt(text, [
+        { ...annotation, reference: { id: 'session', kind: 'session' } },
+      ]),
+    ).toBe(text);
   });
 
   it('keeps a slash command that carries arguments', () => {

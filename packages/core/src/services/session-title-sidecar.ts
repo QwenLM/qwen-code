@@ -34,6 +34,7 @@ const BUILTIN_COMPOSER_TAG_KINDS = new Set<unknown>([
   'extension',
   'file',
   'mcp',
+  'session',
   'skill',
 ]);
 

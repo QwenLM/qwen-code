@@ -208,21 +208,35 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
+  const tagExpansion = 'Internal instructions for the deployment checklist';
+  const sessionReference = '@session:550e8400-e29b-41d4-a716-446655440001';
   it.each([
     {
+      expansion: tagExpansion,
       suffix: '\n\nReview the rollout',
       reference: { id: 'deployment', label: 'Deployment checklist' },
       label: 'Deployment checklist Review the rollout',
     },
     {
+      expansion: tagExpansion,
       suffix: '',
       reference: { id: 'deployment', value: 'Deployment checklist' },
       label: 'Deployment checklist',
     },
+    {
+      expansion: sessionReference,
+      suffix: '',
+      reference: {
+        id: sessionReference,
+        kind: 'session',
+        value: 'Earlier session',
+        serialized: sessionReference,
+      },
+      label: sessionReference,
+    },
   ])(
-    'uses "$label" as the custom-tag session label',
-    async ({ suffix, reference, label }) => {
-      const expansion = 'Internal instructions for the deployment checklist';
+    'uses "$label" as the session label for a reference',
+    async ({ expansion, suffix, reference, label }) => {
       const prompt = expansion + suffix;
       service.recordUserMessage([{ text: prompt }], undefined, {
         displayText: prompt,
