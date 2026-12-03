@@ -2354,11 +2354,39 @@ describe.skipIf(!liveProbe.ok)(
     });
 
     it('R1: certifies a workload that ran and returned non-zero, but never one that failed to start', () => {
-      for (const [label, cmd, shouldCertify] of [
+      for (const [label, cmd, shouldCertify, setup] of [
         ['true', ['/usr/bin/true'], true],
         ['false', ['/usr/bin/false'], true],
         ['sh-exit-7', ['/usr/bin/sh', '-c', 'exit 7'], true],
+        // Negative control for the F1 fix: a workload that really ran and
+        // exited 126/127 itself must still be certified. Refusing on the exit
+        // code alone would punish these two.
+        ['sh-exit-126', ['/usr/bin/sh', '-c', 'exit 126'], true],
+        ['sh-exit-127', ['/usr/bin/sh', '-c', 'exit 127'], true],
         ['exec-missing', ['/nonexistent-r1-probe-xyz'], false],
+        // F1 (round-20): resolvability is not executability. Both shapes below
+        // resolve under `command -v`, so the marker used to be written before
+        // exec failed and the round was certified anyway.
+        [
+          'bad-interpreter',
+          ['/usr/bin/true'],
+          false,
+          (artifactDir, guestArt) => {
+            const p = join(artifactDir, 'bad-interp.sh');
+            writeFileSync(p, '#!/nonexistent-r1-interp\necho hi\n');
+            chmodSync(p, 0o755);
+            return [`${guestArt}/bad-interp.sh`];
+          },
+        ],
+        [
+          'directory-command',
+          ['/usr/bin/true'],
+          false,
+          (artifactDir, guestArt) => {
+            mkdirSync(join(artifactDir, 'a-directory'), { recursive: true });
+            return [`${guestArt}/a-directory`];
+          },
+        ],
       ]) {
         const root = makeTempDir('vbw-r1-');
         const ctxDir = join(root, 'ctx');
@@ -2374,6 +2402,9 @@ describe.skipIf(!liveProbe.ok)(
         mkdirSync(artifactDir, { recursive: true });
         const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
         seedPassingArtifacts(artifactDir, headOid);
+        const actualCmd = setup
+          ? setup(artifactDir, '/work/tmp/pr18900-verify-20261201-120002')
+          : cmd;
         const res = spawnSync(
           process.execPath,
           [
@@ -2390,7 +2421,7 @@ describe.skipIf(!liveProbe.ok)(
             '--pr-clone',
             prClone,
             '--',
-            ...cmd,
+            ...actualCmd,
           ],
           { encoding: 'utf8', timeout: 60000 },
         );

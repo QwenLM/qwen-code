@@ -1312,10 +1312,24 @@ export function buildBwrapLaunchPlan({
       : `"${guestNodePath}" ${PROXY_BRIDGE_GUEST_PATH} ${proxyBridgePort} /proxy/model.sock ${bridgeReadyPath} &\n` +
         `i=0\nwhile [ ! -f ${bridgeReadyPath} ] && [ "$i" -lt 200 ]; do i=$((i+1)); sleep 0.05; done\n` +
         `[ -f ${bridgeReadyPath} ] || exit 127\n`;
+  // Resolvability is not executability: `command -v` accepts a directory on
+  // some shells and accepts a script whose shebang interpreter is absent, and
+  // in both cases exec fails after the marker would have been written. Require
+  // a regular file and, for a script, an interpreter that is actually there.
+  // This refuses the two shapes without penalising a workload that legitimately
+  // exits 126/127 itself.
+  const execProbe =
+    'p=$(command -v "$1") || exit 127\n' +
+    '[ -f "$p" ] || exit 126\n' +
+    'sb=$(head -c 256 "$p" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
+    'if [ -n "$sb" ]; then\n' +
+    '  interp=$(printf \'%s\\n\' "$sb" | { read -r a rest; printf \'%s\' "$a"; })\n' +
+    '  [ -x "$interp" ] || exit 127\n' +
+    'fi\n';
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',
-    `if command -v "$1" >/dev/null 2>&1; then\n${bridgeBlock}: > "$0"; exec "$@"\nfi\nexit 127`,
+    `${execProbe}${bridgeBlock}: > "$0"; exec "$@"`,
     guestMarkerPath,
     ...command,
   );
