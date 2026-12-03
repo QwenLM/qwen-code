@@ -187,8 +187,6 @@ public final class ToolPublicationCollector {
     private boolean renew(Claim claim) {
         return transactions.execute(
                 status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
                     long now = ToolPublicationRetentionStore.now(jdbc);
                     return jdbc.update(
                                     "UPDATE ma_operation SET claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND operation_kind = 'CAPTURE_GC' AND state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
@@ -204,19 +202,15 @@ public final class ToolPublicationCollector {
 
     private void defer(Claim claim) {
         transactions.executeWithoutResult(
-                status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
-                    jdbc.update(
-                            "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
-                                + " available_at = ?, failure_code = 'collection_retry', state ="
-                                + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
-                                + " 'CAPTURE_GC' AND claim_owner = ? AND claim_generation = ?",
-                            ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
-                            operationKey(claim.tenant(), claim.scope(), claim.publication()),
-                            owner,
-                            claim.generation());
-                });
+                status -> jdbc.update(
+                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
+                            + " available_at = ?, failure_code = 'collection_retry', state ="
+                            + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
+                            + " 'CAPTURE_GC' AND claim_owner = ? AND claim_generation = ?",
+                        ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
+                        operationKey(claim.tenant(), claim.scope(), claim.publication()),
+                        owner,
+                        claim.generation()));
     }
 
     private Claim claim() {

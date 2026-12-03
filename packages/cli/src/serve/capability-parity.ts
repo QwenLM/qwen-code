@@ -299,6 +299,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_UNARCHIVE',
   },
+  session_delete_idle_guard: {
+    standing: 'managed',
+    evidence: 'surface:SESSION_DELETE',
+  },
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),
