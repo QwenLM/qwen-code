@@ -9095,8 +9095,8 @@ export function registerSessionRoutes(
           res.status(200).json(status);
           return;
         }
-        // The daemon, not the child, reports these launches back, so it
-        // lists them here beside the child's own tasks.
+        // The daemon, not the child, follows these launches, so it lists
+        // them here beside the child's own tasks.
         const launcher = (
           req.app.locals as {
             subSessionLauncherFor?: (

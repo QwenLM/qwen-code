@@ -116,6 +116,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed sub-session send surface',
   ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
+  session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
   ),
@@ -521,6 +522,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:CHANNEL_DELIVERY_GET',
   },
+  scheduled_task_multi_delivery: NO_MANAGED_EQUIVALENT(
+    'no Managed multi-destination scheduled-task delivery contract',
+  ),
   channel_reload: NO_MANAGED_EQUIVALENT('no Managed channel reload route'),
   channel_control: NO_MANAGED_EQUIVALENT('no Managed channel control route'),
   channel_management: { standing: 'managed', evidence: 'surface:CHANNEL_LIST' },

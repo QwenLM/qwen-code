@@ -332,7 +332,7 @@ export interface DaemonArtifactChangedData {
 }
 
 /**
- * A `sent` launch the daemon reports back to `sessionId` started or settled.
+ * A launch `sessionId` made that the daemon follows started or settled.
  * A hint: re-read `GET /session/:id/tasks?includeSubSessions=true`. Fanned
  * out to every session in the caller's workspace, so filter by `sessionId`.
  */
@@ -855,7 +855,13 @@ export type DaemonChannelDeliveryErrorCode =
 
 type DeliveryResultSource =
   | { source: 'prompt'; promptId: string }
-  | { source: 'scheduled'; taskId: string; firedAt: number };
+  | {
+      source: 'scheduled';
+      taskId: string;
+      firedAt: number;
+      /** Identifies the Channel on per-destination batch results. */
+      channelName?: string;
+    };
 
 export type DaemonChannelDeliveryResultData =
   | ({
@@ -3361,6 +3367,7 @@ function isChannelDeliveryResultData(
         'promptId',
         'taskId',
         'firedAt',
+        'channelName',
         'code',
         'error',
       ].includes(key),
@@ -3371,11 +3378,14 @@ function isChannelDeliveryResultData(
   const correlationValid =
     (value['source'] === 'prompt' &&
       isNonEmptyString(value['promptId']) &&
+      value['channelName'] === undefined &&
       value['taskId'] === undefined &&
       value['firedAt'] === undefined) ||
     (value['source'] === 'scheduled' &&
       isNonEmptyString(value['taskId']) &&
       isFiniteNumber(value['firedAt']) &&
+      (value['channelName'] === undefined ||
+        isNonEmptyString(value['channelName'])) &&
       value['promptId'] === undefined);
   if (!correlationValid) return false;
   if (value['status'] === 'failed') {

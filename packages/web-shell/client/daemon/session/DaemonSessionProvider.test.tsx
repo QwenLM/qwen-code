@@ -21941,20 +21941,31 @@ describe('DaemonSessionProvider', () => {
       );
       let capability: ContextType<typeof McpAppGeneratedUiContext>;
       let actions: DaemonSessionActions | undefined;
+      let generatedUiOwner: ContextType<typeof McpAppGeneratedUiOwnerContext>;
+      const invalidations: McpAppGeneratedUiInvalidation[] = [];
       function Harness() {
         capability = useContext(McpAppGeneratedUiContext);
         actions = useDaemonActions();
+        generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
+        const subscribe = generatedUiOwner?.subscribeInvalidation;
+        useLayoutEffect(
+          () => subscribe?.((event) => invalidations.push(event)),
+          [subscribe],
+        );
         return null;
       }
       await renderWithProvider(<Harness />, { autoConnect: true });
       expect(capability?.status.enabled).toBe(true);
       expect(context).toHaveBeenCalledTimes(2);
+      invalidations.length = 0;
       return {
         context,
         responses,
         changes,
         capability: () => capability,
         actions: () => requireActions(actions),
+        owner: () => requireActions(generatedUiOwner?.source),
+        invalidations,
       };
     }
 
@@ -22003,7 +22014,7 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.generatedUi'])(
+    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();
@@ -22018,6 +22029,43 @@ describe('DaemonSessionProvider', () => {
         expect(fixture.capability()?.status.enabled).toBe(true);
       },
     );
+
+    it('keeps Generated UI cards after an overridden user setting and revokes them on a session policy update', async () => {
+      const fixture = await setupPolicySession(2);
+      const owner = fixture.owner();
+      const captured = owner.captureOwner();
+      expect(captured.isCurrent()).toBe(true);
+      await act(async () => {
+        fixture.changes[0]!.resolve({
+          ...policyEvent,
+          data: {
+            key: 'experimental.generatedUi',
+            scope: 'user',
+            value: false,
+          },
+        });
+        await flushPromises();
+      });
+      expect(fixture.capability()?.status.enabled).toBe(true);
+      expect(fixture.invalidations).toEqual([]);
+      expect(captured.isCurrent()).toBe(true);
+
+      await act(async () => {
+        fixture.changes[1]!.resolve({ ...policyEvent, data: { key: 'mcp' } });
+        await flushPromises();
+      });
+      expect(fixture.invalidations).toEqual([
+        { scopeId: owner.scopeId, reason: 'policy' },
+      ]);
+      expect(fixture.capability()).toBeUndefined();
+      expect(captured.isCurrent()).toBe(false);
+
+      await act(async () => {
+        fixture.responses[0]!.resolve(reply(false));
+        await flushPromises();
+      });
+      expect(fixture.capability()?.status.enabled).toBe(false);
+    });
 
     it('ignores an older enabled read after a newer policy disables the idle owner', async () => {
       const fixture = await setupPolicySession(2);
