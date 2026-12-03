@@ -22,6 +22,34 @@ import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 
+describe('specialized workflow triggers', () => {
+  it.each(['pull_request', 'push'])(
+    'validates Landlock dependency changes on %s',
+    (event) => {
+      const workflow = parse(
+        readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
+      );
+      expect(workflow.on[event].paths).toEqual(
+        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
+      );
+    },
+  );
+
+  it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
+    'groups %s PR updates together and keeps distinct push commits queued',
+    (file) => {
+      const workflow = parse(
+        readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
+      );
+      expect(workflow.concurrency).toEqual({
+        group:
+          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+        'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+      });
+    },
+  );
+});
+
 describe('TUI product evidence', () => {
   const workflow = parse(
     readFileSync('.github/workflows/tui-parity.yml', 'utf8'),
