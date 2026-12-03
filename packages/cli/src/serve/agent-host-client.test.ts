@@ -488,10 +488,10 @@ it('writes remote Qwen turn bindings under the workspace runtime dir', async () 
 });
 
 it('scopes remote Qwen turn bindings to the runtime dir through the connection', async () => {
-  let dirDuringWrite: string | undefined;
+  const dirsDuringWrite: string[] = [];
   const writeMock = vi.mocked(updateSessionAgents);
   writeMock.mockImplementation(async () => {
-    dirDuringWrite = Storage.getRuntimeBaseDir();
+    dirsDuringWrite.push(Storage.getRuntimeBaseDir());
     return {} as Awaited<ReturnType<typeof updateSessionAgents>>;
   });
   try {
@@ -511,7 +511,9 @@ it('scopes remote Qwen turn bindings to the runtime dir through the connection',
         await vi.waitFor(() => expect(coordinator.results).toHaveLength(1), {
           timeout: 5_000,
         });
-        expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
+        const runtimeDir = path.resolve(sessionRuntimeBaseDir);
+        expect(dirsDuringWrite.length).toBeGreaterThanOrEqual(2);
+        expect(dirsDuringWrite.every((dir) => dir === runtimeDir)).toBe(true);
       },
       { sessionRuntimeBaseDir },
     );
