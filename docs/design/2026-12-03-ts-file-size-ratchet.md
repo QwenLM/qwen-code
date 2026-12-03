@@ -7,11 +7,11 @@
 - Status: implemented; verification runs in `npm run test:scripts`.
 - Date: 2026-12-03
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
-- Baseline: `origin/main` `437116a4232`.
+- Baseline: `origin/main` `de6c85f85dd`.
 
 ## Problem
 
-Several core TypeScript and TSX modules have grown past 10,000–30,000 lines (`packages/web-shell/client/App.tsx` at 31,446 lines, `packages/cli/src/acp-integration/session/Session.ts` at 21,955 lines, `packages/cli/src/acp-integration/acpAgent.ts` at 19,615 lines, `packages/acp-bridge/src/session-control-plane.ts` at 18,356 lines, `packages/core/src/config/config.ts` at 15,093 lines, `packages/cli/src/serve/routes/session.ts` at 14,474 lines). While `packages/managed-agent-server` already protects its Java stores and broker with `ClassSizeRatchetTest`, TypeScript packages had no equivalent guard: new features could quietly add hundreds of lines to existing god files or grow new files past 5,000 lines without any failing check.
+Several core TypeScript and TSX modules have grown past 10,000–30,000 lines (`packages/web-shell/client/App.tsx` at 31,446 lines, `packages/cli/src/acp-integration/session/Session.ts` at 21,955 lines, `packages/cli/src/acp-integration/acpAgent.ts` at 19,615 lines, `packages/acp-bridge/src/session-control-plane.ts` at 18,357 lines, `packages/core/src/config/config.ts` at 15,123 lines, `packages/cli/src/serve/routes/session.ts` at 14,487 lines). While `packages/managed-agent-server` already protects its Java stores and broker with `ClassSizeRatchetTest`, TypeScript packages had no equivalent guard: new features could quietly add hundreds of lines to existing god files or grow new files past 5,000 lines without any failing check.
 
 ## Goals and non-goals
 
@@ -42,8 +42,8 @@ Mirror `packages/managed-agent-server`'s `ClassSizeRatchetTest` with three artif
 
 Excluded from measurement:
 
-- Tests, specs, test helpers, declarations, and generated sources (`*.test.ts(x)`, `*.spec.ts(x)`, `*.test-helper.ts(x)`, `test-setup.ts`, `testUtils.ts`, `test-utils.ts(x)`, `*.d.ts`, `*.generated.ts(x)`).
-- Non-production directories (`__tests__`, `__mocks__`, `__fixtures__`, `__snapshots__`, `__e2e__`, `fixtures`, `test-utils`, `testUtils`, `generated`, `locales`, `node_modules`, `dist`, plus `packages/web-shell/client/e2e/` and `packages/web-shell/client/test/`).
+- Tests, specs, test helpers/fixtures/mocks, declarations, and generated sources (`*.test.ts(x)`, `*.test.*.ts(x)`, `*.spec.ts(x)`, `*.spec.*.ts(x)`, `*.type-test.ts(x)`, `*[.-]test-helper(s).ts(x)`, `*[.-]test-fixture(s).ts(x)`, `*[.-]test-mock(s).ts(x)`, `*[.-]test-utils.ts(x)`, `test-setup.ts`, `testUtils.ts`, `test-tls-cert.ts`, `*.d.ts`, `*.generated.ts(x)`).
+- Non-production directories (`__tests__`, `__mocks__`, `__fixtures__`, `__snapshots__`, `__e2e__`, `fixtures`, `mocks`, `test-utils`, `testUtils`, `generated`, `locales`, `node_modules`, `dist`, plus `packages/web-shell/client/e2e/` and `packages/web-shell/client/test/`).
 - Pure translation catalogs (`packages/web-shell/client/i18n*`) and the generated UTS #39 confusables lookup table (`packages/web-shell/client/utils/unicodeConfusables.ts`).
 
 ### Ratchet discipline
@@ -52,13 +52,13 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 
 ## Constraints and risks
 
-- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (35 files out of 3,943 measured production files, <1%) so ordinary modules remain unaffected.
+- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (35 files out of 3,929 measured production files, <1%) so ordinary modules remain unaffected.
 - **No auto-tightening**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
 
 ## Verification and acceptance criteria
 
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` passes all unit tests (all four rules + filter boundaries + manifest invariants) and the live repository gate.
-- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,943`) and pinned count (`35`).
+- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,929`) and pinned count (`35`).
 - `npm run lint:ci` and Prettier checks pass with zero warnings.
 
 ## Follow-up

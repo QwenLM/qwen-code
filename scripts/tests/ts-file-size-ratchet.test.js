@@ -105,6 +105,46 @@ describe('ts-file-size-ratchet helpers', () => {
       isMeasuredProductionFile('packages/acp-bridge/src/internal/testUtils.ts'),
     ).toBe(false);
     expect(
+      isMeasuredProductionFile(
+        'packages/core/src/telemetry/loggers.test.circular.ts',
+      ),
+    ).toBe(false);
+    expect(
+      isMeasuredProductionFile(
+        'packages/web-shell/client/components/managed/managed-diagnostics.test-fixtures.ts',
+      ),
+    ).toBe(false);
+    expect(
+      isMeasuredProductionFile(
+        'packages/web-shell/client/components/channels/qr-login-contract.type-test.ts',
+      ),
+    ).toBe(false);
+    expect(
+      isMeasuredProductionFile(
+        'packages/core/src/agents/runtime/agent-core-test-mock.ts',
+      ),
+    ).toBe(false);
+    expect(
+      isMeasuredProductionFile('packages/core/src/utils/bun-pty-test-utils.ts'),
+    ).toBe(false);
+    expect(
+      isMeasuredProductionFile('packages/cli/src/serve/test-tls-cert.ts'),
+    ).toBe(false);
+    expect(isMeasuredProductionFile('packages/core/src/mocks/msw.ts')).toBe(
+      false,
+    );
+    // Production files containing "test" or "stub" in their name stay measured
+    expect(
+      isMeasuredProductionFile(
+        'packages/cli/src/commands/review/test-efficacy.ts',
+      ),
+    ).toBe(true);
+    expect(
+      isMeasuredProductionFile(
+        'packages/web-shell/client/components/sidebar/pr-attention-messages.transcript-stub.ts',
+      ),
+    ).toBe(true);
+    expect(
       isMeasuredProductionFile('packages\\core\\src\\config\\config.ts'),
     ).toBe(true);
   });
@@ -283,6 +323,34 @@ describe('ts-file-size-ratchet helpers', () => {
         v.includes('stale ratchet pin "packages\\cli\\src\\win.ts"'),
       ),
     ).toBe(true);
+
+    // Rejects an empty pins map even when all measured files sit below threshold
+    expect(
+      evaluateRatchet(
+        {
+          largeFileThreshold: 5000,
+          globalMaxLines: 10000,
+          pins: {},
+        },
+        new Map([['packages/core/src/small.ts', 100]]),
+      ),
+    ).toEqual(['ratchet manifest `pins` must not be empty']);
+
+    // Rejects an integer globalMaxLines below largeFileThreshold independently of integer validation
+    expect(
+      evaluateRatchet(
+        {
+          largeFileThreshold: 5000,
+          globalMaxLines: 4000,
+          pins: {
+            'packages/core/src/small.ts': 4000,
+          },
+        },
+        new Map([['packages/core/src/small.ts', 4000]]),
+      ),
+    ).toEqual([
+      'globalMaxLines must be an integer >= largeFileThreshold (got 4000)',
+    ]);
   });
 
   it('exits non-zero with actionable diagnostics when the standalone CLI detects a violation', () => {

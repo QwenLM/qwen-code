@@ -43,9 +43,9 @@ const DIRECT_PREFIXES = [
 const CHANNEL_SRC_RE = /^packages\/channels\/[^/]+\/src\//;
 const TS_EXTENSION_RE = /\.(?:ts|tsx)$/;
 const EXCLUDED_FILENAME_RE =
-  /(?:\.(?:test|spec|d|generated)\.(?:ts|tsx)|\.test-helper\.tsx?|(?:^|\/)(?:test-setup|testUtils)\.ts|(?:^|\/)test-utils\.tsx?)$/;
+  /(?:\.(?:test|spec)(?:\.[^/]+)?\.(?:ts|tsx)|\.(?:d|generated|type-test|test-fixtures?|test-helpers?)\.(?:ts|tsx)|(?:^|\/|[-.])(?:test-mocks?|test-utils|test-helpers?|test-fixtures?|test-setup|testUtils)\.(?:ts|tsx)|(?:^|\/)test-tls-cert\.ts)$/;
 const EXCLUDED_SEGMENT_RE =
-  /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|__snapshots__|__e2e__|fixtures|test-utils|testUtils|generated|locales|node_modules|dist)\//;
+  /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|__snapshots__|__e2e__|fixtures|mocks|test-utils|testUtils|generated|locales|node_modules|dist)\//;
 const WEB_SHELL_NON_PROD_RE =
   /^packages\/web-shell\/client\/(?:i18n(?:-|\.|\/)|(?:e2e|test)\/)/;
 const GENERATED_DATA_TABLES = new Set([
@@ -62,6 +62,7 @@ const WALK_SKIP_DIRS = new Set([
   '__snapshots__',
   '__e2e__',
   'fixtures',
+  'mocks',
   'test-utils',
   'testUtils',
   'generated',
