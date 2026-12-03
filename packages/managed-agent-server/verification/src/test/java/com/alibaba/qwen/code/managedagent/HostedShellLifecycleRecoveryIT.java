@@ -87,6 +87,10 @@ class HostedShellLifecycleRecoveryIT {
         private final CountDownLatch releaseSecond = new CountDownLatch(1);
         private final AtomicReference<HostedLifecycleRelay.Request> oldRequest = new AtomicReference<>();
         private final AtomicReference<HostedLifecycleRelay.Request> newRequest = new AtomicReference<>();
+        private final AtomicReference<JsonNode> heldNewItem = new AtomicReference<>();
+        private final java.util.Queue<JsonNode> injectedRequests = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        private final Map<String, java.util.concurrent.CompletableFuture<PullReply>> injectedReplies =
+                new java.util.concurrent.ConcurrentHashMap<>();
         private final AtomicInteger dropped = new AtomicInteger();
         private final AtomicInteger successfulPrepare = new AtomicInteger();
         private final AtomicInteger models = new AtomicInteger();
@@ -94,7 +98,6 @@ class HostedShellLifecycleRecoveryIT {
         private final Set<String> approvals = new HashSet<>();
         private HttpServer model;
         private Process harness;
-        private URI harnessUri;
         private int springPort;
         private String session;
         private String operation;
@@ -316,9 +319,57 @@ class HostedShellLifecycleRecoveryIT {
             System.out.println("L4_SHELL_RECOVERY_OK " + cut + " " + root);
         }
 
+        private record PullReply(int statusCode, String body) {
+        }
+
         private void installFault() {
             var polledRequests = new java.util.concurrent.ConcurrentHashMap<String, HostedLifecycleRelay.Request>();
             control.fault(new HostedLifecycleRelay.Fault() {
+                public HostedLifecycleRelay.DirectResponse respond(HostedLifecycleRelay.Request request) throws Exception {
+                    if ("POST".equals(request.method())
+                            && "/internal/managed-harness-work/v1/poll".equals(request.path())
+                            && !injectedRequests.isEmpty()) {
+                        var reply = JSON.createObjectNode();
+                        reply.putArray("claims");
+                        var items = reply.putArray("requests");
+                        for (JsonNode item; (item = injectedRequests.poll()) != null;) {
+                            items.add(item);
+                        }
+                        return new HostedLifecycleRelay.DirectResponse(200, "application/json",
+                                JSON.writeValueAsBytes(reply));
+                    }
+                    if ("POST".equals(request.method())
+                            && request.path().startsWith("/internal/managed-harness-work/v1/requests/")
+                            && request.path().endsWith(":reply")) {
+                        String prefix = "/internal/managed-harness-work/v1/requests/";
+                        String id = request.path().substring(prefix.length(), request.path().length() - ":reply".length());
+                        var pending = injectedReplies.remove(id);
+                        if (pending != null) {
+                            JsonNode body = JSON.readTree(request.body());
+                            String decoded = body.path("body").isTextual()
+                                    ? new String(java.util.Base64.getDecoder().decode(body.path("body").asText()),
+                                            StandardCharsets.UTF_8)
+                                    : "";
+                            pending.complete(new PullReply(body.path("status").asInt(), decoded));
+                            return new HostedLifecycleRelay.DirectResponse(204, null, null);
+                        }
+                    }
+                    return null;
+                }
+
+                public byte[] rewriteRequest(HostedLifecycleRelay.Request request) throws Exception {
+                    if ("POST".equals(request.method())
+                            && "/internal/managed-harness-work/v1/poll".equals(request.path())
+                            && request.body().length > 0) {
+                        var body = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(request.body());
+                        if (body.path("waitMillis").asLong(0) > 250) {
+                            body.put("waitMillis", 250);
+                            return JSON.writeValueAsBytes(body);
+                        }
+                    }
+                    return before(request) ? request.body() : null;
+                }
+
                 public boolean before(HostedLifecycleRelay.Request request) throws Exception {
                     if ("POST".equals(request.method())
                             && request.path().startsWith("/internal/managed-harness-work/v1/requests/")
@@ -334,16 +385,20 @@ class HostedShellLifecycleRecoveryIT {
                     return true;
                 }
 
-                public boolean after(HostedLifecycleRelay.Request request, int status, byte[] responseBody) throws Exception {
+                public byte[] rewriteResponse(HostedLifecycleRelay.Request request, int status, byte[] responseBody)
+                        throws Exception {
                     if (!"POST".equals(request.method())
                             || !"/internal/managed-harness-work/v1/poll".equals(request.path())
                             || status != 200 || responseBody.length == 0) {
-                        return true;
+                        return responseBody;
                     }
-                    JsonNode pollReply = JSON.readTree(responseBody);
+                    var pollReply = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(responseBody);
+                    var remaining = JSON.createArrayNode();
+                    boolean modified = false;
                     for (JsonNode item : pollReply.path("requests")) {
                         String path = item.path("path").asText();
                         if (!path.endsWith("/lifecycle") && !path.equals("/session/" + session + "/detach")) {
+                            remaining.add(item);
                             continue;
                         }
                         byte[] decoded = item.path("body").isTextual()
@@ -355,11 +410,25 @@ class HostedShellLifecycleRecoveryIT {
                         var logical = new HostedLifecycleRelay.Request(
                                 item.path("method").asText(), path, headers, decoded);
                         polledRequests.put(item.path("requestId").asText(), logical);
-                        if (!beforeLogical(logical)) {
-                            return false;
+                        if (cut.equals("spring-kill")
+                                && phase(logical).equals("prepare_resources")
+                                && oldRequest.get() != null
+                                && newRequest.compareAndSet(null, logical)) {
+                            heldNewItem.set(item);
+                            secondPrepare.countDown();
+                            modified = true;
+                            continue;
                         }
+                        if (!beforeLogical(logical)) {
+                            return null;
+                        }
+                        remaining.add(item);
                     }
-                    return true;
+                    if (modified) {
+                        pollReply.set("requests", remaining);
+                        return JSON.writeValueAsBytes(pollReply);
+                    }
+                    return responseBody;
                 }
 
                 private boolean beforeLogical(HostedLifecycleRelay.Request request) throws Exception {
@@ -373,10 +442,6 @@ class HostedShellLifecycleRecoveryIT {
                         firstPrepare.countDown();
                         assertThat(releaseFirst.await(40, TimeUnit.SECONDS)).as("first prepare gate released").isTrue();
                         return !cut.equals("spring-kill");
-                    }
-                    if (cut.equals("spring-kill") && newRequest.compareAndSet(null, request)) {
-                        secondPrepare.countDown();
-                        assertThat(releaseSecond.await(30, TimeUnit.SECONDS)).as("second prepare gate released").isTrue();
                     }
                     return true;
                 }
@@ -443,23 +508,37 @@ class HostedShellLifecycleRecoveryIT {
                 assertThat(jdbc.queryForObject("SELECT journal_revision FROM ma_session_head"
                         + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isEqualTo(revision);
                 assertThat(bindings.findById(originalBinding.getBindingId()).getResourceHandle()).isEqualTo(originalBinding.getResourceHandle());
+                JsonNode releaseItem = heldNewItem.getAndSet(null);
+                assertThat(releaseItem).as("withheld second prepare item").isNotNull();
+                injectedRequests.add(releaseItem);
                 releaseSecond.countDown();
             } else {
                 releaseFirst.countDown();
             }
         }
 
-        private HttpResponse<String> replay(HostedLifecycleRelay.Request saved) throws Exception {
-            var request = HttpRequest.newBuilder(harnessUri.resolve(saved.path())).timeout(Duration.ofSeconds(10))
-                    .header("Authorization", "Bearer " + TOKEN)
-                    .method(saved.method(), HttpRequest.BodyPublishers.ofByteArray(saved.body()));
+        private PullReply replay(HostedLifecycleRelay.Request saved) throws Exception {
+            String requestId = "replay-" + UUID.randomUUID();
+            var headers = JSON.createObjectNode();
             saved.headers().forEach((name, values) -> {
-                if (name.equalsIgnoreCase("content-type")
-                        || name.toLowerCase(java.util.Locale.ROOT).startsWith("x-qwen-")) {
-                    values.forEach(value -> request.header(name, value));
+                if ((name.equalsIgnoreCase("content-type")
+                        || name.toLowerCase(java.util.Locale.ROOT).startsWith("x-qwen-"))
+                        && !values.isEmpty()) {
+                    headers.put(name, values.getFirst());
                 }
             });
-            return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            var item = JSON.createObjectNode()
+                    .put("requestId", requestId)
+                    .put("tenantId", tenant)
+                    .put("sessionId", session)
+                    .put("method", saved.method())
+                    .put("path", saved.path())
+                    .put("body", java.util.Base64.getEncoder().encodeToString(saved.body()));
+            item.set("headers", headers);
+            var future = new java.util.concurrent.CompletableFuture<PullReply>();
+            injectedReplies.put(requestId, future);
+            injectedRequests.add(item);
+            return future.get(15, TimeUnit.SECONDS);
         }
 
         private String phase(HostedLifecycleRelay.Request request) throws IOException {
@@ -638,12 +717,13 @@ class HostedShellLifecycleRecoveryIT {
                     Map.of("auth", Map.of("selectedType", "openai")), "model", Map.of("name", "l4-fixture"),
                     "telemetry", Map.of("enabled", false), "modelProviders", Map.of("openai", List.of(Map.of(
                             "id", "l4-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
-            harnessUri = URI.create("http://127.0.0.1:" + reservePort());
+            Path healthFile = root.resolve("runtime").resolve("hosted-harness-health.json");
+            Path harnessLog = root.resolve("harness.log");
             var builder = new ProcessBuilder(node, cli.toString(), "serve", "--profile", "hosted-harness", "--http-bridge",
-                    "--hostname", "127.0.0.1", "--port", Integer.toString(harnessUri.getPort()), "--require-auth", "--no-web",
+                    "--require-auth", "--no-web",
                     "--workspace", root.resolve("decoy").toString(), "--managed-runtime-broker-url", broker.uri().toString(),
                     "--managed-runtime-broker-token", TOKEN).directory(root.resolve("decoy").toFile())
-                    .redirectErrorStream(true).redirectOutput(root.resolve("harness.log").toFile());
+                    .redirectErrorStream(true).redirectOutput(harnessLog.toFile());
             var environment = builder.environment();
             String path = environment.get("PATH");
             environment.clear();
@@ -651,6 +731,7 @@ class HostedShellLifecycleRecoveryIT {
             environment.put("HOME", home.toString());
             environment.put("QWEN_HOME", config.toString());
             environment.put("QWEN_RUNTIME_DIR", root.resolve("runtime").toString());
+            environment.put("QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString());
             environment.put("OPENAI_API_KEY", "fake-local-key");
             environment.put("OPENAI_BASE_URL", modelUrl);
             environment.put("QWEN_SERVER_TOKEN", TOKEN);
@@ -663,9 +744,7 @@ class HostedShellLifecycleRecoveryIT {
                 environment.put(name, root.resolve(name + ".json").toString());
             }
             harness = builder.start();
-            await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> assertThat(http.send(
-                    HttpRequest.newBuilder(harnessUri.resolve("/capabilities")).timeout(Duration.ofSeconds(2))
-                            .header("Authorization", "Bearer " + TOKEN).build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200));
+            HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
             awaitSpringHealth();
         }
 

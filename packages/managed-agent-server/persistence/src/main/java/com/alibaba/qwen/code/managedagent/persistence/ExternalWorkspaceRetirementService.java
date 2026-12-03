@@ -118,7 +118,7 @@ public final class ExternalWorkspaceRetirementService {
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(2, request, identity)), "proof_json", encode(proof),
                     "proof_digest", cancellationDigest(request, proof), "fenced_version", released.getVersion(), "resumed", true));
-            return cancellationReceipt(request, operations.find(KIND, request.retirementId(), true));
+            return cancellationReceipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
@@ -244,7 +244,7 @@ public final class ExternalWorkspaceRetirementService {
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(1, request, identity)), "proof_json", encode(proof),
                     "proof_digest", digest, "fenced_version", released.getVersion(), "resumed", false));
-            return terminalReceipt(request, operations.find(KIND, request.retirementId(), true));
+            return terminalReceipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
@@ -273,14 +273,13 @@ public final class ExternalWorkspaceRetirementService {
                     + " AND workspace_generation = ? AND state = 'DRAINING'", request.tenantId(), request.workspaceId(),
                     request.workspaceGeneration()) == 1);
             operations.update(KIND, request.retirementId(), WorkspaceOperations.values("resumed", true));
-            return receipt(request, operations.find(KIND, request.retirementId(), true));
+            return receipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
     private void lock(Request request) {
         WorkspaceMigrationAdmission.lockTenant(jdbc, request.tenantId(), 10);
         ToolPublicationRetentionStore.lockTenant(jdbc, request.tenantId(), 10);
-        JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, request.tenantId(), 10);
         require(jdbc.queryForList("SELECT role FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND actor_id = ? FOR UPDATE", String.class, request.tenantId(), request.workspaceId(),
                 request.ownerUserId())

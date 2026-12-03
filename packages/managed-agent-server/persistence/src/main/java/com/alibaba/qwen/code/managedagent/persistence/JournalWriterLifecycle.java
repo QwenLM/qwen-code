@@ -671,9 +671,9 @@ final class JournalWriterLifecycle {
         fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
         JournalStoreRows.validateStableId(writerId, "writerId", 128);
         JournalStoreRows.validateCounter(writerGeneration, "writerGeneration", 1);
-        fencing.requirePlacement(tenantId, workspaceId, sessionId, writerToken, writerId, false);
-        fencing.lockSessionFirst(tenantId, sessionId);
-        JournalStoreRows.HeadRow head = fencing.requireHeadAfterRootLock(tenantId, sessionId);
+        fencing.requirePlacementReadOnly(tenantId, workspaceId, sessionId, writerToken, writerId, false);
+        ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
         if (sealed && "SEALED".equals(head.state())) {
             // The clean-sealed release arm's proof: the sealed incarnation
@@ -701,8 +701,7 @@ final class JournalWriterLifecycle {
         List<Timestamp> leases =
                 jdbc.query(
                         "SELECT writer_lease_until FROM ma_session_head WHERE tenant_id = ? AND"
-                            + " harness_session_id = ? AND state ="
-                            + " 'ACTIVE' FOR UPDATE",
+                            + " harness_session_id = ? AND state = 'ACTIVE' FOR UPDATE",
                         (result, row) -> ManagedSchemaTime.timestamp(result, "writer_lease_until"),
                         tenantId,
                         sessionId);

@@ -285,6 +285,46 @@ describe('POST /session/:id/events/push', () => {
     });
   });
 
+  it('accepts an unattached push without X-Qwen-Client-Id while still rejecting empty or foreign ids', async () => {
+    const { session, requests } = fixture(3, [settled]);
+    Object.assign(session, { clientId: 'client-1' });
+    const earlier = { stop: vi.fn() };
+    session.eventIngests = new Map([[PROMPT, earlier as never]]);
+
+    const emptyClientId = await request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', '')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+      });
+    expect(emptyClientId.status).toBe(404);
+    expect(earlier.stop).not.toHaveBeenCalled();
+
+    const response = await request(app(session))
+      .post('/session/session-1/events/push')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+      });
+
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ accepted: true, promptId: PROMPT });
+    expect(earlier.stop).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({
+      eventEpoch: 'epoch_1',
+      turnId: 'turn_1',
+      promptId: PROMPT,
+      afterSequence: 1,
+      throughSequence: 3,
+    });
+  });
+
   it('refuses another client, another epoch, a cursor past the journal and a bad body', async () => {
     const { session, requests } = fixture(3, []);
     Object.assign(session, { clientId: 'client-1' });

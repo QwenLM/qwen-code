@@ -1,6 +1,6 @@
 # Web Shell PR 关注信号
 
-**状态：** 实施中
+**状态：** 已实现 —— 于 2026-12-03 随 #18887（`2e88527e66b`）合入
 **日期：** 2026-12-01
 
 **English version / 英文版本：** [2026-12-01-web-shell-pr-attention-signals.md](2026-12-01-web-shell-pr-attention-signals.md)
@@ -35,7 +35,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
 
-提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为避免共享同一 `HOME` 且主工作区不同的多个未配置 daemon 之间或与已配置订阅的 daemon 发生锁竞争，无订阅 daemon 将 UI 观察写入按主工作区 cwd 哈希隔离的目录（`serve/pr-watch-ui/<hash of primary cwd>`），且仅在覆盖完整时（工作区非空、无 draining/transitioning 条目、无 partial 绑定扫描）清理已解绑的过期 watch 文件；已配置订阅的 daemon 继续共享 `serve/pr-watch`。运行期在有订阅与无订阅之间切换目录时，daemon 立即释放旧目录中本进程已持有的 `owner.pid`，并按状态文件逐个抑制变迁检测，直到该文件自身完成切换后的首次刷新。抑制以文件为键而非以 tick 为键：每工作区 view 上限、共享的半周期截止时间与 view 失败都可能让部分文件在切换那一 tick 未被刷新，这些文件在后续 tick 仍保持静默，因此绝不重放空档期变化。两个生产者（view 扫描与 listing 写入）共享同一待刷新集合，且仅在持久化刷新后才移除对应键。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
+提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为避免共享同一 `HOME` 且主工作区不同的多个未配置 daemon 之间或与已配置订阅的 daemon 发生锁竞争，无订阅 daemon 将 UI 观察写入按主工作区 cwd 哈希隔离的目录（`serve/pr-watch-ui/<hash of primary cwd>`），且仅在覆盖完整时（工作区非空、无 draining/transitioning 条目、无 partial 绑定扫描）清理已解绑的过期 watch 文件；已配置订阅的 daemon 继续共享 `serve/pr-watch`。运行期在有订阅与无订阅之间切换目录时，daemon 立即释放旧目录中本进程已持有的 `owner.pid`，并按状态文件逐个抑制变迁检测，直到该文件自身完成切换后的首次刷新。抑制以文件为键而非以 tick 为键：每工作区 view 上限、共享的半周期截止时间与 view 失败都可能让部分文件在切换那一 tick 未被刷新，这些文件在后续 tick 仍保持静默，因此绝不重放空档期变化。两个生产者（view 扫描与 listing 写入）共享同一待刷新集合，集合绑定到目标 watch 目录并在目录不匹配时重算；完整 view 在持久化刷新后移除对应键，而 slim listing 写入仅在建立首个基线时才解除抑制。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
 
 ### 2. 扩展按 PR 观察快照
 
@@ -137,3 +137,4 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 - **2026-12-01：** 初版设计；用户决定将 GitLab/Aone 适配后置，本轮仅限 GitHub。
 - **2026-12-01：** 复用既有 `gh pr view` 请求零额外配额地补充 `reviewDecision`（`approved`、`changes_requested`、`review_required`），并加入 `localStorage` 受限时的内存确认后备。
 - **2026-12-02：** 新增 `failingChecksTotal` 在保留悬停前 5 项上限的同时展示精确总失败数（并标注省略项数）；将侧栏关注信号文案隔离进 transcript-stub 避免增加 HTML 导出体积；补齐 live bridge 同 PR 重绑保留 `activity`、修复 `QuotaExceededError` 内存后备读路径，并将 GraphQL `owner`/`repo` CLI 参数从类型推断 `-F` 改为原始字符串 `-f`。
+- **2026-12-03：** 随 #18887（`2e88527e66b`）合入 `main`。为 watch 到 sidecar 的投影与前端远端 head 比较补充观测顺序守卫（采用 `>=` 以确保等时间戳的 head 变更仍能提醒，而严格更旧的投影保持静默），将切换抑制集合绑定到目标 watch 目录，桌面端左键确认改为经外部链接 opener 完成回调（`onOpened`）门控，并在 512 UTF-16 码元上限内按完整码点边界截断清洗后的检查名。非阻塞评审建议、延后硬化项以及 GitLab / Aone Code 适配器由 #19065 跟踪。

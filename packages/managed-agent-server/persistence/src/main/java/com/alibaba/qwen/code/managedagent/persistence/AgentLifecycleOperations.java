@@ -252,6 +252,35 @@ final class AgentLifecycleOperations {
                 .findFirst();
     }
 
+    record LockedOperation(OperationRecord operation, boolean leaseLive) {
+    }
+
+    Optional<LockedOperation> findLockedSessionOperation(String tenantId, String sessionId, String operationId) {
+        return jdbc
+                .query(
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                                + ", CASE WHEN claim_until > " + ManagedSchemaTime.SQL_NOW
+                                + " THEN 1 ELSE 0 END AS lease_live"
+                                + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                                + " AND operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
+                                + " AND target_id = ? AND operation_id = ? FOR UPDATE",
+                        (result, row) -> {
+                            if (!tenantId.equals(result.getString("tenant_id"))
+                                    || !sessionId.equals(result.getString("session_id"))) {
+                                throw new IllegalStateException(
+                                        "Session operation identity does not match its index key");
+                            }
+                            return new LockedOperation(
+                                    operationMapper.mapRow(result, row),
+                                    result.getInt("lease_live") == 1);
+                        },
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        operationId)
+                .stream()
+                .findFirst();
+    }
+
     Optional<OperationRecord> findSessionOperation(String tenantId, String sessionId, String operationId, boolean lock) {
         return jdbc
                 .query(
@@ -636,21 +665,10 @@ final class AgentLifecycleOperations {
         if (WorkspaceToolProfiles.lifecycleProtocol(target.lifecycleProtocolVersion()) && target.kind() == OperationKind.DELETE) {
             ToolPublicationRetentionStore.lockDeletion(jdbc, tenantId, sessionId);
         }
-        OperationRecord operation = findSessionOperation(tenantId, sessionId, operationId, true)
+        LockedOperation locked = findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        ManagedSchemaKeys.identity(sessionId),
-                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        OperationRecord operation = locked.operation();
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())

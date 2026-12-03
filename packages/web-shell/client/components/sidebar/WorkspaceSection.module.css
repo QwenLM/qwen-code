@@ -102,6 +102,47 @@
   border-radius: 4px;
 }
 
+.selectionToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 28px;
+  margin-inline-end: 4px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .selectionToggle {
+    min-height: 36px;
+    min-width: 44px;
+  }
+}
+
+.selectionToggle:hover:not(:disabled) {
+  color: var(--sidebar-foreground);
+  background: var(--sidebar-accent);
+}
+
+.selectionToggle:focus-visible {
+  outline: 2px solid var(--ring, var(--accent-color));
+  outline-offset: -2px;
+}
+
+.selectionToggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Trusted sessions use the sidebar's shared row with its own left indent;
    read-only rows apply the same indent below. */
 .sessions {

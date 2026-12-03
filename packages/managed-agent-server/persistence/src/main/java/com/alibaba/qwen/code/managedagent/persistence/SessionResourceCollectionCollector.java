@@ -240,8 +240,6 @@ public final class SessionResourceCollectionCollector {
     Claim claim(String tenant, String session) {
         String key = operationKey(tenant, session);
         return JdbcManagedSessionStore.skipContended(transactions, status -> {
-            JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                    jdbc, tenant, JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
             var head = ToolPublicationRetentionStore.lockSessionHead(jdbc, tenant, session);
             var rows = jdbc.query(
                     "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch"
@@ -374,8 +372,6 @@ public final class SessionResourceCollectionCollector {
 
     private Boolean page(Claim claim) {
         // Session locks precede the ledger row lock, matching claim()'s order.
-        JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                jdbc, claim.tenant(), JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         var head = ToolPublicationRetentionStore.lockSessionHead(jdbc, claim.tenant(), claim.session());
         var row =
                 jdbc.query(
@@ -503,20 +499,16 @@ public final class SessionResourceCollectionCollector {
 
     private void defer(Claim claim) {
         transactions.executeWithoutResult(
-                status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
-                    jdbc.update(
-                            "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
-                                + " available_at = ?, failure_code = 'collection_retry', state ="
-                                + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
-                                + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
-                                + " = ?",
-                            ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
-                            operationKey(claim.tenant(), claim.scope()),
-                            owner,
-                            claim.generation());
-                });
+                status -> jdbc.update(
+                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
+                            + " available_at = ?, failure_code = 'collection_retry', state ="
+                            + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
+                            + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
+                            + " = ?",
+                        ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
+                        operationKey(claim.tenant(), claim.scope()),
+                        owner,
+                        claim.generation()));
     }
 
     record Claim(String scope, String tenant, String session, long generation, String cursor) {}

@@ -1685,3 +1685,35 @@ CREATE TABLE ma_acp_control_request (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Low-frequency ACP control-stream requests (session/new, session/load) for stateless cross-node delivery.';
 
 CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
+
+CREATE TABLE ma_hosted_cleanup_retry (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this cleanup retry lease.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity owning the cleanup debt.',
+    owner_ref VARBINARY(1024) NOT NULL COMMENT 'Identity reference of the owed HOSTED_CLEANUP projection row.',
+    claim_lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds before another replica may claim or retry this debt.',
+    failure_count INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Consecutive failed retry count driving the shared exponential backoff ladder.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_hosted_cleanup_retry_business_key UNIQUE (tenant_id, owner_ref),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_hosted_cleanup_retry_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared multi-replica claim leases and backoff pacing for owed Hosted cleanup retries.';
+
+CREATE INDEX idx_ma_hosted_cleanup_retry_session ON ma_hosted_cleanup_retry (tenant_id, session_id);
+
+CREATE TABLE ma_wake_recovery_proof (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this wake-recovery proof checkpoint.',
+    workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity fencing this checkpoint to the scanned Session head.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity whose journal prefix is being proved.',
+    target_journal_revision BIGINT UNSIGNED NOT NULL COMMENT 'Session head journal revision fenced by this partial or deferred proof.',
+    target_committed_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Session head committed sequence fenced by this partial or deferred proof.',
+    scanned_revision BIGINT UNSIGNED NOT NULL COMMENT 'Highest verified journal revision covered by this checkpoint.',
+    scanned_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Highest verified event sequence covered by this checkpoint.',
+    proof_json MEDIUMTEXT NOT NULL COMMENT 'Bounded JSON serialization of pending, settled, and deferred turn sets.',
+    deferred_until BIGINT UNSIGNED COMMENT 'Earliest deferred loop wakeup fire time in Unix epoch milliseconds, or NULL when no deferred loop wakeup is pending.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_wake_recovery_proof_business_key UNIQUE (tenant_id, session_id),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_wake_recovery_proof_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared multi-replica partial and deferred wake-recovery journal proof checkpoints.';
