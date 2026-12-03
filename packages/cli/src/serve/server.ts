@@ -3505,7 +3505,7 @@ export function createServeApp(
     sendBridgeError,
   });
 
-  registerWorkspaceExtensionRoutes(app, {
+  const stopManagedPackagePreparation = registerWorkspaceExtensionRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
@@ -3526,6 +3526,7 @@ export function createServeApp(
       ? {}
       : { maxExtensionOperationHistory: deps.maxExtensionOperationHistory }),
   });
+  serveAppLifecycle.addAppDrain(stopManagedPackagePreparation);
 
   // Workspace file routes (read-only + mutation).
   registerWorkspaceFileReadRoutes(app, {
