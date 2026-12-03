@@ -80,6 +80,18 @@ v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）�
 - `runBwrapRound()` 在启动前校验 `prCloneDir` 为 git 检出根目录且 `HEAD` 与 `contextSnapshot.headRefOid` 一致，在独立进程组（`detached: true`）中拉起 `bwrap`，通过 `writeOwnershipRecord()` 落盘 `ownership.json`（若写入失败立即强杀子进程组并清理），执行 `timeoutSec` 超时控制，调用 `reapOwnership()` 保证工作进程消失、临时目录清除与令牌吊销，在 worker 退出后重检 `artifactDir` 符号链接与 `realpath` 一致性（防止沙箱内替换目录指向宿主机路径），将 `execution-record.json` 中的 `commandExitCode`（以及启动器 JSON 中的 `exitCode`）与 `outputStatus` 解耦（使发现测试失败的轮次仍以 `outputStatus: "complete"` 出具认证，同时超时/截断/启动异常仍 fail-closed），最后经由 `writeExecutionRecordAndBoundary({ verifyLivePid: true })` 落盘 `execution-record.json` 与 `boundary.json (mode: "bwrap")`。
 - `verify-pr-prepare.mjs --execution bwrap --context-out <path>` 在写出快照与请求 review-state API 之前，对任何归类为 `hardware-isolated` 的 PR 直接 fail-closed 拒绝。
 
+### D6：启动完整性——只认证真正跑过的工作负载
+
+`bwrap` 的退出码无法区分「沙箱从未启动命令」与「命令跑过并返回非零」，因此启动器单独证明前者并拒绝认证它。
+
+- **轮次启动标记。** 启动计划包装命令，仅在确认程序可执行后才写 `<artifactGuestPath>/.verify-round-started`，随后 `exec`。宿主在启动前清除任何陈旧标记（PR 可自行提交一个），teardown 后读取它，并删除以免成为产物。标记缺失时 `outputStatus` 为 `"failed"`，且不写 `boundary.json`。
+- **要可执行性，而非仅可解析性。** `command -v` 会接受 shebang 解释器缺失的脚本，某些 shell 下还接受目录。因此包装器在写标记前要求常规文件，且脚本的解释器确实存在并可执行。**故意不**把退出码 126/127 当作 exec 失败的证据：合法工作负载自身以这些码退出时仍被认证。
+- **工作区凭据扫描。** 容器配方在运行 PR 命令前扫描被 gitignore 的凭据文件；`bwrap` 把同一检出以读写挂到 `/work`，故 `runBwrapRound()` 用可信宿主副本对实际检出执行 `scanIgnoredCredentials()`，命中或扫描失败即拒绝。
+- **启动时（而非仅 prepare 时）检查干净工作树。** `prepare` 与 `run` 是两次独立调用，两者之间修改已跟踪文件会保持 `HEAD` 不变却改变实际运行的代码。启动器用 `prepare` 的硬化 `gitStatusArgs` 重跑工作树一致性检查，只排除本轮自己的产物目录，且排在形状/seccomp 门之后，以免掩盖它们更具体的拒绝。
+- **按最终挂载集收口密钥。** 模型密钥按**成品计划实际绑定的每个源**校验，而非仅调用方提供的挂载：位于默认只读系统绑定下的密钥在沙箱内仍可读，而按轮撤销代理令牌够不到它。
+- **上下文注入。** 已校验的上下文文件以只读绑定挂到 `/verify-context.json` 并发布为 `QWEN_VERIFY_CONTEXT`，使沙箱内命令读到宿主校验过的字节，而非 `/work` 下的可写副本。
+- **代理的客户端路径。** 出厂 provider 通过 `baseURL` 说 HTTP，并不读 `QWEN_VERIFY_PROXY_SOCKET`。由于沙箱 `lo` 已拉起，宿主编写的只绑 loopback 的 TCP→UDS 桥（`scripts/verify-pr-proxy-bridge.mjs`）以只读 `--ro-bind-data` 投递、在工作负载之前启动，`OPENAI_BASE_URL` 指向它。桥在沙箱 `tmpfs` 内发就绪信号；就绪始终不到达则不启动工作负载，故桥损坏时该轮 fail-closed。它**故意不**写进 `socketDir`——回收器对该目录用非递归 `rmdir` 是有意为之。
+
 ## 4. 约束与残余风险
 
 - **共享宿主机内核：** `bwrap` 与宿主机共享 Linux 内核；它为可信 PR 提供凭据、文件系统、PID、IPC、UTS 与网络收口，而非硬件虚拟化边界。
