@@ -668,6 +668,14 @@ describe('session history media continuations', () => {
         'BEFORE_PROSE [note this is not a JSON document',
         'BEFORE_PROSE arr[0',
         'BEFORE_PROSE "unterminated ordinary quote',
+        'Read file: {"message":' +
+          JSON.stringify('ordinary "quoted" recovery evidence'),
+        'Read file: {"description":"image","path":' +
+          JSON.stringify('C:\\src\\notes.txt') +
+          ',"lines":[',
+        'Read file: {"path":' +
+          JSON.stringify('C:\\src\\notes.txt') +
+          ',"lines":[',
       ]) {
         const part = textProjection(kind, text);
         const ref = await append(

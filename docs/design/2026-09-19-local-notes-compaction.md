@@ -272,6 +272,9 @@ part of the data URL header. Malformed prose without possible media or encoded
 fields is preserved. When an unfinished JSON fragment or the scan budget
 prevents safe redaction, the uncertain text is withheld and the result reports
 incomplete redaction. This truncation has no offset into the withheld text.
+When a malformed JSON fragment contains media fields or a media type
+discriminator, withhold that fragment and retain the surrounding text.
+Ordinary escapes in a fragment do not on their own indicate media.
 Duplicate properties
 use the parsed last value instead of returning raw text with hidden earlier
 values.

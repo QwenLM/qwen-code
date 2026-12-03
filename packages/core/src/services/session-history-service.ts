@@ -58,11 +58,12 @@ const NOTICE_BUDGET_CHARS = 215;
 
 const MEDIA_KIND = '(?:(?:input_|output_)?(?:image|audio|video)(?:_url)?)';
 const RECORDED_MEDIA_KIND = new RegExp('^' + MEDIA_KIND + '$', 'iu');
+const MEDIA_FIELD =
+  '(?:thoughtSignature|encrypted_content|reasoning_details|providerMetadata|(?:inline|file)[_-]?data|b64_json|bytesBase64Encoded|(?:mime|media)[_-]?type)';
+const RECORDED_MEDIA_FIELD = new RegExp('^' + MEDIA_FIELD + '$', 'iu');
 
-// Match the same media kind tokens used by the object classifier so embedded
-// JSON and structured responses enter the same redaction path.
-const POSSIBLE_RECORDED_MEDIA = new RegExp(
-  String.raw`\\|data:|"(?:thoughtSignature|encrypted_content|reasoning_details|providerMetadata|(?:inline|file)[_-]?data|b64_json|bytesBase64Encoded|(?:mime|media)[_-]?type|${MEDIA_KIND}|base64)"`,
+const RECORDED_MEDIA_CUE = new RegExp(
+  'data:|"(?:' + MEDIA_FIELD + '|' + MEDIA_KIND + '|base64)"',
   'iu',
 );
 
@@ -73,6 +74,56 @@ interface RedactionState {
 function redactUncertainText(state: RedactionState): string {
   state.incomplete = true;
   return REDACTION_TRUNCATED;
+}
+
+function hasRecordedMediaCue(
+  fragment: string,
+  inspectNestedStrings = true,
+): boolean {
+  if (/data:/iu.test(fragment)) return true;
+  let typeValueStart = -1;
+  // A malformed value elsewhere in a container does not prevent valid
+  // quoted tokens from identifying encoded keys or media metadata.
+  for (const token of fragment.matchAll(/("(?:\\.|[^"\\])*")(\s*:)?/gu)) {
+    const [span, literal, colon] = token;
+    if (!literal) continue;
+    const escaped = literal.includes('\\');
+    try {
+      const decoded = escaped
+        ? (JSON.parse(literal) as string)
+        : literal.slice(1, -1);
+      if (
+        colon &&
+        (RECORDED_MEDIA_FIELD.test(decoded) ||
+          (decoded.includes('_') && RECORDED_MEDIA_KIND.test(decoded)))
+      ) {
+        return true;
+      }
+      if (
+        !colon &&
+        typeValueStart >= 0 &&
+        !fragment.slice(typeValueStart, token.index).trim() &&
+        (RECORDED_MEDIA_KIND.test(decoded) || /^base64$/iu.test(decoded))
+      ) {
+        return true;
+      }
+      if (
+        !colon &&
+        escaped &&
+        inspectNestedStrings &&
+        /[{[]/u.test(decoded) &&
+        hasRecordedMediaCue(decoded, false)
+      ) {
+        return true;
+      }
+      typeValueStart =
+        colon && decoded === 'type' ? token.index + span.length : -1;
+    } catch {
+      // The enclosing fragment is already being handled as malformed JSON.
+      typeValueStart = -1;
+    }
+  }
+  return false;
 }
 
 function countJsonProperties(text: string): number {
@@ -146,7 +197,7 @@ function redactEmbeddedRecordedJson(
         return (
           chunks.join('') +
           text.slice(copied, unresolvedStart) +
-          (POSSIBLE_RECORDED_MEDIA.test(remainder)
+          (remainder.includes('\\') || RECORDED_MEDIA_CUE.test(remainder)
             ? redactUncertainText(state)
             : remainder)
         );
@@ -186,7 +237,7 @@ function redactEmbeddedRecordedJson(
           return chunks.join('') + text.slice(copied, start.index) + redacted;
       } else if (
         /^(?:\[\s*)*\{\s*"[^"\\]*(?:\\.[^"\\]*)*"\s*:/u.test(fragment) &&
-        POSSIBLE_RECORDED_MEDIA.test(fragment)
+        hasRecordedMediaCue(fragment)
       ) {
         return (
           chunks.join('') +
@@ -200,7 +251,12 @@ function redactEmbeddedRecordedJson(
 
     // This quote can instead be the first JSON key or array item in prose.
     if (isString && /[{[]\s*"$/u.test(fragment)) continue;
-    const redacted = redactRecordedJson(fragment, state);
+    const parsed = redactRecordedJson(fragment, state);
+    const redacted =
+      parsed ??
+      (!isString && hasRecordedMediaCue(fragment)
+        ? redactUncertainText(state)
+        : undefined);
     if (redacted === undefined) continue;
     if (redacted !== fragment) {
       chunks.push(text.slice(copied, start.index), redacted);
@@ -213,7 +269,9 @@ function redactEmbeddedRecordedJson(
 }
 
 function redactRecordedMediaText(text: string, state: RedactionState): string {
-  if (!POSSIBLE_RECORDED_MEDIA.test(text)) return text;
+  // Escapes can hide recognized tokens in valid JSON and are an inspection
+  // trigger. A backslash on its own says nothing about a small fragment's body.
+  if (!text.includes('\\') && !RECORDED_MEDIA_CUE.test(text)) return text;
   if (/^\s*[{["]/u.test(text)) {
     const redacted = redactRecordedJson(text, state);
     if (redacted !== undefined) return redacted;
