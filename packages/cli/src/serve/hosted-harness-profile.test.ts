@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hostedHarnessMaxSessions,
   validateHostedHarnessProfile,
@@ -102,11 +102,29 @@ describe('Hosted Harness profile', () => {
       serveWebShell: false,
       hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
     };
+    beforeEach(() =>
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', undefined),
+    );
     afterEach(() => vi.unstubAllEnvs());
 
     it('accepts a pool member with a work URL', () => {
       vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_URL', 'http://127.0.0.1:8081');
       vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+    });
+
+    it('accepts a remote HTTP work URL only with the explicit opt-in', () => {
+      vi.stubEnv(
+        'QWEN_MANAGED_HARNESS_WORK_URL',
+        'http://managed-agent.internal:19099',
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'TRUE');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'HTTPS outside the loopback interface',
+      );
+
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'true');
       expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
     });
 

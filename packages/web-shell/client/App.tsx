@@ -62,6 +62,7 @@ import {
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
 import {
+  createRef,
   forwardRef,
   memo,
   useCallback,
@@ -73,6 +74,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -180,7 +182,10 @@ import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport'
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
-import { useModelConfigurations } from './hooks/useModelConfigurations';
+import {
+  useModelConfigurations,
+  useImageModelConfigurations,
+} from './hooks/useModelConfigurations';
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { MonitorDetailsProvider } from './monitorDetailsContext';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
@@ -189,6 +194,7 @@ import { findMonitorTaskForTool } from './utils/monitorTasks';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  getRemoteRunChipTasks,
   isComposerTask,
   type ComposerChipTask,
 } from './utils/composerTasks';
@@ -284,6 +290,11 @@ import {
 import { ChatContextHeader } from './components/ChatContextHeader';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
+  useWelcomeSuggestions,
+  WelcomeSuggestions,
+} from './components/WelcomeSuggestions';
+import type { WebShellWelcomeSuggestionsOptions } from './welcome-suggestions';
+import {
   nextApprovalMode,
   parsePlanCommand,
   type WebShellApprovalMode,
@@ -332,6 +343,7 @@ import {
   PendingAgentMentions,
   SessionAgentLiveRuns,
   StopAllAgentsButton,
+  type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
@@ -605,7 +617,11 @@ import {
   copyFromLastAssistantMessage,
   COPY_MESSAGES,
 } from './utils/copyCommand';
-import { getShadowAwareActiveElement, isEditableTarget } from './utils/dom';
+import {
+  getShadowAwareActiveElement,
+  isEditableTarget,
+  isFocusUnclaimed,
+} from './utils/dom';
 import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
@@ -1868,6 +1884,8 @@ export interface WebShellProps {
   renderWelcomeHeader?: WelcomeHeaderRenderer;
   /** Custom renderer shown below the chat composer in the empty welcome state. */
   renderWelcomeFooter?: WelcomeFooterRenderer;
+  /** Host-driven task suggestions for the workspace bound to the welcome editor. */
+  welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -4052,6 +4070,7 @@ export function App({
 
   renderWelcomeHeader,
   renderWelcomeFooter,
+  welcomeSuggestions,
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -10179,14 +10198,6 @@ export function App({
       ) === true,
     subSessionTasksRefresh,
   );
-  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
-    const visible = lockedWorkspaceCwd
-      ? subSessionTasks.filter(
-          (task) => task.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : subSessionTasks;
-    return visible.length > 0 ? [...sessionTasks, ...visible] : sessionTasks;
-  }, [lockedWorkspaceCwd, sessionTasks, subSessionTasks]);
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10553,6 +10564,12 @@ export function App({
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
+  const [runFocusRequest, setRunFocusRequest] = useState<{
+    sessionId: string;
+    runId: string;
+    target: RefObject<HTMLDivElement | null>;
+    reveal: (viewport: HTMLElement) => void;
+  }>();
   const toolRevealStore = useMemo(createToolRevealStore, []);
   const locateWaitingActivity = useCallback((messageId: string) => {
     messageListRef.current?.scrollToMessage(messageId);
@@ -16709,6 +16726,10 @@ export function App({
   });
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
+  const imageModelConfigurations = useImageModelConfigurations(
+    projectFeaturesAvailable && modelDialogMode === 'image',
+    activeWorkspaceCwd,
+  );
   // useProviders returns a fresh object each render, but its `reload` identity is
   // stable — pull it out so callbacks can depend on the function alone without
   // re-creating on every render (and without an exhaustive-deps warning).
@@ -16924,6 +16945,7 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
@@ -16942,8 +16964,9 @@ export function App({
       settings.push(qualifiedVoiceSetting);
     }
     settings.push(
-      ...(qualifiedWorkspaceSettings?.settings.filter((setting) =>
-        isVisionBridgeSetting(setting.key),
+      ...(qualifiedWorkspaceSettings?.settings.filter(
+        (setting) =>
+          isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
       ) ?? []),
     );
     return settings;
@@ -16956,17 +16979,17 @@ export function App({
     voiceModelSettingsSupported,
     workspaceSettings,
   ]);
-  const writeVisionSetting = useCallback(
+  const writeModelSetting = useCallback(
     async (
       scope: 'workspace' | 'user',
-      key: 'visionModel' | 'visionBridgeTimeoutMs',
+      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
       value: unknown,
     ) => {
       if (
         scope === 'user' ||
         mainVoiceTarget?.route === 'legacy-primary' ||
         // Standalone Settings exposes the primary's workspace model picker.
-        (sessionIsStandalone && key === 'visionModel')
+        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
       ) {
         return setWorkspaceSetting(scope, key, value);
       }
@@ -16989,8 +17012,8 @@ export function App({
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key)
-        ? writeVisionSetting(scope, key, value)
+      isVisionBridgeSetting(key) || key === 'imageModel'
+        ? writeModelSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
@@ -17047,11 +17070,14 @@ export function App({
     modelSettingScope,
     'advisorModel',
   );
-  const currentImageModel = readScopedModelSetting(
-    workspaceSettings,
-    modelSettingScope,
-    'imageModel',
-  );
+  const currentImageModel =
+    readScopedModelSetting(
+      targetedWorkspaceSettings,
+      modelSettingScope,
+      'imageModel',
+    ) ??
+    targetedWorkspaceSettings.find((setting) => setting.key === 'imageModel')
+      ?.values.effective;
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
@@ -17093,11 +17119,26 @@ export function App({
           ),
         ]
       : [];
-  const imageModels = modelConfigurations.models.flatMap((model) =>
+  useEffect(() => {
+    if (modelDialogMode !== 'image') return;
+    if (imageModelConfigurations.error)
+      pushToast('error', imageModelConfigurations.error.message);
+    else if (imageModelConfigurations.data?.modelCatalogWarning)
+      pushToast('warning', imageModelConfigurations.data.modelCatalogWarning);
+  }, [
+    modelDialogMode,
+    imageModelConfigurations.data,
+    imageModelConfigurations.error,
+    pushToast,
+  ]);
+  const imageModels = imageModelConfigurations.models.flatMap((model) =>
     model.imageModel
       ? [
           {
             id: model.imageModel,
+            disabled:
+              model.authType === 'qwen-subscription' &&
+              Boolean(imageModelConfigurations.error),
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
@@ -17251,7 +17292,9 @@ export function App({
         !showFallbacksDialogRef.current &&
         !showAuthDialogRef.current;
       try {
-        const status = await loadVoiceStatus(workspace.client, target);
+        const status = await loadVoiceStatus(workspace.client, target, {
+          refreshModels: true,
+        });
         if (!intentIsCurrent()) {
           if (request === voicePickerRequestRef.current) {
             pendingVoicePickerSourceRef.current = undefined;
@@ -17260,13 +17303,15 @@ export function App({
         }
         pendingVoicePickerSourceRef.current = undefined;
         voicePickerTargetRef.current = target;
+        if (status.modelCatalogWarning)
+          pushToast('warning', status.modelCatalogWarning);
         setVoiceModels(
           status.availableVoiceModels.map((model) => ({
             id: model.id,
             label: model.name,
             baseUrl: model.baseUrl,
             contextWindow: model.contextWindow,
-            authType: 'openai',
+            authType: model.authType ?? 'openai',
             modalities: { audio: true },
           })),
         );
@@ -17283,7 +17328,13 @@ export function App({
         reportError(error, t('model.setVoice'));
       }
     },
-    [reportError, t, workspace.capabilities?.features, workspace.client],
+    [
+      pushToast,
+      reportError,
+      t,
+      workspace.capabilities?.features,
+      workspace.client,
+    ],
   );
   useEffect(() => {
     if (
@@ -21830,6 +21881,7 @@ export function App({
     if (!sourceSessionId) return undefined;
     let ids: string[];
     switch (task.kind) {
+      case 'remote-run':
       case 'workflow':
         return undefined;
       case 'session':
@@ -21920,6 +21972,28 @@ export function App({
 
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
+      if (task.kind === 'remote-run') {
+        if (!connection.sessionId) return;
+        const target = createRef<HTMLDivElement>();
+        setRunFocusRequest({
+          sessionId: connection.sessionId,
+          runId: task.id,
+          target,
+          reveal: (viewport) => {
+            const card = target.current;
+            if (card && viewport.contains(card)) {
+              viewport.scrollTop +=
+                card.getBoundingClientRect().top -
+                viewport.getBoundingClientRect().top;
+              card.focus({ preventScroll: true });
+            }
+            setRunFocusRequest(undefined);
+          },
+        });
+        // Return from history and materialize the virtual tail first.
+        messageListRef.current?.scrollToBottom('auto');
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -23206,8 +23280,37 @@ export function App({
             }
             if (modelArg.startsWith('--voice ')) {
               const voiceModelId = modelArg.replace(/^--voice\s+/, '');
-              void writeVoiceModelForTarget(voiceModelId, 'workspace').catch(
-                (error: unknown) => reportError(error, t('model.setVoice')),
+              const target = mainVoiceTargetRef.current;
+              const update = async () => {
+                if (
+                  !target ||
+                  !supportsVoiceModelSettings(target, voiceFeaturesRef.current)
+                ) {
+                  throw new Error(
+                    'Voice model settings are unavailable for this workspace.',
+                  );
+                }
+                const status = await loadVoiceStatus(workspace.client, target, {
+                  refreshModels: true,
+                });
+                if (
+                  mainVoiceTargetRef.current?.ownerKey !== target.ownerKey ||
+                  !supportsVoiceModelSettings(
+                    mainVoiceTargetRef.current,
+                    voiceFeaturesRef.current,
+                  )
+                )
+                  return;
+                if (status.modelCatalogWarning)
+                  pushToast('warning', status.modelCatalogWarning);
+                await writeVoiceModelForTarget(
+                  voiceModelId,
+                  'workspace',
+                  target,
+                );
+              };
+              void update().catch((error: unknown) =>
+                reportError(error, t('model.setVoice')),
               );
               return true;
             }
@@ -23233,13 +23336,13 @@ export function App({
               }
               const update = async () => {
                 if (timeoutMs === undefined) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionModel',
                     visionModelId,
                   );
                 } else if (!visionModelId) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionBridgeTimeoutMs',
                     timeoutMs,
@@ -24173,7 +24276,7 @@ export function App({
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
-      writeVisionSetting,
+      writeModelSetting,
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
@@ -25531,7 +25634,7 @@ export function App({
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
-      writeVisionSetting(modelSettingScope, 'visionModel', encoded)
+      writeModelSetting(modelSettingScope, 'visionModel', encoded)
         .then(() => {
           void reloadTargetedWorkspaceSettings().catch((error: unknown) => {
             console.warn(
@@ -25545,7 +25648,7 @@ export function App({
     [
       modelSettingScope,
       reportError,
-      writeVisionSetting,
+      writeModelSetting,
       reloadTargetedWorkspaceSettings,
       t,
       projectFeaturesAvailable,
@@ -25558,15 +25661,23 @@ export function App({
   ) => {
     if (
       !projectFeaturesAvailable ||
-      !roleModelsReady ||
+      (key === 'advisorModel' && !roleModelsReady) ||
       !(
-        key === 'advisorModel' ? advisorModels : [{ id: '' }, ...imageModels]
+        key === 'advisorModel'
+          ? advisorModels
+          : [{ id: '' }, ...imageModels.filter((model) => !model.disabled)]
       ).some((model) => model.id === value)
     )
       return;
     const owner = sessionOwnerGuard.capture();
-    void setWorkspaceSetting(modelSettingScope, key, value)
-      .then((result) => {
+    const save =
+      key === 'imageModel'
+        ? writeModelSetting(modelSettingScope, key, value)
+        : setWorkspaceSetting(modelSettingScope, key, value);
+    void save
+      .then(async (result) => {
+        if (key === 'imageModel' && owner.isCurrent())
+          await reloadTargetedWorkspaceSettings();
         if (owner.isCurrent() && result?.requiresRestart) {
           store.dispatch([
             {
@@ -25608,9 +25719,23 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
-    image: roleModelsReady
-      ? [{ id: '', label: t('model.disabled') }, ...imageModels]
-      : [],
+    image: [
+      { id: '', label: t('model.disabled') },
+      ...(!imageModelConfigurations.loading &&
+      (imageModelConfigurations.data || imageModelConfigurations.error) &&
+      typeof currentImageModel === 'string' &&
+      currentImageModel &&
+      !imageModels.some((model) => model.id === currentImageModel)
+        ? [
+            {
+              id: currentImageModel,
+              label: currentImageModel.split('\0')[0],
+              disabled: true,
+            },
+          ]
+        : []),
+      ...imageModels,
+    ],
   };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
     voice: currentVoiceModel,
@@ -25857,6 +25982,33 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const welcomeComposerVersion = composerSourceVersionRef.current;
+  const welcomeSuggestionList = useWelcomeSuggestions(
+    welcomeSuggestions,
+    workspace,
+    isChatEmptyState && mainView === 'chat' && !activePanel
+      ? composerWorkspaceCwd
+      : undefined,
+    (prompt) => {
+      const editor = editorRef.current;
+      if (
+        !editor ||
+        isDisabled ||
+        interactionBlocked ||
+        approvalOverlayActive ||
+        connectionRef.current.sessionId ||
+        welcomeComposerVersion !== composerSourceVersionRef.current
+      ) {
+        return;
+      }
+      if (editor.isShellMode()) {
+        pushToast('info', t('welcome.exitShellForSuggestion'));
+        return;
+      }
+      editor.saveCurrentDraftToHistory();
+      editor.setText(prompt);
+    },
+  );
   const hasCollapsibleChatContent =
     displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage);
   const canCollapseMobileComposer =
@@ -26075,6 +26227,57 @@ export function App({
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
   });
+  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
+    const visible = lockedWorkspaceCwd
+      ? subSessionTasks.filter(
+          (task) => task.workspaceCwd === lockedWorkspaceCwd,
+        )
+      : subSessionTasks;
+    const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
+    return visible.length || remoteRuns.length
+      ? [...sessionTasks, ...visible, ...remoteRuns]
+      : sessionTasks;
+  }, [
+    lockedWorkspaceCwd,
+    sessionTasks,
+    subSessionTasks,
+    sessionAgentRuns.runs,
+  ]);
+  useEffect(() => {
+    if (
+      runFocusRequest &&
+      (runFocusRequest.sessionId !== connection.sessionId ||
+        !sessionAgentRuns.runs.some(
+          (run) => run.runId === runFocusRequest.runId,
+        ))
+    ) {
+      setRunFocusRequest(undefined);
+    }
+  }, [connection.sessionId, runFocusRequest, sessionAgentRuns.runs]);
+  const currentRunFocus =
+    runFocusRequest?.sessionId === connection.sessionId
+      ? runFocusRequest
+      : undefined;
+  const [removedRunFocus, setRemovedRunFocus] = useState<RemovedRunFocus>();
+  useLayoutEffect(() => {
+    if (!removedRunFocus) return;
+    if (
+      connection.sessionId === removedRunFocus.sessionId &&
+      !sessionAgentRuns.runs.some(
+        (run) => run.runId === removedRunFocus.runId,
+      ) &&
+      isFocusUnclaimed(removedRunFocus.root) &&
+      !composerTaskChipsRef.current?.focus()
+    ) {
+      focusChatAfterNavigation();
+    }
+    setRemovedRunFocus(undefined);
+  }, [
+    connection.sessionId,
+    focusChatAfterNavigation,
+    removedRunFocus,
+    sessionAgentRuns.runs,
+  ]);
   const reportAgentError = useCallback(
     (error: unknown) =>
       pushToast(
@@ -26193,6 +26396,8 @@ export function App({
           <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
           <SessionAgentLiveRuns
             runs={sessionAgentRuns.runs}
+            focusRequest={currentRunFocus}
+            onFocusedCardRemoved={setRemovedRunFocus}
             onCancel={cancelSessionAgentRun}
             onRespond={respondToSessionAgentPermission}
             onRetry={retrySessionAgentRun}
@@ -26202,6 +26407,7 @@ export function App({
     [
       agentChatEntry.pendingMentions,
       cancelSessionAgentRun,
+      currentRunFocus,
       respondToSessionAgentPermission,
       retrySessionAgentRun,
       sessionAgentRuns.runs,
@@ -27143,16 +27349,12 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
-                  (modelDialogMode === 'advisor' && providersState.loading) ||
-                  ((modelDialogMode === 'advisor' || modelDialogMode === 'image') &&
-                    modelConfigurations.loading)
+                  modelDialogMode === 'advisor' && (providersState.loading || modelConfigurations.loading)
                 }
                 error={
                   modelDialogMode === 'advisor'
                     ? providersState.error ?? modelConfigurations.error
-                    : modelDialogMode === 'image'
-                      ? modelConfigurations.error
-                      : undefined
+                    : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -28627,9 +28829,10 @@ export function App({
                                 key === 'advisorModel' ||
                                 key === 'imageModel'
                               ) {
-                                void reloadModelConfigurations();
-                                if (key === 'advisorModel')
+                                if (key === 'advisorModel') {
+                                  void reloadModelConfigurations();
                                   void reloadProviders();
+                                }
                                 setModelSettingScope(scope);
                                 setModelDialogMode(
                                   key === 'advisorModel' ? 'advisor' : 'image',
@@ -28905,6 +29108,9 @@ export function App({
                       )}
                       deliveryAvailable={workspace.capabilities?.features?.includes(
                         'channel_delivery',
+                      )}
+                      multiDeliveryAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_multi_delivery',
                       )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
@@ -29750,6 +29956,7 @@ export function App({
                                 }
                                 tailContent={sessionAgentTail}
                                 tailKey="session-agent-runs"
+                                onLocateTail={currentRunFocus?.reveal}
                                 onCanScrollToBottomChange={
                                   handleCanScrollToBottomChange
                                 }
@@ -30340,6 +30547,13 @@ export function App({
                                   }
                                 : undefined
                             }
+                          />
+                        )}
+                        {welcomeSuggestionList && (
+                          <WelcomeSuggestions
+                            {...welcomeSuggestionList}
+                            label={t('welcome.taskSuggestions')}
+                            render={welcomeSuggestions?.render}
                           />
                         )}
                         {CustomComposerHeader && (
