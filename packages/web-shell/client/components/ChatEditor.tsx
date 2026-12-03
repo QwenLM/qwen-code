@@ -4393,53 +4393,54 @@ export const ChatEditor = memo(
         ? touchFollowupCompletionRaw
         : null;
 
+    const followupChipsRow = followupSuggestions.length > 0 && (
+      <div
+        className={styles.followupChips}
+        data-web-shell-followup-chips
+        role="group"
+        aria-label={t('chat.followupSuggestions')}
+      >
+        <div className={styles.followupChipList}>
+          {followupSuggestions.map((text) => (
+            <button
+              key={followupKey(text)}
+              type="button"
+              className={styles.followupChip}
+              data-web-shell-followup-chip
+              disabled={core.submitBlocked}
+              title={text}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                // A bubble would reach the composer surface handler and
+                // refocus it, popping the keyboard back up on touch.
+                event.stopPropagation();
+                if (followupChipFiringRef.current) return;
+                followupChipFiringRef.current = true;
+                const commit = onDismissFollowup ?? (() => {});
+                try {
+                  // Keep the row alive when the submit is refused; the
+                  // latch is released after this gesture so the click can
+                  // be retried once the host is ready.
+                  core.selectFollowupChip(text, commit);
+                } finally {
+                  // Same latch scope as the followup hook's
+                  // `onFireFollowup`: a same-tick double click still
+                  // submits once, but the row is never dead afterwards.
+                  queueMicrotask(() => {
+                    followupChipFiringRef.current = false;
+                  });
+                }
+              }}
+            >
+              <span className={styles.followupChipText}>{text}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+
     const primaryInput = (
       <>
-        {followupSuggestions.length > 0 && (
-          <div
-            className={styles.followupChips}
-            data-web-shell-followup-chips
-            role="group"
-            aria-label={t('chat.followupSuggestions')}
-          >
-            <div className={styles.followupChipList}>
-              {followupSuggestions.map((text) => (
-                <button
-                  key={followupKey(text)}
-                  type="button"
-                  className={styles.followupChip}
-                  data-web-shell-followup-chip
-                  disabled={core.submitBlocked}
-                  title={text}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    // A bubble would reach the composer surface handler and
-                    // refocus it, popping the keyboard back up on touch.
-                    event.stopPropagation();
-                    if (followupChipFiringRef.current) return;
-                    followupChipFiringRef.current = true;
-                    const commit = onDismissFollowup ?? (() => {});
-                    try {
-                      // Keep the row alive when the submit is refused; the
-                      // latch is released after this gesture so the click can
-                      // be retried once the host is ready.
-                      core.selectFollowupChip(text, commit);
-                    } finally {
-                      // Same latch scope as the followup hook's
-                      // `onFireFollowup`: a same-tick double click still
-                      // submits once, but the row is never dead afterwards.
-                      queueMicrotask(() => {
-                        followupChipFiringRef.current = false;
-                      });
-                    }
-                  }}
-                >
-                  <span className={styles.followupChipText}>{text}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
         <div className={styles.editorArea}>
           {core.shellMode && (
             <span className={styles.shellPrefix} aria-hidden="true">
@@ -5333,6 +5334,7 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
+            {followupChipsRow}
             <div className={styles.inputRow}>
               {isSimple && renderAddMenu()}
               {primaryInput}

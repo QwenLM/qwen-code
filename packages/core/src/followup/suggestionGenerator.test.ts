@@ -902,6 +902,8 @@ describe('generatePromptSuggestion with count > 1', () => {
         "I'll be happy to help you check all the remaining files right now",
         '结论：运行测试',
         'deploy \u202etac',
+        'check \u061cstatus',
+        'run \u{E0041}tests',
         '1. run the tests',
       ],
     });
@@ -909,6 +911,22 @@ describe('generatePromptSuggestion with count > 1', () => {
     const result = await run({ count: 3 });
 
     expect(result.suggestions).toEqual(['run the tests']);
+  });
+
+  it('preserves inner balanced quotes and ZWNJ without mangling chip text', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        '"git status" or "git diff"',
+        'می\u200cخواهم تست‌ها را اجرا کنم',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual([
+      '"git status" or "git diff"',
+      'می\u200cخواهم تست‌ها را اجرا کنم',
+    ]);
   });
 
   describe('with cache sharing enabled (production fork path)', () => {

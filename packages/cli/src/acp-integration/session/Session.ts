@@ -7324,26 +7324,6 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    // Re-read the live settings snapshot so Web Shell UI setting changes
-    // (including toggling enableFollowupSuggestions or deleting
-    // followupSuggestionCount back to its default) take effect on the next
-    // turn without restarting the session.
-    let liveUiSettings = this.settings.merged.ui;
-    try {
-      const projectRoot = this.config.storage?.getProjectRoot?.();
-      if (projectRoot) {
-        liveUiSettings = readSettingsSnapshot(projectRoot, {
-          environment: process.env,
-          workspaceTrusted: this.config.isTrustedFolder(),
-        }).merged.ui;
-      }
-    } catch {
-      // Best-effort live reload; keep startup snapshot on disk errors.
-    }
-    // Enabled by default — only an explicit `false` opts out. The schema
-    // `default: true` isn't applied at runtime by `mergeSettings`, so an unset
-    // value must be treated as enabled here.
-    if (liveUiSettings?.enableFollowupSuggestions === false) return;
     if (this.config.getApprovalMode() === ApprovalMode.PLAN) return;
 
     const chat = this.config.getLlmClient()?.getChat();
@@ -7356,6 +7336,30 @@ export class Session implements SessionContext {
 
     void (async () => {
       try {
+        // Yield once so live settings I/O stays off the synchronous `prompt()`
+        // completion path. Re-read the live settings snapshot so Web Shell UI
+        // changes (toggling enableFollowupSuggestions or deleting
+        // followupSuggestionCount back to default) take effect on the next
+        // turn without restarting the session.
+        await Promise.resolve();
+        if (ac.signal.aborted) return;
+        let liveUiSettings = this.settings.merged.ui;
+        try {
+          const projectRoot = this.config.storage?.getProjectRoot?.();
+          if (projectRoot) {
+            liveUiSettings = readSettingsSnapshot(projectRoot, {
+              environment: process.env,
+              workspaceTrusted: this.config.isTrustedFolder(),
+            }).merged.ui;
+          }
+        } catch {
+          // Best-effort live reload; keep startup snapshot on disk errors.
+        }
+        // Enabled by default — only an explicit `false` opts out. The schema
+        // `default: true` isn't applied at runtime by `mergeSettings`, so an
+        // unset value must be treated as enabled here.
+        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
         if (!lastEntry || lastEntry.role !== 'model') {

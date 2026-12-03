@@ -71379,6 +71379,66 @@ describe('Session', () => {
       expect(logMock).not.toHaveBeenCalled();
     });
 
+    it('re-reads live UI settings on each turn, including deleting count or disabling', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 3,
+      };
+      const prevStorage = (mockConfig as unknown as { storage?: unknown })
+        .storage;
+      (
+        mockConfig as unknown as {
+          storage: { getProjectRoot: () => string };
+        }
+      ).storage = { getProjectRoot: () => '/tmp/live-followup-settings' };
+      const spy = vi.spyOn(settingsModule, 'readSettingsSnapshot');
+      try {
+        // Turn 1: live snapshot drops followupSuggestionCount back to default (1).
+        spy.mockReturnValueOnce({
+          merged: { ui: { enableFollowupSuggestions: true } },
+        } as unknown as settingsModule.LoadedSettings);
+        generateMock.mockResolvedValueOnce({ suggestion: 'run the tests' });
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'turn 1' }],
+        });
+
+        await vi.waitFor(() =>
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            'qwen/notify/session/prompt-suggestion',
+            expect.objectContaining({
+              suggestion: 'run the tests',
+              suggestions: [],
+            }),
+          ),
+        );
+        expect(generateMock).toHaveBeenLastCalledWith(
+          mockConfig,
+          expect.anything(),
+          expect.any(AbortSignal),
+          { enableCacheSharing: true },
+        );
+
+        // Turn 2: live snapshot disables follow-up suggestions mid-session.
+        generateMock.mockClear();
+        spy.mockReturnValueOnce({
+          merged: { ui: { enableFollowupSuggestions: false } },
+        } as unknown as settingsModule.LoadedSettings);
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'turn 2' }],
+        });
+
+        await new Promise((r) => setTimeout(r, 15));
+        expect(generateMock).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+        (mockConfig as unknown as { storage?: unknown }).storage = prevStorage;
+      }
+    });
+
     it("does not generate a suggestion after a channel's turn", async () => {
       generateMock.mockResolvedValue({ suggestion: 'Run the tests next?' });
 

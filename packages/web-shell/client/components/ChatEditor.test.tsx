@@ -7392,6 +7392,23 @@ describe('ChatEditor mobile composer actions', () => {
     expect(container.textContent).toContain('notes.txt');
   });
 
+  it('hoists follow-up chips outside the inputRow grid in the simple composer variant', () => {
+    const container = renderChatEditor({
+      composerVariant: 'simple',
+      followupSuggestions: ['Show totals', 'Compare by quarter'],
+    });
+    const chips = container.querySelector('[data-web-shell-followup-chips]');
+    const shell = container.querySelector(
+      '[data-web-shell-composer-variant="simple"]',
+    );
+    expect(shell).not.toBeNull();
+    expect(chips).not.toBeNull();
+    // Must sit as a full-width sibling directly before the inputRow grid, not
+    // inside it (otherwise it enters the 3-column grid and pushes the input down).
+    expect(chips?.nextElementSibling?.className).toContain('inputRow');
+    expect(chips?.closest('[class*="inputRow"]')).toBeNull();
+  });
+
   it('disables the follow-up chips while sending is blocked', () => {
     const container = renderChatEditor({
       followupSuggestions: ['list unpaid policies'],

@@ -1369,6 +1369,10 @@
   padding: 8px 0 2px;
 }
 
+.editorShell[data-web-shell-composer-variant='simple'] .followupChips {
+  padding: 4px 6px 6px;
+}
+
 .followupChipList {
   display: flex;
   flex-wrap: wrap;

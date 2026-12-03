@@ -486,11 +486,10 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
   for (const item of raw) {
     const text = stripSuggestionFormatting(item.trim());
     if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
-    // Reject C0/C1 control characters, zero-width space/BOM, and Unicode bidi
-    // control characters (U+200E/F, U+202A–U+202E, U+2066–U+2069) that can
-    // spoof chip labels, while keeping ZWNJ/ZWJ (U+200C/D) for Persian/Urdu/emoji.
-    if (/[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u.test(text))
-      continue;
+    // Reject all C0/C1 control characters and Unicode format/bidi/TAG controls
+    // (including U+061C, bidi overrides/isolates, and U+E0000–U+E007F TAG
+    // smuggling), allowing only ZWNJ/ZWJ (U+200C/D) for Persian/Urdu/emoji.
+    if (/(?:[\p{Cc}]|(?![\u200C\u200D])\p{Cf})/u.test(text)) continue;
     // Require at least one letter so bare punctuation/numbers ("...", "42")
     // never become clickable chips.
     if (!/\p{L}/u.test(text)) continue;
@@ -530,15 +529,18 @@ function getMultiFilterReason(text: string): string | null {
 function stripSuggestionFormatting(text: string): string {
   let out = text.replace(/^\s*\d+[.)]\s+/, '').trim();
   out = out.replace(/^(?:[-*•]\s+)/, '');
+  // Only peel an outer wrapper when the inner content does not contain the
+  // closing delimiter — otherwise `"git status" or "git diff"` would lose
+  // its outer quotes and become an unbalanced string.
   for (;;) {
     const next = out
-      .replace(/^\*\*(.*)\*\*$/s, '$1')
-      .replace(/^__(.*)__$/s, '$1')
-      .replace(/^`(.*)`$/s, '$1')
-      .replace(/^"(.*)"$/s, '$1')
-      .replace(/^'(.*)'$/s, '$1')
-      .replace(/^“(.*)”$/s, '$1')
-      .replace(/^「(.*)」$/s, '$1')
+      .replace(/^\*\*([^*]+)\*\*$/, '$1')
+      .replace(/^__((?:(?!__).)+)__$/, '$1')
+      .replace(/^`([^`]+)`$/, '$1')
+      .replace(/^"([^"]+)"$/, '$1')
+      .replace(/^'([^']+)'$/, '$1')
+      .replace(/^“([^”]+)”$/, '$1')
+      .replace(/^「([^」]+)」$/, '$1')
       .trim();
     if (next === out) return out;
     out = next;
@@ -646,7 +648,6 @@ export function getFilterReason(
   options?: { skipWordCountBounds?: boolean },
 ): string | null {
   const lower = suggestion.toLowerCase();
-  const wordCount = suggestion.trim().split(/\s+/).length;
 
   // Reject C0/C1 control bytes and ANSI escapes first. The suggestion is
   // influenceable through conversation history (tool/file/web output) and is
@@ -684,21 +685,21 @@ export function getFilterReason(
 
   if (/^\w+:\s/.test(suggestion)) return 'prefixed_label';
 
-  // CJK text has no spaces — skip whitespace-based word count checks
-  // and use character count instead
-  const hasCJK = /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
-    suggestion,
-  );
-  // Thai, Lao, Khmer and Myanmar are also written without spaces between
-  // words, but their words are longer than CJK characters, so count words
-  // with a dictionary-based segmenter instead of using CJK character bounds.
-  // Only where the whitespace count cannot decide: a suggestion with spaces
-  // (e.g. Thai plus a path or command) keeps the whitespace bounds.
-  const hasSpacelessScript =
-    /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
-      suggestion,
-    );
   if (!options?.skipWordCountBounds) {
+    const wordCount = suggestion.trim().split(/\s+/).length;
+    // CJK text has no spaces — skip whitespace-based word count checks
+    // and use character count instead
+    const hasCJK =
+      /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(suggestion);
+    // Thai, Lao, Khmer and Myanmar are also written without spaces between
+    // words, but their words are longer than CJK characters, so count words
+    // with a dictionary-based segmenter instead of using CJK character bounds.
+    // Only where the whitespace count cannot decide: a suggestion with spaces
+    // (e.g. Thai plus a path or command) keeps the whitespace bounds.
+    const hasSpacelessScript =
+      /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
+        suggestion,
+      );
     if (hasSpacelessScript && !hasCJK && wordCount < 2) {
       if (suggestion.startsWith('/')) return null; // slash commands ok
       if (suggestion.length < 2) return 'too_few_words';
