@@ -124,6 +124,7 @@ export const TEST_READ_MARKDOWN = new Set([
   'packages/sdk-java/qwencode/RELEASE.md',
   'packages/sdk-python/README.md',
   'packages/sdk-typescript/README.md',
+  'scripts/ci/ephemeral-runner/README.md',
   'scripts/installation/INSTALLATION_GUIDE.md',
 ]);
 
