@@ -119,6 +119,7 @@ interface FakeBridge extends AcpSessionBridge {
   }>;
   readonly cancelCalls: string[];
   readonly closeCalls: string[];
+  readonly closeCallOpts: Array<{ sessionId: string; closeOpts?: unknown }>;
   readonly heartbeatCalls: string[];
   readonly detachCalls: string[];
   readonly eventsCalls: Array<{ sessionId: string; options?: unknown }>;
@@ -508,6 +509,7 @@ function makeBridge(
   const promptCalls: FakeBridge['promptCalls'] = [];
   const cancelCalls: string[] = [];
   const closeCalls: string[] = [];
+  const closeCallOpts: FakeBridge['closeCallOpts'] = [];
   const heartbeatCalls: string[] = [];
   const detachCalls: string[] = [];
   const eventsCalls: FakeBridge['eventsCalls'] = [];
@@ -551,6 +553,7 @@ function makeBridge(
     promptCalls,
     cancelCalls,
     closeCalls,
+    closeCallOpts,
     heartbeatCalls,
     detachCalls,
     eventsCalls,
@@ -1067,8 +1070,13 @@ function makeBridge(
     async detachClient(sessionId: string) {
       detachCalls.push(sessionId);
     },
-    async closeSession(sessionId: string) {
+    async closeSession(
+      sessionId: string,
+      _context?: unknown,
+      closeOpts?: unknown,
+    ) {
       closeCalls.push(sessionId);
+      closeCallOpts.push({ sessionId, closeOpts });
       live.delete(sessionId);
     },
     async hasSessionAttachments() {
@@ -8133,10 +8141,17 @@ describe('multi-workspace session dispatch', () => {
       expect(await listedIds('active')).toEqual([deleteId, archiveId]);
       expect(await listedIds('archived')).toEqual([]);
 
+      const invalidDelete = await request(app)
+        .post('/workspaces/secondary-id/sessions/delete')
+        .set('Host', host())
+        .send({ sessionIds: [deleteId], requireIdle: 'yes' })
+        .expect(400);
+      expect(invalidDelete.body.code).toBe('invalid_request');
+
       const deleted = await request(app)
         .post('/workspaces/secondary-id/sessions/delete')
         .set('Host', host())
-        .send({ sessionIds: [deleteId] })
+        .send({ sessionIds: [deleteId], requireIdle: true })
         .expect(200);
       expect(deleted.body).toMatchObject({
         removed: [deleteId],
@@ -8147,6 +8162,10 @@ describe('multi-workspace session dispatch', () => {
       expect(await listedIds('archived')).toEqual([]);
       expect(primaryBridge.closeCalls).toEqual([]);
       expect(secondaryBridge.closeCalls).toEqual([archiveId, deleteId]);
+      expect(secondaryBridge.closeCallOpts.at(-1)).toEqual({
+        sessionId: deleteId,
+        closeOpts: { forDeletion: true, requireIdle: true },
+      });
     });
   });
 

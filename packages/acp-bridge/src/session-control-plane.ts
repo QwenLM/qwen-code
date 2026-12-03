@@ -10324,6 +10324,7 @@ export function createSessionControlPlane(
         },
       );
       if (
+        !requireIdle &&
         (forDeletion || closeOpts?.cause === 'workspace_runtime_stop') &&
         !agentSessionClosed
       ) {
