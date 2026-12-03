@@ -2404,6 +2404,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
+  'sidebar.sessionPrConflict': 'تعارض دمج',
+  'sidebar.sessionPrCiFailed': 'فشل CI',
+  'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrApproved': 'موافق عليه',
+  'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
+  'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
+  'sidebar.sessionPrNewComment': 'تعليق جديد',
+  'sidebar.sessionPrNewCommentAt': (v) => `تعليق جديد · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrNewCommentBy': (v) =>
+    `تعليق جديد من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `مزامنة التعليقات ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrRemoteUpdate': 'تم تحديث الإيداعات البعيدة',
+  'sidebar.sessionPrRemoteUpdateSha': (v) =>
+    `الإيداع البعيد ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',
