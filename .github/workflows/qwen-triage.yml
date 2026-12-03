@@ -6671,91 +6671,12 @@ jobs:
             printf '%s%s\n' "$esc" "$truncated"
             printf '</code></pre>\n\n</details>\n\n'
           }
-          # Render report.md as unfolded MARKDOWN instead of an escaped <pre>
-          # dump (or the earlier collapsed <details> wrapper, which double-
-          # folded report.md's own 中文摘要 and diverged from local
-          # `/verify-pr --publish`). The report is a curated bilingual document
-          # (tables, nested <details>, headings); the pre/code embedding
-          # displayed it as a wall of raw source (#8140's comment was the
-          # exhibit) and is now kept only as a collapsed size/parse fallback.
-          #
-          # A node sanitizer (not sed) does the escaping so it can tell code
-          # regions apart from prose. CommonMark does NOT decode entities in
-          # code spans or fenced blocks — they render literally there — so
-          # escaping & < > @ unconditionally showed the reader &amp;&amp;,
-          # &lt;T&gt;, &#64;pkg inside the very commands, generic types, and
-          # scoped-package paths a verification report is read to copy (the
-          # #8140 symptom, relocated into code). The security floor now rests
-          # on four line-independent guarantees:
-          #   1. in PROSE every < is escaped, then only the structural tags
-          #      the report uses as raw HTML (details/summary) are un-escaped
-          #      back to live tags — no other tag can form in ordinary
-          #      prose, so <img>/<script>/onerror never render there. A
-          #      line-level inHtml flag tracks raw-HTML blocks opened by
-          #      details/summary (at any indent, so list-nested folds
-          #      enter the state too): inside one, neither fence lines
-          #      NOR code spans are code — CommonMark/GitHub reads both
-          #      as literal text in a raw-HTML block — so the sanitizer
-          #      prose-escapes the whole line instead of splitting it
-          #      through proseLine, closing the divergence where GitHub
-          #      saw live HTML the sanitizer treated as inert code.
-          #      & and > are left alone in prose (a decoded entity
-          #      yields text, never markup, and an unescaped > cannot
-          #      open a tag once < is escaped), which keeps &&, ->, and
-          #      blockquotes readable. Code-span parity is a paragraph
-          #      property in CommonMark but a line property here, so a prose
-          #      line carrying an unmatched backtick run makes the rest of the
-          #      paragraph's code/prose split unknowable; the scanner fails
-          #      closed and prose-escapes every line until the next blank line
-          #      (over-escaping is the safe direction — a multi-line code span
-          #      shows its entities literally, inert not live). Outside HTML
-          #      blocks, inside code spans/fences < & @ are left alone: <img>
-          #      and @mentions are inert under a code/pre ancestor, and
-          #      escaping them there only mangles the rendered text;
-          #   2. the comment-open token is broken EVERYWHERE, prose and code
-          #      alike (<!-- becomes an escaped no-op, the autofix-proven
-          #      neutralizer). The break must stay global: the upsert greps
-          #      the RAW body for the running marker and a fence prints
-          #      verbatim, so a forged marker inside a fence must not survive;
-          #   3. in prose @ gains a zero-width space (@&#8203;) — renders
-          #      identically, never fires a mention (GitHub decodes &#64;
-          #      back to @ before the mention filter runs, so the entity
-          #      alone was inert; the ZWSP breaks the mention token). A
-          #      mention cannot fire under a code/pre ancestor, so code
-          #      keeps a literal @;
-          #   4. <details> folds are balanced over PROSE only — a </details>
-          #      quoted in a code span/fence is inert text and is no longer
-          #      counted — surplus closers are dropped (they would otherwise
-          #      close the wrapping fold early) and unclosed opens are closed
-          #      at the end, so a malformed report can neither swallow the
-          #      footer nor escape its wrapper. The flat scanner diverges
-          #      from GitHub's container-aware parser whenever a fence it
-          #      holds open cannot exist in GitHub's view, so two signals
-          #      exit non-zero (emit_report then degrades to the escaped
-          #      fallback rather than guessing): a fence still open at EOF
-          #      (GitHub closes a list-nested fence at the container's end,
-          #      not at EOF), and a non-blank line that dedents below the
-          #      fence opener's indent while it is open — the container
-          #      boundary moved, so GitHub already closed the fence and a
-          #      balancing closer later in the file would otherwise let the
-          #      scanner pass unescaped prose through escCode.
-          # Accepted tradeoff (named, not accidental): rendering promotes the
-          # report from inert text to parsed markdown, so [links](…) and
-          # ![images](…) now render live where emit_block showed them literal.
-          # report.md is agent output from a sandbox that ran PR code; images
-          # are camo-proxied (mostly noise) and a phishing link under the bot
-          # identity is the residual surface. That surface exists only while
-          # the four guarantees hold, so the fail-closed bails above are what
-          # keep deferring link defusing defensible; defusing link targets is
-          # a deliberate follow-up, not done here. Two safe-but-ugly display
-          # costs are named, not bugs: a code span that opens on one line and
-          # closes on the next is prose-escaped (the reader sees &lt;T&gt;
-          # inside it — the #8140 symptom relocated but inert), and escCode
-          # breaks <!-- to &lt;!\-\- which renders LITERALLY in a fence
-          # (entities do not decode there), so a fenced comment example shows
-          # as &lt;!\-\-.
-          # An OVERSIZED report falls back to emit_block wholesale (cut
-          # markdown dangles fences/folds), as does any sanitizer failure.
+          # Render report.md as unfolded Markdown (matching local
+          # `/verify-pr --publish` and avoiding double-folding its 中文摘要).
+          # Sanitization, GFM footnote/HTML handling, evidence inlining, and
+          # re-parse verification live in scripts/verify-pr-sanitize-report.mjs
+          # (checked out from the trusted base ref); any size-cap overrun or
+          # non-zero sanitizer exit fails closed to emit_block's escaped <pre>.
           emit_report() {
             local file="$1" max="$2" manifest="${3:-}" placed_out="${4:-}" status_out="${5:-}"
             if [ -n "$placed_out" ]; then
