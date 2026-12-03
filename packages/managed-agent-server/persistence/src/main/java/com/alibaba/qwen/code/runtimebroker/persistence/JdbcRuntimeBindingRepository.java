@@ -1613,9 +1613,7 @@ public final class JdbcRuntimeBindingRepository
                 if (result.next()) {
                     boolean draining = "DRAINING".equals(result.getString("binding_state"));
                     throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
-                            draining ? "An earlier runtime placement is still draining"
-                                    : "An earlier runtime placement still requires physical recovery",
-                            draining);
+                            draining ? "An earlier runtime placement is still draining" : "An earlier runtime placement still requires physical recovery", draining);
                 }
             }
         }
