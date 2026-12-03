@@ -697,6 +697,43 @@
   display: none;
 }
 
+/* Mobile density. The visible room above the soft keyboard is only a few
+   rows tall, so spend it on rows instead of chrome: no inter-row gap, no
+   group divider, a one-line group header and a one-line selected description.
+   The 12px reserve mirrors the compact overlay's 6px padding, which the
+   desktop rule's 20px (p-2.5) would over-charge here. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashPanel {
+  max-height: min(
+    460px,
+    calc(var(--radix-popover-content-available-height) - 12px),
+    var(--slash-panel-viewport-max-height, 460px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  gap: 0;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSection {
+  display: none;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSectionHeader {
+  padding: 2px 8px 0;
+  line-height: 12px;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashDescription {
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-line-clamp: 1;
+}
+
 .slashItem:hover,
 .slashItemActive {
   background: var(--accent);

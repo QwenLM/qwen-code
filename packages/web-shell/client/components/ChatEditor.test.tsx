@@ -6603,7 +6603,10 @@ describe('ChatEditor mobile composer actions', () => {
       true,
     );
 
-    // Hiding the keyboard closes an open slash menu even right after panel touch.
+    // Hiding the keyboard closes an open slash menu even right after panel
+    // touch. On device the editing-keys row is covered by the panel while the
+    // menu is open (the e2e pins that geometry); these clicks exercise the
+    // shared handlers, which the expanded dialog also uses.
     act(() => {
       textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
@@ -6693,7 +6696,7 @@ describe('ChatEditor mobile composer actions', () => {
       );
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('276px');
+      ).toBe('296px');
 
       fakeVisualViewport.offsetTop = 360;
       act(() => {
@@ -6703,7 +6706,49 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('216px');
+      ).toBe('236px');
+
+      // The panel covers the editing-keys row between the composer's top
+      // edge and the textarea, so the cap grows by that overlap (640-600-4)
+      // instead of stopping at the composer's top edge.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 640,
+            bottom: 684,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 640,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      fakeVisualViewport.offsetTop = 300;
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('332px');
     } finally {
       HTMLElement.prototype.getBoundingClientRect =
         originalGetBoundingClientRect;
