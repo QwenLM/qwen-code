@@ -41,6 +41,10 @@ public final class ManagedAcpStore {
     static final int MAX_PENDING_APPROVALS = 32;
     static final int MAX_ANSWERED_ACTION_HISTORY = 128;
     static final int MAX_CONTROL_REQUESTS = 256;
+    private static final int CONTROL_RETAIN_DELIVERED = 64;
+    private static final int MAX_RETAINED_BINDINGS = MAX_SESSIONS * 4;
+    private static final int SWEEP_BATCH_SIZE = 64;
+    private static final int MAX_SWEEP_BATCHES = 16;
     static final long SESSION_STRIDE = 100L;
     static final long CONTROL_STRIDE = 1_000_000L;
     static final long CONTROL_REPLY_SLOT = 999_999L;
@@ -90,10 +94,17 @@ public final class ManagedAcpStore {
     record SessionAttachment(Connection connection, SessionBinding binding, long generation) {
     }
 
+    enum TrackingResult {
+        TRACKING,
+        CANCEL_REQUESTED,
+        LOST
+    }
+
     record SessionBinding(String connectionHash, String sessionId, long streamGen,
-            Long streamClosedAt, long streamFloorSeq, long lastEmittedId, String adoptTurnId, long adoptCursor,
-            String adoptActionsJson, String promptRpcIdJson, String promptTurnId, String promptKey,
-            String promptState, Long promptAdmittedAt, String promptErrorCode, Integer promptErrorStatus,
+            Long streamLeaseUntil, Long streamClosedAt, long streamFloorSeq, long lastEmittedId,
+            String adoptTurnId, long adoptCursor, String adoptActionsJson, String promptRpcIdJson,
+            String promptTurnId, String promptKey, String promptState, Long promptAdmittedAt,
+            boolean cancelRequested, String promptErrorCode, Integer promptErrorStatus,
             String promptErrorMessage, Long promptErrorEventId, String promptAnsweredActionsJson) {
     }
 
@@ -152,23 +163,17 @@ public final class ManagedAcpStore {
     }
 
     void closeConnectionByHash(String connectionHash) {
-        jdbc.update("UPDATE ma_acp_connection SET closed_at = " + NOW + ", control_lease_until = NULL,"
-                        + " gmt_modified = " + NOW + " WHERE connection_hash = ?",
-                connectionHash);
-        jdbc.update("UPDATE ma_acp_session_binding SET stream_closed_at = COALESCE(stream_closed_at, " + NOW + "),"
-                        + " stream_lease_until = NULL, gmt_modified = " + NOW + " WHERE connection_hash = ?",
-                connectionHash);
+        if (jdbc.update("DELETE FROM ma_acp_connection WHERE connection_hash = ?", connectionHash) == 1) {
+            jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?", connectionHash);
+            jdbc.update("DELETE FROM ma_acp_session_binding WHERE connection_hash = ?", connectionHash);
+        }
     }
 
     void closeConnectionForControlWriter(String connectionHash, long controlGeneration) {
-        int updated = jdbc.update("UPDATE ma_acp_connection SET closed_at = " + NOW + ", control_lease_until = NULL,"
-                        + " gmt_modified = " + NOW
-                        + " WHERE connection_hash = ? AND control_stream_gen = ?",
-                connectionHash, controlGeneration);
-        if (updated == 1) {
-            jdbc.update("UPDATE ma_acp_session_binding SET stream_closed_at = COALESCE(stream_closed_at, " + NOW + "),"
-                            + " stream_lease_until = NULL, gmt_modified = " + NOW + " WHERE connection_hash = ?",
-                    connectionHash);
+        if (jdbc.update("DELETE FROM ma_acp_connection WHERE connection_hash = ? AND control_stream_gen = ?",
+                connectionHash, controlGeneration) == 1) {
+            jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?", connectionHash);
+            jdbc.update("DELETE FROM ma_acp_session_binding WHERE connection_hash = ?", connectionHash);
         }
     }
 
@@ -252,6 +257,9 @@ public final class ManagedAcpStore {
             if (binding.streamClosedAt() != null) {
                 throw closedStream();
             }
+            if (isDetachedIdle(binding)) {
+                requireSessionSpace(connection.hash());
+            }
             nextGen = binding.streamGen() + 1L;
             int updated = jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = ?,"
                             + " stream_lease_until = " + NOW + " + ?, gmt_modified = " + NOW
@@ -288,6 +296,9 @@ public final class ManagedAcpStore {
             if (lastEventId > maxId) {
                 throw replayExpired();
             }
+            if (isDetachedIdle(binding)) {
+                requireSessionSpace(connectionHash);
+            }
             long nextGen = binding.streamGen() + 1L;
             int updated = jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = ?,"
                             + " stream_lease_until = " + NOW + " + ?, gmt_modified = " + NOW
@@ -311,11 +322,12 @@ public final class ManagedAcpStore {
 
     SessionBinding findActiveSessionBinding(String connectionHash, String sessionId, long generation) {
         List<SessionBinding> rows = jdbc.query(
-                "SELECT b.connection_hash, b.session_id, b.stream_gen, b.stream_closed_at,"
+                "SELECT b.connection_hash, b.session_id, b.stream_gen, b.stream_lease_until, b.stream_closed_at,"
                         + " b.stream_floor_seq, b.last_emitted_id, b.adopt_turn_id, b.adopt_cursor,"
                         + " b.adopt_actions_json, b.prompt_rpc_id_json, b.prompt_turn_id, b.prompt_key,"
-                        + " b.prompt_state, b.prompt_admitted_at, b.prompt_error_code, b.prompt_error_status,"
-                        + " b.prompt_error_message, b.prompt_error_event_id, b.prompt_answered_actions_json"
+                        + " b.prompt_state, b.prompt_admitted_at, b.is_cancel_requested,"
+                        + " b.prompt_error_code, b.prompt_error_status, b.prompt_error_message,"
+                        + " b.prompt_error_event_id, b.prompt_answered_actions_json"
                         + " FROM ma_acp_session_binding b"
                         + " JOIN ma_acp_connection c ON c.connection_hash = b.connection_hash"
                         + " WHERE b.connection_hash = ? AND b.session_id = ? AND b.stream_gen = ?"
@@ -367,7 +379,10 @@ public final class ManagedAcpStore {
 
     void requireSessionSpace(String connectionHash) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_session_binding"
-                        + " WHERE connection_hash = ? AND stream_closed_at IS NULL",
+                        + " WHERE connection_hash = ? AND stream_closed_at IS NULL"
+                        + " AND (stream_gen = 0"
+                        + " OR (stream_lease_until IS NOT NULL AND stream_lease_until > " + NOW + ")"
+                        + " OR prompt_state IN ('ADMITTING', 'TRACKING', 'ERROR') OR adopt_turn_id IS NOT NULL)",
                 Integer.class, connectionHash);
         if (count != null && count >= MAX_SESSIONS) {
             throw new ManagedAgentException(429, "acp_session_limit", "The ACP connection has too many Sessions.");
@@ -378,12 +393,17 @@ public final class ManagedAcpStore {
         List<SessionBinding> existing = findBinding(connectionHash, sessionId);
         if (existing.isEmpty()) {
             requireSessionSpace(connectionHash);
+            pruneDetachedIdleBindings(connectionHash);
             try {
                 jdbc.update("INSERT INTO ma_acp_session_binding (connection_hash, session_id, stream_gen,"
                                 + " stream_floor_seq, last_emitted_id, adopt_turn_id, adopt_cursor, prompt_state,"
                                 + " gmt_create, gmt_modified) VALUES (?, ?, 0, ?, 0, ?, ?, 'IDLE', "
                                 + NOW + ", " + NOW + ")",
                         connectionHash, sessionId, floorSeq, adoptTurnId, adoptCursor);
+                if (!touchConnection(connectionHash)) {
+                    unbindUnattachedSession(connectionHash, sessionId);
+                    throw missingConnection();
+                }
                 return true;
             } catch (DuplicateKeyException race) {
                 existing = findBinding(connectionHash, sessionId);
@@ -396,12 +416,15 @@ public final class ManagedAcpStore {
                             + " stream_closed_at = NULL, stream_floor_seq = ?, last_emitted_id = 0,"
                             + " adopt_turn_id = ?, adopt_cursor = ?, adopt_actions_json = NULL,"
                             + " prompt_rpc_id_json = NULL, prompt_turn_id = NULL, prompt_key = NULL,"
-                            + " prompt_state = 'IDLE', prompt_admitted_at = NULL, prompt_error_code = NULL,"
-                            + " prompt_error_status = NULL, prompt_error_message = NULL,"
+                            + " prompt_state = 'IDLE', prompt_admitted_at = NULL, is_cancel_requested = 0,"
+                            + " prompt_error_code = NULL, prompt_error_status = NULL, prompt_error_message = NULL,"
                             + " prompt_error_event_id = NULL, prompt_answered_actions_json = NULL,"
                             + " gmt_modified = " + NOW
                             + " WHERE connection_hash = ? AND session_id = ? AND stream_closed_at IS NOT NULL",
                     floorSeq, adoptTurnId, adoptCursor, connectionHash, sessionId) == 1;
+        }
+        if (adoptTurnId != null && isDetachedIdle(current)) {
+            requireSessionSpace(connectionHash);
         }
         return jdbc.update("UPDATE ma_acp_session_binding SET stream_floor_seq = CASE"
                         + " WHEN stream_floor_seq < ? THEN ? ELSE stream_floor_seq END,"
@@ -421,11 +444,11 @@ public final class ManagedAcpStore {
     }
 
     List<SessionBinding> findBinding(String connectionHash, String sessionId) {
-        return jdbc.query("SELECT connection_hash, session_id, stream_gen, stream_closed_at,"
+        return jdbc.query("SELECT connection_hash, session_id, stream_gen, stream_lease_until, stream_closed_at,"
                         + " stream_floor_seq, last_emitted_id, adopt_turn_id, adopt_cursor, adopt_actions_json,"
                         + " prompt_rpc_id_json, prompt_turn_id, prompt_key, prompt_state, prompt_admitted_at,"
-                        + " prompt_error_code, prompt_error_status, prompt_error_message, prompt_error_event_id,"
-                        + " prompt_answered_actions_json"
+                        + " is_cancel_requested, prompt_error_code, prompt_error_status, prompt_error_message,"
+                        + " prompt_error_event_id, prompt_answered_actions_json"
                         + " FROM ma_acp_session_binding WHERE connection_hash = ? AND session_id = ?",
                 (row, index) -> mapBinding(row),
                 connectionHash, sessionId);
@@ -434,11 +457,11 @@ public final class ManagedAcpStore {
     private SessionBinding mapBinding(ResultSet row) throws SQLException {
         return new SessionBinding(
                 row.getString(1), row.getString(2), row.getLong(3),
-                nullableLong(row.getObject(4)), row.getLong(5), row.getLong(6),
-                row.getString(7), row.getLong(8), row.getString(9), row.getString(10),
-                row.getString(11), row.getString(12), row.getString(13), nullableLong(row.getObject(14)),
-                row.getString(15), nullableInt(row.getObject(16)), row.getString(17),
-                nullableLong(row.getObject(18)), row.getString(19));
+                nullableLong(row.getObject(4)), nullableLong(row.getObject(5)), row.getLong(6), row.getLong(7),
+                row.getString(8), row.getLong(9), row.getString(10), row.getString(11),
+                row.getString(12), row.getString(13), row.getString(14), nullableLong(row.getObject(15)),
+                row.getInt(16) == 1, row.getString(17), nullableInt(row.getObject(18)), row.getString(19),
+                nullableLong(row.getObject(20)), row.getString(21));
     }
 
     void requireControlStreamOpen(Connection connection) {
@@ -470,7 +493,11 @@ public final class ManagedAcpStore {
         Long id = jdbc.queryForObject("SELECT id FROM ma_acp_control_request"
                         + " WHERE connection_hash = ? AND request_key = ?",
                 Long.class, connectionHash, requestKey);
-        touchConnection(connectionHash);
+        if (!touchConnection(connectionHash)) {
+            jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND request_key = ?",
+                    connectionHash, requestKey);
+            throw missingConnection();
+        }
         return new ControlReservation(id == null ? 0L : id, requestKey);
     }
 
@@ -505,6 +532,7 @@ public final class ManagedAcpStore {
         int updated = jdbc.update("UPDATE ma_acp_session_binding SET adopt_actions_json = NULL,"
                         + " prompt_rpc_id_json = ?, prompt_turn_id = NULL,"
                         + " prompt_key = ?, prompt_state = 'ADMITTING', prompt_admitted_at = " + NOW + ","
+                        + " is_cancel_requested = 0,"
                         + " prompt_error_code = NULL, prompt_error_status = NULL, prompt_error_message = NULL,"
                         + " prompt_error_event_id = NULL, prompt_answered_actions_json = '[]', gmt_modified = " + NOW
                         + " WHERE connection_hash = ? AND session_id = ?"
@@ -522,12 +550,30 @@ public final class ManagedAcpStore {
         return promptKey;
     }
 
-    boolean markPromptTracking(String connectionHash, String sessionId, String promptKey, String turnId) {
-        return jdbc.update("UPDATE ma_acp_session_binding SET prompt_turn_id = ?, prompt_state = 'TRACKING',"
+    boolean requestAdmittingCancel(String connectionHash, String sessionId, String promptKey) {
+        if (promptKey == null) {
+            return false;
+        }
+        return jdbc.update("UPDATE ma_acp_session_binding SET is_cancel_requested = 1, gmt_modified = " + NOW
+                        + " WHERE connection_hash = ? AND session_id = ? AND prompt_key = ?"
+                        + " AND prompt_state = 'ADMITTING'",
+                connectionHash, sessionId, promptKey) == 1;
+    }
+
+    TrackingResult markPromptTracking(String connectionHash, String sessionId, String promptKey, String turnId) {
+        int updated = jdbc.update("UPDATE ma_acp_session_binding SET prompt_turn_id = ?, prompt_state = 'TRACKING',"
                         + " gmt_modified = " + NOW
                         + " WHERE connection_hash = ? AND session_id = ? AND prompt_key = ?"
                         + " AND prompt_state = 'ADMITTING'",
-                turnId, connectionHash, sessionId, promptKey) == 1;
+                turnId, connectionHash, sessionId, promptKey);
+        if (updated != 1) {
+            return TrackingResult.LOST;
+        }
+        List<SessionBinding> rows = findBinding(connectionHash, sessionId);
+        if (!rows.isEmpty() && promptKey.equals(rows.getFirst().promptKey()) && rows.getFirst().cancelRequested()) {
+            return TrackingResult.CANCEL_REQUESTED;
+        }
+        return TrackingResult.TRACKING;
     }
 
     void markPromptError(String connectionHash, String sessionId, String promptKey,
@@ -641,21 +687,70 @@ public final class ManagedAcpStore {
     }
 
     void sweepExpired() {
-        List<String> expired = jdbc.queryForList("SELECT connection_hash FROM ma_acp_connection"
-                        + " WHERE expires_at <= " + NOW
-                        + " OR (closed_at IS NOT NULL AND closed_at + ? <= " + NOW + ")"
-                        + " ORDER BY id ASC LIMIT 64",
-                String.class, CLOSED_RETENTION.toMillis());
-        for (String hash : expired) {
-            jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?", hash);
-            jdbc.update("DELETE FROM ma_acp_session_binding WHERE connection_hash = ?", hash);
-            jdbc.update("DELETE FROM ma_acp_connection WHERE connection_hash = ?", hash);
+        long retentionMs = CLOSED_RETENTION.toMillis();
+        for (int batch = 0; batch < MAX_SWEEP_BATCHES; batch++) {
+            List<String> expired = jdbc.queryForList("SELECT connection_hash FROM ma_acp_connection"
+                            + " WHERE expires_at <= " + NOW
+                            + " OR (closed_at IS NOT NULL AND closed_at + ? <= " + NOW + ")"
+                            + " ORDER BY id ASC LIMIT " + SWEEP_BATCH_SIZE,
+                    String.class, retentionMs);
+            if (expired.isEmpty()) {
+                return;
+            }
+            int deletedCount = 0;
+            for (String hash : expired) {
+                int deleted = jdbc.update("DELETE FROM ma_acp_connection WHERE connection_hash = ?"
+                                + " AND (expires_at <= " + NOW
+                                + " OR (closed_at IS NOT NULL AND closed_at + ? <= " + NOW + "))",
+                        hash, retentionMs);
+                if (deleted == 1) {
+                    deletedCount++;
+                    jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?", hash);
+                    jdbc.update("DELETE FROM ma_acp_session_binding WHERE connection_hash = ?", hash);
+                }
+            }
+            if (expired.size() < SWEEP_BATCH_SIZE || deletedCount == 0) {
+                return;
+            }
         }
     }
 
     long databaseNowMillis() {
         Long now = jdbc.queryForObject("SELECT " + NOW, Long.class);
         return now == null ? 0L : now;
+    }
+
+    private boolean isDetachedIdle(SessionBinding binding) {
+        if (binding.streamClosedAt() != null || binding.streamGen() == 0L || binding.adoptTurnId() != null) {
+            return false;
+        }
+        if (!"IDLE".equals(binding.promptState()) && !"DONE".equals(binding.promptState())) {
+            return false;
+        }
+        Long leaseUntil = binding.streamLeaseUntil();
+        return leaseUntil == null || leaseUntil <= databaseNowMillis();
+    }
+
+    private void pruneDetachedIdleBindings(String connectionHash) {
+        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_session_binding WHERE connection_hash = ?",
+                Integer.class, connectionHash);
+        if (total == null || total < MAX_RETAINED_BINDINGS) {
+            return;
+        }
+        List<Long> detached = jdbc.queryForList(
+                "SELECT id FROM ma_acp_session_binding WHERE connection_hash = ?"
+                        + " AND (stream_closed_at IS NOT NULL OR (stream_gen > 0"
+                        + " AND (stream_lease_until IS NULL OR stream_lease_until <= " + NOW + ")"
+                        + " AND prompt_state IN ('IDLE', 'DONE') AND adopt_turn_id IS NULL))"
+                        + " ORDER BY gmt_modified ASC LIMIT " + MAX_SESSIONS,
+                Long.class, connectionHash);
+        for (Long rowId : detached) {
+            jdbc.update("DELETE FROM ma_acp_session_binding WHERE id = ?"
+                            + " AND (stream_closed_at IS NOT NULL OR (stream_gen > 0"
+                            + " AND (stream_lease_until IS NULL OR stream_lease_until <= " + NOW + ")"
+                            + " AND prompt_state IN ('IDLE', 'DONE') AND adopt_turn_id IS NULL))",
+                    rowId);
+        }
     }
 
     private boolean claimAdoptionIfPending(SessionBinding binding) {
@@ -665,7 +760,8 @@ public final class ManagedAcpStore {
         String promptKey = UUID.randomUUID().toString();
         return jdbc.update("UPDATE ma_acp_session_binding SET adopt_actions_json = NULL, prompt_rpc_id_json = NULL,"
                         + " prompt_turn_id = adopt_turn_id, prompt_key = ?, prompt_state = 'TRACKING',"
-                        + " prompt_admitted_at = NULL, prompt_error_code = NULL, prompt_error_status = NULL,"
+                        + " prompt_admitted_at = NULL, is_cancel_requested = 0,"
+                        + " prompt_error_code = NULL, prompt_error_status = NULL,"
                         + " prompt_error_message = NULL, prompt_error_event_id = NULL,"
                         + " prompt_answered_actions_json = '[]', adopt_turn_id = NULL, gmt_modified = " + NOW
                         + " WHERE connection_hash = ? AND session_id = ? AND adopt_turn_id = ?"
@@ -689,9 +785,37 @@ public final class ManagedAcpStore {
                         + " WHERE connection_hash = ?",
                 Integer.class, connectionHash);
         if (total != null && total >= MAX_CONTROL_REQUESTS) {
-            throw new ManagedAgentException(409, "acp_request_pending",
-                    "The ACP request is already pending or at capacity.");
+            pruneDeliveredControlRequests(connectionHash);
+            total = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+                            + " WHERE connection_hash = ?",
+                    Integer.class, connectionHash);
+            if (total != null && total >= MAX_CONTROL_REQUESTS) {
+                throw new ManagedAgentException(409, "acp_request_pending",
+                        "The ACP request is already pending or at capacity.");
+            }
         }
+    }
+
+    private void pruneDeliveredControlRequests(String connectionHash) {
+        List<Long> emittedRows = jdbc.queryForList(
+                "SELECT control_last_emitted_id FROM ma_acp_connection WHERE connection_hash = ?",
+                Long.class, connectionHash);
+        if (emittedRows.isEmpty() || emittedRows.getFirst() == null || emittedRows.getFirst() < CONTROL_REPLY_SLOT) {
+            return;
+        }
+        long maxDeliveredId = (emittedRows.getFirst() - CONTROL_REPLY_SLOT) / CONTROL_STRIDE;
+        List<Long> delivered = jdbc.queryForList(
+                "SELECT id FROM ma_acp_control_request WHERE connection_hash = ?"
+                        + " AND state IN ('COMPLETED', 'FAILED') AND id <= ?"
+                        + " ORDER BY id DESC",
+                Long.class, connectionHash, maxDeliveredId);
+        if (delivered.size() <= CONTROL_RETAIN_DELIVERED) {
+            return;
+        }
+        long keepMinId = delivered.get(CONTROL_RETAIN_DELIVERED - 1);
+        jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ?"
+                        + " AND state IN ('COMPLETED', 'FAILED') AND id < ?",
+                connectionHash, keepMinId);
     }
 
     private void requireUniquePendingRpcId(String connectionHash, String rpcIdJson) {
@@ -717,10 +841,10 @@ public final class ManagedAcpStore {
         return Math.max(connection.controlLastEmittedId(), byRow);
     }
 
-    private void touchConnection(String connectionHash) {
-        jdbc.update("UPDATE ma_acp_connection SET expires_at = " + NOW + " + ?, gmt_modified = " + NOW
-                        + " WHERE connection_hash = ? AND closed_at IS NULL",
-                ACTIVE_TTL.toMillis(), connectionHash);
+    private boolean touchConnection(String connectionHash) {
+        return jdbc.update("UPDATE ma_acp_connection SET expires_at = " + NOW + " + ?, gmt_modified = " + NOW
+                        + " WHERE connection_hash = ? AND closed_at IS NULL AND expires_at > " + NOW,
+                ACTIVE_TTL.toMillis(), connectionHash) == 1;
     }
 
     private List<String> readStringList(String json) {

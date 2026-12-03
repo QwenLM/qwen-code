@@ -1631,6 +1631,7 @@ CREATE TABLE ma_acp_session_binding (
     prompt_key VARCHAR(64) COMMENT 'Idempotency key for submitTurn and cancelTurn of the current prompt.',
     prompt_state VARCHAR(16) NOT NULL DEFAULT 'IDLE' COMMENT 'Current prompt RPC state: IDLE, ADMITTING, TRACKING, ERROR, or DONE.',
     prompt_admitted_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when prompt admission started, or NULL when idle.',
+    is_cancel_requested TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '1 when session/cancel arrived while prompt_state was ADMITTING so cancellation is applied once the Turn ID is committed.',
     prompt_error_code VARCHAR(128) COMMENT 'Safe error code when session/prompt failed before Turn admission.',
     prompt_error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when session/prompt failed before Turn admission.',
     prompt_error_message VARCHAR(512) COMMENT 'Safe error message when session/prompt failed before Turn admission.',
@@ -1640,6 +1641,7 @@ CREATE TABLE ma_acp_session_binding (
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_acp_session_binding_business_key UNIQUE (connection_hash, session_id),
     CONSTRAINT ck_ma_acp_session_binding_prompt_state CHECK ((CASE prompt_state WHEN 'IDLE' THEN 4 WHEN 'ADMITTING' THEN 9 WHEN 'TRACKING' THEN 8 WHEN 'ERROR' THEN 5 WHEN 'DONE' THEN 4 ELSE -1 END = CHAR_LENGTH(prompt_state))),
+    CONSTRAINT ck_ma_acp_session_binding_cancel CHECK (is_cancel_requested >= 0 AND is_cancel_requested <= 1),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_acp_session_binding_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Stateless multi-replica ACP Session bindings, stream leases, adoption state, and active prompt correlation.';

@@ -777,17 +777,139 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(completed.id()).isEqualTo("700");
                 lastId = completed.id();
             }
-            // Reconnect with Last-Event-ID: 700 (eventCursor=6); a subsequent prompt error must still land > 700.
+            // Fail a prompt while disconnected so the resumed loop enters ERROR directly at eventCursor=6.
+            post(connection, SESSION, """
+                    {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                     "sessionId":"s1","prompt":[{"type":"text","text":"Fail while disconnected"}]}}
+                    """, 202);
+            String hash = DigestUtils.sha256Hex(connection);
+            for (int poll = 0; poll < 50; poll++) {
+                String state = jdbc.queryForObject(
+                        "SELECT prompt_state FROM ma_acp_session_binding WHERE connection_hash = ? AND session_id = ?",
+                        String.class, hash, SESSION);
+                if ("ERROR".equals(state)) {
+                    break;
+                }
+                Thread.sleep(20L);
+            }
+            // Reconnect with Last-Event-ID: 700 (eventCursor=6); the pending ERROR must land strictly above 700.
             try (BufferedReader resumed = stream(connection, SESSION, lastId)) {
-                post(connection, SESSION, """
-                        {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
-                         "sessionId":"s1","prompt":[{"type":"text","text":"Fail after resume"}]}}
-                        """, 202);
                 SseFrame errorFrame = nextEvent(resumed);
                 assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(700L);
                 assertThat(errorFrame.id()).isEqualTo("767");
                 assertThat(errorFrame.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(errorFrame.payload().at("/error/data/code").asText()).isEqualTo("invalid_request");
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void cancelArrivingDuringPromptAdmissionCancelsTurnOnceAdmitted() throws Exception {
+        CountDownLatch admitting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch promptPosted = new CountDownLatch(1);
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(ignored -> {
+            admitting.countDown();
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        when(sessions.cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN))).thenAnswer(ignored -> {
+            events.add(event(1, TURN, "turn.cancelled", null, Map.of(), true));
+            return new CommandAdmission(SESSION, TURN, "cancelling", false);
+        });
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader sessionStream = stream(connection, SESSION)) {
+                Thread caller = Thread.startVirtualThread(() -> {
+                    try {
+                        post(connection, SESSION, PROMPT, 202);
+                    } catch (Exception ignored) {
+                        // Verified by assertions below.
+                    } finally {
+                        promptPosted.countDown();
+                    }
+                });
+                assertThat(admitting.await(5, TimeUnit.SECONDS)).isTrue();
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}
+                        """, 202);
+                release.countDown();
+                assertThat(promptPosted.await(5, TimeUnit.SECONDS)).isTrue();
+                caller.join(5000L);
+
+                JsonNode reply = next(sessionStream);
+                assertThat(reply.path("id").asInt()).isEqualTo(3);
+                assertThat(reply.at("/result/stopReason").asText()).isEqualTo("cancelled");
+                verify(sessions, times(1)).cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(TURN));
+            }
+        } finally {
+            release.countDown();
+            close(connection);
+        }
+    }
+
+    @Test
+    void throwingMarkPromptTrackingCancelsOrphanedAdmittedTurn() throws Exception {
+        String oversizeTurnId = "t".repeat(128);
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any()))
+                .thenReturn(new CommandAdmission(SESSION, oversizeTurnId, "running", false));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader sessionStream = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                JsonNode errorReply = next(sessionStream);
+                assertThat(errorReply.path("id").asInt()).isEqualTo(3);
+                assertThat(errorReply.at("/error/data/code").asText()).isEqualTo("acp_request_failed");
+                verify(sessions, times(1))
+                        .cancelTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(oversizeTurnId));
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void adoptedTerminalFallbackStaysStrictlyAboveSameStrideErrorId() throws Exception {
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        when(sessions.getPublicTurn(TENANT, ACTOR, SESSION, TURN))
+                .thenReturn(new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "completed", 1L, 2L, null));
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any()))
+                .thenThrow(new ManagedAgentException(400, "invalid_request", "Bad prompt before adopt."));
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            String errorId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                SseFrame err = nextEvent(first);
+                assertThat(err.id()).isEqualTo("67");
+                errorId = err.id();
+            }
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":9,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+            try (BufferedReader resumed = stream(connection, SESSION, errorId)) {
+                SseFrame settled = nextEvent(resumed);
+                assertThat(Long.parseLong(settled.id())).isGreaterThan(67L);
+                assertThat(settled.payload().at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                        .isEqualTo("completed");
             }
         } finally {
             close(connection);

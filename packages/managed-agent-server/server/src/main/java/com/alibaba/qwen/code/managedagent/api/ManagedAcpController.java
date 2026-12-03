@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.ControlRequest;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.ControlReservation;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionAttachment;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionBinding;
+import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.TrackingResult;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -293,16 +294,25 @@ public class ManagedAcpController {
         }
         TenantContext tenant = connection.tenant();
         String promptKey = store.reservePrompt(connection.hash(), sessionId, rpcIdJson);
+        String admittedTurnId = null;
         try {
             var admission = sessions.submitTurn(tenant.tenantId(), tenant.actorId(), promptKey, sessionId, input);
-            if (!store.markPromptTracking(connection.hash(), sessionId, promptKey, admission.turnId())) {
-                cancelOrphanedTurn(tenant, sessionId, promptKey, admission.turnId());
+            admittedTurnId = admission.turnId();
+            TrackingResult tracked = store.markPromptTracking(connection.hash(), sessionId, promptKey, admittedTurnId);
+            if (tracked != TrackingResult.TRACKING) {
+                cancelOrphanedTurn(tenant, sessionId, promptKey, admittedTurnId);
             }
         } catch (ManagedAgentException refused) {
+            if (admittedTurnId != null) {
+                cancelOrphanedTurn(tenant, sessionId, promptKey, admittedTurnId);
+            }
             store.markPromptError(connection.hash(), sessionId, promptKey,
                     refused.getStatus(), refused.getCode(), refused.getMessage());
         } catch (RuntimeException failure) {
             LOG.warn("ACP session/prompt failed", failure);
+            if (admittedTurnId != null) {
+                cancelOrphanedTurn(tenant, sessionId, promptKey, admittedTurnId);
+            }
             store.markPromptError(connection.hash(), sessionId, promptKey,
                     500, "acp_request_failed", "The ACP request failed.");
         }
@@ -476,7 +486,7 @@ public class ManagedAcpController {
             writeSseFrame(output, replyId, ManagedAcpFrames.result(rpcId, resultNode));
             return replyId;
         } catch (ManagedAgentException refused) {
-            if (currentCursor > cursorId && refused.getStatus() != 404) {
+            if (currentCursor > cursorId && refused.getStatus() != 404 && refused.getStatus() != 429) {
                 store.recordControlEmittedId(connection.hash(), gen, currentCursor);
                 throw refused;
             }
@@ -660,7 +670,8 @@ public class ManagedAcpController {
                             if (!drained.terminalEmitted()) {
                                 long strideBase = Math.max(lastSentId / SESSION_STRIDE,
                                         Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
-                                long termId = strideBase + ADOPTED_TERMINAL_SLOT;
+                                long termId = Math.min(Math.max(lastSentId + 1L, strideBase + ADOPTED_TERMINAL_SLOT),
+                                        strideBase + ERROR_SLOT_MAX);
                                 requireReadable(tenant, sessionId);
                                 emitTerminal(connection, sessionId, binding, settled, termId, output);
                                 lastSentId = Math.max(lastSentId, termId);
@@ -991,6 +1002,12 @@ public class ManagedAcpController {
 
     private void cancelActiveTurn(TenantContext tenant, Connection connection, String sessionId) {
         SessionBinding binding = store.requireBinding(connection.hash(), sessionId);
+        if ("ADMITTING".equals(binding.promptState())) {
+            if (store.requestAdmittingCancel(connection.hash(), sessionId, binding.promptKey())) {
+                return;
+            }
+            binding = store.requireBinding(connection.hash(), sessionId);
+        }
         if ("TRACKING".equals(binding.promptState()) && binding.promptTurnId() != null) {
             sessions.cancelTurn(tenant.tenantId(), tenant.actorId(), "cancel-" + binding.promptKey(),
                     sessionId, binding.promptTurnId());

@@ -245,7 +245,8 @@ class ManagedAcpStoreTest {
 
         // Once stale ADMITTING moves to ERROR, a late markPromptTracking loses CAS.
         store.markPromptError(hash, "s1", promptKey, 500, "acp_request_failed", "timed out");
-        assertThat(store.markPromptTracking(hash, "s1", promptKey, "turn-late")).isFalse();
+        assertThat(store.markPromptTracking(hash, "s1", promptKey, "turn-late"))
+                .isEqualTo(ManagedAcpStore.TrackingResult.LOST);
         store.markPromptDone(hash, "s1", promptKey);
 
         // Repeated session/load after DONE never rewinds stream_floor_seq backwards.
@@ -349,5 +350,54 @@ class ManagedAcpStoreTest {
                     assertThat(refused.getStatus()).isEqualTo(429);
                     assertThat(refused.getCode()).isEqualTo("acp_session_limit");
                 });
+    }
+
+    @Test
+    void controlPruningSequentialSessionReuseMultiBatchSweepAndAdmittingCancelWork() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+
+        // R2-2: sequential delivered control requests prune old terminal rows instead of failing at 257.
+        for (int index = 1; index <= ManagedAcpStore.MAX_CONTROL_REQUESTS + 4; index++) {
+            var res = store.reserveControlPending(hash, String.valueOf(index), "session/load", "s-ctrl", "ws", ".");
+            assertThat(store.completeControlRequest(res.id(), "s-ctrl", "{}")).isTrue();
+            long replyId = res.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT;
+            store.recordControlEmittedId(hash, control.generation(), replyId);
+        }
+        Long remainingControl = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_acp_control_request WHERE connection_hash = ?", Long.class, hash);
+        assertThat(remainingControl).isLessThan((long) ManagedAcpStore.MAX_CONTROL_REQUESTS);
+
+        // R2-6: 16 sessions whose streams ended cleanly (releaseSessionLease) free concurrency slots for the 17th.
+        for (int index = 0; index < ManagedAcpStore.MAX_SESSIONS; index++) {
+            String sid = "s-seq-" + index;
+            assertThat(store.bindSession(hash, sid, 0L, null, 0L)).isTrue();
+            var opened = store.openSessionStream(tenant, id, sid, null, 0L);
+            store.releaseSessionLease(hash, sid, opened.generation());
+        }
+        assertThat(store.bindSession(hash, "s-seq-16", 0L, null, 0L)).isTrue();
+
+        // R2-1: cancel arriving during ADMITTING is preserved and surfaced by markPromptTracking.
+        var cancelStream = store.openSessionStream(tenant, id, "s-seq-16", null, 0L);
+        String promptKey = store.reservePrompt(hash, "s-seq-16", "500");
+        assertThat(store.requestAdmittingCancel(hash, "s-seq-16", promptKey)).isTrue();
+        assertThat(store.markPromptTracking(hash, "s-seq-16", promptKey, "turn-cancel"))
+                .isEqualTo(ManagedAcpStore.TrackingResult.CANCEL_REQUESTED);
+        store.markPromptDone(hash, "s-seq-16", promptKey);
+        store.releaseSessionLease(hash, "s-seq-16", cancelStream.generation());
+
+        // R2-5: explicit close deletes immediately (no retained zombie row), and sweepExpired drains > 64 rows per tick.
+        store.closeConnection(tenant, id);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_acp_connection WHERE connection_hash = ?", Long.class, hash)).isZero();
+        for (int index = 0; index < 80; index++) {
+            store.createConnection(tenant, false);
+        }
+        jdbc.update("UPDATE ma_acp_connection SET expires_at = 1");
+        String liveId = store.createConnection(tenant, false);
+        store.sweepExpired();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_connection", Long.class)).isEqualTo(1L);
+        assertThat(store.requireConnection(tenant, liveId)).isNotNull();
     }
 }
