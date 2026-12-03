@@ -4,10 +4,8 @@ description: Answer any question about Qwen Code usage, features, configuration,
 argument-hint: '<question>'
 allowedTools:
   - read_file
-  - edit_file
   - grep_search
   - glob
-  - read_many_files
 ---
 
 # Qwen Code Helper
@@ -160,7 +158,7 @@ When the user wants to modify their configuration:
 1. **Read the relevant doc** to understand the config key, its type, allowed values, and defaults
 2. **Ask which config level** to modify if not specified: user (`~/.qwen/settings.json`) or project (`.qwen/settings.json`)
 3. **Use `read_file`** to check the current content of the target settings file
-4. **Use `edit_file`** to apply the change with correct JSON syntax
+4. **Use `edit`** to apply the change with correct JSON syntax
 5. **After every configuration change**, explain when the documented setting takes effect. For `mcpServers`, a running interactive session picks up edits automatically. Check `docs/features/mcp.md` for project approval and mode restrictions. For settings that require a restart, tell the user to exit with `/exit` and relaunch Qwen Code.
 
 ### Important Notes
