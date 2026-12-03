@@ -99,7 +99,6 @@ const jobs = [
     'test',
     'flyway-migrations',
     'mysql-integration',
-    'daemon-e2e',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
   ].map((name) => ['sdk-java', name]),
