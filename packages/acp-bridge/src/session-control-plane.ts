@@ -4263,6 +4263,7 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
+        if (params?.['generatedUiOnly'] === true) return undefined;
         return {
           kind: 'settings',
           tightening: true,
@@ -10323,6 +10324,7 @@ export function createSessionControlPlane(
         },
       );
       if (
+        !requireIdle &&
         (forDeletion || closeOpts?.cause === 'workspace_runtime_stop') &&
         !agentSessionClosed
       ) {
@@ -14254,7 +14256,8 @@ export function createSessionControlPlane(
                     role: (bound.role ?? known?.role) as SessionPrInfo['role'],
                   }
                 : {}),
-              // The issue snapshot is daemon-derived, never client-bound.
+              // The issue and activity snapshots are daemon-derived, never client-bound.
+              ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
             },
           ].slice(-SESSION_PR_LIST_LIMIT);
@@ -14309,6 +14312,11 @@ export function createSessionControlPlane(
         right: SessionPrInfo['issues'],
       ): boolean =>
         JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+      const sameActivity = (
+        left: SessionPrInfo['activity'],
+        right: SessionPrInfo['activity'],
+      ): boolean =>
+        JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
       const unchanged =
         current.length === next.length &&
         current.every(
@@ -14316,6 +14324,7 @@ export function createSessionControlPlane(
             p.number === next[index]!.number &&
             p.url === next[index]!.url &&
             p.state === next[index]!.state &&
+            sameActivity(p.activity, next[index]!.activity) &&
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
@@ -14782,7 +14791,8 @@ export function createSessionControlPlane(
           getChannelClosedReject(info),
         );
         const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            params?.['generatedUiOnly'] !== true
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,

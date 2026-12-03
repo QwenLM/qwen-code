@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { isDaemonSessionPrInfo } from '../../src/daemon/session-pr.js';
+import {
+  MAX_SESSION_PR_FAILING_CHECKS,
+  isDaemonSessionPrInfo,
+} from '../../src/daemon/session-pr.js';
 
 describe('isDaemonSessionPrInfo', () => {
   const valid = {
@@ -74,6 +77,127 @@ describe('isDaemonSessionPrInfo', () => {
     ).toBe(false);
     expect(isDaemonSessionPrInfo({ ...valid, issues: [null] })).toBe(false);
     expect(isDaemonSessionPrInfo({ ...valid, issues: {} })).toBe(false);
+  });
+
+  it('accepts activity snapshots and rejects malformed activity', () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      reviewDecision: 'changes_requested' as const,
+      failingChecks: ['CI / unit'],
+      failingChecksTotal: 8,
+      latestComment: {
+        id: 'PRRC_1',
+        createdAt: '2026-12-01T09:59:00Z',
+        author: 'octocat',
+      },
+    };
+    expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, commentsObservedAt: 'not-a-date' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { observedAt: 'invalid' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, mergeable: 'dirty' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, reviewDecision: 'commented' },
+      }),
+    ).toBe(false);
+    // Pin the literal cap value mirrored by the daemon-side watch store (5).
+    expect(MAX_SESSION_PR_FAILING_CHECKS).toBe(5);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          failingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS },
+            (_, i) => `check-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          failingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS + 1 },
+            (_, i) => `check-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          latestComment: { id: 'x\u0007', createdAt: '2026-12-01T09:59:00Z' },
+        },
+      }),
+    ).toBe(false);
+    // Reject invalid checks, non-hex/short headSha, out-of-range failingChecksTotal,
+    // and empty/overlong/control-bearing latestComment.author (R5-5).
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, checks: 'broken' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, headSha: 'not-a-sha' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, headSha: 'abcdef' },
+      }),
+    ).toBe(false);
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, failingChecksTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
+    for (const badAuthor of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: {
+            ...activity,
+            latestComment: {
+              id: 'IC_ok',
+              createdAt: '2026-12-01T09:59:00Z',
+              author: badAuthor,
+            },
+          },
+        }),
+      ).toBe(false);
+    }
   });
 
   it('rejects malformed numbers and urls', () => {

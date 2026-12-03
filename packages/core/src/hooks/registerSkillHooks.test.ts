@@ -141,6 +141,30 @@ describe('registerSkillHooks', () => {
     expect(count).toBe(2);
   });
 
+  it.each([
+    { eventName: HookEventName.Stop, onFailure: 'block', count: 1 },
+    { eventName: HookEventName.PreToolUse, onFailure: 'continue', count: 1 },
+    { eventName: HookEventName.PreToolUse, onFailure: 'block', count: 2 },
+  ] as const)(
+    'registers $count $eventName skill hooks when one copy sets onFailure to $onFailure',
+    ({ eventName, onFailure, count }) => {
+      const hook = command('echo check');
+      const skill = testSkill({
+        [eventName]: [
+          {
+            ...(eventName === HookEventName.PreToolUse && { matcher: 'Bash' }),
+            hooks: [hook, { ...hook, onFailure }],
+          },
+        ],
+      });
+
+      register(skill);
+      expect(
+        sessionHooksManager.getHooksForEvent(sessionId, eventName),
+      ).toHaveLength(count);
+    },
+  );
+
   it('should register hooks with skillRoot for environment variable', () => {
     const count = register(
       testSkill(preToolUse('Bash', command('echo $QWEN_SKILL_ROOT'))),

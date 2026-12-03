@@ -519,6 +519,7 @@ describe('subagent.ts', () => {
         () =>
           ({
             sendMessageStream: mockSendMessageStream,
+            scopeInheritedSystemInstructionToModel: vi.fn(),
             enableManualPlanExitNotices: vi.fn(),
             setLastPromptTokenCount: vi.fn(),
             getHistoryToolCallFingerprints: mockGetHistoryToolCallFingerprints,

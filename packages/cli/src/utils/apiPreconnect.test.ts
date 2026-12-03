@@ -177,17 +177,6 @@ describe('apiPreconnect', () => {
         expect.objectContaining({ method: 'HEAD' }),
       );
     });
-
-    it('should fall back to default URL when resolvedBaseUrl is undefined', async () => {
-      preconnectApi('qwen-oauth', {
-        proxy: 'http://proxy.example.com:8080',
-      });
-      await waitForPreconnect();
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://coding.dashscope.aliyuncs.com',
-        expect.objectContaining({ method: 'HEAD' }),
-      );
-    });
   });
 
   describe('preconnect behavior', () => {

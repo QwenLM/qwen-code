@@ -123,6 +123,7 @@ import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
 import {
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
+  ToolCallTool,
 } from '../tools/tool-call.js';
 import {
   getChannelWorkflowOrigin,
@@ -4448,6 +4449,27 @@ describe('CoreToolScheduler', () => {
 
     expect(outputOfTool(calls, 'tinyTool')).toContain(OUTPUT_TRUNCATED_NOTICE);
     expect(outputOfTool(calls, 'defaultTool')).toBe('a'.repeat(8000));
+  });
+
+  it('does not report blank output normalization as a budget cut', async () => {
+    const { calls } = await runLoneTool(
+      toolReturning('blankTool', {
+        llmContent: [{ text: ' '.repeat(128) }],
+        returnDisplay: '',
+      }),
+      'blank-call',
+      'blank-prompt',
+      { waitForCompletion: true },
+    );
+    expect(outputOfTool(calls, 'blankTool')).toBe(
+      '(blankTool completed with no output)',
+    );
+    expect(
+      getToolOutputProvenance(calls[0].response.responseParts[0]),
+    ).toMatchObject({
+      truncated: false,
+      rawSize: { chars: 128 },
+    });
   });
 
   it('does not measure a self-bounded producer body as its own raw size', async () => {
@@ -16109,7 +16131,7 @@ describe('Fire hook functions integration', () => {
     });
 
     function createScheduler(
-      tools: Map<string, MockTool>,
+      tools: Map<string, AnyDeclarativeTool>,
       options: Partial<ConstructorParameters<typeof CoreToolScheduler>[0]> = {},
     ) {
       return schedulerWithCallbacks(
@@ -16121,6 +16143,8 @@ describe('Fire hook functions integration', () => {
             getToolByName: (name: string) => tools.get(name),
             getTools: () => [...tools.values()],
             getAllTools: () => [...tools.values()],
+            isDeferredAndHidden: (name: string) =>
+              tools.get(name)?.shouldDefer ?? false,
           }),
           {
             getApprovalMode: () => ApprovalMode.AUTO_EDIT,
@@ -16131,6 +16155,7 @@ describe('Fire hook functions integration', () => {
             },
             getToolResultBytesWritten: () => 0,
             trackToolResultBytes: vi.fn(),
+            getMaxSubagentDepth: () => DEFAULT_MAX_SUBAGENT_DEPTH,
           },
         ),
         options,
@@ -16157,6 +16182,7 @@ describe('Fire hook functions integration', () => {
         prefix?: string;
         param?: 'id' | 'command';
         wait?: () => Promise<unknown>;
+        shouldDefer?: boolean;
       } = {},
     ) {
       const prefix = options.prefix ?? `${label.toLowerCase()}:`;
@@ -16165,6 +16191,7 @@ describe('Fire hook functions integration', () => {
       return new MockTool({
         name,
         kind,
+        shouldDefer: options.shouldDefer,
         execute: async (params) => {
           const key = (params as Record<string, string>)[options.param ?? 'id'];
           log.push(`${prefix}start:${key}`);
@@ -16195,7 +16222,7 @@ describe('Fire hook functions integration', () => {
 
     /** Schedules `requests` over the tools `makeTools(log)` builds. */
     async function runLogged(
-      makeTools: (log: string[]) => MockTool[],
+      makeTools: (log: string[]) => AnyDeclarativeTool[],
       ...requests: ToolCallRequestInfo[]
     ) {
       const log: string[] = [];
@@ -16520,6 +16547,37 @@ describe('Fire hook functions integration', () => {
         'agent:B',
       ]);
     });
+
+    it.each(['object', 'string'])(
+      'runs deferred reads wrapped in tool_call with %s arguments concurrently',
+      async (format) => {
+        const target = 'mcp__docs__read';
+        const wrap = (id: string) =>
+          format === 'object' ? { id } : JSON.stringify({ id });
+        const { log: executionLog, onAllToolCallsComplete } = await runLogged(
+          (log) => [
+            new MockTool({ name: ToolNames.TOOL_SEARCH }),
+            new ToolCallTool(),
+            loggingTool(log, 'Read', target, Kind.Read, { shouldDefer: true }),
+          ],
+          toolRequest(
+            '1',
+            ToolNames.TOOL_CALL,
+            { name: target, arguments: wrap('1') },
+            'p1',
+          ),
+          toolRequest(
+            '2',
+            ToolNames.TOOL_CALL,
+            { name: target, arguments: wrap('2') },
+            'p1',
+          ),
+        );
+
+        expectAllSucceeded(onAllToolCallsComplete);
+        expectOverlapped(executionLog, ['read:1', 'read:2']);
+      },
+    );
 
     it('should run legacy task agent tools concurrently with safe tools', async () => {
       const { log: executionLog, onAllToolCallsComplete } = await runLogged(
