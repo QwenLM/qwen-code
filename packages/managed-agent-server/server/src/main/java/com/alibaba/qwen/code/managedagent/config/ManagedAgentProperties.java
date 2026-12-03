@@ -366,10 +366,12 @@ public class ManagedAgentProperties
                 : environment.getProperty("server.port", Integer.class, 8080);
         String address = internal ? internalServer.getAddress()
                 : environment.getProperty("server.address", "");
-        // The internal listener is always plaintext; a TLS public listener
-        // needs a URL whose certificate the Harness accepts.
-        if (port <= 0 || !internal
-                && Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null))) {
+        // A TLS listener refuses plaintext; its URL must name a host the
+        // certificate covers.
+        boolean tls = internal
+                ? internalServer.isTlsEnabled()
+                : Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null));
+        if (port <= 0 || tls) {
             return "";
         }
         return switch (address) {
@@ -821,12 +823,24 @@ public class ManagedAgentProperties
     public static class InternalServer {
         private int port;
         private String address = "127.0.0.1";
+        private final InternalSsl ssl = new InternalSsl();
 
         // A blank value comes from an unset template variable; both the
         // startup guard and the connector must read it as the default.
         public String getAddress() {
             return StringUtils.isBlank(address) ? "127.0.0.1"
                     : address;
+        }
+
+        public boolean isTlsEnabled() {
+            return StringUtils.isNotBlank(ssl.getBundle());
+        }
+
+        @Getter
+        @Setter
+        public static class InternalSsl {
+            private String bundle = "";
+            private String clientAuth = "none";
         }
     }
 

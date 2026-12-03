@@ -65,6 +65,9 @@ qwen:
     internal-server:
       port: '${QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT:0}'
       address: '${QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS:127.0.0.1}'
+      ssl:
+        bundle: '${QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE:}'
+        client-auth: '${QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_CLIENT_AUTH:none}'
     session-store:
       # The Hosted Harness requires the store, so it follows the Harness.
       enabled: '${QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED:${qwen.managed-agent.harness.enabled:false}}'
