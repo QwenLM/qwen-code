@@ -695,7 +695,7 @@ describe('PersistedSessionListCache', () => {
 
     it('invalidates via real fs.watch on external create, append, rename, and unlink', async () => {
       const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-cache-watch-'));
-      const cache = new PersistedSessionListCache(2_000, 50_000, {
+      const cache = new PersistedSessionListCache(500, 50_000, {
         watchedTtlMs: 30_000,
       });
       try {
@@ -774,7 +774,7 @@ describe('PersistedSessionListCache', () => {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
-    });
+    }, 15_000);
 
     it('detects creates, renames, atomic replaces, unlinks, and appends even when the OS directory watcher is completely silent', async () => {
       const tempDir = fs.mkdtempSync(

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1082,6 +1082,90 @@ describe.skipIf(!hasLocalScanner)(
         rustRes.items.find((i) => i.sessionId === ids.dupVerAccept)
           ?.customTitle,
       ).toBe('dup ok');
+    });
+
+    it('matches JS across the 31->32 default threshold for 65,536-byte and 65,537-byte .title.json sidecars', async () => {
+      const base = 1_760_300_000_000;
+      const makePaddedSidecar = (targetBytes: number): string => {
+        const core = JSON.stringify({
+          version: 1,
+          displayName: 'Saved title',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        });
+        const padded = `${core}${' '.repeat(targetBytes - Buffer.byteLength(core))}`;
+        expect(Buffer.byteLength(padded)).toBe(targetBytes);
+        return padded;
+      };
+
+      const id64k = '40000000-0000-4000-8000-000000000001';
+      const id64kPlus1 = '40000000-0000-4000-8000-000000000002';
+      writeSession(id64k, `${makeLine(id64k, 'assistant')}\n`, base + 1_000);
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, id64k),
+        makePaddedSidecar(65_536),
+      );
+      writeSession(
+        id64kPlus1,
+        `${makeLine(id64kPlus1, 'assistant')}\n`,
+        base + 2_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, id64kPlus1),
+        makePaddedSidecar(65_537),
+      );
+
+      // Bring total to 31 sessions (below default 32-file threshold -> JS track).
+      for (let i = 3; i <= 31; i++) {
+        const fillerId = `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+        writeSession(
+          fillerId,
+          `${makeLine(fillerId, 'user', { message: { role: 'user', parts: [{ text: `f${i}` }] } })}\n`,
+          base + i * 100,
+        );
+      }
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '');
+      let rustInvocations = 0;
+      setSessionScannerExecFileForTesting(((...args: unknown[]) => {
+        rustInvocations += 1;
+        return (execFile as (...callArgs: unknown[]) => unknown)(...args);
+      }) as SessionScannerExecFile);
+      const at31 = await service.listSessions({ forCatalog: true, size: 100 });
+      expect(rustInvocations).toBe(0);
+      expect(at31.items.find((i) => i.sessionId === id64k)?.customTitle).toBe(
+        'Saved title',
+      );
+      expect(
+        at31.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
+      ).toBe('Saved title');
+
+      // Add 32nd session (crosses default threshold -> Rust track).
+      const filler32 = '40000000-0000-4000-8000-000000000032';
+      writeSession(
+        filler32,
+        `${makeLine(filler32, 'user', { message: { role: 'user', parts: [{ text: 'f32' }] } })}\n`,
+        base + 3_200,
+      );
+      const at32Rust = await service.listSessions({
+        forCatalog: true,
+        size: 100,
+      });
+      expect(rustInvocations).toBe(1);
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const at32Js = await service.listSessions({
+        forCatalog: true,
+        size: 100,
+      });
+      expect(rustInvocations).toBe(1);
+      expect(at32Rust).toEqual(at32Js);
+      expect(
+        at32Rust.items.find((i) => i.sessionId === id64k)?.customTitle,
+      ).toBe('Saved title');
+      expect(
+        at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
+      ).toBe('Saved title');
     });
   },
 );

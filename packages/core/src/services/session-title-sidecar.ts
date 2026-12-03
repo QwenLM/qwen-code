@@ -9,8 +9,6 @@ import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
 
-const MAX_TITLE_SIDECAR_BYTES = 64 * 1024;
-
 /**
  * Where a persisted display name came from. `prompt` is derived from the
  * session's first user prompt and only exists so a transcript that loses its
@@ -71,8 +69,7 @@ export function readSessionTitleSidecar(
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    const stats = fs.fstatSync(fd);
-    if (!stats.isFile() || stats.size > MAX_TITLE_SIDECAR_BYTES) {
+    if (!fs.fstatSync(fd).isFile()) {
       return undefined;
     }
     raw = fs.readFileSync(fd, 'utf8');
