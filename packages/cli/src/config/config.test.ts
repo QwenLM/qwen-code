@@ -34,6 +34,7 @@ import {
 } from './config.js';
 import type { Settings } from './settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
@@ -81,9 +82,14 @@ const mockBatchHandler = vi.hoisted(() => vi.fn());
 const mockMemoryHandler = vi.hoisted(() => vi.fn());
 vi.mock('../commands/memory.js', () => ({
   memoryCommand: {
-    command: 'memory <subcommand> <source>',
-    builder: { 'dry-run': { type: 'boolean' }, json: { type: 'boolean' } },
-    handler: mockMemoryHandler,
+    command: 'memory',
+    builder: (parser: import('yargs').Argv) =>
+      parser.command({
+        command: 'import <source>',
+        builder: { 'dry-run': { type: 'boolean' }, json: { type: 'boolean' } },
+        handler: mockMemoryHandler,
+      }),
+    handler: () => {},
   },
 }));
 const mockSessionServiceInstance = vi.hoisted(() => ({
@@ -119,11 +125,11 @@ vi.mock('../commands/update.js', () => ({
 // any machine with OPENAI_API_KEY + model + base URL set.
 vi.mock('../commands/batch.js', () => ({
   batchCommand: {
-    // Positionals must be declared: parseArguments runs yargs in strict mode,
-    // so a bare `batch` would reject `status batch_x` before the handler runs.
-    command: 'batch <subcommand> [id]',
+    command: 'batch',
     describe: 'mock batch command',
-    handler: mockBatchHandler,
+    builder: (parser: import('yargs').Argv) =>
+      parser.command({ command: 'status [id]', handler: mockBatchHandler }),
+    handler: () => {},
   },
 }));
 
@@ -1383,6 +1389,35 @@ describe('parseArguments', () => {
     }
   });
 
+  it('should accept managed as a channel identifier', async () => {
+    process.argv = ['node', 'script.js', '--channel', 'managed'];
+    const argv = await parseArguments();
+    expect(argv.channel).toBe('managed');
+  });
+
+  it('reports the managed channel for Hosted Harness ACP children', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '1');
+    try {
+      process.argv = ['node', 'script.js', '--acp'];
+      const argv = await parseArguments();
+      expect(argv.channel).toBe('managed');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps an explicit --channel over the managed marker', async () => {
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '1');
+    try {
+      process.argv = ['node', 'script.js', '--acp', '--channel', 'SDK'];
+      const argv = await parseArguments();
+      expect(argv.channel).toBe('SDK');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('should reject invalid --approval-mode values', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'invalid'];
 
@@ -1545,6 +1580,28 @@ describe('loadCliConfig', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['imageModel', 'voiceModel'] as const)(
+    'does not fetch subscription catalogs at startup for a saved %s without cache',
+    async (key) => {
+      vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+        true,
+      );
+      const scenes = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionScenes')
+        .mockResolvedValue({ scenes: {}, cached: false });
+      const models = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionModels')
+        .mockResolvedValue({ models: ['chat'], cached: false });
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+
+      await loadCliConfig({ [key]: 'qwen-subscription:saved-model' }, argv);
+
+      expect(scenes).not.toHaveBeenCalled();
+      expect(models).not.toHaveBeenCalled();
+    },
+  );
+
   it('H03 forwards only an explicitly supplied workflow ancestor provider', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -1575,6 +1632,27 @@ describe('loadCliConfig', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled'],
+    ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled'],
+  ] as const)(
+    'derives %s from settings with the override variable unset',
+    async (setting, getter) => {
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+      vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+      vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
+      // The Hosted Harness is off by default for both switches.
+      const defaults = await loadCliConfig({}, argv);
+      expect(defaults[getter]('hosted')).toBe(false);
+      const enabled = await loadCliConfig(
+        { experimental: { [setting]: true } },
+        argv,
+      );
+      expect(enabled[getter]('hosted')).toBe(true);
+    },
+  );
+
   it('derives folderTrust from settings and defaults it to false', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -1588,6 +1666,48 @@ describe('loadCliConfig', () => {
     expect(mockConfigConstructorParams.mock.lastCall?.[0].folderTrust).toBe(
       true,
     );
+  });
+
+  it('resolves the launcher-marker channel for synthesized ACP argv', async () => {
+    // The Hosted Harness per-turn configs never pass through parseArguments.
+    const argv = {
+      acp: true,
+      sessionId: 'channel-fallback-test',
+      sessionIdGenerated: true,
+    } as CliArgs;
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '1');
+    await loadCliConfig({}, argv);
+    expect(mockConfigConstructorParams.mock.lastCall?.[0].channel).toBe(
+      'managed',
+    );
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '');
+    await loadCliConfig({}, argv);
+    expect(mockConfigConstructorParams.mock.lastCall?.[0].channel).toBe(
+      'daemon',
+    );
+    await loadCliConfig({}, { ...argv, channel: 'SDK' });
+    expect(mockConfigConstructorParams.mock.lastCall?.[0].channel).toBe('SDK');
+  });
+
+  it('resolves the launcher-marker channel for the deprecated experimentalAcp alias', async () => {
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '1');
+    await loadCliConfig({}, {
+      experimentalAcp: true,
+      sessionId: 'channel-fallback-alias-test',
+      sessionIdGenerated: true,
+    } as CliArgs);
+    expect(mockConfigConstructorParams.mock.lastCall?.[0].channel).toBe(
+      'managed',
+    );
+  });
+
+  it('leaves the channel unset for non-ACP argv even under a marker', async () => {
+    vi.stubEnv('QWEN_CODE_MANAGED_RUNTIME', '1');
+    await loadCliConfig({}, {} as CliArgs);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].channel,
+    ).toBeUndefined();
   });
 
   it.each(['bare', 'safe', 'ssh', 'agent-host', 'provisional'] as const)(
@@ -3237,20 +3357,47 @@ describe('loadCliConfig', () => {
     },
   );
 
-  it('does not prepare a Generated UI server for Safe mode', async () => {
-    process.argv = ['node', 'script.js', '--safe-mode'];
-    const argv = await parseArguments();
-    await loadCliConfig({ experimental: { generatedUi: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bundledGeneratedUi: {
+  it.each([false, true])(
+    'only reads the latest Generated UI startup setting for supported runtimes (Safe mode: %s)',
+    async (safeMode) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...(safeMode ? ['--safe-mode'] : []),
+      ];
+      const argv = await parseArguments();
+      const readGeneratedUiStartupSetting = vi.fn().mockReturnValue(false);
+      await loadCliConfig(
+        { experimental: { generatedUi: true } },
+        argv,
+        process.cwd(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { readGeneratedUiStartupSetting },
+      );
+      const candidate =
+        mockConfigConstructorParams.mock.lastCall?.[0].bundledGeneratedUi;
+      expect(readGeneratedUiStartupSetting).not.toHaveBeenCalled();
+      if (safeMode) {
+        expect(candidate).toEqual({
           enabled: true,
           unavailableReason: 'unsupported-runtime',
           explicit: true,
-        },
-      }),
-    );
-  });
+        });
+      } else {
+        expect(typeof candidate === 'function' && candidate(false)).toEqual({
+          enabled: false,
+        });
+        expect(readGeneratedUiStartupSetting).toHaveBeenCalledExactlyOnceWith(
+          false,
+        );
+      }
+    },
+  );
 
   it('should keep the session writer lease disabled by default', async () => {
     process.argv = ['node', 'script.js'];
@@ -3304,7 +3451,7 @@ describe('loadCliConfig', () => {
     );
   });
 
-  it('keeps the event-bus agent loop disabled by default', async () => {
+  it('leaves the event-bus agent loop setting unset by default', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
 
@@ -3312,7 +3459,7 @@ describe('loadCliConfig', () => {
 
     expect(mockConfigConstructorParams).toHaveBeenCalledWith(
       expect.objectContaining({
-        eventBusAgentLoopEnabled: false,
+        eventBusAgentLoopEnabled: undefined,
       }),
     );
   });
@@ -3326,6 +3473,89 @@ describe('loadCliConfig', () => {
     expect(mockConfigConstructorParams).toHaveBeenCalledWith(
       expect.objectContaining({
         eventBusAgentLoopEnabled: true,
+      }),
+    );
+  });
+
+  it('propagates an explicit event-bus agent loop opt-out', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({ experimental: { eventBusAgentLoop: false } }, argv);
+
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventBusAgentLoopEnabled: false,
+      }),
+    );
+  });
+
+  it('leaves the unified agent loop setting unset by default', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({}, argv);
+
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        unifiedAgentLoopEnabled: undefined,
+      }),
+    );
+  });
+
+  it('propagates the unified agent loop opt-in and opt-out', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({ experimental: { unifiedAgentLoop: true } }, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        unifiedAgentLoopEnabled: true,
+      }),
+    );
+
+    await loadCliConfig({ experimental: { unifiedAgentLoop: false } }, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        unifiedAgentLoopEnabled: false,
+      }),
+    );
+  });
+
+  it('propagates the model availability tracking opt-in and opt-out', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig(
+      { experimental: { modelAvailabilityTracking: true } },
+      argv,
+    );
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelAvailabilityTracking: true,
+      }),
+    );
+
+    await loadCliConfig(
+      { experimental: { modelAvailabilityTracking: false } },
+      argv,
+    );
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelAvailabilityTracking: false,
+      }),
+    );
+  });
+
+  it('leaves the model availability tracking setting unset by default', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({}, argv);
+
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelAvailabilityTracking: undefined,
       }),
     );
   });
@@ -6279,6 +6509,22 @@ describe('loadCliConfig with includeDirectories', () => {
     expect(NativeLspService).not.toHaveBeenCalled();
   });
 
+  it('keeps the retention limit out of the static worktree config', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-config-'));
+    try {
+      const argv = await parseArguments();
+      await loadCliConfig(
+        { worktree: { maxRetained: 0 } } as Settings,
+        argv,
+        cwd,
+      );
+      const forwarded = mockConfigConstructorParams.mock.lastCall?.[0];
+      expect(forwarded.worktree).not.toHaveProperty('maxRetained');
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   describe('project hooks approval gate', () => {
     const projectHooks = { SessionStart: [{ hooks: [] }] };
     const cwd = path.resolve(path.sep, 'home', 'user', 'project');
@@ -7232,47 +7478,25 @@ describe('loadCliConfig chatCompression', () => {
     });
   });
 
-  it('passes model.loopProtection to the core config, defaulting to warn', async () => {
+  it('leaves the per-turn tool-call cap off unless maxToolCallsPerTurn is set', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
-    const load = (loopProtection?: unknown) =>
-      loadCliConfig(
-        { model: { loopProtection } } as Settings,
-        argv,
-        undefined,
-        [],
-      );
-    expect((await load('stop')).getLoopProtection()).toBe('stop');
-    expect((await load('off')).getLoopProtection()).toBe('off');
-    expect((await load()).getLoopProtection()).toBe('warn');
-    expect((await load('never')).getLoopProtection()).toBe('warn');
-  });
-
-  it('warns once about an invalid model.loopProtection value', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      for (let i = 0; i < 2; i++) {
-        const config = await loadCliConfig(
-          { model: { loopProtection: 'Stop' } } as unknown as Settings,
-          argv,
-          undefined,
-          [],
-        );
-        expect(config.getLoopProtection()).toBe('warn');
-      }
-      const warnings = errorSpy.mock.calls.filter(([message]) =>
-        String(message).includes('model.loopProtection'),
-      );
-      expect(warnings).toEqual([
-        [
-          'WARNING: Invalid model.loopProtection value "Stop": expected "warn", "stop" or "off"; using the default "warn".',
-        ],
-      ]);
-    } finally {
-      errorSpy.mockRestore();
-    }
+    const load = (model: Settings['model']) =>
+      loadCliConfig({ model } as Settings, argv, undefined, []);
+    expect((await load({})).getMaxToolCallsPerTurn()).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+    expect(
+      (await load({ maxToolCallsPerTurn: 100 })).getMaxToolCallsPerTurn(),
+    ).toBe(100);
+    expect(
+      (
+        await load({
+          loopProtection: 'stop',
+          skipLoopDetection: false,
+        } as unknown as Settings['model'])
+      ).getMaxToolCallsPerTurn(),
+    ).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('should have undefined chatCompression if not in settings', async () => {

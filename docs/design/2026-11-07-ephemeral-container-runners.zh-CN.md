@@ -2,7 +2,7 @@
 
 [English](2026-11-07-ephemeral-container-runners.md) | [简体中文](2026-11-07-ephemeral-container-runners.zh-CN.md)
 
-日期：2026-11-07。状态：runner 生命周期已实现，hz4 已部署三十个固定槽位。
+日期：2026-11-07。状态：runner 生命周期已实现。撰写时 hz4 部署三十个固定槽位；2026-11-15 起 hz4 与 hz5 各二十个，见下文容量更新。
 外部 PR 直接路由仍需部署默认分支，并完成真实 CI 验收。
 
 杭州共享测试机上已验证 10 个槽位同时注册，并执行同一个私有测试仓库的 10 个无密钥
@@ -47,7 +47,7 @@
 ```
 
 管理程序按配置维护固定数量的槽位，每个槽位最多一个容器；杭州十槽位试验同时使用
-十个槽位，hz4 部署目前维持三十个槽位。不接 webhook、不自行调度 PR、不引入 Kubernetes 或数据库。
+十个槽位，撰写时 hz4 部署维持三十个槽位（当前容量见下文更新）。不接 webhook、不自行调度 PR、不引入 Kubernetes 或数据库。
 GitHub 根据 runner 标签分配任务。每台 ECS 各运行一个管理程序，只连接本机
 Docker socket，使用独立的 `poolId` 和按主机配置的 `slots`。各主机共用调度
 标签，无需中央管理器。显示名称使用 `ecs-qwen-<poolId>-<slot>-<suffix>`，槽位
@@ -91,7 +91,8 @@ JIT 提供正常协议下的单任务注册语义；宿主机管理程序负责�
 保持可用，接单较晚的任务不会因容器年龄而被中断。超过该阈值后，每五分钟核对
 记录中的 GitHub runner ID、名称和在线状态；注册缺失、离线、异常或查询不可用
 时记录 `WATCHDOG ALERT`，保留容器。正常执行由 GitHub workflow 的 job 超时
-约束，当前导流任务为 45～90 分钟。
+按泳道分别约束：Web-shell Visuals 捕获在自托管 runner 上的上限为 120
+分钟，Managed Host 仍保留其独立的 90 分钟池上限。
 
 `docker wait` 连接失败也不能证明容器退出；管理程序检查 Docker 状态并重试
 观察。等待客户端不再受容器年龄超时限制，结束观察时主动取消。真正挂死且不能
@@ -155,7 +156,7 @@ HTTP 403/429 时 30 秒到 300 秒），重试次数不再对应固定时长。�
 
 真实外部 PR run 42382582937 的第二次尝试中，仓库设置有值，运行收到的仓库
 变量却为空。直接路由移除这个依赖，不需要配置中继或手动 smoke workflow。
-三十个已注册 runner 使用正式标签验收真实 CI。管理程序接受单宿主机最多 64 个槽位；
+每个宿主机二十个槽位（撰写时 hz4 为三十个）使用正式标签验收真实 CI。管理程序接受单宿主机最多 64 个槽位；
 在成功率、耗时和资源占用稳定前保持保守容量，增加容量通过手动配置完成，不按队列自动扩缩容。
 
 现有全局覆盖开关在能够读取其值的上下文中仍优先。fork 触发的运行不能依赖
@@ -252,11 +253,162 @@ after 渲染、merge-base 渲染与合成都成功。余量很薄——较快那
 `MAINTAINER_ECS_RUNNER_DISABLED=true` 让同仓泳道回到托管、把池让给 fork；
 容量通过手动配置调整。排队深度观测和任何优先级方案仍归 #16514。
 
+2026-11-15 更新：上文记录的不对称现在用容量路由解决，而不是引入优先级方案。
+两条泳道不再把「是 PR」等同于「该进一次性池」：Managed loop 泳道和无凭据的
+Managed Host Build 泳道，按 Linux CI 泳道已在用的同一套信任规则拆分 PR 事件。
+head 位于本仓库、或作者关联为 OWNER/MEMBER/COLLABORATOR 的 PR，进入它其余 CI
+本来就在跑的常驻 x64 机群；其余 PR 继续使用 `ecs-qwen-ephemeral`，它仍是不可信
+fork 唯一能到达的自托管落点。push 与手动运行不变，仓库级开关仍能把所有受影响
+的 PR 任务退回 GitHub-hosted。
+
+这是容量拆分，不是新的信任边界。两条分支本来就无凭据、只有只读 token，把受信
+PR 移到常驻机群不会扩大 PR 代码能触及的范围，同时消除了「一批维护者 PR 挤占
+无处可去的 fork PR」这种排队。Managed Host 的上限随之只描述它对应的那条分支：
+90 分钟买的是一次冷容器安装，只适用于一次性池分支；常驻机群有热 store，沿用与
+push、手动运行相同的 20 分钟上限。该表达式逐字重复 selector 自己的信任条件，
+因为求值上限时拿不到 runner 自身的环境；路由测试用同一组替换同时建模这两个
+表达式，一旦二者写法漂移，先失败的是测试而不是线上任务。
+
+加入常驻机群也意味着继承它的工作区复用。一次性池每个任务都从全新容器开始；
+常驻机群的工作区在任务之间保留，前一条泳道可能留下 root 属主的文件让
+`git clean` 失败，或留下稀疏索引让 checkout 的 `sparse-checkout disable`
+中止、`.github/actions/` 不在盘上。因此两条改道泳道都采用机群标准的
+checkout 前两步——先恢复工作区属主，再删除 `.git` 让 checkout 全新克隆——
+并登记进 `scripts/tests/qwen-runner-checkout-workflow.test.js` 的 checkout
+矩阵。首次实跑证明了必要性：loop 的 kernel 分支在脏工作区上死于 checkout
+的重建路径；同一天两个 pull request 的 tui-parity checkout 又因残留稀疏索引
+丢失。该泳道本就在机群上，有属主修复但缺元数据重置，因此本次一并补上重置。
+
+Web-shell Visuals capture 刻意保留所有 PR（含同仓 PR）都进池。它的 capture 任务
+被自身测试和上文决策钉在这个行为上，而且它正是出网暴露面已被接受的那条泳道，
+因此不纳入本次改动。（已于 2026-11-29 推翻，见下文更新。）
+
+池自身容量同时从十五槽位提到每台二十槽位（hz4、hz5），这属于宿主机配置而非
+workflow 改动。扩缩容要付一个排空窗口：第一次尝试同时排空两台，池空了约二十五
+分钟；随后第二台单独排空、第一台保持满编，这才是应保留的操作顺序。扩容期间对
+Linux 单测泳道的宿主机 load 门禁做了采样，没有一次触发，因此更高的槽位数不需要
+回调。槽位数只在 manager 启动时读取一次，因此后续任何扩缩容仍要付一个排空
+窗口；在同一宿主机上以独立池标识和状态目录再起一个 manager 实例是零空窗路径，
+仍是 #16514 下未实现的工作。
+
 池标签为 `ecs-qwen-ephemeral`，首期部署注册了十个 ARM64 runner，
 2026-11-08 实时查询显示 hz4 上有 22 个在线槽位注册。只注册
 `self-hosted` 和这个专用标签，不注册通用 Linux、ARM64 标签，避免其他宽泛
 ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需验证。
 已记录的宿主机、网络和 runner 授权限制仍待解决，更换标签不会消除它们。
+
+2026-11-29 更新：上文对 Visuals 的排除被推翻——capture 现在采用与 managed 泳道
+相同的受信 PR 拆分。触发原因是池已死，而不是新的容量偏好。
+`MAINTAINER_ECS_RUNNER_DISABLED` 于 2026-11-24T07:26:20Z 被设为 `false`，而
+`ecs-qwen-ephemeral` 当前注册 runner 数为零（实时查询全仓 196 个在线 runner，
+无一携带该标签）。从该次翻转到本次改动之间的每一次 capture 都永久排队：354 次
+运行、零次成功，其中 282 次是被下一次 push 的 `cancel-in-progress` 取消的。最后一次
+绿色 capture（run 45346315830，创建于 07:13:23Z，早于翻转十三分钟）跑在
+`ubuntu-latest` 上——这条泳道一直靠托管回退活着，所以关掉开关就把它送到了一个
+没有任何 runner 声明的标签上。
+
+受信 PR——head 位于本仓库，或作者关联为 OWNER/MEMBER/COLLABORATOR——现在进入
+常驻 `ecs-qwen` 机群；不可信 fork PR 仍走 `ecs-qwen-ephemeral`，不变。两条分支
+保持同一条无凭据边界（`contents: read`，除事件 token 外无任何 secret），因此这
+是容量拆分，不是放大的信任边界。它**不**修复 fork 分支：池为空时 fork capture
+仍然排队，`ci.yml` 的 `pr_test_runner`、managed-host 与 managed-loop 的 fork
+分支同样如此。恢复池仍是 #16514 下的独立工作。机群级 kill-switch 在这里也不是
+可用手段——它会把其余所有 ECS 泳道一并赶回托管。
+
+加入常驻机群带来三件事：
+
+- 上限**不**按信任拆分，这点与 managed-host 不同。只有池镜像烘焙了 Chromium 并
+  设置 `PLAYWRIGHT_BROWSERS_PATH`，因此机群渲染可能要在同样的两遍渲染之外，额外
+  付池所跳过的浏览器下载。当时的两条自托管分支使用 90、托管保持 45。后续捕获预算调整仅将自托管提高到 120，托管仍为 45。首轮机群运行的数据按当时的 90 分钟口径衡量（实测见下）。
+- capture 继承机群的工作区复用，因此采用标准的 checkout 前两步并登记进
+  checkout 矩阵。新增该行暴露了共享守卫的一个缺口：它只钉住 heal 步骤的
+  **名字**、没钉它的 `if`，因此一个门控在 `github-hosted` 上的 heal——在它为之
+  存在的机群上永不执行——能让每一行都保持绿色。守卫现在也钉住门控，这同时覆盖
+  managed 与 tui-parity 各行。
+- `RUNNER_TEMP` 同样跨 job 存活，而两遍渲染都写在它下面的**固定**路径
+  （`web-shell-visuals/`、`web-shell-before/`）。修复 `$GITHUB_WORKSPACE` 覆盖不到
+  它们。若不清理，落到上一轮 capture 用过的 runner 上的这次 capture，会把本 head
+  与那一轮的基线做 diff，并把那一轮的截图、GIF 与录屏当作本 PR 的预览上传：after
+  步是 `continue-on-error`，before 步在 merge-base 解析或 base checkout/install
+  失败时被跳过，而 compose 步没有 `if:`，因此下游没有任何一环会拒绝继承来的产物
+  集。这条泳道现在在两遍渲染之前无条件清理这两个目录——`serve-ab.yml` 早已因同样
+  理由采用同一形状。改动前它跑的两条分支都没有这种暴露面（全新容器、全新虚拟机），
+  这正是此前不存在清理步的原因。路由套件从 capture 自己的
+  `WEB_SHELL_VISUALS_OUTPUT_DIR` 推导目录集合，而不是写死一对名字，因此改名或新增
+  产物目录都逃不过这条清理。
+
+字体度量仍未验收，与此前完全一致——本次路由既没有修好它，也没有让它更糟。池自身
+的宿主机同样是 ARM64，所以 aarch64 渲染对这条泳道并不新鲜；常驻机群的 runner
+也同时声明 `X64` 与 `ARM64`（杭州 ecs.g8y 宿主机是 aarch64），因此按 `x64` 标签
+调度在那里同样会落到 aarch64。机群并非没有字体——
+`install-qwen-font-baseline.sh` 会预置 DejaVu，ci.yml 也在运行时校验它——但无论
+是它还是这条泳道尽力而为的 apt 步骤，都不构成与托管渲染的逐像素一致，而 apt
+步骤仍可能退化成回退字体、任务保持绿色。
+
+首轮机群实测——run 46266832914、job 141358577155，落在 `ecs-qwen-hz9-17`，正是
+本次改动在自己身上触发的那一轮：从 run 创建到拿到 runner 用 4 秒，而 11-24 以来
+每一轮都是无界排队。`Install Playwright Chromium` 只花 9 秒，因为该 runner 的
+`~/.cache/ms-playwright` 已经是热的：机群没有烘焙 Chromium，其 provisioning 也
+没有任何地方设置 `PLAYWRIGHT_BROWSERS_PATH`，因此该步走 `else` 分支，
+`playwright install --with-deps chromium` 发现所需文件均已在位。所以那次下载只在
+所需 revision 缺失时才付——从未渲染过的 runner，或 Playwright 版本升级后的任何
+runner——而不是每次机群 capture 都要付。head 安装 17m34s、after
+渲染 13m34s、base 安装 15m20s、base 渲染 12m28s：整个任务以 `success` 结束，耗时
+61m31s（13:19:26Z–14:20:57Z），是这条泳道自 2026-11-24 以来第一次完整 capture。
+这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；当时的 90 分钟上限在这个实测形态下还留有 28m29s
+余量；这是历史测量，并不表示后来仍将捕获上限固定为 90。
+
+## 捕获时限更新（2026-12-01）
+
+本次将视觉捕获的两条自托管分支的时限从 90 提升到 120 分钟。上游仓库
+（`QwenLM/qwen-code`）的 maintainer kill-switch 托管回退仍为 45 分钟。
+Managed Host 的独立上限、runner 选择、凭据和失败判定均不变。此前的数值
+——原 90 分钟策略和首轮 61m31s 机群运行——是历史实测，不是被重写成的
+当前预算。
+
+#18703 的两次 [run 46587695887](https://github.com/QwenLM/qwen-code/actions/runs/46587695887)
+尝试都完成了 head 捕获和 base 安装，随后在 base 捕获中撞上旧的 90 分钟
+上限而被取消。提高且仍有界的时限，是让真实的两阶段测量能完成，而不是
+重复同一个取消；验收仍包括对比与发布，不能把真实捕获失败隐藏掉。这也
+不能保证未来所有负载都必然在 120 分钟内完成。CI 预算命令把表达式形式
+的时限计为无固定上限，因此 `PR-stage CI budget holds` 并不能验证这里的
+具体数值；路由回归测试和真实 workflow 运行才提供相关证据。
+
+上述 45 分钟回退，特指上游仓库的 maintainer kill-switch 路径，并不是
+外部副本通用的 hosted 回退。捕获 job 以
+`if: github.repository == 'QwenLM/qwen-code'` 为边界，因此其他仓库直接运行
+该 workflow 副本时会跳过该 job，而不是选择 `ubuntu-latest` 并获得 120
+分钟。这个 job 级仓库 guard，而不是一种实际运行中的 fork 变量不对称，才是
+这里需要保留的兼容边界。时限表达式自身没有仓库判断，因此该 guard 承担
+了阻止其他仓库选择宽松上限的作用；本次不改变它。未来若放宽仓库准入，必须
+重新核对 runner 和时限的配对，不能沿用先前的说法。上游两条自托管分支均为
+120 分钟，只有上游 maintainer kill-switch 路径落到 hosted 45 分钟。
+
+另有一个已有会话列表场景沿用了过时的历史契约：当前 base 已渲染触控
+Action Sheet 和非 inline Pin 的布局，不再是旧的 inline/menu 断言。
+staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 recipe、
+其元测试和配套 runner 设计说明、README 之外没有生产或
+运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
+否则仍保留原始 before
+场景。联动 e2e 输入在任何注入之前校验：除移动场景的单点修正（可随新增 exec 场景一同出现）外，其余多文件变化只能新增受支持场景/helper 路径下的文件。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
+这是经过 80 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
+不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
+capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
+独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入（含 `sessionListDensityFixture.ts` 已存在时同时新增 `mobile-session-list.spec.ts` 与 `exec-tool-code-view.spec.ts` 的双新增组合）和临时文件清理。额外场景覆盖等价紧凑 CSS（含同一单行 coarse 块内的多条规则及无前导空白的 `}@media`）、历史过渡基线的 `@media (hover: none) and (pointer: coarse)`（两种特征顺序）及裸 `@media (hover: none)` 拒收、coarse 内非 85% 覆盖与 coarse 后根级覆盖、指向 `.sidebar` 的单行/多行分组选择器、侧栏规则内嵌 `@media`、严格的 inline-action 精确数组字面量与唯一匹配校验、未知布局的显式安全跳过（涵盖保留基线与新增注入两种形态）、悬空软链目标拒绝、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
+目录或悬空软链等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；既有目录内容与悬空软链本身不被删除或覆盖，本轮新增文件与暂存文件均会清理。
+
+before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度证据只来自识别到的 `.sidebar` 或 `.sidebar.mobileOpen` 的直接 `width`/`min-width` 声明，并在单遍源码顺序扫描中统一判定（`!important` 与逻辑属性 `inline-size`/`min-inline-size` 一律 fail-closed 为 `unknown`）。条件式当前宽度仅取自根层级纯 `@media(pointer:coarse)` 块或历史过渡期根层级 `@media(hover:none)and(pointer:coarse)`（两种特征顺序均可），合法的单行或多行形式都可识别，同一紧凑行内的多条规则也会分别解析；裸 `@media(hover:none)` 仍保持 `unknown`。已识别 coarse 块中若声明非 85% 宽度，或在 coarse 85% 块之后出现根级侧栏宽度声明，均 fail-closed 为 `unknown`；其他 selector 或属性中的相同数值不会单独充当布局证据。根级选择器上确认的 70% 或 85% 宽度不会因为样式表其它位置存在无关 media 规则而被隐藏，而根级同时出现 70% 与 85% 仍保持 `unknown`。主选择器指向 `.sidebar` 的单行/多行选择器列表或其他未支持选择器形态、目标选择器处在未知嵌套查询或条件中，以及侧栏规则内嵌 `@media` 块，均使布局保持 unknown；指向 `.sidebar` 后代子元素的规则既不提供也不伪造侧栏宽度。额外的视口或媒体约束、`@supports`、`@container`、`@layer`、pointer 嵌套，以及无法明确的宽度和 inline action 组合（含缺失或重复的 `DEFAULT_INLINE_ACTION_ITEMS:` 匹配、缺少 `=` 或非数组字面量初始化），同样保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。桌面会话标题宽度断言在 current 和 after 布局上仍保持 `>120`，仅在确认的 `LEGACY_BASE_LAYOUT` 捕获上采用显式的 `>100` 兼容下限（对应带 inline Pin 的历史基线 `39f15664e3a`，其实测桌面标题宽度为 108px）。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
+
+before 命令仅在 `baseIncludeSessionList=1` 时选择移动会话场景：布局必须明确为 `0` 或 `1`，对应场景也必须是已暂存的普通文件。当前布局下，最终暂存的 spec 必须确实声明支持 base 布局能力协议；仅把不支持该协议的版本复制过来并不足够。若降级保留了不支持该协议的旧 spec，仅跳过该场景的 before 捕获，而不运行它不兼容的断言。unknown 或缺少输出只排除这一个 before 场景，包括 base 已带旧 spec 的情况；其它 before 场景和全部 after 捕获继续。选择在 staging 完成后计算，兼容的新增场景能被选中，缺失或已回滚的场景则不会执行。这样即使 base 仍是旧 spec，也不依赖新 spec 内部的跳过守卫先运行。
+
+新增场景/helper 先复制到同级临时文件，再开始改名。任一必需复制、改名失败或目标形态异常时，该组只回滚本轮新增文件并清理临时文件，不删除既有 base 文件或目录内容；此后不尝试 compatible backport，避免形成新的不完整文件集合。仍可兼容的单场景回填独立保留原子的同级替换。目录目标给出一项告警，不重复尝试这次已知失败的替换。fetch、比较或复制失败均保留 warning，staging 按 best-effort 继续，已生成的 after 预览不被丢弃。
+
+staging helper 从 head 检出执行，而不是从旧 base 检出执行，因此历史
+base 无需包含该 helper。
+
+base 是独立的浅检出，不与 head 共享对象库。因此比较前会在 base 本地获取
+PR head 的对象，不能把对象缺失误认为没有产品差异。在注入或覆盖移动场景之前还要验证整体 runtime 是否兼容；存在真实生产/runtime 差异时，缺失的场景必须继续缺失，不能先注入再选择。回归夹具同样使用完整的
+head 仓库和从其创建的独立浅克隆 base，而不是依赖共享对象的 worktree。
 
 ## 依据
 

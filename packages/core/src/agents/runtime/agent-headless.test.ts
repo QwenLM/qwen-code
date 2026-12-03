@@ -6,6 +6,8 @@
 
 import type { FunctionCall, FunctionDeclaration, Part } from '@google/genai';
 import { Type } from '@google/genai';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
 import {
   getHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -23,6 +25,7 @@ import {
 import {
   ApprovalMode,
   Config,
+  deriveAgentConfig,
   deriveApprovalModeConfig,
   deriveConfig,
   deriveWorktreeConfig,
@@ -38,6 +41,11 @@ import {
 import { LlmChat } from '../../core/llm-chat.js';
 import { LlmEventType, Turn } from '../../core/turn.js';
 import { CoreToolScheduler } from '../../core/coreToolScheduler.js';
+import { MessageBus } from '../../confirmation-bus/message-bus.js';
+import {
+  MessageBusType,
+  type HookExecutionRequest,
+} from '../../confirmation-bus/types.js';
 import {
   getToolCallFingerprint,
   normalizeModelToolCallIds,
@@ -45,7 +53,10 @@ import {
 import { executeToolCall } from '../../core/nonInteractiveToolExecutor.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
-import { type AnyDeclarativeTool } from '../../tools/tools.js';
+import {
+  ToolConfirmationOutcome,
+  type AnyDeclarativeTool,
+} from '../../tools/tools.js';
 import {
   ContextState,
   AgentHeadless,
@@ -64,7 +75,8 @@ import type {
 } from './agent-types.js';
 import { AgentTerminateMode } from './agent-types.js';
 import { AgentCore } from './agent-core.js';
-import { runToolBatch } from '../../core/agent-loop.js';
+import { AgentInteractive } from './agent-interactive.js';
+import { runAgentLoop } from '../../core/agent-loop.js';
 import { beginRetryWait } from '../../utils/retry-wait.js';
 import {
   attachStallWatchdog,
@@ -78,12 +90,7 @@ import {
 import { WriteFileTool } from '../../tools/write-file.js';
 import { ToolNames } from '../../tools/tool-names.js';
 import { normalizeToolNameForProvider } from '../../utils/tool-name-utils.js';
-import { LoopDetectionService } from '../../services/loopDetectionService.js';
-import {
-  logLoopProtection,
-  logSubagentExecution,
-} from '../../telemetry/loggers.js';
-import type { SubagentExecutionEvent } from '../../telemetry/types.js';
+import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
 import {
   fnCall,
   modelText,
@@ -94,7 +101,7 @@ import {
 vi.mock('../../core/agent-loop.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../core/agent-loop.js')>();
-  return { ...actual, runToolBatch: vi.fn(actual.runToolBatch) };
+  return { ...actual, runAgentLoop: vi.fn(actual.runAgentLoop) };
 });
 vi.mock('../../core/llm-chat.js');
 vi.mock('../../core/contentGenerator.js', async (importOriginal) => {
@@ -144,7 +151,6 @@ vi.mock('../../core/client.js');
 vi.mock('../../telemetry/loggers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../telemetry/loggers.js')>()),
   logSubagentExecution: vi.fn(),
-  logLoopProtection: vi.fn(),
 }));
 
 vi.mock('../../skills/skill-manager.js', () => {
@@ -191,8 +197,6 @@ async function createMockConfig(
     cwd: process.cwd(),
     // Avoid writing any chat recording records from tests (e.g. via tool-call telemetry).
     chatRecording: false,
-    // The loop tests below pin the stop points; one test switches to `warn`.
-    loopProtection: 'stop',
   });
   await config.initialize();
   await config.refreshAuth(AuthType.USE_GEMINI);
@@ -258,6 +262,17 @@ const createMockStream = (
     );
   });
 };
+
+/**
+ * The loops a test runs on: the current loop, the shared loop, and the shared
+ * loop on the event-bus kernel.
+ */
+type Loop = { name: string; shared: boolean; kernel: boolean };
+const LOOPS: Loop[] = [
+  { name: 'current', shared: false, kernel: false },
+  { name: 'shared', shared: true, kernel: false },
+  { name: 'kernel', shared: true, kernel: true },
+];
 
 const contextWith = (values: Record<string, unknown> = {}) => {
   const context = new ContextState();
@@ -504,6 +519,7 @@ describe('subagent.ts', () => {
         () =>
           ({
             sendMessageStream: mockSendMessageStream,
+            enableManualPlanExitNotices: vi.fn(),
             setLastPromptTokenCount: vi.fn(),
             getHistoryToolCallFingerprints: mockGetHistoryToolCallFingerprints,
           }) as unknown as LlmChat,
@@ -567,23 +583,28 @@ describe('subagent.ts', () => {
     /**
      * Sets `experimental.unifiedAgentLoop` for the test. The returned check
      * asserts that the run took the loop it was set to: on the shared loop
-     * each model request goes out on a `Turn` and each tool step runs as the
-     * loop's batch, on the current loop neither does.
+     * each round, its model request on a `Turn` and its tool batch, runs in
+     * one `runAgentLoop` call, and the current tool step never runs; on the
+     * current loop neither the loop nor a `Turn` runs.
      */
-    const useAgentLoop = (shared: boolean) => {
+    const useAgentLoop = ({ shared, kernel }: Loop) => {
       vi.spyOn(Config.prototype, 'isUnifiedAgentLoopEnabled').mockReturnValue(
         shared,
       );
+      vi.spyOn(Config.prototype, 'isEventBusAgentLoopEnabled').mockReturnValue(
+        kernel,
+      );
       const turn = vi.spyOn(Turn.prototype, 'run');
       const toolSteps = vi.spyOn(AgentCore.prototype, 'processFunctionCalls');
-      vi.mocked(runToolBatch).mockClear();
+      vi.mocked(runAgentLoop).mockClear();
       return () => {
-        expect(turn).toHaveBeenCalledTimes(
-          shared ? mockSendMessageStream.mock.calls.length : 0,
-        );
-        expect(vi.mocked(runToolBatch)).toHaveBeenCalledTimes(
-          shared ? toolSteps.mock.calls.length : 0,
-        );
+        const rounds = shared ? mockSendMessageStream.mock.calls.length : 0;
+        expect(turn).toHaveBeenCalledTimes(rounds);
+        expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(rounds);
+        for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
+          expect(options.useEventBus).toBe(kernel);
+        }
+        if (shared) expect(toolSteps).not.toHaveBeenCalled();
       };
     };
     const expectExecuteError = async (
@@ -1142,12 +1163,12 @@ describe('subagent.ts', () => {
       });
     });
 
-    describe.each([false, true])(
-      'execute - Execution and Tool Use (unifiedAgentLoop=%s)',
-      (shared) => {
+    describe.each(LOOPS)(
+      'execute - Execution and Tool Use ($name loop)',
+      (loop) => {
         let expectLoop: () => void;
         beforeEach(() => {
-          expectLoop = useAgentLoop(shared);
+          expectLoop = useAgentLoop(loop);
         });
         afterEach(() => expectLoop());
 
@@ -1235,27 +1256,6 @@ describe('subagent.ts', () => {
           Array.from({ length: count }, (_, index) => [
             call(name, args, `${prefix}_${index + 1}`),
           ]);
-        const setupTaskList = async (execute: Mock) => {
-          const args = {
-            status: 'in_progress',
-            owner: 'peer-a',
-            blockedBy: '',
-          };
-          const setup = await setupReadTool(
-            decl('task_list', 'Lists team tasks'),
-            invocation(args, 'List tasks', execute),
-            'Task List',
-            'List tasks in the team task list',
-            false,
-          );
-          return {
-            ...setup,
-            args,
-            polls: (count: number) => rounds(count, 'task_list', args, 'poll'),
-          };
-        };
-        const frozenBoard = () =>
-          toolResult('#7 [in_progress] @peer-a — task', 'Listed tasks');
 
         it('should terminate with GOAL if no outputs are expected and model stops', async () => {
           const { config } = await createMockConfig();
@@ -1405,6 +1405,30 @@ describe('subagent.ts', () => {
           );
           expect(inv.execute).toHaveBeenCalledTimes(1);
           expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+        });
+
+        it('ends with TIMEOUT before running the calls of a round that outlived the time limit', async () => {
+          const { config, inv, toolConfig } = await setupListFiles();
+          vi.useFakeTimers();
+          try {
+            mockSendMessageStream.mockImplementation(async () => {
+              // The model answers after the agent's time limit has passed.
+              await new Promise((resolve) => setTimeout(resolve, 2 * 60_000));
+              return streamOf(callsChunk([call('list_files', {}, 'call_1')]));
+            });
+            const scope = await createAgent(config, {
+              tools: toolConfig,
+              run: { max_turns: 5, max_time_minutes: 1 },
+            });
+            const run = scope.execute(new ContextState());
+            await vi.advanceTimersByTimeAsync(2 * 60_000);
+            await run;
+            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+            expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            expect(inv.execute).not.toHaveBeenCalled();
+          } finally {
+            vi.useRealTimers();
+          }
         });
 
         it('keeps declarations unchanged while enforcing the execution allowlist', async () => {
@@ -1717,9 +1741,9 @@ describe('subagent.ts', () => {
           );
         });
 
-        it('should stop consecutive identical tool calls with fresh ids', async () => {
+        const setupMissingDirectory = () => {
           const missingPath = '/workspace/project/missing-directory';
-          const { config, inv, toolConfig } = await setupReadTool(
+          return setupReadTool(
             decl('list_directory', 'Lists a directory'),
             invocation(
               { path: missingPath },
@@ -1732,385 +1756,40 @@ describe('subagent.ts', () => {
             ),
             'List Directory',
             'List directory contents',
-          );
-          respond(
-            ...rounds(5, 'list_directory', { path: missingPath }, 'call'),
-            'stop',
-          );
+          ).then((setup) => ({ ...setup, args: { path: missingPath } }));
+        };
+
+        it('runs repeated identical tool calls without a reminder or a stop', async () => {
+          const { config, inv, toolConfig, args } =
+            await setupMissingDirectory();
+          respond(...rounds(8, 'list_directory', args, 'call'), 'stop');
           const scope = await runAgent(config, { tools: toolConfig });
 
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(5);
-          expect(inv.execute).toHaveBeenCalledTimes(4);
-          expect(scope.getTerminateMode()).toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-          // The 3rd identical call's results carry the loop-protection
-          // reminder, after the tool response (#14828).
-          expect(sentParts(3).at(-1)?.text).toContain(
-            '`list_directory` has been called 3 times in a row',
-          );
-          expect(sentParts(3)[0].functionResponse).toBeDefined();
-          expect(
-            [1, 2, 4].some((n) =>
-              sentParts(n).some((part) => part.text?.includes('in a row')),
-            ),
-          ).toBe(false);
-        });
-
-        it('reminds without stopping consecutive identical tool calls under warn', async () => {
-          const missingPath = '/workspace/project/missing-directory';
-          const { config, inv, toolConfig } = await setupReadTool(
-            decl('list_directory', 'Lists a directory'),
-            invocation(
-              { path: missingPath },
-              'List directory',
-              toolResult('Error: ENOENT', 'Directory not found'),
-            ),
-            'List Directory',
-            'List directory contents',
-          );
-          vi.spyOn(config, 'getLoopProtection').mockReturnValue('warn');
-          respond(
-            ...rounds(6, 'list_directory', { path: missingPath }, 'call'),
-            'stop',
-          );
-          const scope = await runAgent(config, { tools: toolConfig });
-
-          expect(inv.execute).toHaveBeenCalledTimes(6);
-          expect(scope.getTerminateMode()).not.toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-          const reminders = [0, 1, 2, 3, 4, 5, 6].filter((n) =>
-            sentParts(n).some((part) => part.text?.includes('in a row')),
-          );
-          expect(reminders).toEqual([3]);
-        });
-
-        it('does not credit a prepared reminder when the run ends at maxTurns', async () => {
-          // Negative control: the reminder is taken at the end of round 3
-          // (three identical tool results), and the run exits at the maxTurns
-          // check before a fourth request is attempted. No round then crosses
-          // a model-acceptance boundary, so `reminded` telemetry never credits
-          // a warning the model never saw — the earlier take-time commit is
-          // what this pins against.
-          const missingPath = '/workspace/project/missing-directory';
-          const { config, toolConfig } = await setupReadTool(
-            decl('list_directory', 'Lists a directory'),
-            invocation(
-              { path: missingPath },
-              'List directory',
-              toolResult('Error: ENOENT', 'Directory not found'),
-            ),
-            'List Directory',
-            'List directory contents',
-          );
-          vi.spyOn(config, 'getLoopProtection').mockReturnValue('warn');
-          respond(
-            ...rounds(3, 'list_directory', { path: missingPath }, 'call'),
-          );
-          const takeSpy = vi.spyOn(
-            LoopDetectionService.prototype,
-            'takeLoopReminder',
-          );
-          const scope = await runAgent(config, {
-            tools: toolConfig,
-            run: { max_time_minutes: 5, max_turns: 3 },
-          });
-
-          // Three tool rounds, no fourth model request.
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(3);
-          expect(scope.getTerminateMode()).toBe(AgentTerminateMode.MAX_TURNS);
-          // The reminder really was queued and taken at the end of round 3.
-          const taken = takeSpy.mock.results
-            .map((result) => result.value)
-            .filter(Boolean);
-          expect(taken).toHaveLength(1);
-          expect(String(taken[0])).toContain('in a row');
-          // Prepared, not committed: the delivery accounting never credits
-          // `reminded` for the warning that stayed unsent.
-          const decisions = vi
-            .mocked(logLoopProtection)
-            .mock.calls.map(([, event]) => event.decision);
-          expect(decisions).not.toContain('reminded');
-        });
-
-        it('commits the reminder once at the next round model acceptance (positive control)', async () => {
-          // With a genuine next round whose response streams model content,
-          // the reminder rides with that request and its delivery commits
-          // exactly once at the first chunk.
-          const missingPath = '/workspace/project/missing-directory';
-          const { config, toolConfig } = await setupReadTool(
-            decl('list_directory', 'Lists a directory'),
-            invocation(
-              { path: missingPath },
-              'List directory',
-              toolResult('Error: ENOENT', 'Directory not found'),
-            ),
-            'List Directory',
-            'List directory contents',
-          );
-          vi.spyOn(config, 'getLoopProtection').mockReturnValue('warn');
-          respond(
-            ...rounds(3, 'list_directory', { path: missingPath }, 'call'),
-            'stop',
-          );
-          const scope = await runAgent(config, { tools: toolConfig });
-
-          expect(scope.getTerminateMode()).not.toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-          expect(
-            sentParts(3).some((part) => part.text?.includes('in a row')),
-          ).toBe(true);
-          const decisions = vi
-            .mocked(logLoopProtection)
-            .mock.calls.map(([, event]) => event.decision);
-          expect(decisions.filter((d) => d === 'reminded')).toHaveLength(1);
-        });
-
-        it('abandons the prepared reminder when the reminder-carrying send fails before acceptance', async () => {
-          // Pre-send error control: the request that carries the reminder
-          // rejects before any chunk proves model acceptance. The prepared
-          // delivery is abandoned in the round finally, so `reminded` stays
-          // un-credited even though the text rode in the draft request.
-          const missingPath = '/workspace/project/missing-directory';
-          const { config, toolConfig } = await setupReadTool(
-            decl('list_directory', 'Lists a directory'),
-            invocation(
-              { path: missingPath },
-              'List directory',
-              toolResult('Error: ENOENT', 'Directory not found'),
-            ),
-            'List Directory',
-            'List directory contents',
-          );
-          vi.spyOn(config, 'getLoopProtection').mockReturnValue('warn');
-          const callRounds = rounds(
-            3,
-            'list_directory',
-            { path: missingPath },
-            'call',
-          );
-          let sendIndex = 0;
-          mockSendMessageStream.mockImplementation(async () => {
-            sendIndex += 1;
-            if (sendIndex > callRounds.length) {
-              throw new Error('provider connection reset');
-            }
-            return streamOf(callsChunk(callRounds[sendIndex - 1]!));
-          });
-          const takeSpy = vi.spyOn(
-            LoopDetectionService.prototype,
-            'takeLoopReminder',
-          );
-          const scope = await createAgent(config, { tools: toolConfig });
-          await expect(scope.execute(new ContextState())).rejects.toThrow(
-            'provider connection reset',
-          );
-
-          // The fourth request carried the reminder text and failed pre-send.
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(4);
-          expect(
-            sentParts(3).some((part) => part.text?.includes('in a row')),
-          ).toBe(true);
-          const taken = takeSpy.mock.results
-            .map((result) => result.value)
-            .filter(Boolean);
-          expect(taken).toHaveLength(1);
-          const decisions = vi
-            .mocked(logLoopProtection)
-            .mock.calls.map(([, event]) => event.decision);
-          expect(decisions).not.toContain('reminded');
-        });
-
-        it('abandons the prepared reminder when prepareTools rejects before the send', async () => {
-          // prepareTools rejection control: the reminder is taken at the end
-          // of round 1 (three parallel identical calls), and round 2 fails in
-          // prepareTools() before sendMessageStream is ever reached.
-          const missingPath = '/workspace/project/missing-directory';
-          const { config, toolConfig } = await setupReadTool(
-            decl('list_directory', 'Lists a directory'),
-            invocation(
-              { path: missingPath },
-              'List directory',
-              toolResult('Error: ENOENT', 'Directory not found'),
-            ),
-            'List Directory',
-            'List directory contents',
-          );
-          vi.spyOn(config, 'getLoopProtection').mockReturnValue('warn');
-          vi.spyOn(config, 'getExecutionEnvironment').mockReturnValue(
-            {} as ExecutionEnvironment,
-          );
-          respond([
-            call('list_directory', { path: missingPath }, 'call_1'),
-            call('list_directory', { path: missingPath }, 'call_2'),
-            call('list_directory', { path: missingPath }, 'call_3'),
-          ]);
-          const takeSpy = vi.spyOn(
-            LoopDetectionService.prototype,
-            'takeLoopReminder',
-          );
-          const scope = await createAgent(config, { tools: toolConfig });
-          const core = (scope as unknown as { core: AgentCore }).core;
-          // The loop and the tool-call processor each call prepareTools per
-          // round: rounds one and two succeed (the setup warm-up plus round
-          // one), round two's second call — before the reminder-carrying
-          // send — rejects.
-          let prepareCalls = 0;
-          vi.spyOn(core, 'prepareTools').mockImplementation(async () => {
-            prepareCalls += 1;
-            if (prepareCalls >= 3) {
-              throw new Error('tool preparation failed');
-            }
-            return [decl('list_directory', 'Lists a directory')];
-          });
-
-          await expect(scope.execute(new ContextState())).rejects.toThrow(
-            'tool preparation failed',
-          );
-
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-          const taken = takeSpy.mock.results
-            .map((result) => result.value)
-            .filter(Boolean);
-          expect(taken).toHaveLength(1);
-          const decisions = vi
-            .mocked(logLoopProtection)
-            .mock.calls.map(([, event]) => event.decision);
-          expect(decisions).not.toContain('reminded');
-        });
-
-        it('keeps polling task_list while the task board changes (issue #9450)', async () => {
-          // Identical task_list arguments do not imply an identical result:
-          // teammates mutate the shared board between calls. The agent must
-          // not be halted while the observed results keep changing.
-          let boardVersion = 0;
-          const { config, inv, toolConfig, polls } = await setupTaskList(
-            // A peer completes/claims a task between polls, so every result
-            // differs even though the arguments are identical.
-            vi.fn(async () => {
-              boardVersion += 1;
-              const status =
-                boardVersion % 2 === 0 ? 'completed' : 'in_progress';
-              return {
-                llmContent: `#7 [${status}] @peer-a — task (v${boardVersion})`,
-                returnDisplay: 'Listed tasks',
-              };
-            }),
-          );
-          const pollCount = 8; // well past the consecutive-identical threshold
-          respond(...polls(pollCount), 'stop');
-          const scope = await runAgent(config, { tools: toolConfig });
-
-          expect(inv.execute).toHaveBeenCalledTimes(pollCount);
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(pollCount + 1);
-          expect(scope.getTerminateMode()).not.toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-        });
-
-        it('still halts task_list polling when the board is frozen (issue #9450)', async () => {
-          // No teammate activity: every poll returns the identical board.
-          const { config, inv, toolConfig, polls } =
-            await setupTaskList(frozenBoard());
-          respond(...polls(5), 'stop');
-          const [emitter, finishEvents] = eventLog(AgentEventType.FINISH);
-          const scope = await runAgent(config, { tools: toolConfig, emitter });
-
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(5);
-          expect(inv.execute).toHaveBeenCalledTimes(4);
-          expect(scope.getTerminateMode()).toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-          // The exact detector is attributable in the finish event (#9450).
-          expect(finishEvents).toHaveLength(1);
-          expect(finishEvents[0].loopType).toBe(
-            'consecutive_identical_tool_calls',
-          );
-          // The telemetry completion record carries the same attribution; a
-          // SubagentExecutionEvent without loop_type would silently drop the
-          // spread and journal the stop as unattributable.
-          const completionEvents = vi
-            .mocked(logSubagentExecution)
-            .mock.calls.map((args) => args[1])
-            .filter(
-              (event): event is SubagentExecutionEvent =>
-                event.status !== 'started',
+          expect(mockSendMessageStream).toHaveBeenCalledTimes(9);
+          expect(inv.execute).toHaveBeenCalledTimes(8);
+          expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+          for (let n = 1; n < 9; n++) {
+            expect(sentParts(n).every((part) => part.text === undefined)).toBe(
+              true,
             );
-          expect(completionEvents).toHaveLength(1);
-          expect(completionEvents[0]?.loop_type).toBe(
-            'consecutive_identical_tool_calls',
-          );
+          }
         });
 
-        it('counts a provider-duplicate call id once so result evidence stays in sync (issue #9450)', async () => {
-          // A provider can stream the SAME call id twice in one response — the
-          // exact pathology dedupeToolCallsById exists for. Execution collapses
-          // the pair to one call (one recorded result), so the loop guard must
-          // also count one request; otherwise the request counter runs one
-          // ahead of the result evidence and the result-aware exemption
-          // fails safe, halting a fully productive poller.
-          let boardVersion = 0;
-          const { config, inv, toolConfig, args, polls } = await setupTaskList(
-            // Every executed poll returns a changed board.
-            vi.fn(async () => ({
-              llmContent: `#7 [in_progress] @peer-a — task (v${++boardVersion})`,
-              returnDisplay: 'Listed tasks',
-            })),
-          );
-          // Round 1 emits the same call id twice (the provider duplicate); the
-          // remaining rounds emit one call each, the board changing every time.
-          const duplicateId = 'dup_call_0';
-          respond(
-            [
-              call('task_list', args, duplicateId),
-              call('task_list', args, duplicateId),
-            ],
-            ...polls(5),
-            'stop',
-          );
-          const scope = await runAgent(config, {
-            tools: toolConfig,
-            run: { ...defaultRunConfig, max_turns: 20 },
-          });
-
-          // The duplicate id executes once (dedupeToolCallsById), so 6 executed
-          // polls across 7 model turns; the changed board must carry the agent
-          // to goal instead of a false loop halt.
-          expect(inv.execute).toHaveBeenCalledTimes(6);
-          expect(mockSendMessageStream).toHaveBeenCalledTimes(7);
-          expect(scope.getTerminateMode()).not.toBe(
-            AgentTerminateMode.LOOP_DETECTED,
-          );
-        });
-
-        it('does not carry a stale loop attribution into a re-executed run (issue #9450)', async () => {
-          const { config, toolConfig, polls } =
-            await setupTaskList(frozenBoard());
-          respond(...polls(5), 'stop');
+        it('stops on the first tool call past an explicit maxToolCallsPerTurn', async () => {
+          const { config, inv, toolConfig, args } =
+            await setupMissingDirectory();
+          vi.spyOn(config, 'getMaxToolCallsPerTurn').mockReturnValue(3);
+          respond(...rounds(5, 'list_directory', args, 'call'), 'stop');
           const [emitter, finishEvents] = eventLog(AgentEventType.FINISH);
           emitter.on(AgentEventType.ERROR, () => undefined);
-
-          // Run 1 halts on the frozen board with an attribution.
           const scope = await runAgent(config, { tools: toolConfig, emitter });
+
+          expect(mockSendMessageStream).toHaveBeenCalledTimes(4);
+          expect(inv.execute).toHaveBeenCalledTimes(3);
           expect(scope.getTerminateMode()).toBe(
             AgentTerminateMode.LOOP_DETECTED,
           );
-
-          // Run 2 on the same instance (stop-hook continuation / resident
-          // turns) errors before any loop fires: it must not carry run 1's
-          // loopType into its FINISH/telemetry.
-          mockSendMessageStream.mockRejectedValueOnce(
-            new Error('simulated model error'),
-          );
-          await expectExecuteError(scope, 'simulated model error');
-
-          expect(finishEvents).toHaveLength(2);
-          expect(finishEvents[0].loopType).toBe(
-            'consecutive_identical_tool_calls',
-          );
-          expect(finishEvents[1].loopType).toBeUndefined();
+          expect(finishEvents[0].loopType).toBe('turn_tool_call_cap');
         });
 
         it('should ignore duplicate provider tool-call ids already present in chat history', async () => {
@@ -2209,7 +1888,7 @@ describe('subagent.ts', () => {
           expect(errorFor(sentParts(1), 'call_1')).toContain(
             'Tool "write_file" not found',
           );
-          if (shared) {
+          if (loop.shared) {
             expectDuplicateResponse(3, 'call_1__qwen_dup_3');
           } else {
             expect(errorFor(sentParts(3), 'call_1__qwen_dup_3')).toContain(
@@ -2849,8 +2528,10 @@ describe('subagent.ts', () => {
             const { scope, emitter } = await createScope({ max_turns: 3 });
             vi.stubEnv(
               'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-              shared ? '1' : undefined,
+              shared ? '1' : '0',
             );
+            const turn = vi.spyOn(Turn.prototype, 'run');
+            vi.mocked(runAgentLoop).mockClear();
             const controller = new AbortController();
             vi.useFakeTimers();
             const watchdog = attachStallWatchdog(emitter, controller, 350);
@@ -2876,6 +2557,15 @@ describe('subagent.ts', () => {
               await vi.advanceTimersByTimeAsync(440);
               await run;
               expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
+              // Pin the arm identity: the shared arm runs each round through
+              // runAgentLoop/Turn, the forced-off arm never touches them, so a
+              // future default flip cannot silently turn this into shared-vs-
+              // shared.
+              const rounds = shared
+                ? mockSendMessageStream.mock.calls.length
+                : 0;
+              expect(turn).toHaveBeenCalledTimes(rounds);
+              expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(rounds);
               expect(watchdog.stalled()).toBe(false);
               expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
               expect(scope.getFinalText()).toBe('Done.');
@@ -2986,226 +2676,237 @@ describe('subagent.ts', () => {
         });
       });
 
-      describe('agent time limit during a wait', () => {
-        // Each variant waits 2h after spending 30s of a 1-minute budget, so
-        // the limit passes 30s into the wait.
-        const variants = {
-          'the stream rejects': (params: unknown) =>
-            (async function* () {
-              await backoff(7_200_000, signalOf(params));
-              yield doneChunk;
-            })(),
-          'the stream yields after the abort': (params: unknown) =>
-            (async function* () {
-              await backoff(7_200_000, signalOf(params)).catch(() => {});
-              yield doneChunk;
-            })(),
-        };
+      describe.each(LOOPS)(
+        'agent time limit during a wait ($name loop)',
+        (loop) => {
+          let expectLoop: () => void;
+          beforeEach(() => {
+            expectLoop = useAgentLoop(loop);
+          });
+          afterEach(() => expectLoop());
 
-        it.each(Object.keys(variants))(
-          'ends with TIMEOUT when %s',
-          async (name) => {
+          // Each variant waits 2h after spending 30s of a 1-minute budget, so
+          // the limit passes 30s into the wait.
+          const variants = {
+            'the stream rejects': (params: unknown) =>
+              (async function* () {
+                await backoff(7_200_000, signalOf(params));
+                yield doneChunk;
+              })(),
+            'the stream yields after the abort': (params: unknown) =>
+              (async function* () {
+                await backoff(7_200_000, signalOf(params)).catch(() => {});
+                yield doneChunk;
+              })(),
+          };
+
+          it.each(Object.keys(variants))(
+            'ends with TIMEOUT when %s',
+            async (name) => {
+              vi.useFakeTimers();
+              try {
+                mockSendMessageStream.mockImplementation(async (_m, params) => {
+                  await new Promise((r) => setTimeout(r, 30_000));
+                  return variants[name as keyof typeof variants](params);
+                });
+                const { scope } = await createScope({
+                  max_turns: 5,
+                  max_time_minutes: 1,
+                });
+                let settled = false;
+                const run = scope
+                  .execute(new ContextState(), undefined, {
+                    enforceTimeLimitDuringRetryWait: true,
+                  })
+                  .finally(() => (settled = true));
+                await vi.advanceTimersByTimeAsync(59_999);
+                expect(settled).toBe(false);
+                await vi.advanceTimersByTimeAsync(1);
+                await run;
+                expect(scope.getTerminateMode()).toBe(
+                  AgentTerminateMode.TIMEOUT,
+                );
+                expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+                expect(vi.getTimerCount()).toBe(0);
+              } finally {
+                vi.useRealTimers();
+              }
+            },
+          );
+
+          it('ends with TIMEOUT when the send itself rejects during the wait', async () => {
             vi.useFakeTimers();
             try {
               mockSendMessageStream.mockImplementation(async (_m, params) => {
                 await new Promise((r) => setTimeout(r, 30_000));
-                return variants[name as keyof typeof variants](params);
+                await backoff(7_200_000, signalOf(params));
+                return (async function* () {
+                  yield doneChunk;
+                })();
               });
+              const { scope } = await createScope({
+                max_turns: 5,
+                max_time_minutes: 1,
+              });
+              const run = scope.execute(new ContextState(), undefined, {
+                enforceTimeLimitDuringRetryWait: true,
+              });
+              await vi.advanceTimersByTimeAsync(60_000);
+              await run;
+              expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+            } finally {
+              vi.useRealTimers();
+            }
+          });
+
+          it('times out at once when the limit already passed as the wait starts', async () => {
+            vi.useFakeTimers();
+            try {
+              mockSendMessageStream.mockImplementation(async (_m, params) =>
+                (async function* () {
+                  // Spent the whole budget inside the round before the retry.
+                  await new Promise((r) => setTimeout(r, 61_000));
+                  await backoff(7_200_000, signalOf(params));
+                  yield doneChunk;
+                })(),
+              );
+              const { scope } = await createScope({
+                max_turns: 5,
+                max_time_minutes: 1,
+              });
+              const run = scope.execute(new ContextState(), undefined, {
+                enforceTimeLimitDuringRetryWait: true,
+              });
+              await vi.advanceTimersByTimeAsync(61_000);
+              // The guard fires on the next tick, not after the 2h backoff.
+              await vi.advanceTimersByTimeAsync(1);
+              await run;
+              expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+            } finally {
+              vi.useRealTimers();
+            }
+          });
+
+          it('measures the limit from the original start and shares it across waits', async () => {
+            vi.useFakeTimers();
+            try {
+              mockSendMessageStream.mockImplementation(async (_m, params) =>
+                (async function* () {
+                  for (let i = 0; i < 10; i++) {
+                    await backoff(20_000, signalOf(params));
+                  }
+                  yield doneChunk;
+                })(),
+              );
+              const { scope, waits } = await createScope({
+                max_turns: 5,
+                max_time_minutes: 1,
+              });
+              const run = scope.execute(new ContextState(), undefined, {
+                enforceTimeLimitDuringRetryWait: true,
+              });
+              await vi.advanceTimersByTimeAsync(60_001);
+              await run;
+              expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+              // The third wait is cut as the minute passes: no wait renewed the
+              // limit, and no fourth request or wait followed.
+              expect(waits.filter((w) => w.phase === 'start')).toHaveLength(3);
+            } finally {
+              vi.useRealTimers();
+            }
+          });
+
+          it('clears the guard when the last wait ends early', async () => {
+            vi.useFakeTimers();
+            try {
+              let release!: () => void;
+              mockSendMessageStream.mockImplementation(async (_m, params) =>
+                (async function* () {
+                  await backoff(1_000, signalOf(params));
+                  await new Promise<void>((r) => (release = r));
+                  yield doneChunk;
+                })(),
+              );
+              const { scope } = await createScope({
+                max_turns: 5,
+                max_time_minutes: 1,
+              });
+              const run = scope.execute(new ContextState(), undefined, {
+                enforceTimeLimitDuringRetryWait: true,
+              });
+              await vi.advanceTimersByTimeAsync(1_000);
+              expect(vi.getTimerCount()).toBe(0);
+              // Past the limit with no active wait: only the loop's own
+              // cooperative checks apply, so the round is not aborted.
+              await vi.advanceTimersByTimeAsync(120_000);
+              release();
+              await run;
+              expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            } finally {
+              vi.useRealTimers();
+            }
+          });
+
+          it('lets a parent cancel during the wait win as CANCELLED', async () => {
+            vi.useFakeTimers();
+            try {
+              mockSendMessageStream.mockImplementation(async (_m, params) =>
+                (async function* () {
+                  await backoff(7_200_000, signalOf(params));
+                  yield doneChunk;
+                })(),
+              );
+              const { scope } = await createScope({
+                max_turns: 5,
+                max_time_minutes: 1,
+              });
+              const parent = new AbortController();
+              const run = scope.execute(new ContextState(), parent.signal, {
+                enforceTimeLimitDuringRetryWait: true,
+              });
+              await vi.advanceTimersByTimeAsync(10_000);
+              parent.abort();
+              await run.catch(() => {});
+              expect(scope.getTerminateMode()).not.toBe(
+                AgentTerminateMode.TIMEOUT,
+              );
+              await vi.advanceTimersByTimeAsync(120_000);
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            } finally {
+              vi.useRealTimers();
+            }
+          });
+
+          it('leaves agents without the opt-in on their between-round checks', async () => {
+            vi.useFakeTimers();
+            try {
+              mockSendMessageStream.mockImplementation(async (_m, params) =>
+                (async function* () {
+                  await backoff(7_200_000, signalOf(params));
+                  yield doneChunk;
+                })(),
+              );
               const { scope } = await createScope({
                 max_turns: 5,
                 max_time_minutes: 1,
               });
               let settled = false;
               const run = scope
-                .execute(new ContextState(), undefined, {
-                  enforceTimeLimitDuringRetryWait: true,
-                })
+                .execute(new ContextState())
                 .finally(() => (settled = true));
-              await vi.advanceTimersByTimeAsync(59_999);
+              await vi.advanceTimersByTimeAsync(7_199_000);
               expect(settled).toBe(false);
-              await vi.advanceTimersByTimeAsync(1);
+              await vi.advanceTimersByTimeAsync(1_000);
               await run;
+              // Checked after the round, as before.
               expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-              expect(vi.getTimerCount()).toBe(0);
             } finally {
               vi.useRealTimers();
             }
-          },
-        );
-
-        it('ends with TIMEOUT when the send itself rejects during the wait', async () => {
-          vi.useFakeTimers();
-          try {
-            mockSendMessageStream.mockImplementation(async (_m, params) => {
-              await new Promise((r) => setTimeout(r, 30_000));
-              await backoff(7_200_000, signalOf(params));
-              return (async function* () {
-                yield doneChunk;
-              })();
-            });
-            const { scope } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            const run = scope.execute(new ContextState(), undefined, {
-              enforceTimeLimitDuringRetryWait: true,
-            });
-            await vi.advanceTimersByTimeAsync(60_000);
-            await run;
-            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-
-        it('times out at once when the limit already passed as the wait starts', async () => {
-          vi.useFakeTimers();
-          try {
-            mockSendMessageStream.mockImplementation(async (_m, params) =>
-              (async function* () {
-                // Spent the whole budget inside the round before the retry.
-                await new Promise((r) => setTimeout(r, 61_000));
-                await backoff(7_200_000, signalOf(params));
-                yield doneChunk;
-              })(),
-            );
-            const { scope } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            const run = scope.execute(new ContextState(), undefined, {
-              enforceTimeLimitDuringRetryWait: true,
-            });
-            await vi.advanceTimersByTimeAsync(61_000);
-            // The guard fires on the next tick, not after the 2h backoff.
-            await vi.advanceTimersByTimeAsync(1);
-            await run;
-            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-
-        it('measures the limit from the original start and shares it across waits', async () => {
-          vi.useFakeTimers();
-          try {
-            mockSendMessageStream.mockImplementation(async (_m, params) =>
-              (async function* () {
-                for (let i = 0; i < 10; i++) {
-                  await backoff(20_000, signalOf(params));
-                }
-                yield doneChunk;
-              })(),
-            );
-            const { scope, waits } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            const run = scope.execute(new ContextState(), undefined, {
-              enforceTimeLimitDuringRetryWait: true,
-            });
-            await vi.advanceTimersByTimeAsync(60_001);
-            await run;
-            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-            // The third wait is cut as the minute passes: no wait renewed the
-            // limit, and no fourth request or wait followed.
-            expect(waits.filter((w) => w.phase === 'start')).toHaveLength(3);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-
-        it('clears the guard when the last wait ends early', async () => {
-          vi.useFakeTimers();
-          try {
-            let release!: () => void;
-            mockSendMessageStream.mockImplementation(async (_m, params) =>
-              (async function* () {
-                await backoff(1_000, signalOf(params));
-                await new Promise<void>((r) => (release = r));
-                yield doneChunk;
-              })(),
-            );
-            const { scope } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            const run = scope.execute(new ContextState(), undefined, {
-              enforceTimeLimitDuringRetryWait: true,
-            });
-            await vi.advanceTimersByTimeAsync(1_000);
-            expect(vi.getTimerCount()).toBe(0);
-            // Past the limit with no active wait: only the loop's own
-            // cooperative checks apply, so the round is not aborted.
-            await vi.advanceTimersByTimeAsync(120_000);
-            release();
-            await run;
-            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-            expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-
-        it('lets a parent cancel during the wait win as CANCELLED', async () => {
-          vi.useFakeTimers();
-          try {
-            mockSendMessageStream.mockImplementation(async (_m, params) =>
-              (async function* () {
-                await backoff(7_200_000, signalOf(params));
-                yield doneChunk;
-              })(),
-            );
-            const { scope } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            const parent = new AbortController();
-            const run = scope.execute(new ContextState(), parent.signal, {
-              enforceTimeLimitDuringRetryWait: true,
-            });
-            await vi.advanceTimersByTimeAsync(10_000);
-            parent.abort();
-            await run.catch(() => {});
-            expect(scope.getTerminateMode()).not.toBe(
-              AgentTerminateMode.TIMEOUT,
-            );
-            await vi.advanceTimersByTimeAsync(120_000);
-            expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-
-        it('leaves agents without the opt-in on their between-round checks', async () => {
-          vi.useFakeTimers();
-          try {
-            mockSendMessageStream.mockImplementation(async (_m, params) =>
-              (async function* () {
-                await backoff(7_200_000, signalOf(params));
-                yield doneChunk;
-              })(),
-            );
-            const { scope } = await createScope({
-              max_turns: 5,
-              max_time_minutes: 1,
-            });
-            let settled = false;
-            const run = scope
-              .execute(new ContextState())
-              .finally(() => (settled = true));
-            await vi.advanceTimersByTimeAsync(7_199_000);
-            expect(settled).toBe(false);
-            await vi.advanceTimersByTimeAsync(1_000);
-            await run;
-            // Checked after the round, as before.
-            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
-          } finally {
-            vi.useRealTimers();
-          }
-        });
-      });
+          });
+        },
+      );
     });
 
     describe('execute - Streaming and Thought Handling', () => {
@@ -3317,6 +3018,321 @@ describe('subagent.ts', () => {
       const writeCall = (id: string, args: Record<string, unknown>) =>
         callsChunk([call(WriteFileTool.Name, args, id)]);
 
+      it.each<[ApprovalMode, string, string]>([
+        [ApprovalMode.YOLO, 'kernel', 'write'],
+        [ApprovalMode.DEFAULT, 'kernel', 'write'],
+        [ApprovalMode.DEFAULT, 'procedural', 'write'],
+        [ApprovalMode.DEFAULT, 'kernel', 'failure hook'],
+        [ApprovalMode.DEFAULT, 'kernel', 'tool timeout'],
+        [ApprovalMode.DEFAULT, 'kernel', 'timeout before cancellation'],
+        [ApprovalMode.DEFAULT, 'kernel', 'timeout only'],
+        [ApprovalMode.DEFAULT, 'procedural', 'timeout only'],
+        [ApprovalMode.DEFAULT, 'kernel', 'unanswered approval'],
+      ])(
+        'settles interactive tool work before the queued follow-up (%s, %s, %s)',
+        async (approvalMode, loop, scenario) => {
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+          vi.stubEnv(
+            'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+            loop === 'procedural' ? 'agent-core=0' : undefined,
+          );
+          const timeoutBeforeCancel =
+            scenario === 'timeout before cancellation';
+          const timeoutOnly = scenario === 'timeout only';
+          const toolTimeout =
+            scenario === 'tool timeout' || timeoutBeforeCancel || timeoutOnly;
+          vi.stubEnv(
+            'QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS',
+            toolTimeout ? '1000' : undefined,
+          );
+          const { config, toolConfig } = await setupWriteFile();
+          vi.spyOn(config, 'isInteractive').mockReturnValue(true);
+          let releaseHook: (() => void) | undefined;
+          let startHook!: () => void;
+          const hookStarted = new Promise<void>((resolve) => {
+            startHook = resolve;
+          });
+          if (scenario === 'failure hook') {
+            const hookPending = new Promise<void>((resolve) => {
+              releaseHook = resolve;
+            });
+            const messageBus = new MessageBus();
+            messageBus.subscribe<HookExecutionRequest>(
+              MessageBusType.HOOK_EXECUTION_REQUEST,
+              async ({ eventName, correlationId }) => {
+                if (eventName === 'PostToolUseFailure') {
+                  startHook();
+                  await hookPending;
+                }
+                await messageBus.publish({
+                  type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+                  correlationId,
+                  success: true,
+                  output: {},
+                });
+              },
+            );
+            vi.spyOn(config, 'getMessageBus').mockReturnValue(messageBus);
+          }
+          const directory = await mkdtemp(path.resolve('.agent-write-'));
+          const filePath = path.join(directory, 'pending.txt');
+          const runtime = deriveApprovalModeConfig(config, approvalMode);
+          const agentConfig = deriveAgentConfig(
+            runtime.config,
+            path.resolve(config.getTargetDir()),
+          ).config;
+          const scope = await createAgent(agentConfig, { tools: toolConfig });
+          const agent = new AgentInteractive(
+            {
+              agentId: 'writer',
+              agentName: 'writer',
+              initialTask: 'write the file',
+            },
+            scope.getCore(),
+          );
+          const toolResults = vi.fn();
+          agent.getEventEmitter().on(AgentEventType.TOOL_RESULT, toolResults);
+          let startWrite!: () => void;
+          const writeStarted = new Promise<void>((resolve) => {
+            startWrite = resolve;
+          });
+          let releaseWrite!: () => void;
+          const writePending = new Promise<void>((resolve) => {
+            releaseWrite = resolve;
+          });
+          let finishWrite!: () => void;
+          const writeDone = new Promise<void>((resolve) => {
+            finishWrite = resolve;
+          });
+          const fileSystem = config.getFileSystemService();
+          const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
+          vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
+            async (request) => {
+              startWrite();
+              await writePending;
+              try {
+                return await writeTextFile(request);
+              } finally {
+                finishWrite();
+              }
+            },
+          );
+          let contentsAtFollowUp: string | undefined;
+          mockSendMessageStream.mockResolvedValueOnce(
+            streamOf(
+              writeCall('pending-write', {
+                file_path: filePath,
+                content: 'written',
+              }),
+            ),
+          );
+          if (timeoutOnly) {
+            mockSendMessageStream.mockResolvedValueOnce(
+              streamOf(partsChunk([{ text: 'The tool timed out.' }], 'STOP')),
+            );
+          }
+          mockSendMessageStream.mockImplementationOnce(async () => {
+            contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
+              () => undefined,
+            );
+            return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
+          });
+          let approval: Promise<void> | undefined;
+          try {
+            await agent.start(new ContextState());
+            const unansweredApproval = scenario === 'unanswered approval';
+            if (approvalMode === ApprovalMode.DEFAULT) {
+              await vi.waitFor(() => {
+                expect(agent.getPendingApprovals().has('pending-write')).toBe(
+                  true,
+                );
+              });
+              if (!unansweredApproval) {
+                if (toolTimeout) vi.useFakeTimers();
+                approval = agent
+                  .getPendingApprovals()
+                  .get('pending-write')!
+                  .onConfirm(ToolConfirmationOutcome.ProceedOnce);
+              }
+            }
+            if (!unansweredApproval) {
+              await Promise.race([writeStarted, agent.waitForCompletion()]);
+              expect(agent.getLastRoundError()).toBeUndefined();
+              expect(fileSystem.writeTextFile).toHaveBeenCalledOnce();
+            }
+            if (!toolTimeout) vi.useFakeTimers();
+            agent.enqueueMessage('inspect the file');
+            if (timeoutBeforeCancel || timeoutOnly) {
+              await vi.advanceTimersByTimeAsync(999);
+              expect(agent.getLiveOutputs().get('pending-write')).not.toEqual(
+                expect.stringContaining('timed out'),
+              );
+              await vi.advanceTimersByTimeAsync(1);
+              expect(agent.getLiveOutputs().get('pending-write')).toEqual(
+                expect.stringContaining(
+                  'timed out after 1000 ms. Waiting for it to stop',
+                ),
+              );
+              expect(toolResults).not.toHaveBeenCalled();
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            }
+            if (timeoutOnly) {
+              await vi.advanceTimersByTimeAsync(10_000);
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+              expect(toolResults).not.toHaveBeenCalled();
+              releaseWrite();
+              await agent.waitForCompletion();
+              expect(toolResults).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                  callId: 'pending-write',
+                  success: false,
+                  error: expect.stringContaining('timed out'),
+                }),
+              );
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(3);
+              expect(contentsAtFollowUp).toBe('written');
+              expect(agent.getLiveOutputs().has('pending-write')).toBe(false);
+              return;
+            }
+            agent.cancelCurrentRound();
+            expect(agent.getMessages()).toContainEqual(
+              expect.objectContaining({ content: 'Agent round cancelled.' }),
+            );
+            await vi.advanceTimersByTimeAsync(unansweredApproval ? 0 : 10_000);
+            if (unansweredApproval) {
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
+              await agent.waitForCompletion();
+              expect(fileSystem.writeTextFile).not.toHaveBeenCalled();
+              return;
+            }
+            expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+            releaseWrite();
+            if (releaseHook) {
+              await hookStarted;
+              await vi.advanceTimersByTimeAsync(0);
+              expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+              releaseHook();
+            }
+            await agent.waitForCompletion();
+            expect(contentsAtFollowUp).toBe('written');
+          } finally {
+            releaseWrite();
+            releaseHook?.();
+            vi.useRealTimers();
+            if (agent.getPendingApprovals().size > 0) {
+              agent.cancelCurrentRound();
+            }
+            await approval;
+            if (vi.mocked(fileSystem.writeTextFile).mock.calls.length > 0) {
+              await writeDone;
+            }
+            await agent.waitForCompletion();
+            vi.unstubAllEnvs();
+            runtime.cleanup();
+            await rm(directory, { recursive: true, force: true });
+          }
+        },
+      );
+
+      it.each([false, true])(
+        'waits for a cancelled write past the kernel cap only with a worktree owner (%s)',
+        async (worktreeScoped) => {
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
+          const { config, toolConfig } = await setupWriteFile();
+          const directory = await mkdtemp(path.resolve('.agent-write-'));
+          const filePath = path.join(directory, 'pending.txt');
+          const runtimeConfig = deriveApprovalModeConfig(
+            worktreeScoped ? deriveWorktreeConfig(config, directory) : config,
+            ApprovalMode.YOLO,
+          );
+          const abort = new AbortController();
+          let startBackup!: () => void;
+          const backupStarted = new Promise<void>((resolve) => {
+            startBackup = resolve;
+          });
+          let releaseBackup!: () => void;
+          const backupDone = new Promise<void>((resolve) => {
+            releaseBackup = resolve;
+          });
+          let finishWrite!: () => void;
+          const writeDone = new Promise<void>((resolve) => {
+            finishWrite = resolve;
+          });
+          vi.spyOn(
+            config.getFileHistoryService(),
+            'trackEdit',
+          ).mockImplementation(async () => {
+            startBackup();
+            await backupDone;
+          });
+          const fileSystem = config.getFileSystemService();
+          const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
+          vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
+            async (request) => {
+              const result = await writeTextFile(request);
+              finishWrite();
+              return result;
+            },
+          );
+          mockSendMessageStream.mockResolvedValueOnce(
+            streamOf(
+              writeCall('pending-write', {
+                file_path: filePath,
+                content: 'written',
+              }),
+            ),
+          );
+          const [emitter, finalized] = eventLog(
+            AgentEventType.TOOL_RESPONSES_FINALIZED,
+          );
+          const scope = await createAgent(runtimeConfig.config, {
+            tools: toolConfig,
+            emitter,
+          });
+          vi.useFakeTimers();
+          const finished = vi.fn();
+          const run = scope
+            .execute(new ContextState(), abort.signal)
+            .then(finished);
+          try {
+            await backupStarted;
+            abort.abort();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(finished).toHaveBeenCalledTimes(worktreeScoped ? 0 : 1);
+            await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({
+              code: 'ENOENT',
+            });
+          } finally {
+            releaseBackup();
+            await writeDone;
+            await run;
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+            runtimeConfig.cleanup();
+            await rm(directory, { recursive: true, force: true });
+          }
+          expect(scope.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
+          expect(finalized).toHaveLength(worktreeScoped ? 1 : 0);
+          if (worktreeScoped) {
+            expect(finalized[0].responses).toEqual([
+              expect.objectContaining({
+                callId: 'pending-write',
+                responseParts: [
+                  {
+                    functionResponse: {
+                      id: 'pending-write',
+                      name: WriteFileTool.Name,
+                      response: { error: expect.stringContaining('cancelled') },
+                    },
+                  },
+                ],
+              }),
+            ]);
+          }
+        },
+      );
+
       it('should NOT execute tools that are not in the allowed tools list', async () => {
         // Two tools: read_file is allowed, edit_file is not.
         const readFileToolDef = decl('read_file', 'Reads a file');
@@ -3409,119 +3425,113 @@ describe('subagent.ts', () => {
         expect(readResult!.success).toBe(true);
       });
 
-      describe.each([false, true])(
-        'model rounds with unifiedAgentLoop=%s',
-        (shared) => {
-          let expectLoop: () => void;
-          beforeEach(() => {
-            expectLoop = useAgentLoop(shared);
-          });
-          afterEach(() => expectLoop());
+      describe.each(LOOPS)('model rounds on the $name loop', (loop) => {
+        let expectLoop: () => void;
+        beforeEach(() => {
+          expectLoop = useAgentLoop(loop);
+        });
+        afterEach(() => expectLoop());
 
-          it('should mark truncated subagent write_file calls as output-truncated errors', async () => {
-            const { config, toolConfig } = await setupWriteFile();
-            mockSendMessageStream.mockImplementation(async () =>
+        it('should mark truncated subagent write_file calls as output-truncated errors', async () => {
+          const { config, toolConfig } = await setupWriteFile();
+          mockSendMessageStream.mockImplementation(async () =>
+            streamOf<object>(
+              writeCall('call_write', { file_path: '/tmp/truncated.txt' }),
+              partsChunk([], 'MAX_TOKENS'),
+              partsChunk([{ text: 'done' }]),
+            ),
+          );
+          const writeResult = await runWrite(config, toolConfig);
+
+          expect(writeResult.success).toBe(false);
+          expect(writeResult.error).toContain(
+            'truncated due to max_tokens limit',
+          );
+          expect(writeResult.error).toContain(
+            'rejected to prevent writing truncated content',
+          );
+          expect(writeResult.error).not.toContain(
+            "params must have required property 'content'",
+          );
+        });
+
+        it('clears the truncation flag when a retry replaces the attempt', async () => {
+          const { config, toolConfig } = await setupWriteFile();
+          // First call: truncated (MAX_TOKENS). Retry resets state, second call:
+          // complete write_file. The scheduler should see wasOutputTruncated=false
+          // for the retried response and allow the tool to proceed. The second
+          // round's plain text ends the agent loop.
+          mockSendMessageStream
+            .mockImplementationOnce(async () =>
               streamOf<object>(
-                writeCall('call_write', { file_path: '/tmp/truncated.txt' }),
+                // Truncated response with incomplete write_file args
+                writeCall('call_write_truncated', {
+                  file_path: '/tmp/retry-test.txt',
+                }),
                 partsChunk([], 'MAX_TOKENS'),
-                partsChunk([{ text: 'done' }]),
+                { type: 'retry' },
+                // After retry, complete response with all required args
+                writeCall('call_write_complete', {
+                  file_path: '/tmp/retry-test.txt',
+                  content: 'hello',
+                }),
+                partsChunk([], 'STOP'),
+              ),
+            )
+            .mockImplementation(async () =>
+              streamOf(partsChunk([{ text: 'done' }], 'STOP')),
+            );
+          const writeResult = await runWrite(config, toolConfig);
+
+          // After retry the wasOutputTruncated flag must have been cleared, so
+          // the call should NOT be rejected with a truncation error — even if
+          // execution fails for unrelated reasons (e.g. mock filesystem).
+          // The retry also dropped the truncated attempt's call.
+          expect(writeResult.callId).toBe('call_write_complete');
+          expect(writeResult.error).not.toContain(
+            'truncated due to max_tokens limit',
+          );
+          expect(writeResult.error).not.toContain(
+            'rejected to prevent writing truncated content',
+          );
+        });
+
+        it.each([
+          { retry: { type: 'retry' as const, isContinuation: true } },
+          { retry: { type: 'retry' as const } },
+        ])(
+          'forwards retry events to the subagent tool-call cap',
+          async ({ retry }) => {
+            const loopSpy = vi
+              .spyOn(TurnToolCallCap.prototype, 'check')
+              .mockReturnValue(false);
+
+            const { config } = await createMockConfig();
+            mockSendMessageStream.mockResolvedValue(
+              streamOf<object>(
+                { ...retry },
+                partsChunk([{ text: 'done' }], 'STOP'),
               ),
             );
-            const writeResult = await runWrite(config, toolConfig);
+            await runAgent(config, {
+              tools: { tools: [] },
+              emitter: new AgentEventEmitter(),
+            });
 
-            expect(writeResult.success).toBe(false);
-            expect(writeResult.error).toContain(
-              'truncated due to max_tokens limit',
+            const retryArg = loopSpy.mock.calls.find(
+              ([event]) => event.type === LlmEventType.Retry,
+            )?.[0] as { type: LlmEventType; isContinuation?: boolean };
+            expect(retryArg).toEqual(
+              expect.objectContaining({ type: LlmEventType.Retry }),
             );
-            expect(writeResult.error).toContain(
-              'rejected to prevent writing truncated content',
-            );
-            expect(writeResult.error).not.toContain(
-              "params must have required property 'content'",
-            );
-          });
-
-          it('clears the truncation flag when a retry replaces the attempt', async () => {
-            const { config, toolConfig } = await setupWriteFile();
-            // First call: truncated (MAX_TOKENS). Retry resets state, second call:
-            // complete write_file. The scheduler should see wasOutputTruncated=false
-            // for the retried response and allow the tool to proceed. The second
-            // round's plain text ends the agent loop.
-            mockSendMessageStream
-              .mockImplementationOnce(async () =>
-                streamOf<object>(
-                  // Truncated response with incomplete write_file args
-                  writeCall('call_write_truncated', {
-                    file_path: '/tmp/retry-test.txt',
-                  }),
-                  partsChunk([], 'MAX_TOKENS'),
-                  { type: 'retry' },
-                  // After retry, complete response with all required args
-                  writeCall('call_write_complete', {
-                    file_path: '/tmp/retry-test.txt',
-                    content: 'hello',
-                  }),
-                  partsChunk([], 'STOP'),
-                ),
-              )
-              .mockImplementation(async () =>
-                streamOf(partsChunk([{ text: 'done' }], 'STOP')),
-              );
-            const writeResult = await runWrite(config, toolConfig);
-
-            // After retry the wasOutputTruncated flag must have been cleared, so
-            // the call should NOT be rejected with a truncation error — even if
-            // execution fails for unrelated reasons (e.g. mock filesystem).
-            // The retry also dropped the truncated attempt's call.
-            expect(writeResult.callId).toBe('call_write_complete');
-            expect(writeResult.error).not.toContain(
-              'truncated due to max_tokens limit',
-            );
-            expect(writeResult.error).not.toContain(
-              'rejected to prevent writing truncated content',
-            );
-          });
-
-          it.each([
-            { retry: { type: 'retry' as const, isContinuation: true } },
-            { retry: { type: 'retry' as const } },
-          ])(
-            'forwards retry events to subagent loop detection',
-            async ({ retry }) => {
-              const loopSpy = vi
-                .spyOn(
-                  LoopDetectionService.prototype,
-                  'addAndCheckHeuristicLoops',
-                )
-                .mockReturnValue(false);
-
-              const { config } = await createMockConfig();
-              mockSendMessageStream.mockResolvedValue(
-                streamOf<object>(
-                  { ...retry },
-                  partsChunk([{ text: 'done' }], 'STOP'),
-                ),
-              );
-              await runAgent(config, {
-                tools: { tools: [] },
-                emitter: new AgentEventEmitter(),
-              });
-
-              const retryArg = loopSpy.mock.calls.find(
-                ([event]) => event.type === LlmEventType.Retry,
-              )?.[0] as { type: LlmEventType; isContinuation?: boolean };
-              expect(retryArg).toEqual(
-                expect.objectContaining({ type: LlmEventType.Retry }),
-              );
-              if ('isContinuation' in retry) {
-                expect(retryArg.isContinuation).toBe(true);
-              } else {
-                expect(retryArg).not.toHaveProperty('isContinuation');
-              }
-            },
-          );
-        },
-      );
+            if ('isContinuation' in retry) {
+              expect(retryArg.isContinuation).toBe(true);
+            } else {
+              expect(retryArg).not.toHaveProperty('isContinuation');
+            }
+          },
+        );
+      });
 
       it('keeps automatic max token escalation warm for the next agent round', async () => {
         const { config, toolConfig } = await setupWriteFile();
@@ -3551,7 +3561,7 @@ describe('subagent.ts', () => {
       });
     });
 
-    describe('on the shared agent loop (experimental.unifiedAgentLoop)', () => {
+    describe('on the shared agent loop and its event-bus kernel', () => {
       const EVENTS = [
         AgentEventType.ROUND_START,
         AgentEventType.STREAM_TEXT,
@@ -3595,18 +3605,22 @@ describe('subagent.ts', () => {
         turns: number;
       };
       /**
-       * Runs `scenario` with the setting off and on: what the model received,
-       * the agent's events and how the run ended.
+       * Runs `scenario` on each loop: what the model received, the agent's
+       * events and how the run ended.
        */
-      const onBothPaths = async (
+      const onEachLoop = async (
         scenario: (run: AbortController) => void,
       ): Promise<Outcome[]> => {
         const outcomes: Outcome[] = [];
         try {
-          for (const shared of [false, true]) {
+          for (const { shared, kernel } of LOOPS) {
             vi.stubEnv(
               'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-              shared ? '1' : undefined,
+              shared ? '1' : '0',
+            );
+            vi.stubEnv(
+              'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+              kernel ? '1' : undefined,
             );
             mockSendMessageStream.mockReset();
             const run = new AbortController();
@@ -3663,7 +3677,7 @@ describe('subagent.ts', () => {
       );
 
       it('sends each round on a Turn with the same requests and events', async () => {
-        const [current, shared] = await onBothPaths(() =>
+        const [current, shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3677,10 +3691,11 @@ describe('subagent.ts', () => {
         );
         expect(shared.turns).toBe(2);
         expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
       it('keeps the escalated output limit and drops a retried attempt as before', async () => {
-        const [current, shared] = await onBothPaths(() =>
+        const [current, shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3694,6 +3709,7 @@ describe('subagent.ts', () => {
         expect(shared.requests[1]).toMatchObject({ maxOutputTokens: 65_536 });
         expect(JSON.stringify(shared.requests[1])).not.toContain('call_stale');
         expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
       it.each([
@@ -3718,12 +3734,12 @@ describe('subagent.ts', () => {
         'correlates tool requests when $description',
         async ({ chunks, responseId }) => {
           const schedule = vi.spyOn(CoreToolScheduler.prototype, 'schedule');
-          await onBothPaths(() =>
+          await onEachLoop(() =>
             mockSendMessageStream
               .mockImplementationOnce(async () => streamOf<object>(...chunks))
               .mockImplementation(async () => streamOf(answer)),
           );
-          expect(schedule).toHaveBeenCalledTimes(2);
+          expect(schedule).toHaveBeenCalledTimes(LOOPS.length);
           for (const [requests] of schedule.mock.calls) {
             expect(requests).toMatchObject([
               { callId: 'call_1', response_id: responseId },
@@ -3733,7 +3749,7 @@ describe('subagent.ts', () => {
       );
 
       it('ends the run with the failure the request threw', async () => {
-        const [current, shared] = await onBothPaths(() =>
+        const [current, shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream.mockImplementation(async () =>
             (async function* () {
               yield partsChunk([{ text: 'Partial' }]);
@@ -3746,23 +3762,20 @@ describe('subagent.ts', () => {
           error: 'upstream exploded',
         });
         expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
-      it('stops the round at a loop the stream shows, and closes the stream', async () => {
+      it('stops the round at a tool call past the cap, and closes the stream', async () => {
         const closed: boolean[] = [];
-        const [current, shared] = await onBothPaths(() => {
-          vi.spyOn(
-            LoopDetectionService.prototype,
-            'addAndCheckHeuristicLoops',
-          ).mockImplementation(
-            (event) =>
-              event.type === LlmEventType.Content && event.value === 'again',
+        const [current, shared, kernel] = await onEachLoop(() => {
+          vi.spyOn(TurnToolCallCap.prototype, 'check').mockImplementation(
+            (event) => event.type === LlmEventType.ToolCallRequest,
           );
           mockSendMessageStream.mockImplementation(async () =>
             (async function* () {
               try {
-                yield partsChunk([{ text: 'again' }]);
-                yield callsChunk([listFiles('call_after_loop')]);
+                yield callsChunk([listFiles('call_over_cap')]);
+                yield partsChunk([{ text: 'never seen' }]);
               } finally {
                 closed.push(true);
               }
@@ -3771,42 +3784,13 @@ describe('subagent.ts', () => {
         });
         expect(shared.terminateMode).toBe(AgentTerminateMode.LOOP_DETECTED);
         expect(shared.turns).toBe(1);
-        expect(closed).toEqual([true, true]);
+        expect(closed).toEqual(LOOPS.map(() => true));
         expect(shared).toEqual(current);
-      });
-
-      it('streams the visible text already received when a thought trips the loop guard', async () => {
-        const thought = {
-          text: 'I need to check the workspace.',
-          thought: true,
-        };
-        const [current, shared] = await onBothPaths(() =>
-          mockSendMessageStream.mockImplementation(async () =>
-            streamOf(
-              partsChunk([thought]),
-              partsChunk([thought]),
-              partsChunk([thought, { text: 'Here is the answer.' }]),
-              partsChunk([{ text: 'Never seen.' }]),
-            ),
-          ),
-        );
-        expect(shared.terminateMode).toBe(AgentTerminateMode.LOOP_DETECTED);
-        expect(shared.events).toContainEqual([
-          AgentEventType.STREAM_TEXT,
-          expect.objectContaining({
-            text: 'Here is the answer.',
-            thought: false,
-          }),
-        ]);
-        expect(shared.events).not.toContainEqual([
-          AgentEventType.STREAM_TEXT,
-          expect.objectContaining({ text: 'Never seen.' }),
-        ]);
-        expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
       it('cancels the run when its signal aborts mid-stream', async () => {
-        const [current, shared] = await onBothPaths((run) =>
+        const [current, shared, kernel] = await onEachLoop((run) =>
           mockSendMessageStream.mockImplementation(async () =>
             (async function* () {
               yield partsChunk([{ text: 'Started.' }]);
@@ -3818,11 +3802,12 @@ describe('subagent.ts', () => {
         );
         expect(shared.terminateMode).toBe(AgentTerminateMode.CANCELLED);
         expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
       it('cancels the run when its signal aborts during a tool batch', async () => {
         const schedule = CoreToolScheduler.prototype.schedule;
-        const [current, shared] = await onBothPaths((run) => {
+        const [current, shared, kernel] = await onEachLoop((run) => {
           mockSendMessageStream.mockImplementation(async () =>
             streamOf(callsChunk([listFiles('call_1')])),
           );
@@ -3836,10 +3821,11 @@ describe('subagent.ts', () => {
         });
         expect(shared.terminateMode).toBe(AgentTerminateMode.CANCELLED);
         expect(shared).toEqual(current);
+        expect(kernel).toEqual(shared);
       });
 
       it('drops the calls of a model the fallback replaced (intended difference)', async () => {
-        const [current, shared] = await onBothPaths(() =>
+        const [current, shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3857,6 +3843,7 @@ describe('subagent.ts', () => {
           JSON.stringify(outcome.requests[1]).match(/call_\w+/g);
         expect(sentIds(current)).toEqual(['call_failed_model', 'call_1']);
         expect(sentIds(shared)).toEqual(['call_1']);
+        expect(kernel).toEqual(shared);
       });
     });
   });

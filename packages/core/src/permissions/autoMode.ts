@@ -31,6 +31,7 @@ export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import type {
+  AnyToolInvocation,
   AutoModeFallbackConfirmation,
   ToolCallConfirmationDetails,
 } from '../tools/tools.js';
@@ -342,6 +343,40 @@ export function shouldForceAutoModeReviewForAllow(
   });
 }
 
+export function shouldRequireAutoModeReviewForAllow(
+  invocation: Pick<AnyToolInvocation, 'requiresAutoReviewOnAllow'>,
+  ctx: PermissionCheckContext,
+  toolName: string,
+  config: Config,
+): boolean {
+  return (
+    invocation.requiresAutoReviewOnAllow?.() === true ||
+    shouldForceAutoModeReviewForAllow(ctx, config.getCwd()) ||
+    shouldClassifyAllShellForAutoMode(toolName, config)
+  );
+}
+
+export async function confirmAutomaticReviewOnAllow(
+  config: Config,
+  invocation: AnyToolInvocation,
+  signal: AbortSignal,
+): Promise<'confirmed' | 'cancelled' | 'mode-changed' | 'requires-human'> {
+  if (invocation.requiresAutoReviewOnAllow?.() !== true) return 'confirmed';
+  const mode = config.getApprovalMode();
+  if (mode !== ApprovalMode.AUTO && mode !== ApprovalMode.YOLO) {
+    return 'mode-changed';
+  }
+  const confirmation = await invocation.getConfirmationDetails(signal);
+  if (signal.aborted) return 'cancelled';
+  const liveMode = config.getApprovalMode();
+  if (liveMode !== ApprovalMode.AUTO && liveMode !== ApprovalMode.YOLO) {
+    return 'mode-changed';
+  }
+  if (invocation.requiresUserInteraction?.()) return 'requires-human';
+  await confirmation.onAutoConfirm?.(liveMode);
+  return signal.aborted ? 'cancelled' : 'confirmed';
+}
+
 function hasRawProtectedRedirect(command: string, cwd: string): boolean {
   for (let i = 0; i < command.length; i++) {
     if (command[i] !== '>') continue;
@@ -381,7 +416,8 @@ function hasRawProtectedWriteCommand(command: string, cwd: string): boolean {
         '',
       );
       for (const candidate of rawProtectedWriteTargets(target, line)) {
-        if (/\$[{(A-Za-z_]/.test(candidate)) return true;
+        // URLs can encode write targets. Review them without probing UNC paths.
+        if (/\$[{(A-Za-z_]|\bhttps?:\/\//i.test(candidate)) return true;
         if (containsProtectedPathFragment(candidate, cwd)) return true;
       }
     }
@@ -510,7 +546,7 @@ export type AutoModeDecision =
       shouldBlock: boolean;
       reason: string;
       unavailable: boolean;
-      stage: 'fast' | 'thinking';
+      stage: ClassifierResult['stage'];
       durationMs: number;
     }
   | {

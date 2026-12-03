@@ -2,14 +2,16 @@
 // qwen-autofix.yml scan lane, the trusted-PR lanes of #13245, and the
 // control-plane jobs that run no PR code.
 //
-// classify_pr's own runner is unconditional ECS (kill-switch excepted):
-// the gate executes only trusted base-SHA code with a read-only token, and
-// keeping it on hosted for forks queued the whole fork CI chain behind a
-// scarce pool (2026-10-31 decision, same accepted risk class as lint).
+// classify_pr's own runner is association-gated ECS (kill-switch excepted):
+// a pull_request run executes the PR's own YAML, so the clause is throughput
+// policy, not an enforceable trust boundary. The policy is stated once, in
+// docs/design/2026-10-31-lint-static-ecs-routing.md; this file pins its shape —
+// including the repository-name guard, which keeps a fork named `qwen-code`
+// from being sent to a pool it cannot reach.
 // The association routing for DOWNSTREAM lanes lives in the `pick_runner`
 // shell step, which publishes `ubuntu_runner` (association-gated) and
 // `lint_runner` (untrusted forks use the disposable ARM64 pool). The matrix below
-// pins the gate's unconditional routing AND that ubuntu_runner keeps the
+// pins the gate's association-gated routing AND that ubuntu_runner keeps the
 // association gate for the test/integration lanes.
 //
 // test_windows carries a deliberately different policy. A pull_request run
@@ -20,9 +22,20 @@
 // persistent pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -61,7 +74,27 @@ const pickRunner = ciDoc.jobs.classify_pr.steps.find(
 // label, unwrapped here to the array it names. Any term the substitutions
 // do not recognise fails loud, so an edited expression is re-read here
 // instead of silently outgrowing the matrix.
-function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
+// Substitutes the routing inputs into a real workflow expression and evaluates
+// the remaining &&/||/parenthesis skeleton. Shared by every runs-on matrix and
+// the routed `timeout-minutes` ceilings, so a lane and its ceiling are priced
+// by the same terms: a ceiling that stops matching its selector fails here.
+function evalExpression(
+  expression,
+  {
+    ecsDisabled,
+    eventName,
+    sameRepo,
+    assoc,
+    repoName = 'QwenLM/qwen-code',
+    dispatchRunner = 'self-hosted',
+    verifiedWrite = false,
+  },
+) {
+  const hasPullRequestPayload =
+    eventName === 'pull_request' ||
+    eventName === 'pull_request_target' ||
+    eventName === 'pull_request_review' ||
+    eventName === 'pull_request_review_comment';
   const substitutions = [
     [/vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/, String(!ecsDisabled)],
     [
@@ -69,6 +102,22 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
       String(eventName === 'merge_group'),
     ],
     [/github\.event_name == 'push'/, String(eventName === 'push')],
+    [
+      /github\.event_name == 'issue_comment'/,
+      String(eventName === 'issue_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review_comment'/,
+      String(eventName === 'pull_request_review_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review'/,
+      String(eventName === 'pull_request_review'),
+    ],
+    [
+      /github\.event_name == 'workflow_dispatch'/,
+      String(eventName === 'workflow_dispatch'),
+    ],
     // Longest term first as a convention; both patterns are quote-anchored
     // (the closing quote is part of each regex), so neither can match
     // inside the other and the substitution order is behaviorally inert.
@@ -88,7 +137,14 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
       /github\.event_name == 'pull_request'/,
       String(eventName === 'pull_request'),
     ],
-    [/github\.repository == 'QwenLM\/qwen-code'/, 'true'],
+    [
+      /github\.repository == 'QwenLM\/qwen-code'/,
+      String(repoName === 'QwenLM/qwen-code'),
+    ],
+    [
+      /github\.event\.inputs\.linux_runner != 'hosted'/,
+      String(dispatchRunner !== 'hosted'),
+    ],
     [
       /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
       String(sameRepo),
@@ -98,10 +154,22 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
       String(!sameRepo),
     ],
     [
+      /needs\.(?:precheck-pr|authorize)\.outputs\.verified_write_permission == 'true'/,
+      String(verifiedWrite),
+    ],
+    [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
+    [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
       String(TRUSTED.includes(assoc)),
     ],
-    [/github\.repository == 'QwenLM\/qwen-code'/, 'true'],
+    [
+      /github\.repository == 'QwenLM\/qwen-code'/,
+      String(repoName === 'QwenLM/qwen-code'),
+    ],
+    [
+      /github\.event\.inputs\.linux_runner != 'hosted'/,
+      String(dispatchRunner !== 'hosted'),
+    ],
   ];
   let expr = expression.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
   for (const [term, value] of substitutions) {
@@ -113,8 +181,12 @@ function evalRunsOn(expression, { ecsDisabled, eventName, sameRepo, assoc }) {
     /github\.|vars\.|contains\(|fromJSON\(/,
     `routing expression carries a term the matrix does not model: ${expr}`,
   );
-  const selected = new Function(`return (${expr});`)();
-  assert.ok(Array.isArray(selected), `no runner label selected: ${expr}`);
+  return new Function(`return (${expr});`)();
+}
+
+function evalRunsOn(expression, inputs) {
+  const selected = evalExpression(expression, inputs);
+  assert.ok(Array.isArray(selected), `no runner label selected: ${expression}`);
   return selected;
 }
 
@@ -190,12 +262,13 @@ const ASSOCIATIONS = [
 ];
 
 describe('ci.yml classify_pr runner routing', () => {
-  it('the gate routes every association to ECS; the kill-switch wins', () => {
-    // classify executes trusted base-SHA code only, so its own runner needs
-    // no association gate — a hosted gate queued the entire fork CI chain.
-    // The downstream ubuntu_runner keeps the gate (next test).
+  it('the gate routes trusted authors and same-repo to ECS; untrusted forks stay hosted', () => {
+    // Pins the DEFAULT routing (the header carries the threat model): trusted
+    // associations and same-repo PRs land on ECS, everything else stays hosted
+    // — not a boundary a fork cannot cross. The kill-switch wins for everyone.
     for (const sameRepo of [true, false]) {
       for (const assoc of ASSOCIATIONS) {
+        const isTrusted = sameRepo || TRUSTED.includes(assoc);
         assert.deepEqual(
           evalRunsOn(classifyRunsOn, {
             ecsDisabled: false,
@@ -203,8 +276,8 @@ describe('ci.yml classify_pr runner routing', () => {
             sameRepo,
             assoc,
           }),
-          JSON.parse(ECS),
-          `gate sameRepo=${sameRepo} assoc='${assoc}' must reach ECS`,
+          JSON.parse(isTrusted ? ECS : HOSTED),
+          `gate sameRepo=${sameRepo} assoc='${assoc}' must ${isTrusted ? 'reach ECS' : 'stay hosted'}`,
         );
         assert.deepEqual(
           evalRunsOn(classifyRunsOn, {
@@ -217,6 +290,82 @@ describe('ci.yml classify_pr runner routing', () => {
           `kill-switch must revert the gate (assoc='${assoc}')`,
         );
       }
+    }
+    // dispatch reaches ECS too ("the merge queue, pushes to main, and dispatch"
+    // above). An earlier revision of this PR gated on the PR clauses alone, so
+    // dispatch — whose github.event.pull_request is empty — fell to hosted.
+    // Only users with write access can dispatch, and they already reach ECS via
+    // same-repo PRs and push, so this adds no reachability (unchanged vs base).
+    for (const assoc of ['', 'NONE', 'OWNER']) {
+      assert.deepEqual(
+        evalRunsOn(classifyRunsOn, {
+          ecsDisabled: false,
+          eventName: 'workflow_dispatch',
+          sameRepo: false,
+          assoc,
+        }),
+        JSON.parse(ECS),
+        `dispatch (assoc='${assoc}') must reach ECS`,
+      );
+    }
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: true,
+        eventName: 'workflow_dispatch',
+        sameRepo: false,
+        assoc: 'OWNER',
+      }),
+      JSON.parse(HOSTED),
+      'dispatch kill-switch must revert to hosted',
+    );
+    // A maintainer who asks for hosted gets hosted here too: `pick_runner`
+    // treats the `linux_runner` input as authoritative for the downstream
+    // lanes, and a gate that ignored it would sit on the pool the maintainer
+    // just drained. (The arm64 option is a residual with no bound: the gate has
+    // no arm64 labels, so it asks the x64 pool, and `timeout-minutes` cannot
+    // cover the wait because its clock starts only at pickup — with no x64
+    // runner online, `classify_pr` queues unbounded.)
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: false,
+        eventName: 'workflow_dispatch',
+        sameRepo: false,
+        assoc: '',
+        dispatchRunner: 'hosted',
+      }),
+      JSON.parse(HOSTED),
+      'dispatch with linux_runner=hosted must stay hosted',
+    );
+    // Only THIS repository. A fork named `qwen-code` satisfies
+    // `head.repo.full_name == github.repository`, and without the name guard it
+    // routes to a pool it cannot reach: classify_pr never finishes, so no lane
+    // gets a verdict at all.
+    assert.deepEqual(
+      evalRunsOn(classifyRunsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request',
+        sameRepo: true,
+        assoc: 'OWNER',
+        repoName: 'alice/qwen-code',
+      }),
+      JSON.parse(HOSTED),
+      'a fork named qwen-code must not reach the pool',
+    );
+    // merge_group has an empty PR context too. Pin it against the gate's own
+    // runs-on — the pick_runner shell tests below cover the downstream lanes,
+    // not this expression. Without these rows, deleting the merge_group clause
+    // silently demotes the queue to hosted with every test still green.
+    for (const ecsDisabled of [false, true]) {
+      assert.deepEqual(
+        evalRunsOn(classifyRunsOn, {
+          ecsDisabled,
+          eventName: 'merge_group',
+          sameRepo: false,
+          assoc: '',
+        }),
+        JSON.parse(ecsDisabled ? HOSTED : ECS),
+        `merge_group (ecsDisabled=${ecsDisabled})`,
+      );
     }
   });
 
@@ -296,12 +445,13 @@ describe('ci.yml classify_pr runner routing', () => {
     }
   });
 
-  it('the gate expression is unconditional except the kill-switch', () => {
-    // Structural pins: no association/head-repo clause may creep back into
-    // the gate (it would re-queue fork CI on hosted), and the kill-switch
-    // must stay the single escape hatch.
-    assert.doesNotMatch(classifyRunsOn, /author_association/);
-    assert.doesNotMatch(classifyRunsOn, /head\.repo\.full_name/);
+  it('the gate expression requires trusted author or same-repo for self-hosted', () => {
+    // Structural pins for the DEFAULT routing: the gate keeps the association
+    // and head-repo clauses so unreviewed forks stay off the pool by default —
+    // throughput policy, not a fence (a fork can rewrite this whole YAML in the
+    // same diff; see the header). The kill-switch must stay as an escape hatch.
+    assert.match(classifyRunsOn, /author_association/);
+    assert.match(classifyRunsOn, /head\.repo\.full_name/);
     assert.match(
       classifyRunsOn,
       /vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/,
@@ -609,11 +759,15 @@ describe('ci.yml lint HOME isolation', () => {
   // The `$GITHUB_ENV` writers, by value. It is last-write-wins, so an added
   // HOME/USERPROFILE writer (or a dropped `HOME=%s`) must break equality;
   // COREPACK_HOME stays inside the run-unique home (corepack does not
-  // re-verify entries on cache hit — a shared home is a poisoning channel)
-  // and XDG_CACHE_HOME rides the SHA-256-verified linter-archive cache.
+  // re-verify entries on cache hit — a shared home is a poisoning channel),
+  // XDG_CACHE_HOME rides the SHA-256-verified linter-archive cache, and
+  // XDG_DATA_HOME carries pnpm's store — shared only behind the trust gate
+  // asserted separately below, because pnpm's store check is a corruption
+  // check and not a trust boundary.
   const ENV_WRITES = [
     'printf \'HOME=%s\\nUSERPROFILE=%s\\n\' "$home" "$home" >> "${GITHUB_ENV}"',
     'printf \'XDG_CACHE_HOME=%s\\n\' "${RUNNER_TOOL_CACHE}/qwen-ci-cache" >> "${GITHUB_ENV}"',
+    'printf \'XDG_DATA_HOME=%s\\n\' "${RUNNER_TOOL_CACHE}/qwen-ci-data" >> "${GITHUB_ENV}"',
     'printf \'COREPACK_HOME=%s\\n\' "${home}/.cache/node/corepack" >> "${GITHUB_ENV}"',
   ];
 
@@ -734,7 +888,7 @@ describe('ci.yml lint HOME isolation', () => {
       assert.deepEqual(
         lines.filter((line) => line.includes('${GITHUB_ENV}')),
         ENV_WRITES,
-        `${id} must publish exactly HOME/USERPROFILE, XDG_CACHE_HOME and COREPACK_HOME via GITHUB_ENV`,
+        `${id} must publish exactly HOME/USERPROFILE, XDG_CACHE_HOME, XDG_DATA_HOME and COREPACK_HOME via GITHUB_ENV`,
       );
       // GITHUB_ENV is last-write-wins, so the guard cannot stop at step 0: a
       // later step that republishes an isolated key silently reverts the home
@@ -744,7 +898,7 @@ describe('ci.yml lint HOME isolation', () => {
       // `[^\w]`, not `\s`: the realistic form is `printf 'HOME=%s\n'` inside
       // quotes, which a whitespace-only prefix let through.
       const ISOLATED_KEY =
-        /(^|[^\w])(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME)=/;
+        /(^|[^\w])(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME|XDG_DATA_HOME)=/;
       for (const [index, step] of steps.entries()) {
         if (index === 0) continue;
         for (const line of String(step.run ?? '')
@@ -757,10 +911,152 @@ describe('ci.yml lint HOME isolation', () => {
         }
         for (const key of Object.keys(step.env ?? {})) {
           assert.ok(
-            !/^(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME)$/.test(key),
+            !/^(HOME|USERPROFILE|COREPACK_HOME|XDG_CACHE_HOME|XDG_DATA_HOME)$/.test(
+              key,
+            ),
             `${id} step ${index} (${step.name}) must not override ${key} for a single step`,
           );
         }
+      }
+    }
+  });
+
+  it('shares the pnpm store only on the trusted persistent fleet', () => {
+    // pnpm resolves its store through XDG_DATA_HOME. Inside the per-run home
+    // the store is reclaimed with it, so every run refetched ~2300 packages;
+    // the tail of that distribution overran the install step's 30-minute cap
+    // (PR #18543, lint job 140553347054: 30m13s, killed two packages short).
+    //
+    // The store check is NOT what licenses sharing it. pnpm's verifyFile()
+    // skips the digest read whenever size and mtime still match the index, so
+    // an equal-length write that restores mtime is adopted silently — measured
+    // on 11.24.0 with a fresh store per arm: in-place r+b, truncate and atomic
+    // replace ALL landed the poisoned bytes (`reused 1, downloaded 0`), and only
+    // leaving mtime bumped triggered a refetch. pnpm's own source states that
+    // verification "does not make a store writable by untrusted users safe".
+    // What licenses sharing is therefore the TRUST GATE: every writer must
+    // already be trusted. That gate is what these assertions pin.
+    for (const [id, job] of ungated) {
+      const step = (job.steps ?? [])[0] ?? {};
+      const run = String(step.run ?? '');
+      const eligible = String(step.env?.SHARED_STORE_ELIGIBLE ?? '');
+      assert.ok(eligible, `${id} must gate the shared store on an expression`);
+      // Both halves by value: self-hosted (hosted has no warm store to reuse)
+      // and the ephemeral exclusion (pick_runner sends untrusted forks there).
+      // Dropping either one re-admits an untrusted writer to a persistent store.
+      assert.ok(
+        eligible.includes("runner.environment == 'self-hosted'"),
+        `${id} shared store must require the persistent self-hosted fleet`,
+      );
+      assert.ok(
+        /!contains\(needs\.classify_pr\.outputs\.lint_runner,\s*'ephemeral'\)/.test(
+          eligible,
+        ),
+        `${id} shared store must exclude the ephemeral pool untrusted forks land on`,
+      );
+
+      const lines = run.split('\n').map((line) => line.trim());
+      const guardIndex = lines.indexOf(
+        'if [ "${SHARED_STORE_ELIGIBLE}" = "true" ]; then',
+      );
+      const endIndex = lines.indexOf('fi', guardIndex + 1);
+      assert.ok(
+        guardIndex >= 0,
+        `${id} must guard the shared store with a shell if`,
+      );
+      assert.ok(endIndex > guardIndex, `${id} guard must be closed`);
+      const guarded = lines.slice(guardIndex + 1, endIndex);
+
+      // The publish AND the mkdir must both sit inside the guard: publishing
+      // unconditionally is the poisoning channel, and mkdir outside it would
+      // create the shared directory on untrusted runs too.
+      const writer = guarded.find((line) =>
+        line.startsWith("printf 'XDG_DATA_HOME=%s\\n'"),
+      );
+      assert.ok(writer, `${id} must publish XDG_DATA_HOME inside the guard`);
+      assert.ok(
+        writer.includes('"${RUNNER_TOOL_CACHE}/qwen-ci-data"'),
+        `${id} pnpm store must ride the persistent tool cache, not the per-run home`,
+      );
+      assert.ok(
+        !writer.includes('$home'),
+        `${id} XDG_DATA_HOME must not resolve inside the run-unique home`,
+      );
+      assert.ok(
+        guarded.some(
+          (line) =>
+            line.startsWith('mkdir -p') &&
+            line.includes('"${RUNNER_TOOL_CACHE}/qwen-ci-data"'),
+        ),
+        `${id} must create the shared data directory inside the guard`,
+      );
+      // Nothing else may leak into the guarded block, and the unguarded part
+      // must not create or publish the shared path at all.
+      const unguarded = [
+        ...lines.slice(0, guardIndex),
+        ...lines.slice(endIndex + 1),
+      ];
+      assert.ok(
+        !unguarded.some((line) => line.includes('qwen-ci-data')),
+        `${id} must not touch the shared store path outside the trust gate`,
+      );
+      // corepack does NOT re-verify on hit, so it stays per-run unconditionally.
+      assert.ok(
+        unguarded.some(
+          (line) =>
+            line.startsWith("printf 'COREPACK_HOME=%s\\n'") &&
+            line.includes('"${home}/.cache/node/corepack"'),
+        ),
+        `${id} COREPACK_HOME must stay inside the run-unique home, ungated`,
+      );
+    }
+
+    // Turning the check off does not create the poisoning channel (mtime already
+    // does), but it removes the corruption safety net the trusted fleet relies
+    // on. Both config surfaces are pinned: pnpm reads verifyStoreIntegrity from
+    // pnpm-workspace.yaml as well, and that one is NOT visible in .npmrc —
+    // measured with `pnpm config list --json` on 11.24.0.
+    const npmrc = readFileSync(
+      new URL('../../.npmrc', import.meta.url),
+      'utf8',
+    );
+    assert.ok(
+      !/verify[-_]store[-_]integrity\s*=\s*false/i.test(npmrc),
+      '.npmrc must not disable pnpm store integrity verification',
+    );
+    const workspace = readFileSync(
+      new URL('../../pnpm-workspace.yaml', import.meta.url),
+      'utf8',
+    );
+    assert.ok(
+      !/verify[-_]?store[-_]?integrity\s*:\s*false/i.test(workspace),
+      'pnpm-workspace.yaml must not disable pnpm store integrity verification',
+    );
+  });
+
+  it('every path the lanes publish is reaper-selectable', () => {
+    // reap-isolated-home.sh selects this run's daemons by the home-bearing env
+    // keys it knows about, then removes the home. A published path missing from
+    // that list is a daemon the reaper cannot see: `rm -rf` then races it and
+    // fails with ENOTEMPTY, reddening a job whose tests all passed (the failure
+    // that script exists to remove, measured on job 130495062334). The two
+    // files are coupled, so pin the coupling rather than each side alone.
+    const reap = readFileSync(
+      new URL(
+        '../../.github/scripts/ci/reap-isolated-home.sh',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const declared = reap.match(/^HOME_KEYS='([^']+)'/m);
+    assert.ok(declared, 'reaper must declare HOME_KEYS');
+    const known = declared[1].split(/\s+/);
+    for (const writer of ENV_WRITES) {
+      for (const match of writer.matchAll(/([A-Z_]+)=%s/g)) {
+        assert.ok(
+          known.includes(match[1]),
+          `reaper HOME_KEYS must cover ${match[1]}, which the lanes publish via GITHUB_ENV`,
+        );
       }
     }
   });
@@ -892,63 +1188,64 @@ describe('credential-free jobs on the disposable pool', () => {
     );
   });
 
-  it('web-shell-visuals.yml capture: all PR renders ride the disposable pool', () => {
-    // The capture builds and renders untrusted PR code with a read-only
-    // token and no secrets — the disposable pool's exact security model.
-    // Same-repo and fork PRs use the same isolated execution boundary.
+  it('web-shell-visuals.yml capture: PR renders split on trust like the managed lanes', () => {
+    // The capture builds and renders untrusted PR code with a read-only token
+    // and no secrets on BOTH self-hosted arms, so the split is capacity, not a
+    // new trust boundary. It joins the split the managed lanes took in #17279:
+    // the disposable pool is sized for untrusted forks, and leaving trusted PRs
+    // there made every maintainer render queue behind fork traffic. Assert the
+    // effect per association rather than pinning the selector text, so flipping
+    // a term and updating a literal in the same commit cannot pass.
     const doc = parse(
       readFileSync(join(workflowsDir, 'web-shell-visuals.yml'), 'utf8'),
     );
     const runsOn = String(doc.jobs.capture['runs-on']);
-    assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
-    assert.doesNotMatch(
-      runsOn,
-      /github\.event\.pull_request\.head\.repo\.full_name/,
-      'capture must not exclude same-repository PRs from the disposable pool',
+    assert.equal(
+      doc.jobs.capture.if,
+      "${{ github.repository == 'QwenLM/qwen-code' }}",
     );
-    for (const assoc of ASSOCIATIONS) {
-      // Fork PR: the disposable pool, whoever authored it.
+    assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: false,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `capture PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        // Where repository variables are visible the kill-switch must return
+        // every PR arm to hosted, trusted or not.
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: true,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert capture to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // A foreign repository must never reach either self-hosted arm: this
+    // workflow is copied by forks, and the repo term is what keeps a fork's own
+    // run off the upstream fleet.
+    for (const sameRepo of [true, false]) {
       assert.deepEqual(
         evalRunsOn(runsOn, {
           ecsDisabled: false,
           eventName: 'pull_request',
-          sameRepo: false,
-          assoc,
-        }),
-        EPHEMERAL,
-        `capture fork assoc='${assoc}'`,
-      );
-      // Same-repo PR: uses the disposable pool while the switch is enabled.
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: false,
-          eventName: 'pull_request',
-          sameRepo: true,
-          assoc,
-        }),
-        EPHEMERAL,
-        `capture same-repo assoc='${assoc}'`,
-      );
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: true,
-          eventName: 'pull_request',
-          sameRepo: true,
-          assoc,
+          sameRepo,
+          assoc: 'OWNER',
+          repoName: 'someone/qwen-code',
         }),
         JSON.parse(HOSTED),
-        `kill-switch must revert same-repo capture to hosted assoc='${assoc}'`,
-      );
-      // Kill-switch reverts fork runs to hosted too.
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: true,
-          eventName: 'pull_request',
-          sameRepo: false,
-          assoc,
-        }),
-        JSON.parse(HOSTED),
-        `kill-switch must revert fork capture to hosted assoc='${assoc}'`,
+        `a foreign repository must stay hosted sameRepo=${sameRepo}`,
       );
     }
     // The pool image bakes Chromium and its system libraries, and it keeps the
@@ -1057,10 +1354,17 @@ describe('credential-free jobs on the disposable pool', () => {
     // Chromium still downloading at 36m48s), so the hosted 45-minute cap
     // cancels the job before any render. The ceiling is routed like
     // runs-on — runner.environment is not available in timeout-minutes —
-    // keyed off the same switch term: pool (not disabled) 90, else 45.
+    // keyed off the same switch term: self-hosted (not disabled) 120, else 45.
+    // Both attempts of run 46587695887 finished their head capture and base
+    // install before cancellation during base capture at the old 90-minute cap.
+    // Unlike managed-host it deliberately does NOT split on trust: only the
+    // pool image bakes Chromium, so the fleet arm can pay a browser download the
+    // pool skips and needs the same headroom. Splitting it here would price the
+    // fleet at the hosted 45 — and the first fleet run (job 141358577155) took
+    // 61m31s end to end, so that ceiling would have cancelled it.
     assert.equal(
       String(doc.jobs.capture['timeout-minutes']),
-      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
+      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 120 || 45 }}",
     );
     // Unpinned workers size Chromium from the HOST's cores inside a 4-CPU
     // container: the first pooled run lost its runner to CPU/memory
@@ -1072,6 +1376,1812 @@ describe('credential-free jobs on the disposable pool', () => {
     assert.equal(renders.length, 2);
     for (const s of renders) {
       assert.match(String(s.run), /--workers=2/);
+    }
+    const staging = steps.find(
+      (step) => step.name === 'Stage new before-render visual scenarios',
+    );
+    assert.ok(staging?.run, 'the base-scenario staging step must remain');
+    assert.equal(staging['continue-on-error'], true);
+    const invocationPattern =
+      /^bash --noprofile --norc -eo pipefail "\$(?:\{GITHUB_WORKSPACE\}|GITHUB_WORKSPACE)\/\.github\/scripts\/stage-web-shell-visuals\.sh"$/;
+    for (const workspaceVariable of [
+      '$GITHUB_WORKSPACE',
+      '${GITHUB_WORKSPACE}',
+    ]) {
+      const invocation = `bash --noprofile --norc -eo pipefail "${workspaceVariable}/.github/scripts/stage-web-shell-visuals.sh"`;
+      assert.match(invocation, invocationPattern);
+      assert.doesNotMatch(`printf '%s\\n' "${invocation}"`, invocationPattern);
+      assert.doesNotMatch(invocation.replaceAll('"', "'"), invocationPattern);
+      assert.doesNotMatch(
+        invocation.replace(workspaceVariable, '${GITHUB_WORKSPACE'),
+        invocationPattern,
+      );
+      assert.doesNotMatch(
+        invocation.replace('/.github/scripts/', '/base/.github/scripts/'),
+        invocationPattern,
+      );
+    }
+    assert.match(
+      staging.run,
+      invocationPattern,
+      'staging must execute the head helper from the head checkout',
+    );
+    for (const relative of [
+      '.github/scripts/stage-web-shell-visuals.sh',
+      '.github/scripts/stage-web-shell-layout.awk',
+      '.github/scripts/ci-runner-routing.test.mjs',
+    ]) {
+      assert.ok(
+        doc.on.pull_request.paths.includes(relative),
+        `${relative} must trigger the visual workflow`,
+      );
+    }
+    const capture = steps.find(
+      (step) => step.name === 'Capture before (base) screenshots',
+    );
+    assert.equal(staging.id, 'stage_visuals');
+    assert.equal(staging['working-directory'], 'base');
+    assert.ok(
+      steps.indexOf(staging) < steps.indexOf(capture),
+      'staging must produce capabilities before the base capture',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS,
+      '${{ steps.stage_visuals.outputs.baseTouchActions }}',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT,
+      '${{ steps.stage_visuals.outputs.baseCurrentLayout }}',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST,
+      '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}',
+    );
+    const afterCapture = steps.find((step) => step.id === 'after_capture');
+    assert.ok(afterCapture, 'the unchanged after capture must remain');
+    assert.equal(
+      afterCapture.run,
+      'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2',
+      'after capture must not inherit the before scenario filter',
+    );
+    assert.equal(
+      afterCapture.env.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST,
+      undefined,
+      'before-only scenario filtering must not affect after capture',
+    );
+    const fixture =
+      'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
+    const execFixture =
+      'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts';
+    const runStaging = ({
+      hasActionSheet,
+      hasTouchHook,
+      hasProductionDelta,
+      e2eSupportChange = false,
+      supportedDependencyOnly = false,
+      copyFailureTarget,
+      captureRecipeDelta = false,
+      copyFails = false,
+      headDeletesFixture = false,
+      runtimeDeltaPath,
+      hasBaseFixture = true,
+      hasBaseDensityHelper = hasBaseFixture,
+      usesRealFixture = false,
+      baseHasCurrentContract = false,
+      scenarioHasBaseProtocol = true,
+      singleSpecChange = false,
+      execChange = 'add',
+      fetchFails = false,
+      compareFailure,
+      layoutVariant = 'canonical',
+      expectedBaseLayout,
+      legacyLayout = false,
+      inlinePin = legacyLayout,
+      inlineActionItems = inlinePin ? " ['pin'];" : ' [];',
+      inlineActionDeclarationOverride = null,
+      directoryTarget = false,
+      danglingSymlinkTarget = false,
+      label,
+    }) => {
+      const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
+      const head = join(root, 'head');
+      const base = join(head, 'base');
+      try {
+        mkdirSync(head, { recursive: true });
+        const outputPath = join(root, 'staging-output');
+        const env = {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GITHUB_WORKSPACE: head,
+          GITHUB_OUTPUT: outputPath,
+        };
+        delete env.GIT_CONFIG_PARAMETERS;
+        delete env.GIT_DIR;
+        delete env.GIT_WORK_TREE;
+        delete env.GIT_INDEX_FILE;
+        const run = (command, args, cwd) => {
+          const result = spawnSync(command, args, {
+            cwd,
+            env,
+            encoding: 'utf8',
+            timeout: 10_000,
+          });
+          assert.equal(
+            result.status,
+            0,
+            `${label}: ${command} ${args.join(' ')}: ${result.error ?? result.stderr}`,
+          );
+          return result.stdout.trim();
+        };
+        if (copyFails) {
+          const faultBin = join(root, 'fault-bin');
+          const faultLog = join(root, 'cp-was-called');
+          mkdirSync(faultBin);
+          const cp = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v cp'],
+            head,
+          );
+          assert.match(cp, /^\/[\w./-]+$/);
+          env.LC_ALL = 'C';
+          writeFileSync(
+            join(faultBin, 'cp'),
+            `#!/bin/bash\nprintf 'called\\n' >> "${faultLog}"\nulimit -c 0\nulimit -f 1\nexec "${cp}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultBin}:${env.PATH}`;
+        }
+        const write = (relative, contents) => {
+          const target = join(head, relative);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, contents);
+        };
+        const commit = (message) => {
+          run('git', ['add', '-A'], head);
+          run(
+            'git',
+            [
+              '-c',
+              'user.name=CI Fixture',
+              '-c',
+              'user.email=ci@example.invalid',
+              'commit',
+              '--quiet',
+              '-m',
+              message,
+            ],
+            head,
+          );
+        };
+        const baseFixtureContents = baseHasCurrentContract
+          ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+          : 'historical fixture';
+        if (baseHasCurrentContract) {
+          assert.ok(
+            baseFixtureContents.includes(
+              'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT',
+            ),
+            'the original fixture must really support current-base capabilities',
+          );
+        }
+        run('git', ['init', '--quiet'], head);
+        if (hasBaseFixture) {
+          write(fixture, baseFixtureContents);
+        }
+        if (
+          (usesRealFixture || baseHasCurrentContract) &&
+          hasBaseDensityHelper
+        ) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+          );
+        }
+        if (execChange !== 'add') {
+          write(execFixture, 'legacy exec fixture\n');
+        }
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'original density helper';\n",
+          );
+        }
+        const sidebarWidth = (factor, selector = '.sidebar.mobileOpen') =>
+          `${selector} { width: calc(var(--web-shell-sidebar-container-width, 100vw) * ${factor}); }`;
+        const coarseWidth = (factor) =>
+          `@media (pointer: coarse) { ${sidebarWidth(factor)} }`;
+        const fineWidth = (factor) =>
+          `@media (pointer: fine) { ${sidebarWidth(factor)} }`;
+        const layoutCssByVariant = {
+          compact:
+            '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85); }',
+          'production-current': readFileSync(
+            join(
+              workflowsDir,
+              '..',
+              '..',
+              'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+            ),
+            'utf8',
+          ),
+          'fine-85-coarse-70': [
+            sidebarWidth(0.7),
+            fineWidth(0.85),
+            coarseWidth(0.7),
+          ].join('\n'),
+          'default-85-coarse-70': [sidebarWidth(0.85), coarseWidth(0.7)].join(
+            '\n',
+          ),
+          'fine-only-85': [sidebarWidth(0.7), fineWidth(0.85)].join('\n'),
+          'fine-nested-coarse': [
+            sidebarWidth(0.7),
+            '@media (pointer: fine) {',
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-coarse-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) and (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'conditional-supports': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@supports (display: grid) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-container': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@container (min-width: 1000px) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-layer': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@layer narrow {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'nested-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) {',
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'unrelated-selector': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '.drawerBackdrop { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '.sidebar.mobileOpen { border: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '}',
+          ].join('\n'),
+          'compact-fine': [
+            '.sidebar.mobileOpen { width: 80%; }',
+            '@media(pointer:fine) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'compact-coarse': coarseWidth(0.85),
+          'hover-coarse-transition': [
+            sidebarWidth(0.7),
+            `@media (hover: none) and (pointer: coarse) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'coarse-hover-transition': [
+            sidebarWidth(0.7),
+            `@media (pointer: coarse) and (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'hover-none-only': [
+            sidebarWidth(0.7),
+            `@media (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'default-70-coarse-90': [sidebarWidth(0.7), coarseWidth(0.9)].join(
+            '\n',
+          ),
+          'coarse-85-then-root-70': [coarseWidth(0.85), sidebarWidth(0.7)].join(
+            '\n',
+          ),
+          'compact-brace-media':
+            '.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.7)}@media(pointer:coarse){.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.85)}}',
+          'mixed-root-unrelated-media': [
+            sidebarWidth(0.7),
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
+          'root-85-unrelated-media': [
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
+          'coarse-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            sidebarWidth(0.7, '.sidebar.mobileOpen, .other'),
+            '}',
+          ].join('\n'),
+          'root-grouped-selector': [
+            sidebarWidth(0.7, '.sidebar, .other'),
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'multiline-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '.sidebar.mobileOpen,',
+            '.other { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
+            '}',
+          ].join('\n'),
+          'sidebar-nested-media': [
+            '.sidebar.mobileOpen {',
+            '  width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7);',
+            '  @media (min-width: 1000px) {',
+            '    width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
+            '  }',
+            '}',
+          ].join('\n'),
+          'compact-mixed-widths': `@media (pointer: coarse) { ${sidebarWidth(0.85)} ${sidebarWidth(0.7)} }`,
+          'legacy-unrelated-media': [
+            sidebarWidth(0.7),
+            '@media (prefers-reduced-motion: reduce) {',
+            '.sessionRow { transition: none; }',
+            '}',
+          ].join('\n'),
+          'coarse-nested-fine': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            fineWidth(0.85),
+            '}',
+          ].join('\n'),
+          unknown: 'width: 80%;',
+          'mixed-widths': [
+            '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
+            '@media (pointer: coarse) { .sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); } }',
+          ].join('\n'),
+          'comment-only': [
+            '/* width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); */',
+            "width: 80%; content: '/* quoted delimiter */';",
+          ].join('\n'),
+          'short-legacy': sidebarWidth(0.7),
+        };
+        const layoutCss =
+          layoutCssByVariant[layoutVariant] ??
+          sidebarWidth(legacyLayout ? 0.7 : 0.85);
+        write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+          layoutCss,
+        );
+        const inlineActionDeclaration =
+          inlineActionDeclarationOverride !== null
+            ? inlineActionDeclarationOverride
+            : inlineActionItems === null
+              ? ''
+              : `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActionItems}`;
+        write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
+          `${inlineActionDeclaration}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
+        );
+        if (hasActionSheet) {
+          write(
+            'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx',
+            'touch action sheet',
+          );
+        }
+        write('packages/web-shell/client/other-feature.ts', 'base UI');
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'base runtime input\n');
+        }
+        const helperRelative = '.github/scripts/stage-web-shell-visuals.sh';
+        const helperSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-visuals.sh',
+        );
+        const layoutFilterRelative =
+          '.github/scripts/stage-web-shell-layout.awk';
+        const layoutFilterSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-layout.awk',
+        );
+        const captureRecipePaths = [
+          '.github/workflows/web-shell-visuals.yml',
+          '.github/scripts/ci-runner-routing.test.mjs',
+          '.github/scripts/ci/classify-profile.mjs',
+          helperRelative,
+          layoutFilterRelative,
+          'docs/design/2026-11-07-ephemeral-container-runners.md',
+          'docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md',
+          'scripts/ci/ephemeral-runner/README.md',
+        ];
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe baseline\n');
+          }
+        }
+        commit('base');
+        const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
+        const scenarioContents = copyFails
+          ? '// The long source makes the real cp hit its write cap.\n'.repeat(
+              2048,
+            )
+          : !scenarioHasBaseProtocol
+            ? 'const expectedWidth = Math.min(Math.max(390 * 0.7, 276), 420);\n'
+            : usesRealFixture || baseHasCurrentContract
+              ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+              : e2eSupportChange
+                ? [
+                    "import { density } from '../utils/sessionListDensityFixture.ts';",
+                    "import { dependency } from './sessionListDependency.mjs';",
+                    "if (density !== 'updated density helper') throw new Error('stale helper');",
+                    "if (dependency !== 'staged') throw new Error('stale dependency');",
+                    '',
+                  ].join('\n')
+                : 'const usesCurrentBase = process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT;\n';
+        if (headDeletesFixture) {
+          run('git', ['rm', '--quiet', fixture], head);
+        } else {
+          write(fixture, scenarioContents);
+        }
+        if (execChange === 'delete') {
+          rmSync(join(head, execFixture), { force: true });
+        } else if (!singleSpecChange) {
+          write(
+            execFixture,
+            execChange === 'modify'
+              ? 'changed exec fixture\n'
+              : readFileSync(
+                  join(workflowsDir, '..', '..', execFixture),
+                  'utf8',
+                ),
+          );
+        }
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+            "export const dependency = 'staged';\n",
+          );
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'updated density helper';\n",
+          );
+        }
+        if (usesRealFixture || baseHasCurrentContract) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+          );
+        }
+        if (supportedDependencyOnly) {
+          rmSync(
+            join(
+              head,
+              'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+            ),
+            { force: true },
+          );
+        }
+        if (hasProductionDelta) {
+          write('packages/web-shell/client/other-feature.ts', 'changed UI');
+        }
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'changed runtime input\n');
+        }
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe updated\n');
+          }
+        }
+        write(helperRelative, readFileSync(helperSource, 'utf8'));
+        write(
+          layoutFilterRelative,
+          `${readFileSync(layoutFilterSource, 'utf8')}${captureRecipeDelta ? '# capture recipe updated\n' : ''}`,
+        );
+        commit('head');
+        const headCommit = run('git', ['rev-parse', 'HEAD'], head);
+        run('git', ['branch', 'review-base', baseCommit], head);
+        run(
+          'git',
+          [
+            'clone',
+            '--quiet',
+            '--no-local',
+            '--depth',
+            '1',
+            '--branch',
+            'review-base',
+            head,
+            base,
+          ],
+          head,
+        );
+        assert.equal(
+          existsSync(join(head, helperRelative)),
+          true,
+          `${label}: the staged head contains the real helper`,
+        );
+        assert.equal(
+          existsSync(join(head, execFixture)),
+          !singleSpecChange && execChange !== 'delete',
+          `${label}: the head exec scenario must match the declared input`,
+        );
+        assert.equal(
+          existsSync(join(base, helperRelative)),
+          captureRecipeDelta,
+          `${label}: the independent base must have only the declared helper state`,
+        );
+        const hasHeadObject = () =>
+          spawnSync('git', ['-C', base, 'cat-file', '-e', headCommit], {
+            cwd: base,
+            env,
+            encoding: 'utf8',
+          }).status === 0;
+        assert.equal(
+          hasHeadObject(),
+          false,
+          `${label}: the independent shallow base must not already contain the PR head object`,
+        );
+        if (directoryTarget) {
+          rmSync(join(base, fixture), { recursive: true, force: true });
+          mkdirSync(join(base, fixture), { recursive: true });
+          writeFileSync(
+            join(base, fixture, 'index.ts'),
+            'legacy nested fixture\n',
+          );
+        }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          rmSync(target, { recursive: true, force: true });
+          mkdirSync(dirname(target), { recursive: true });
+          symlinkSync(join(root, 'missing-scenario-target.spec.ts'), target);
+        }
+        if (fetchFails) {
+          renameSync(
+            join(head, '.git', 'objects'),
+            join(head, '.git', 'objects.offline'),
+          );
+        }
+        if (compareFailure) {
+          const realGit = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v git'],
+            head,
+          );
+          assert.match(realGit, /^\/[\w./-]+$/, label);
+          const faultGitDir = join(root, 'fault-git-bin');
+          mkdirSync(faultGitDir, { recursive: true });
+          const option =
+            compareFailure === 'e2e-status'
+              ? '--name-status'
+              : compareFailure === 'e2e'
+                ? '--name-only'
+                : '--quiet';
+          writeFileSync(
+            join(faultGitDir, 'git'),
+            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'repo' ? 128 : 2}\nfi\nexec "${realGit}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultGitDir}:${env.PATH}`;
+        }
+        if (copyFailureTarget) {
+          const command = copyFailureTarget;
+          const realCommand = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', `command -v ${command}`],
+            head,
+          );
+          assert.match(realCommand, /^\/[\w./-]+$/, label);
+          const faultBin = join(root, 'partial-copy-failure-bin');
+          mkdirSync(faultBin, { recursive: true });
+          const failureCondition =
+            command === 'cp'
+              ? '[[ "$2" == *sessionListDensityFixture.ts.staging-tmp ]]'
+              : '[ "$4" = "packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts" ]';
+          writeFileSync(
+            join(faultBin, command),
+            `#!/bin/bash\nif ${failureCondition}; then\n  exit 42\nfi\nexec "${realCommand}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultBin}:${env.PATH}`;
+        }
+        const stagingResult = spawnSync('bash', ['-euc', staging.run], {
+          cwd: base,
+          env,
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        const stagingOutput = `${stagingResult.stdout}\n${stagingResult.stderr}`;
+        assert.equal(
+          stagingResult.status,
+          0,
+          `${label}: ${stagingResult.error ?? stagingOutput}`,
+        );
+        assert.equal(
+          hasHeadObject(),
+          !fetchFails,
+          `${label}: the e2e compatibility comparison imports the PR head object`,
+        );
+        const expectsUnknownBaseLayout =
+          expectedBaseLayout === 'unknown' ||
+          layoutVariant === 'unknown' ||
+          layoutVariant === 'comment-only' ||
+          (inlinePin && !legacyLayout);
+        const shouldBackport =
+          execChange === 'add' &&
+          !headDeletesFixture &&
+          !e2eSupportChange &&
+          !expectsUnknownBaseLayout &&
+          !legacyLayout &&
+          !hasProductionDelta &&
+          !runtimeDeltaPath &&
+          !fetchFails &&
+          !compareFailure &&
+          !copyFailureTarget &&
+          !copyFails &&
+          !directoryTarget &&
+          !danglingSymlinkTarget;
+        const expectedCurrentCapability = shouldBackport
+          ? scenarioHasBaseProtocol
+          : baseHasCurrentContract;
+        const resolvedBaseLayout =
+          expectedBaseLayout ??
+          (expectsUnknownBaseLayout ? 'unknown' : legacyLayout ? 0 : 1);
+        const expectedBeforeInclusion =
+          resolvedBaseLayout !== 'unknown' &&
+          existsSync(join(base, fixture)) &&
+          statSync(join(base, fixture)).isFile() &&
+          (resolvedBaseLayout === 0 ||
+            expectedCurrentCapability ||
+            (!hasBaseFixture && !hasProductionDelta && scenarioHasBaseProtocol))
+            ? 1
+            : 0;
+        assert.equal(
+          readFileSync(outputPath, 'utf8').trim(),
+          [
+            `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
+            `baseCurrentLayout=${resolvedBaseLayout}`,
+            `baseIncludeSessionList=${expectedBeforeInclusion}`,
+          ].join('\n'),
+          label,
+        );
+        const outputFields = Object.fromEntries(
+          readFileSync(outputPath, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => line.split('=')),
+        );
+        const executeBefore = (includeSessionList) => {
+          const argumentFile = join(root, 'before-arguments.txt');
+          const npmBin = join(root, 'capture-npm-bin');
+          mkdirSync(npmBin, { recursive: true });
+          writeFileSync(
+            join(npmBin, 'npm'),
+            `#!/bin/sh\necho "$@" > "$PR18852_BEFORE_ARGS"\n`,
+            { mode: 0o755 },
+          );
+          const beforeEnv = {
+            ...env,
+            ...capture.env,
+            WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: outputFields.baseTouchActions,
+            WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT:
+              outputFields.baseCurrentLayout,
+            PR18852_BEFORE_ARGS: argumentFile,
+          };
+          if (includeSessionList === undefined) {
+            delete beforeEnv.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST;
+          } else {
+            beforeEnv.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST =
+              includeSessionList;
+          }
+          beforeEnv.PATH = `${npmBin}:${beforeEnv.PATH}`;
+          const result = spawnSync('bash', ['-euc', capture.run], {
+            cwd: base,
+            env: beforeEnv,
+            encoding: 'utf8',
+            timeout: 10_000,
+          });
+          assert.equal(
+            result.status,
+            0,
+            `${label}: ${result.error ?? result.stdout}${result.stderr}`,
+          );
+          const args = readFileSync(argumentFile, 'utf8').trim().split(/\s+/);
+          assert.deepEqual(args.slice(0, 5), [
+            'run',
+            'test:e2e:visuals',
+            '--workspace=packages/web-shell',
+            '--',
+            '--workers=2',
+          ]);
+          for (const spec of [
+            'screenshots.spec.ts',
+            'workflow-page.spec.ts',
+            'git-branch-picker.spec.ts',
+            'session-workflow.spec.ts',
+            'collaboration.spec.ts',
+            'ask-user-details.spec.ts',
+            execFixture,
+          ]) {
+            assert.ok(
+              args.includes(basename(spec)),
+              `${label}: before must keep ${JSON.stringify(spec)} in ${JSON.stringify(args)}`,
+            );
+          }
+          assert.equal(
+            args.includes(basename(fixture)),
+            includeSessionList === '1',
+            `${label}: unsafe before scenario selection: ${args.join(' ')}`,
+          );
+        };
+
+        executeBefore(String(expectedBeforeInclusion));
+        if (expectedBeforeInclusion === 0) {
+          executeBefore(undefined);
+        }
+
+        const stagedContents =
+          existsSync(join(base, fixture)) &&
+          statSync(join(base, fixture)).isFile()
+            ? readFileSync(join(base, fixture), 'utf8')
+            : undefined;
+        if (hasProductionDelta && !hasBaseFixture) {
+          for (const relative of [
+            fixture,
+            execFixture,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a production delta must not inject ${relative}`,
+            );
+          }
+        }
+        if (execChange !== 'add') {
+          assert.equal(stagedContents, baseFixtureContents, label);
+          assert.equal(
+            readFileSync(join(base, execFixture), 'utf8'),
+            'legacy exec fixture\n',
+            `${label}: the coupled exec fixture must preserve its base bytes`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+            ),
+            false,
+            `${label}: coupled exec changes must not inject a different helper`,
+          );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes preserve the available base scenario and helpers/,
+            label,
+          );
+        }
+        const expectedInjectedFixture =
+          hasProductionDelta && !hasBaseFixture
+            ? undefined
+            : e2eSupportChange ||
+                copyFailureTarget ||
+                (compareFailure && compareFailure !== 'repo')
+              ? hasBaseFixture
+                ? baseFixtureContents
+                : undefined
+              : scenarioContents;
+        if (directoryTarget) {
+          const target = join(base, fixture);
+          assert.equal(statSync(target).isDirectory(), true, label);
+          assert.equal(
+            readFileSync(join(target, 'index.ts'), 'utf8'),
+            'legacy nested fixture\n',
+            label,
+          );
+          assert.equal(
+            existsSync(join(target, 'mobile-session-list.spec.ts.staging-tmp')),
+            false,
+            `${label}: a directory target must not absorb the temporary file`,
+          );
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            label,
+          );
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            1,
+            `${label}: an invalid group must stop after one warning, not retry the failed replacement`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            !stagingOutput.includes('could not copy the corrected scenario'),
+            `${label}: a failed group must not continue with a backport`,
+          );
+        }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          assert.equal(lstatSync(target).isSymbolicLink(), true, label);
+          assert.equal(existsSync(target), false, label);
+          for (const relative of [
+            `${fixture}.staging-tmp`,
+            execFixture,
+            `${execFixture}.staging-tmp`,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a dangling symlink target must not stage or leave ${relative}`,
+            );
+          }
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            1,
+            `${label}: a dangling symlink target must stop after one warning`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            !stagingOutput.includes('could not copy the corrected scenario'),
+            `${label}: a dangling symlink failure must not attempt a backport`,
+          );
+        }
+        if (copyFails) {
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            `${label}: failed copy must clean the scenario temporary file`,
+          );
+          assert.equal(
+            existsSync(join(base, execFixture)),
+            false,
+            `${label}: a failed exec injection must not leave a partial scenario`,
+          );
+          assert.equal(
+            existsSync(join(base, `${execFixture}.staging-tmp`)),
+            false,
+            `${label}: failed exec injection must clean its temporary file`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+              ),
+            ),
+            false,
+            `${label}: failed copy must clean the density helper temporary file`,
+          );
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? baseFixtureContents : undefined,
+            label,
+          );
+          assert.match(stagingOutput, /could not (?:stage|copy)/, label);
+          assert.match(
+            stagingOutput,
+            /File size limit exceeded/,
+            `${label}: the real copy must reach its injected write limit`,
+          );
+          if (singleSpecChange) {
+            assert.match(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: a failed direct backport must be reported`,
+            );
+          } else if (hasBaseFixture && !legacyLayout && !inlinePin) {
+            assert.doesNotMatch(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: a failed group must not attempt a later backport either`,
+            );
+          }
+        } else if (
+          hasBaseFixture &&
+          !directoryTarget &&
+          !danglingSymlinkTarget
+        ) {
+          assert.equal(
+            stagedContents,
+            shouldBackport ? scenarioContents : baseFixtureContents,
+            label,
+          );
+        } else if (!directoryTarget && !danglingSymlinkTarget) {
+          if (
+            usesRealFixture &&
+            !hasProductionDelta &&
+            expectedInjectedFixture !== undefined
+          ) {
+            assert.equal(
+              readFileSync(
+                join(
+                  base,
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              readFileSync(
+                join(
+                  workflowsDir,
+                  '..',
+                  '..',
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              `${label}: scenario injection must include the matching density helper`,
+            );
+            assert.equal(
+              readFileSync(join(base, execFixture), 'utf8'),
+              readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
+              `${label}: the new exec scenario must be injected with its exact head contents`,
+            );
+          }
+          if (expectedInjectedFixture !== undefined) {
+            assert.equal(stagedContents, expectedInjectedFixture, label);
+            assert.match(
+              stagedContents,
+              /const LEGACY_BASE_LAYOUT =\s*IS_BASE_CAPTURE &&\s*BASE_LAYOUT === '0';/,
+              `${label}: injected legacy scenario must branch on observed base capability`,
+            );
+            assert.match(
+              stagedContents,
+              /LEGACY_BASE_LAYOUT\s*\?\s*Math\.min\(Math\.max\(390 \* 0\.7, 276\), 420\)/,
+              `${label}: injected legacy scenario must retain its original sidebar assertion`,
+            );
+            assert.equal(
+              [
+                ...stagedContents.matchAll(
+                  /if \(LEGACY_BASE_LAYOUT\) \{[\s\S]{0,400}?getByRole\('button', \{ name: 'Pin', exact: true \}\),\s*\)\.toBeVisible\(\);/g,
+                ),
+              ].length,
+              2,
+              `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+            );
+            assert.match(
+              stagedContents,
+              /expect\(titleBox\.width\)\.toBeGreaterThan\(LEGACY_BASE_LAYOUT \? 100 : 120\);/,
+              `${label}: injected scenario must keep >120 on current/after while preserving the legacy desktop-title compatibility bound`,
+            );
+          }
+        }
+        if (expectsUnknownBaseLayout && stagedContents === scenarioContents) {
+          assert.match(
+            stagedContents,
+            /test\.skip\(\s*UNKNOWN_BASE_LAYOUT,/,
+            `${label}: an unknown base layout must explicitly skip the injected incompatible before scenario`,
+          );
+        }
+        if (
+          usesRealFixture &&
+          !directoryTarget &&
+          !legacyLayout &&
+          !hasActionSheet &&
+          !hasTouchHook &&
+          shouldBackport
+        ) {
+          assert.match(
+            stagedContents,
+            /if \(LEGACY_BASE_MENU\) \{\s*const menu = page\.getByRole\('menu'\);/,
+            `${label}: modern layout must retain legacy menu expectations when action-sheet integration is absent`,
+          );
+          assert.equal(
+            [
+              ...stagedContents.matchAll(
+                /if \(LEGACY_BASE_LAYOUT\) await expect\(pin\)\.toHaveCount\(0\);\s+else\s+await expect\(pin\)\.toBeVisible\(\);/g,
+              ),
+            ].length,
+            2,
+            `${label}: moving Pin out of the inline row must not remove it from the ordinary menu`,
+          );
+        }
+        if (fetchFails) {
+          assert.match(
+            stagingOutput,
+            /could not import the PR head locally/,
+            `${label}: fetch failures must be explained without sinking the preview`,
+          );
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not compare (?:e2e inputs|remaining runtime inputs)/,
+            `${label}: failed head import must stop before comparisons`,
+          );
+        }
+        if (headDeletesFixture) {
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not (?:stage|copy|compare)/,
+            `${label}: a deleted head scenario must be skipped without trying to copy it`,
+          );
+        }
+        if (copyFailureTarget) {
+          for (const relative of [
+            fixture,
+            execFixture,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a partial group failure must roll back ${relative}`,
+            );
+            assert.equal(
+              existsSync(join(base, `${relative}.staging-tmp`)),
+              false,
+              `${label}: group rollback must remove ${relative}.staging-tmp`,
+            );
+          }
+          assert.match(
+            stagingOutput,
+            /restored base files without mixing e2e inputs/,
+            label,
+          );
+        }
+        if (supportedDependencyOnly) {
+          assert.equal(
+            existsSync(
+              join(
+                head,
+                'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+              ),
+            ),
+            false,
+            `${label}: the modified-supported shape must not rely on an unknown dependency`,
+          );
+          assert.equal(
+            existsSync(join(base, execFixture)),
+            false,
+            `${label}: modified known e2e files must not be mistaken for safe additions`,
+          );
+        }
+        if (e2eSupportChange) {
+          assert.equal(
+            readFileSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+            "export const density = 'original density helper';\n",
+            `${label}: coupled e2e changes must preserve the base helpers`,
+          );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes/,
+            `${label}: coupled inputs must explain why no head files were injected`,
+          );
+          if (headDeletesFixture) {
+            assert.equal(
+              existsSync(join(base, execFixture)),
+              false,
+              `${label}: a deleted target must not allow a coupled exec/helper mix into base`,
+            );
+          }
+        }
+        if (compareFailure) {
+          assert.match(
+            stagingOutput,
+            ['e2e', 'e2e-status'].includes(compareFailure)
+              ? /could not compare e2e inputs \(status 2\)/
+              : /could not compare the remaining runtime inputs \(status 128\)/,
+            `${label}: comparison failure must explain why the base was preserved`,
+          );
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? 'historical fixture' : undefined,
+            `${label}: comparison failure must leave the base scenario present and unchanged`,
+          );
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      label: 'matching touch contract and test-only delta is backported',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      legacyLayout: true,
+      label:
+        'legacy layout without the action-sheet component preserves the base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      legacyLayout: true,
+      label:
+        'legacy layout without the touch-selection hook preserves the base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      label:
+        'a production delta with a protocol-unaware fixture goes after-only',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      baseHasCurrentContract: true,
+      label: 'a production delta retains an already capability-aware fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      singleSpecChange: true,
+      label: 'a real single-spec e2e change reaches the compatible backport',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      headDeletesFixture: true,
+      label: 'a deleted head scenario preserves its historical base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      headDeletesFixture: true,
+      e2eSupportChange: true,
+      label:
+        'deleting a scenario while changing helpers must preserve every base file',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      label: 'coupled e2e changes preserve the base scenario and helpers',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      hasBaseFixture: false,
+      label:
+        'coupled e2e changes must not inject a new scenario beside a stale helper',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      supportedDependencyOnly: true,
+      label:
+        'modified supported files are rejected without an unknown dependency mask',
+    });
+    for (const runtimeDeltaPath of [
+      'package.json',
+      'pnpm-lock.yaml',
+      'packages/web-shell/package.json',
+      'packages/web-shell/playwright.visuals.config.ts',
+      'packages/web-shell/tsconfig.json',
+      'packages/web-shell/vite.config.ts',
+      'packages/web-shell/pierre-build.ts',
+      'packages/sdk-typescript/src/daemon/standalone-sessions.ts',
+    ]) {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        runtimeDeltaPath,
+        label: `${runtimeDeltaPath} changes preserve the historical base runtime`,
+      });
+    }
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'legacy base injection preserves its historical UI contract',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'hover-coarse-transition',
+      label:
+        'historical hover-none plus coarse modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'coarse-hover-transition',
+      label:
+        'reversed coarse plus hover-none modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      layoutVariant: 'hover-none-only',
+      expectedBaseLayout: 'unknown',
+      label: 'bare hover-none without pointer-coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'default-70-coarse-90',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a non-85 coarse width override does not fall back to a root 70 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-85-then-root-70',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a root width declaration after a coarse 85 block does not certify current layout',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'compact-brace-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'compact media immediately following a closing brace is still evaluated',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'mixed-root-unrelated-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'mixed root 70 and 85 widths stay unknown even when unrelated media is present',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'root-85-unrelated-media',
+      label: 'unrelated media does not hide a known root 85 width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      hasBaseDensityHelper: true,
+      usesRealFixture: true,
+      label:
+        'adding both mobile and exec specs with an existing density helper stages both cleanly',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS:',
+        '  readonly WebShellSidebarSessionInlineActionItem[]',
+        '  // legacy pin',
+        "  = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a multiline type annotation pushing = past the grep window stays unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] =',
+        '  resolveDefaultInlineItems();',
+        'const UNRELATED: string[] = [];',
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a function-call inline-action initializer does not borrow an unrelated empty array',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride:
+        'DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[];',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a type declaration without = does not treat type brackets as an empty list',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        '// DEFAULT_INLINE_ACTION_ITEMS: = [];',
+        "export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'duplicate inline-action matches remain unknown rather than picking one',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      label: 'modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      fetchFails: true,
+      label: 'local head fetch failure preserves the base and preview',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      captureRecipeDelta: true,
+      label: 'capture-recipe-only changes still get the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'production-current',
+      label: 'the real coarse 85 layout remains recognized and selectable',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'fine-pointer 85 does not overwrite coarse 70 recognition',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'default-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'default 85 with a coarse 70 override is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-only-85',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine-only rule cannot establish coarse 85 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-nested-coarse',
+      expectedBaseLayout: 'unknown',
+      label: 'a coarse rule nested inside fine remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-nested-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine rule nested inside coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-coarse-viewport',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unsatisfied viewport plus coarse declaration is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-supports',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional supports condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-container',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional container condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-layer',
+      expectedBaseLayout: 'unknown',
+      label: 'an additional layer blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'nested-viewport',
+      expectedBaseLayout: 'unknown',
+      label: 'an outer viewport condition cannot expose a nested coarse width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'unrelated-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'another selector or property cannot establish sidebar width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped coarse selectors cannot hide a later legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'root-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped root selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'multiline-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'multiline grouped coarse selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'sidebar-nested-media',
+      expectedBaseLayout: 'unknown',
+      label: 'a media block nested inside a sidebar rule remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-mixed-widths',
+      expectedBaseLayout: 'unknown',
+      label: 'separate widths in a compact coarse block must both be read',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'compact fine media cannot establish current coarse selection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact-coarse',
+      label: 'a complete single-line coarse rule remains selectable',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      inlinePin: true,
+      layoutVariant: 'legacy-unrelated-media',
+      expectedBaseLayout: 0,
+      label: 'unrelated media does not erase a known root legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasBaseFixture: false,
+      hasProductionDelta: true,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'a production delta blocks all staging on a legacy base',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'modify',
+      label: 'a modified exec scenario preserves the coupled base inputs',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'delete',
+      label: 'a deleted exec scenario preserves the coupled base inputs',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      hasProductionDelta: true,
+      label:
+        'a missing mobile spec is not injected when production code also changes',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: null,
+      expectedBaseLayout: 'unknown',
+      label:
+        'a missing inline-action declaration cannot establish current compatibility',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: " ['pin', 'delete'];",
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unrecognized inline-action list is not treated as no inline pin',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      baseHasCurrentContract: true,
+      scenarioHasBaseProtocol: false,
+      singleSpecChange: true,
+      label: 'copying a protocol-unaware head spec does not make it compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact',
+      label:
+        'equivalent compact current-width syntax preserves current layout detection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an unknown base layout opts out of the incompatible before scenario',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      layoutVariant: 'comment-only',
+      label:
+        'a commented current-width example cannot establish current layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      inlinePin: true,
+      label:
+        'ambiguous width and legacy inline Pin preserves the base fixture as unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'mixed-widths',
+      inlinePin: true,
+      label:
+        'both current and historical widths with inline Pin remain unknown',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      legacyLayout: true,
+      layoutVariant: 'short-legacy',
+      label: 'the historical 0.7 shorthand keeps its legacy layout and fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an injected scenario on an unknown base keeps its skip guard and stays excluded from before',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      directoryTarget: true,
+      label:
+        'a directory-shaped scenario target fails without a misplaced temporary file',
+    });
+    // The failure injector uses a POSIX file-size limit.
+    if (process.platform !== 'win32') {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        danglingSymlinkTarget: true,
+        label:
+          'a dangling-symlink scenario target fails without replacing the link',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        copyFails: true,
+        label: 'a partial copy preserves the original base fixture',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        singleSpecChange: true,
+        copyFails: true,
+        label:
+          'a failed corrected-spec backport preserves the original base content',
+      });
+      runStaging({
+        hasActionSheet: false,
+        hasTouchHook: false,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        legacyLayout: true,
+        copyFails: true,
+        label: 'a failed injection does not leave a partial base scenario',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        compareFailure: 'e2e',
+        label:
+          'an e2e comparison error preserves the base without injecting head files',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        e2eSupportChange: true,
+        supportedDependencyOnly: true,
+        compareFailure: 'e2e-status',
+        label:
+          'a name-status comparison failure also preserves the base inputs',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        copyFailureTarget: 'cp',
+        label:
+          'a failed final density-helper copy rolls back the injected group',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        copyFailureTarget: 'mv',
+        label: 'a failed final density-helper rename also rolls back the group',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        compareFailure: 'repo',
+        label: 'a runtime comparison error preserves the base and its warning',
+      });
+    }
+    // Both passes write to FIXED paths under runner.temp, which on the
+    // persistent fleet outlives the job. Derive the dir set from the captures'
+    // own env rather than hardcoding a pair, so a renamed or newly added output
+    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // gate reopens the hole on exactly the arm that needs it) and sit above both
+    // renders: the after pass is continue-on-error, the base pass is skipped on a
+    // failed merge-base/checkout/install, and compose has no `if:` — so an
+    // inherited capture set would be diffed as THIS PR's baseline and uploaded
+    // as its preview. serve-ab.yml carries the same step for the same reason.
+    const outputDirs = new Set();
+    for (const s of steps) {
+      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
+      if (dir === undefined) continue;
+      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
+      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
+      outputDirs.add(under[1]);
+    }
+    assert.equal(
+      outputDirs.size,
+      2,
+      'expected the after and before output dirs',
+    );
+    const clear = steps.find((s) => {
+      const run = String(s.run || '');
+      return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
+    });
+    assert.ok(
+      clear,
+      'the capture must clear inherited runner.temp output dirs',
+    );
+    assert.equal(
+      clear.if,
+      undefined,
+      'the clear must be unconditional — gating it reopens the stale-baseline hole',
+    );
+    for (const dir of outputDirs) {
+      assert.ok(
+        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        `the clear must remove ${dir}, with the :? guard against an unset variable`,
+      );
+    }
+    for (const s of renders) {
+      assert.ok(
+        steps.indexOf(clear) < steps.indexOf(s),
+        `the clear must precede ${s.name}`,
+      );
     }
     // The slim image needs the DejaVu baseline and ffmpeg at runtime; the
     // install must stay best-effort so its own failure degrades the
@@ -1109,50 +3219,176 @@ describe('credential-free jobs on the disposable pool', () => {
     );
   });
 
-  it('web-shell-managed-host.yml build: only PR events ride the disposable pool', () => {
-    // Same credential-free boundary as the capture, but this lane also runs on
-    // post-merge push and manual dispatch, and those witnesses must stay
-    // hosted. Assert the effect per event rather than comparing the selector
-    // text to a copy of itself: flipping the event term and updating a pinned
-    // literal in the same commit leaves a text-only pin green. The pool label
-    // comes from the same config the capture case reads, so a config-only
-    // rename reds this lane too instead of leaving it requesting a label no
-    // runner advertises.
+  it('web-shell-managed-host.yml build: trusted events and trusted PRs use ECS; untrusted forks stay ephemeral', () => {
+    // Same credential-free boundary on both self-hosted arms, but the
+    // disposable pool is sized for untrusted forks: a trusted PR or post-merge
+    // push queueing there delays a fork job that has nowhere else to run.
+    // Trusted repo triggers (push/dispatch/merge_group) and trusted PRs take
+    // the persistent x64 fleet; only untrusted fork PRs keep the disposable
+    // pool. Kill-switch and fork-repo runs revert every trigger to hosted.
     const doc = parse(
       readFileSync(join(workflowsDir, 'web-shell-managed-host.yml'), 'utf8'),
     );
     const runsOn = String(doc.jobs.build['runs-on']);
+    const timeout = String(doc.jobs.build['timeout-minutes']);
     for (const eventName of ['push', 'workflow_dispatch', 'merge_group']) {
-      for (const ecsDisabled of [false, true]) {
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: false, sameRepo: true }),
+        JSON.parse(ECS),
+        `managed-host ${eventName} must route to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: true, sameRepo: true }),
+        JSON.parse(HOSTED),
+        `managed-host ${eventName} kill-switch must revert to hosted`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, {
+          eventName,
+          ecsDisabled: false,
+          sameRepo: true,
+          repoName: 'fork/qwen-code',
+        }),
+        JSON.parse(HOSTED),
+        `managed-host ${eventName} on non-upstream repo must stay hosted`,
+      );
+    }
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
         assert.deepEqual(
-          evalRunsOn(runsOn, { eventName, ecsDisabled, sameRepo: true }),
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `managed-host PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        // Where repository variables are visible the kill-switch must return
+        // every PR arm to hosted, trusted or not.
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
           JSON.parse(HOSTED),
-          `managed-host ${eventName} must stay hosted ecsDisabled=${ecsDisabled}`,
+          `kill-switch must revert managed-host PR builds to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
         );
       }
     }
-    // The selector carries no sameRepo term: same-repository and fork PRs are
-    // both PR events, so pin both arms instead of only the same-repo one.
+    // The ceiling must be priced by the arm actually selected: 90 buys the
+    // disposable pool's cold install, while the warm persistent fleet and the
+    // hosted fallback keep 20.
     for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.equal(
+          evalExpression(timeout, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? 20 : 90,
+          `managed-host ceiling sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        assert.equal(
+          evalExpression(timeout, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
+          20,
+          `kill-switch must price managed-host PR builds as hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    for (const eventName of ['push', 'workflow_dispatch', 'merge_group']) {
+      for (const ecsDisabled of [false, true]) {
+        for (const [sameRepo, assoc] of [
+          [true, 'OWNER'],
+          [false, 'NONE'],
+        ]) {
+          assert.equal(
+            evalExpression(timeout, {
+              eventName,
+              ecsDisabled,
+              sameRepo,
+              assoc,
+            }),
+            20,
+            `managed-host ${eventName} keeps the warm-pool ceiling sameRepo=${sameRepo} assoc='${assoc}' ecsDisabled=${ecsDisabled}`,
+          );
+        }
+      }
+    }
+  });
+
+  it('managed-agent-loop.yml managed-loop: trusted events and trusted PRs use ECS; untrusted forks stay ephemeral', () => {
+    const doc = parse(
+      readFileSync(join(workflowsDir, 'managed-agent-loop.yml'), 'utf8'),
+    );
+    const runsOn = String(doc.jobs['managed-loop']['runs-on']);
+    for (const eventName of [
+      'push',
+      'workflow_dispatch',
+      'merge_group',
+      'schedule',
+    ]) {
       assert.deepEqual(
-        evalRunsOn(runsOn, {
-          eventName: 'pull_request',
-          ecsDisabled: false,
-          sameRepo,
-        }),
-        EPHEMERAL,
-        `managed-host PR builds ride the disposable pool sameRepo=${sameRepo}`,
+        evalRunsOn(runsOn, { eventName, ecsDisabled: false, sameRepo: true }),
+        JSON.parse(ECS),
+        `managed-loop ${eventName} must route to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(runsOn, { eventName, ecsDisabled: true, sameRepo: true }),
+        JSON.parse(HOSTED),
+        `managed-loop ${eventName} kill-switch must revert to hosted`,
       );
       assert.deepEqual(
         evalRunsOn(runsOn, {
-          eventName: 'pull_request',
-          ecsDisabled: true,
-          sameRepo,
+          eventName,
+          ecsDisabled: false,
+          sameRepo: true,
+          repoName: 'fork/qwen-code',
         }),
         JSON.parse(HOSTED),
-        `kill-switch must revert managed-host PR builds to hosted sameRepo=${sameRepo}`,
+        `managed-loop ${eventName} on non-upstream repo must stay hosted`,
       );
     }
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: false,
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `managed-loop PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            eventName: 'pull_request',
+            ecsDisabled: true,
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert managed-loop to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // The lane must not request the generic ARM64 label: the disposable pool
+    // deliberately omits it so broad ARM64 selectors cannot admit fork jobs.
+    assert.doesNotMatch(runsOn, /"arm64"/);
   });
 });
 
@@ -1558,6 +3794,200 @@ describe('e2e.yml e2e-test-linux runner routing', () => {
     assert.ok(preflight, 'the pool lane must use the pre-installed Node');
     assert.equal(preflight.if, "${{ runner.environment == 'self-hosted' }}");
   });
+
+  it('routes e2e-interactive-opentui identically to e2e-test-linux and keeps setup-node hosted-only', () => {
+    const opentui = e2eDoc.jobs['e2e-interactive-opentui'];
+    const opentuiRunsOn = String(opentui['runs-on']);
+    assert.equal(opentuiRunsOn, runsOn);
+    for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
+      assert.deepEqual(
+        evalRunsOn(opentuiRunsOn, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          assoc: '',
+        }),
+        ECS_LABELS,
+      );
+    }
+    assert.deepEqual(
+      evalRunsOn(opentuiRunsOn, {
+        ecsDisabled: true,
+        eventName: 'push',
+        sameRepo: true,
+        assoc: 'OWNER',
+      }),
+      HOSTED_LABELS,
+    );
+    const setup = opentui.steps.find((s) =>
+      String(s.uses || '').startsWith('actions/setup-node'),
+    );
+    assert.ok(setup);
+    assert.equal(setup.if, "${{ runner.environment == 'github-hosted' }}");
+    const preflight = opentui.steps.find(
+      (s) => s.uses === './.github/actions/self-hosted-node',
+    );
+    assert.ok(preflight);
+    assert.equal(preflight.if, "${{ runner.environment == 'self-hosted' }}");
+  });
+});
+
+describe('qwen-pr-safety-precheck.yml runner routing', () => {
+  const precheckDoc = parse(
+    readFileSync(join(workflowsDir, 'qwen-pr-safety-precheck.yml'), 'utf8'),
+  );
+  const runsOn = String(precheckDoc.jobs.precheck['runs-on']);
+
+  it('routes upstream precheck runs to ECS with repo guard and kill-switch', () => {
+    assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'NONE',
+      }),
+      ['self-hosted', 'linux', 'x64', 'ecs-qwen'],
+    );
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: true,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'OWNER',
+      }),
+      ['ubuntu-latest'],
+    );
+    assert.deepEqual(
+      evalRunsOn(runsOn, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        assoc: 'OWNER',
+        repoName: 'fork/qwen-code',
+      }),
+      ['ubuntu-latest'],
+    );
+  });
+
+  it('matches qwen-ci-flaky-rerun checkout-hardening env contract key-for-key', () => {
+    const flakyDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-ci-flaky-rerun.yml'), 'utf8'),
+    );
+    const findCheckoutEnv = (job) =>
+      job.steps.find((s) =>
+        String(s.uses ?? '').startsWith('actions/checkout@'),
+      )?.env;
+    const stripPath = (env) =>
+      Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'PATH'));
+    const precheckEnv = findCheckoutEnv(precheckDoc.jobs.precheck);
+    const classifyEnv = findCheckoutEnv(flakyDoc.jobs.classify);
+    const actEnv = findCheckoutEnv(flakyDoc.jobs.act);
+    assert.ok(precheckEnv && classifyEnv && actEnv);
+    assert.equal(
+      precheckEnv.PATH,
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    );
+    assert.deepEqual(stripPath(precheckEnv), stripPath(classifyEnv));
+    assert.deepEqual(stripPath(precheckEnv), stripPath(actEnv));
+  });
+
+  it('evaluates review and triage authorize/review-pr routing across PR, review-comment, and fork cells', () => {
+    const reviewDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-code-pr-review.yml'), 'utf8'),
+    );
+    const triageDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+    );
+    const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
+    const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
+    const HOSTED_LABELS = ['ubuntu-latest'];
+
+    const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
+    const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
+    const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
+
+    // Write-verified fork pull_request_target reaches ECS on all three gates.
+    assert.deepEqual(
+      evalRunsOn(reviewAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(reviewJob, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      REVIEW_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(triageAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+
+    // Unverified fork pull_request_target stays hosted on all three gates.
+    for (const expr of [reviewAuth, reviewJob, triageAuth]) {
+      assert.deepEqual(
+        evalRunsOn(expr, {
+          ecsDisabled: false,
+          eventName: 'pull_request_target',
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        HOSTED_LABELS,
+      );
+    }
+
+    // Review/comment triggers on fork PRs reach ECS on review authorize + review-pr.
+    for (const eventName of [
+      'issue_comment',
+      'pull_request_review',
+      'pull_request_review_comment',
+      'workflow_dispatch',
+    ]) {
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        ECS_LABELS,
+        `review authorize must route ${eventName} to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewJob, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        REVIEW_LABELS,
+        `review-pr must route ${eventName} to ecs-review`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: true,
+          eventName,
+          sameRepo: true,
+          verifiedWrite: true,
+        }),
+        HOSTED_LABELS,
+        `kill-switch must revert review authorize on ${eventName}`,
+      );
+    }
+  });
 });
 
 describe('qwen-autofix.yml scan-lane runner routing', () => {
@@ -1671,6 +4101,18 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
       'mysql-integration',
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-harness-mysql',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-failover-e2e',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
     ],
     // The gate's own jobs report the would-be required check, so a starved
     // hosted queue must not hold them; fork PRs and fork approvals stay hosted.
@@ -1790,6 +4232,18 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     assert.equal(doc.jobs.publish['runs-on'], 'ubuntu-latest');
   });
 
+  it('release-managed-agent-reference.yml tracks the seed helper for PRs', () => {
+    const doc = parse(
+      readFileSync(
+        join(workflowsDir, 'release-managed-agent-reference.yml'),
+        'utf8',
+      ),
+    );
+    assert.ok(
+      doc.on.pull_request.paths.includes('.github/scripts/maven-cache-seed.sh'),
+    );
+  });
+
   it('release-managed-agent-reference.yml build is safe on a shared pool host', () => {
     const text = readFileSync(
       join(workflowsDir, 'release-managed-agent-reference.yml'),
@@ -1813,12 +4267,20 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
     const run = (name) => build.steps.find((s) => s.name === name).run;
     const buildJava = run('Build Java components');
     assert.match(buildJava, /-Dmaven\.repo\.local=/);
-    assert.match(buildJava, /find "\$\{repo\}" -depth -type d/);
-    assert.match(
-      buildJava,
-      /-path '\*\/com\/alibaba\/qwencode-sdk' -o -path '\*\/com\/alibaba\/qwen-managed-agent-\*'/,
+    assert.ok(buildJava.includes('source "${seed_helper}"'));
+    assert.doesNotMatch(buildJava, /\bcurl\b/);
+    assert.ok(!buildJava.includes('mktemp'));
+    assert.doesNotMatch(buildJava, /seed_mount_guard\(\) \{/);
+    const seedHelper = readFileSync(
+      '.github/scripts/maven-cache-seed.sh',
+      'utf8',
     );
-    assert.match(buildJava, /-exec rm -rf \{\} \+/);
+    assert.match(seedHelper, /find -P "\$\{repo\}" -xdev -depth/);
+    assert.match(
+      seedHelper,
+      /-path '\*\/com\/alibaba\/qwencode-sdk' -o -path '\*\/com\/alibaba\/qwencode-sdk\/\*' -o -path '\*\/com\/alibaba\/qwen-managed-agent-\*' -o -path '\*\/com\/alibaba\/qwen-managed-agent-\*\/\*'/,
+    );
+    assert.match(seedHelper, /-delete \|\| exit 1/);
     assert.match(
       run('Assemble reference distribution'),
       /rm -rf -- "\$\{RUNNER_TEMP\}\/managed-agent-reference"\n\s*node scripts\/package-managed-agent-reference\.mjs/,

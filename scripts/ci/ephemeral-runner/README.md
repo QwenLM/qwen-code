@@ -182,8 +182,9 @@ label set matching the actual CI route. The current ARM64 pool registers only
 `self-hosted` and `ecs-qwen-ephemeral`. Omitting generic Linux/ARM64 labels keeps
 unrelated ARM64 jobs out of this pool. Validate the existing
 CI jobs with these formal labels rather than a separate smoke workflow. The
-example runs one slot; hz4 currently maintains thirty fixed slots, and the
-manager accepts up to 64 slots per host. Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
+example runs one slot; the manager accepts up to 64 slots per host, and the
+pools on hz4 and hz5 run twenty slots each as of 2026-11-15 (hz4 maintained
+thirty when this was written). Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
 credential directories to the manager account.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
@@ -211,7 +212,9 @@ can finish even if the container was already near that age. After this age the
 manager checks the recorded GitHub runner ID/name and online status every five
 minutes. An unavailable, offline or mismatched registration logs `WATCHDOG ALERT`
 and keeps the container. Job runtime limits belong to the workflow's
-`timeout-minutes` (currently 45–90 minutes for the routed jobs).
+`timeout-minutes`, with lane-specific limits: visual capture currently allows
+120 minutes on its self-hosted arms, while Managed Host retains its separate
+90-minute pool ceiling.
 
 Only a confirmed container exit triggers normal replacement. A failed
 `docker wait` client is checked against Docker state and retried rather than
@@ -362,10 +365,118 @@ run PR code with a read-only token. Web-shell Visuals capture uses this pool for
 every PR, and the Managed Host bundle build uses it on `pull_request` events
 only — its post-merge push and manual runs, and the credential-bearing Visuals
 publisher, stay GitHub-hosted. Size the pool for these lanes as well: they now
-arrive on same-repository PRs, not only untrusted forks. Their rollback lever is
+arrive on same-repository PRs, not only untrusted forks.
+
+Update 2026-11-15: the Managed loop lane and the Managed Host bundle build no
+longer send same-repository or OWNER/MEMBER/COLLABORATOR pull requests here —
+those run on the persistent x64 fleet, and only untrusted fork pull requests
+keep this pool. Web-shell Visuals capture still uses it for every PR
+(superseded on 2026-11-29, below). Size the
+pool for untrusted fork traffic, not for a same-repository share. Their rollback lever is
 `MAINTAINER_ECS_RUNNER_DISABLED=true`, which the `ci.yml` `pr_test_runner`
 selector below does not control. Details:
 [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
+
+Update 2026-11-29: Web-shell Visuals capture joins the same split, so this pool
+now serves untrusted fork pull requests only — no lane sends a trusted or
+same-repository PR here any more. The trigger was an empty pool: the label had
+zero registered runners while `MAINTAINER_ECS_RUNNER_DISABLED` was `false`, so
+every capture queued forever (354 runs between 2026-11-24 and the rerouting,
+zero successes). The
+capture's trusted arm now takes the persistent `ecs-qwen` fleet. Sizing this
+pool is therefore a fork-traffic question alone — but note that the fork arms
+of this pool's consumers, `ci.yml`'s `pr_test_runner` included, still queue
+until the pool is restored (#16514). Details, the unsplit 90-minute ceiling (the
+fleet has no baked Chromium) and the `RUNNER_TEMP` clearing the fleet's
+job-surviving temp dir requires: [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
+
+Update 2026-12-01: the visual capture budget rises from 90 to 120 minutes on
+both self-hosted arms. The upstream maintainer kill-switch hosted fallback
+stays 45, and Managed Host keeps its separate ceilings. A copied workflow
+running in a foreign repository is skipped by the capture job's job-level
+`github.repository == 'QwenLM/qwen-code'` guard; it does not actually select
+`ubuntu-latest` with 120. The timeout expression has no repository term, so
+that job guard is load-bearing and unchanged. No new fork trust or ownership
+rule is introduced. See the
+[budget update](../../../docs/design/2026-11-07-ephemeral-container-runners.md#capture-budget-update-2026-12-01)
+for the repeated 90-minute cancellations and the job-level guard rationale.
+
+The base is independently shallow-cloned, so its staging step imports the PR
+head object locally before comparing the production tree; a missing head object
+is not mistaken for a production no-delta. Its staging helper executes from the
+head checkout, not from the older base checkout. Except for the capture recipe, its
+meta-test and accompanying docs, every other repository input must match the
+base, including aliased runtime dependencies in other packages. A compatible
+backport updates only the corrected spec. The new upstream
+exec-tool-code-view.spec.ts is injected only when missing, and is the one
+additional scenario accepted alongside that correction; any other coupled
+helper changes preserve the base files. A head deletion still preserves the
+historical fixture.
+
+The staging step publishes layout and touch-menu signatures separately. It
+recognizes the current 85% layout without inline Pin and the historical 70%
+layout with inline Pin. Comments and quoted strings are not treated as layout
+signatures; mixed-width or unrecognized layouts produce `unknown`, never a
+forced legacy decision. Only an explicitly identified historical layout keeps
+legacy width and inline-Pin expectations. Current, touch-integrated layouts
+retain the current 85% and action-sheet assertions.
+
+`baseIncludeSessionList` is computed after staging. Coarse-pointer width rules
+are considered separately from fine-only conditions, and unrecognized inline-action forms do not prove that inline Pin is absent. Before capture includes the
+mobile scene only when the layout is recognized, that scene exists as a
+regular file, and—for a current layout—the final fixture declares base-layout
+capabilities; copy success alone does not make an incompatible spec eligible. Additional unsupported media/support constraints keep layout unknown, and a production/runtime delta keeps a missing mobile scenario out of the base. Degradation
+that retains a protocol-unaware current-layout fixture skips only its
+incompatible before scene. Unknown or missing output makes the selector exclude
+only that scene, including when base already carries the old spec, while other before
+scenarios and all after captures continue. A compatible newly injected scene is
+included; a missing or rolled-back scene is not.
+
+New scenarios/helpers are staged into sibling temporary files before any are
+moved. If any required copy or rename fails, files newly injected by that group
+are rolled back and their temporary files are removed without deleting existing
+base files, and the subsequent compatible backport is not attempted. A directory
+or other unsuitable scenario target stops that group with one warning rather
+than retrying a failed replacement. A compatible single-scenario backport keeps
+its own atomic sibling-copy replacement.
+
+Layout recognition evaluates direct width/min-width declarations on the
+recognized sidebar selectors in a single source-order pass (`!important` and
+`inline-size`/`min-inline-size` fail closed to `unknown`). Conditional current
+widths come from a root-level pure `@media(pointer:coarse)` query or the
+historical root-level `@media(hover:none)and(pointer:coarse)` (in either
+feature order, including equivalent single-line blocks with one or more rules
+or compact `}@media`), while bare `@media(hover:none)` stays `unknown`. A
+non-85% coarse override, a root sidebar width after a coarse 85% block, or
+mixed root 70% and 85% widths fail closed to `unknown`, while unrelated media
+cannot hide a known root-level 70% or 85% width. Selector
+lists or other unsupported selectors whose subject targets `.sidebar`
+(single- or multi-line), unrecognized nested contexts, `@media` blocks nested
+inside a sidebar rule, unrelated selectors or properties, and ambiguous
+inline-action declarations (missing/duplicate matches, missing `=`, or
+non-literal initializers) cannot establish
+compatibility independently; descendant rules targeting child elements under
+`.sidebar` do not falsify sidebar width. The desktop session-title assertion
+keeps `>120` on current/after layouts and applies an explicit `>100`
+compatibility bound only on confirmed `LEGACY_BASE_LAYOUT` captures (historical
+baseline `39f15664e3a` rendered 108px with inline Pin). Every missing-scenario
+injection now depends on the same exclusion-aware runtime comparison, wholly
+new subsets of supported scenarios/helpers (including adding both mobile and
+exec specs when the density helper already exists) are allowed together, and a
+modified or deleted exec scenario retains coupled base inputs.
+
+The real Git regressions now cover 80 staging invocations, including these
+failure paths, historical `hover: none` + `pointer: coarse` transition layouts,
+non-85% coarse and post-coarse root overrides, compact `}@media`, strict
+inline-action literal checks, simultaneous mobile+exec additions,
+grouped/multiline selectors, compact multi-rule blocks, nested
+media inside sidebar rules, dangling-symlink target rejection, unknown-layout
+injection skipping, mixed-width and comment-only layouts, the historical 0.7
+spelling, supported/unknown helper changes, and the base-before selection with a
+missing output. They verify exact injected scenario/helper contents, the full
+routing/profile matrix, and cleanup and rollback without mixed base fixtures.
+Fetch, comparison and copy failures emit warnings, and staging continues
+best-effort rather than discarding the available after-preview.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

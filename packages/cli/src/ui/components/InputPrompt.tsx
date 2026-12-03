@@ -219,6 +219,10 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const isShellFocused = useShellFocusState();
   const uiState = useUIState();
   const uiActions = useUIActions();
+  const feedbackOpenRef = useRef(uiState.isFeedbackDialogOpen);
+  useEffect(() => {
+    feedbackOpenRef.current = uiState.isFeedbackDialogOpen;
+  }, [uiState.isFeedbackDialogOpen]);
   const settings = useSettings();
   const scrollActions = useScrollActions();
   // Mouse interactions (suggestion list + click-to-position cursor) are enabled
@@ -966,15 +970,15 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
 
       // Handle feedback dialog keyboard interactions before global voice
       // handling so modal UI gets first chance to consume the key.
-      if (uiState.isFeedbackDialogOpen) {
-        // If it's one of the feedback option keys (1-4), let FeedbackDialog handle it
+      if (feedbackOpenRef.current) {
+        // A whole stdin burst can arrive before React renders the dismissal.
+        // Claim only its first key; later digits belong to the composer.
+        feedbackOpenRef.current = false;
         if ((FEEDBACK_DIALOG_KEYS as readonly string[]).includes(key.name)) {
+          uiActions.submitFeedback(Number(key.name));
           return true;
-        } else {
-          // For any other key, close feedback dialog temporarily and continue with normal processing
-          uiActions.temporaryCloseFeedbackDialog();
-          // Continue processing the key for normal input handling
         }
+        uiActions.temporaryCloseFeedbackDialog();
       }
 
       if (voiceInput.status !== 'idle') {
@@ -1523,6 +1527,20 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         return true;
       }
 
+      // Enter on a slash command that already names a real command and carries
+      // arguments is a submit, never a completion. The dropdown is
+      // render-derived and can still describe the bare command token after the
+      // arguments were typed — a slow host stretches that lag — and accepting
+      // there rewrites the command the person typed (`/defer-probe todo`
+      // became `/model todo`) while swallowing the Enter, so nothing is
+      // submitted at all.
+      const submitsSlashCommandWithArguments =
+        isSubmit &&
+        completion.completionMode === CompletionMode.SLASH &&
+        /^\/\S+\s/.test(buffer.text) &&
+        parseSlashCommand(buffer.text, slashCommands).commandToExecute !==
+          undefined;
+
       // Handle Tab for prompt suggestions (when buffer is empty and no completion/search active)
       // Use explicit key.name === 'tab' instead of ACCEPT_SUGGESTION matcher,
       // because ACCEPT_SUGGESTION also matches Enter which must fall through to SUBMIT.
@@ -1589,7 +1607,8 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         if (
           keyMatchers[Command.ACCEPT_SUGGESTION](key) &&
           !key.paste &&
-          completion.suggestions.length > 0
+          completion.suggestions.length > 0 &&
+          !submitsSlashCommandWithArguments
         ) {
           // Capture the suggestion BEFORE acceptActiveCompletionSuggestion
           // mutates the buffer/index. When the suggestion's command opted
@@ -2211,10 +2230,11 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           scrollOffset: activeCompletion.visibleStartIndex,
         };
   const shouldShowSuggestions =
-    (shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
-    (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
-      ? activeCompletion.showSuggestions
-      : false);
+    !uiState.isStatusLineDialogOpen &&
+    ((shouldUseExportSuggestions && exportCompletion.shouldShowSuggestions) ||
+      (!isHistoryRestoredText || commandSearchActive || reverseSearchActive
+        ? activeCompletion.showSuggestions
+        : false));
 
   // Mouse hover/select must target the SAME completion source that builds
   // suggestionDisplayProps. For reverse/command search, selecting also resets
@@ -2458,7 +2478,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         prefixWidth={prefixWidth}
         borderColor={borderColor}
         topRightLabel={voiceStatusLabel ?? uiState.sessionName ?? undefined}
-        isActive={!isEmbeddedShellFocused}
+        isActive={!isEmbeddedShellFocused && !uiState.isStatusLineDialogOpen}
         renderLine={renderLineWithHighlighting}
         mouseEnabled={mouseInteractionsEnabled}
       />

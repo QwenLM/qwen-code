@@ -237,6 +237,18 @@ const renderComposer = (
 
 describe('Composer', () => {
   describe('Footer Display', () => {
+    it('keeps input and footer visible but input unfocused for the status line picker', () => {
+      const { lastFrame } = renderComposer(
+        createMockUIState({
+          isInputActive: false,
+          isStatusLineDialogOpen: true,
+          isConfigInitialized: true,
+        }),
+      );
+      expect(lastFrame()).toContain('InputPrompt');
+      expect(lastFrame()).toContain('Footer');
+      expect(vi.mocked(InputPrompt).mock.calls.at(-1)?.[0].focus).toBe(false);
+    });
     it('renders Footer by default', () => {
       const uiState = createMockUIState();
 
@@ -317,8 +329,7 @@ describe('Composer', () => {
       const inputPrompt = vi.mocked(InputPrompt);
       const firstProps = inputPrompt.mock.calls.at(-1)?.[0] as {
         onToggleShortcuts?: () => void;
-      };
-      // The premise is asserted: a later refactor that stops passing the prop
+      };      // The premise is asserted: a later refactor that stops passing the prop
       // would otherwise make the case green without opening the panel at all.
       expect(firstProps.onToggleShortcuts).toBeDefined();
       act(() => firstProps.onToggleShortcuts!());
@@ -362,24 +373,40 @@ describe('Composer', () => {
   });
 
   describe('Loading Indicator', () => {
-    it('renders LoadingIndicator with phrase when streaming', () => {
+    it('renders LoadingIndicator without phrase when none is set', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         elapsedTime: 1500,
       });
 
       const { lastFrame } = renderComposer(uiState);
 
       const output = lastFrame();
-      expect(output).toContain('LoadingIndicator');
-      expect(output).toContain('LoadingIndicator: Analyzing');
+      expect(output).toContain('LoadingIndicator: 0: start 0: chars 0');
+    });
+
+    it('forwards explicit status phrases like waiting confirmation regardless of legacy accessibility flags', () => {
+      const uiState = createMockUIState({
+        streamingState: StreamingState.WaitingForConfirmation,
+        currentLoadingPhrase: 'Waiting for user confirmation...',
+        elapsedTime: 1500,
+      });
+      const config = createMockConfig({
+        getAccessibility: vi.fn(() => ({ enableLoadingPhrases: false })),
+      });
+
+      const { lastFrame } = renderComposer(uiState, config);
+
+      expect(lastFrame()).toContain(
+        'LoadingIndicator: Waiting for user confirmation...',
+      );
     });
 
     it('passes the response token rate setting to LoadingIndicator', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         responseCandidateTokens: 550,
         taskStartTokens: 500,
         taskStartStreamingChars: 200,
@@ -390,7 +417,7 @@ describe('Composer', () => {
 
       const { lastFrame } = renderComposer(uiState, config);
 
-      expect(lastFrame()).toContain('LoadingIndicator: Analyzing');
+      expect(lastFrame()).toContain('LoadingIndicator');
       expect(lastFrame()).toContain(': 550: start 500: chars 200');
       expect(lastFrame()).toContain(': show t/s');
     });

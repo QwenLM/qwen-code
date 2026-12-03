@@ -79,6 +79,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        var request = binding.getRequest();
+        return supportsKind(request.getProvisionerKind()) && provider(request).drainProvisioner(binding) != null ? this : null;
+    }
+
+    @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
         return provider(request).provision(request).thenApply(lease -> remember(request, lease));
     }
@@ -120,6 +126,11 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean supportsDrainedStop() {
         return delegates.values().stream().allMatch(RuntimeProvisioner::supportsDrainedStop);
+    }
+
+    @Override
+    public boolean supportsDrainedStopKind(String kind) {
+        return kind != null && supportsKind(kind) && provider(kind).supportsDrainedStopKind(kind);
     }
 
     @Override
@@ -170,6 +181,24 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
                 leaseReleaser.accept(lease);
             }
         });
+    }
+
+    @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive()) {
+            return;
+        }
+        String kind = binding.getRequest().getProvisionerKind();
+        if (!supportsKind(kind)) {
+            return;
+        }
+        RuntimeProvisioner delegate = provider(kind);
+        delegate.forgetPlacement(binding);
+        RuntimeLease lease = binding.getLease();
+        if (lease != null && !delegate.isUsable(lease)) {
+            issued.remove(leaseKey(lease), kind);
+            leaseReleaser.accept(lease);
+        }
     }
 
     @Override

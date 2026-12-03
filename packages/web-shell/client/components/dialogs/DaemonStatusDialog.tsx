@@ -13,6 +13,7 @@ import { StandaloneContext } from '../../config/standalone';
 import {
   useStatusReport,
   useWorkspace,
+  useWorkspaceActions,
   type DaemonMetricsSeriesBucket,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
@@ -643,7 +644,7 @@ function DaemonStatusDialogInner({
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
   connectionsOnly?: boolean;
 }) {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
   // Switching targets navigates the page, which only the standalone shell
   // owns; embedders keep a read-only view of the connection.
@@ -690,9 +691,15 @@ function DaemonStatusDialogInner({
     index: number,
   ): void => {
     let next: number;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    if (
+      e.key === (isRtl ? 'ArrowLeft' : 'ArrowRight') ||
+      e.key === 'ArrowDown'
+    ) {
       next = (index + 1) % DAEMON_TABS.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    } else if (
+      e.key === (isRtl ? 'ArrowRight' : 'ArrowLeft') ||
+      e.key === 'ArrowUp'
+    ) {
       next = (index - 1 + DAEMON_TABS.length) % DAEMON_TABS.length;
     } else if (e.key === 'Home') {
       next = 0;
@@ -716,6 +723,7 @@ function DaemonStatusDialogInner({
     autoLoad: !connectionsOnly,
     detail: 'full',
   });
+  const workspaceActions = useWorkspaceActions();
   // `reload` is a stable callback; depend on it (not the hook object, which is
   // a fresh spread each render) so the poll interval is installed once rather
   // than torn down and reinstalled on every data update.
@@ -751,6 +759,18 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+
+  // Warm the usage aggregate in the background as soon as the dialog opens so
+  // the first click on the Usage tab doesn't pay the cold transcript-replay
+  // latency. Fire-and-forget: the daemon route coalesces this with the tab's
+  // own load and caches the records, and a prefetch failure is harmless (the
+  // tab retries on mount). Range-independent on the server, so `today` is fine.
+  useEffect(() => {
+    if (connectionsOnly || availability !== 'available') return;
+    void workspaceActions
+      .loadUsageDashboard({ range: 'today' })
+      .catch(() => {});
+  }, [connectionsOnly, availability, workspaceActions]);
   const error = unavailable
     ? new Error(
         t(
@@ -1252,6 +1272,21 @@ function DaemonStatusDialogInner({
               label={t('daemon.transport.restSse')}
               value={runtime.transport.restSseActive}
             />
+            {/* The admission cap pairs with the aggregate stream occupancy
+                (every surface, issue #17554), not with the REST-only counter
+                above. Daemons predating the cap omit the field entirely;
+                daemons with the cap but no occupancy breakdown show the cap
+                alone. */}
+            {limits.maxSseConnections !== undefined && (
+              <Row
+                label={t('daemon.transport.sseAdmission')}
+                value={
+                  runtime.transport.streamOccupancy
+                    ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
+                    : limitValue(limits.maxSseConnections)
+                }
+              />
+            )}
             {acp.enabled ? (
               <>
                 <Row

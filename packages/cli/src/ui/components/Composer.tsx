@@ -35,6 +35,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
   const subscriptionActive =
     config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
+  const showInput = uiState.isInputActive || uiState.isStatusLineDialogOpen;
   const { vimEnabled } = useVimModeState();
   const modBand = useModBand(config);
 
@@ -88,13 +89,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
         <LoadingIndicator
-          // Hide loading phrases when enableLoadingPhrases is explicitly false.
-          // Using === false ensures phrases show by default when undefined.
-          currentLoadingPhrase={
-            config.getAccessibility()?.enableLoadingPhrases === false
-              ? undefined
-              : uiState.currentLoadingPhrase
-          }
+          currentLoadingPhrase={uiState.currentLoadingPhrase}
           elapsedTime={uiState.elapsedTime}
           showCancelHint={!uiState.commandCancellationBlocked}
           candidatesTokens={responseCandidateTokens}
@@ -121,18 +116,20 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           </Box>
         )}
 
-      <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      {!uiState.isStatusLineDialogOpen && (
+        <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      )}
 
       {uiState.isFeedbackDialogOpen && <FeedbackDialog />}
 
-      {uiState.isInputActive && (
+      {uiState.isInputActive && !uiState.isStatusLineDialogOpen && (
         <ModBand
           band={modBand}
           maxRows={modBandMaxRows(uiState.terminalHeight)}
         />
       )}
 
-      {uiState.isInputActive && (
+      {showInput && (
         <InputPrompt
           buffer={uiState.buffer}
           pendingPastes={uiState.pendingPastes}
@@ -154,7 +151,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
           onTabConsumerChange={handleTabConsumerChange}
-          focus={true}
+          focus={!uiState.isStatusLineDialogOpen}
           vimHandleInput={uiActions.vimHandleInput}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
           placeholder={
@@ -179,17 +176,19 @@ export const Composer = ({ footerRef }: ComposerProps) => {
       {/* The footer is the only production consumer of useConfigInitMessage,
           which returns a message exactly while initialization is pending — so
           it has to mount on that window too, or startup shows no progress at
-          all. InputPrompt stays gated on isInputActive alone. */}
+          all. The status-line picker also keeps its inactive input visible. */}
       {/* The footer is where the "N queued" count is drawn. The queue previews
           above (QueuedMessageDisplay) stay mounted, but the count disappears
           once the input goes inactive — slash-command processing and an inline
           tool confirmation — so the footer mounts while the queue is
           non-empty too (#8666). */}
-      {(uiState.isInputActive ||
+      {(showInput ||
         !uiState.isConfigInitialized ||
         uiState.messageQueue.length > 0) &&
-        !showSuggestions &&
-        (showShortcuts && uiState.isInputActive ? (
+        (!showSuggestions || uiState.isStatusLineDialogOpen) &&
+        (showShortcuts &&
+        uiState.isInputActive &&
+        !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
         ) : (
           !isScreenReaderEnabled && <Footer containerRef={footerRef} />

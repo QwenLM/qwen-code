@@ -92,7 +92,7 @@ class HostedTeamMemberCommandMySqlIT {
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
-    private final String tenant = "h4eb3-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
     // Member reports seen by the scripted lead across her wake turns. A
@@ -673,7 +673,7 @@ class HostedTeamMemberCommandMySqlIT {
                         + " AS body FROM"
                         + " ma_session_record r"
                         + " JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = ? ORDER BY r.record_id",
@@ -798,7 +798,7 @@ class HostedTeamMemberCommandMySqlIT {
         Files.createDirectory(temporary.resolve("harness-decoy"));
         port = reservePort();
         harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelThreads = Executors.newCachedThreadPool();
         model.setExecutor(modelThreads);
@@ -833,6 +833,8 @@ class HostedTeamMemberCommandMySqlIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                         + port,
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 // A dead writer's lease lapses within the member command's
                 // own 2-minute bound with room to spare, so the restart
@@ -840,12 +842,9 @@ class HostedTeamMemberCommandMySqlIT {
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                        + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -917,6 +916,8 @@ class HostedTeamMemberCommandMySqlIT {
                     "OPENAI_BASE_URL", modelUrl,
                     "QWEN_SERVER_TOKEN", TOKEN,
                     "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -948,6 +949,7 @@ class HostedTeamMemberCommandMySqlIT {
             }
             assertThat(status).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private JsonNode request(String method, String path, Object body,
