@@ -102,9 +102,9 @@ takeover is implemented for contract completeness but has no E2E mode.
   fenced former owner cannot append. Deltas carry the final message's
   pre-assigned `messageId`; `message.committed` records whose deltas already
   project do not project a second chunk, so from-scratch projections stay
-  exact. Every model chunk commits immediately — a published prefix must be
-  durable while its stream is still open — split only at the journal's text
-  limit.
+  exact. Every model chunk commits immediately so a published prefix is durable
+  while its stream is open. The Harness splits text at 3 KiB to leave headroom
+  below the journal's 4 KiB text limit.
 - **Runtime takeover needs the W0e reclaim, so the modes are Linux-only
   today.** The replacement owner must retire the dead worker's Runtime binding
   before it can re-drive the parked execution. That reclaim exists only for
