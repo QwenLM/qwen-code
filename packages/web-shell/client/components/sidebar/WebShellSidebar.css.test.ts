@@ -279,3 +279,15 @@ describe('WebShellSidebar more-menu stylesheet', () => {
     );
   });
 });
+
+it('scopes custom active styles and excludes disabled rail buttons from hover', () => {
+  expect(sidebarCss).toContain(
+    ".moreMenu button[data-web-shell-sidebar-custom-item][aria-current='page']",
+  );
+  expect(sidebarCss).not.toContain(".moreMenu button[aria-current='page']");
+  expect(sidebarCss).toContain('.pluginButton:hover:where(:not(:disabled))');
+  expect(sidebarCss).toContain('.collapseButton:hover:where(:not(:disabled))');
+  expect(sidebarCss).toMatch(
+    /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
+  );
+});

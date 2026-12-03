@@ -145,6 +145,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': 'Enable Follow-up Suggestions',
   'settings.description.ui.enableFollowupSuggestions':
     'Show context-aware follow-up suggestions after a task completes. Press Tab or Right Arrow to insert, Enter to accept and submit.',
+  'settings.label.ui.followupSuggestionCount': 'Follow-up Suggestion Count',
+  'settings.description.ui.followupSuggestionCount':
+    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list above the composer.',
   'settings.option.ui.chatWidth.1000': 'Regular',
   'settings.option.ui.chatWidth.wide': 'Ultra wide',
   'settings.label.visionModel': 'Vision Model',
@@ -375,6 +378,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': '启用后续建议',
   'settings.description.ui.enableFollowupSuggestions':
     '任务完成后显示上下文相关的后续建议。按 Tab 或右方向键插入，按 Enter 接受并提交。',
+  'settings.label.ui.followupSuggestionCount': '后续建议条数',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在输入框上方显示可点击列表。',
   'settings.label.ui.compactMode': '紧凑模式',
   'settings.description.ui.compactMode':
     '已退役：紧凑视图在 TUI 和 Web Shell 中都始终开启。保留此键是为了让既有设置文件不再出现告警。',
@@ -707,6 +713,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить предложения следующих шагов',
   'settings.description.ui.enableFollowupSuggestions':
     'Показывать контекстные предложения после завершения задачи. Нажмите Tab или стрелку вправо, чтобы вставить, Enter — чтобы принять и отправить.',
+  'settings.label.ui.followupSuggestionCount':
+    'Количество предложений следующих шагов',
+  'settings.description.ui.followupSuggestionCount':
+    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список над полем ввода.',
   'settings.option.ui.chatWidth.1000': 'Обычная',
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
@@ -1193,6 +1203,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': 'تفعيل اقتراحات المتابعة',
   'settings.description.ui.enableFollowupSuggestions':
     'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
+  'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
+  'settings.description.ui.followupSuggestionCount':
+    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أعلى مربع الإدخال.',
   'settings.label.ui.compactMode': 'الوضع المضغوط',
   'settings.description.ui.compactMode':
     'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
