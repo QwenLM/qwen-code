@@ -9,7 +9,7 @@ const calls = new Map();
 const releases = new Set();
 const claims = [];
 const acquisitions = [];
-const preflight = new Map();
+const commits = new Map();
 const polls = new Map();
 const javaOrigin = 'https://p5-internal:8081';
 const relayOrigin = 'https://p5-fixture:8082';
@@ -104,12 +104,13 @@ async function admin(req, res) {
     return json(res, {ok: true});
   }
   if (url.pathname === '/__p5/trace') return json(res, {claims, acquisitions, polls: Object.fromEntries(polls)});
-  if (url.pathname === '/__p5/saved-acquire') {
-    return json(res, preflight.has(url.searchParams.get('session')));
+  if (url.pathname === '/__p5/saved-writer') {
+    return json(res, commits.has(url.searchParams.get('session') + ':' + url.searchParams.get('writer')));
   }
   if (url.pathname === '/__p5/replay' && req.method === 'POST') {
-    const replay = preflight.get(JSON.parse(body).session);
-    if (!replay) throw Error('No writer acquisition captured');
+    const {session, writer} = JSON.parse(body);
+    const replay = commits.get(session + ':' + writer);
+    if (!replay) throw Error('No successful commit captured for the old writer');
     const response = await fromJava('POST', replay.path, replay.headers, Buffer.from(replay.body, 'base64'));
     const payload = JSON.parse(response.body);
     return json(res, {status: response.status, error: payload.code ?? payload.error?.code ?? payload.error});
@@ -122,6 +123,7 @@ async function proxy(req, res) {
   const body = await raw(req);
   const isPoll = url.pathname.endsWith('/managed-harness-work/v1/poll');
   const isAcquire = url.pathname.endsWith('/writers:acquire');
+  const isCommit = /\/transactions:commit(?:-v2)?$/.test(url.pathname);
   let forwardedBody = body;
   let poll;
   if (isPoll) {
@@ -166,9 +168,11 @@ async function proxy(req, res) {
     const parts = url.pathname.split('/');
     const session = decodeURIComponent(parts.at(-2));
     acquisitions.push({session, status: response.status, at: Date.now()});
-    if (response.status === 200 && !preflight.has(session)) {
-      preflight.set(session, {path: req.url, body: body.toString('base64'), headers: req.headers});
-    }
+  }
+  if (isCommit && response.status === 200) {
+    const session = decodeURIComponent(url.pathname.split('/').at(-2));
+    const {writerId} = JSON.parse(body);
+    commits.set(session + ':' + writerId, {path: req.url, body: body.toString('base64'), headers: req.headers});
   }
   const downstream = Object.fromEntries(response.headers);
   for (const key of ['content-length', 'content-encoding', 'connection', 'transfer-encoding', 'keep-alive']) {

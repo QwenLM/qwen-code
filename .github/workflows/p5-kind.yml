@@ -105,6 +105,8 @@ jobs:
           cid="$(jq -er '.items[0].status.containerStatuses[] | select(.name=="server") | .containerID | split("://")[1]' <<< "$current")"
           ip="$(jq -er '.items[0].status.podIP' <<< "$current")"
           node_pid="$(docker inspect p5-control-plane --format '{{.State.Pid}}')"
+          # The runner owns the output directory. Only nsenter and the sampler need root.
+          # shellcheck disable=SC2024
           sudo -n nsenter --target "$node_pid" --net -- env CANDIDATE_SHA="$CANDIDATE_SHA" \
             "$(command -v python3)" -u "$PWD/p5-oom-sampler.py" --container-id "$cid" --pod-ip "$ip" \
             --output "$P5_RESULT_DIR" --limit-bytes "$P5_MEMORY_BYTES" > "$P5_RESULT_DIR/sampler.log" 2>&1 &

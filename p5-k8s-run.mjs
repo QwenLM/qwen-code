@@ -53,11 +53,13 @@ const holderIsLive = session => sql("SELECT IF(s.harness_claim_reserved_until IS
 const activeWriters = session => Number(sql("SELECT COUNT(*) FROM ma_session_head WHERE tenant_id='" + tenant
   + "' AND harness_session_id='" + safeId(session) + "' AND head_kind='MANAGED_SESSION'"
   + " AND state='ACTIVE' AND writer_lease_until > " + dbNow));
+const writer = session => sql("SELECT CONCAT(writer_id,':',writer_generation) FROM ma_session_head WHERE tenant_id='" + tenant
+  + "' AND harness_session_id='" + safeId(session) + "' AND head_kind='MANAGED_SESSION'");
 const terminalCount = (session, turn) => Number(sql("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id='" + tenant
   + "' AND session_id='" + safeId(session) + "' AND turn_id='" + safeId(turn)
   + "' AND event_type IN ('turn.completed','turn.failed','turn.cancelled')"));
-const checkStaleWriter = async session => {
-  const replay = await fetchJson(proxy, '/__p5/replay', {method: 'POST', body: JSON.stringify({session})});
+const checkStaleWriter = async (session, writer) => {
+  const replay = await fetchJson(proxy, '/__p5/replay', {method: 'POST', body: JSON.stringify({session, writer})});
   assert.deepEqual(replay, {status: 403, error: 'writer_credential_invalid'});
   return replay;
 };
@@ -418,7 +420,8 @@ async function fault(arm) {
     await oneText(session, stream, 'WARM');
     const placement = sessionSql(session);
     assert(harnessPods().includes(placement[4]), 'resolve the live holder Pod');
-    assert.equal(await fetchJson(proxy, '/__p5/saved-acquire?session=' + session), true);
+    const oldWriter = writer(session);
+    assert.equal(await fetchJson(proxy, `/__p5/saved-writer?session=${session}&writer=${safeId(placement[1])}`), true);
     const leaseBefore = writerLease(session);
     assert(leaseBefore > Date.now(), 'old writer is active before injection');
     const runtimeBefore = runtimeBindings(session);
@@ -459,11 +462,14 @@ async function fault(arm) {
     assert(Number(successor[0]) > Number(placement[0]), 'successor epoch advanced');
     assert.equal(terminalCount(session, turn.id), 1);
     assert.equal(activeWriters(session), 1);
-    const staleWriter = await checkStaleWriter(session);
+    const successorWriter = writer(session);
+    assert.notEqual(successorWriter, oldWriter, 'writer identity or generation changed');
+    const staleWriter = await checkStaleWriter(session, placement[1]);
     const successorRuntime = runtimeBindings(session);
     assert(successorRuntime.some(binding => binding.endsWith(':READY')), 'successor has a ready binding');
     await close(session);
-    return {elapsedMs: end.at - from, from: placement[4], to: successor[4], epoch: Number(successor[0]), successorRuntime, staleWriter};
+    return {elapsedMs: end.at - from, from: placement[4], to: successor[4], epoch: Number(successor[0]),
+      oldWriter, successorWriter, successorRuntime, staleWriter};
   } finally {
     await control();
     await stream.close();
@@ -528,13 +534,17 @@ async function recreate() {
           + " AND state='ACTIVE' AND writer_lease_until > " + dbNow);
         assert.equal(writers, '1', 'one effective current writer per Session');
       }
-      const replay = Number(after[0]) > Number(old[0]) ? await checkStaleWriter(running.session) : null;
+      const replay = Number(after[0]) > Number(old[0]) ? await checkStaleWriter(running.session, old[1]) : null;
       await close(running.session); await close(reserved);
+      const unboundAfterClose = [running.session, reserved].map(session => ({session,
+        bindings: runtimeBindings(session), runtimeSessions: runtimeSessions(session), events: environmentEvents(session)}));
+      assert(unboundAfterClose.every(row => row.bindings.length === 0 && row.runtimeSessions.length === 0 && row.events === 0),
+        'unbound Runtime resources and events stay absent across Recreate');
       return {oldUid, newUid, dbUid: oldDb, readyAndRecoveredMs: Date.now() - t0, cursor: running.cursor.id,
         resumedEventId: end.id, inFlightOutcome: end.event.type, reservedOutcome: 'turn.completed',
         oldEpoch: Number(old[0]), newEpoch: Number(after[0]),
         reservedEpoch: Number(reservation[0]), allocatedEpoch: Number(newReservation[0]), staleWriter: replay,
-        sameHarnessPods: oldHarness, nextTurnStartMs: newTurn.start};
+        unboundAfterClose, sameHarnessPods: oldHarness, nextTurnStartMs: newTurn.start};
     } finally {await resumed.close(); await claimed.close();}
   } finally {
     await running.stream.close();
