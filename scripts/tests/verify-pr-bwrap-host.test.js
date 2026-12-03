@@ -17,6 +17,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -25,10 +26,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  bindSourceRoots,
   buildBwrapLaunchPlan,
   buildNestedUsernsSeccompBpf,
+  GUEST_CONTEXT_PATH,
   parseBwrapProbeOutput,
   probeBwrapCapabilities,
+  ROUND_START_MARKER,
   runBwrapRound,
 } from '../verify-pr-bwrap-host.mjs';
 import {
@@ -123,6 +127,46 @@ function initGitPrClone(dir, message = 'init') {
     throw new Error(`git rev-parse HEAD failed: ${headRes.stderr}`);
   }
   return headRes.stdout.trim();
+}
+
+// Commit whatever the fixture just placed in the checkout and return the new
+// HEAD, so a round can run on a clean tree that still carries the hostile
+// artifact under test.
+function commitFixtureTree(dir, message) {
+  const env = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  spawnSync('git', ['-C', dir, 'add', '-A'], { encoding: 'utf8', env });
+  const res = spawnSync(
+    'git',
+    [
+      '-C',
+      dir,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--no-verify',
+      '-q',
+      '-m',
+      message,
+    ],
+    { encoding: 'utf8', env },
+  );
+  if (res.status !== 0) {
+    throw new Error(`fixture commit failed: ${res.stderr}`);
+  }
+  return spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+    env,
+  }).stdout.trim();
 }
 
 function writeHostContext(dir, overrides = {}) {
@@ -1169,7 +1213,7 @@ describe('verify-pr-bwrap-host unit tests', () => {
       const outside = join(root, 'outside');
       const safeArt = join(root, 'art');
       mkdirSync(ctxDir, { recursive: true });
-      const headOid = initGitPrClone(prClone);
+      let headOid = initGitPrClone(prClone);
       mkdirSync(join(outside, 'nested'), { recursive: true });
       mkdirSync(safeArt, { recursive: true });
       const okCtx = writeHostContext(ctxDir, { headRefOid: headOid });
@@ -1190,6 +1234,10 @@ describe('verify-pr-bwrap-host unit tests', () => {
 
       // Dangling symlink refused before mkdirSync.
       symlinkSync(join(root, 'missing-target'), join(prClone, 'dangling'));
+      // Commit the hostile symlinks so later sub-cases run on a clean tree:
+      // the launcher refuses a checkout that diverges from the recorded head.
+      headOid = commitFixtureTree(prClone, 'hostile symlink fixtures');
+      Object.assign(okCtx, writeHostContext(ctxDir, { headRefOid: headOid }));
       const dangOut = await runBwrapRound({
         contextPath: okCtx.path,
         contextSha256: okCtx.sha256,
@@ -1921,6 +1969,9 @@ case "$*" in
     exit 0
     ;;
   *"--exit-7"*)
+    # Model a workload that really ran and returned non-zero: the real wrapper
+    # writes the round-start marker before exec, so the stub must too.
+    if [ -n "$STUB_MARKER" ]; then : > "$STUB_MARKER"; fi
     exit 7
     ;;
   *"--swap-art"*)
@@ -2011,6 +2062,7 @@ esac
         bwrapBin: stubBwrap,
         prlimitBin: stubPrlimit,
         command: ['/usr/bin/true', '--exit-7'],
+        envVars: { STUB_MARKER: join(stubNzArt, ROUND_START_MARKER) },
       });
       expect(stubNzOut.errors).toEqual([]);
       expect(stubNzOut.ok).toBe(true);
@@ -2122,7 +2174,16 @@ describe.skipIf(!liveProbe.ok)(
       const ctxDir = join(root, 'ctx');
       const launcherDir = join(root, 'launcher');
       const prClone = join(root, 'pr-clone');
-      const headOid = initGitPrClone(prClone);
+      let headOid = initGitPrClone(prClone);
+      // Symlink inside /work attempting to escape to host HOME. Committed
+      // before the context is written so the checkout is clean at launch: the
+      // launcher refuses a tree that diverges from the recorded head, and a
+      // committed hostile symlink is the stronger form of this attack anyway.
+      const hostHome = process.env.HOME;
+      if (hostHome) {
+        symlinkSync(hostHome, join(prClone, 'escape-home'));
+        headOid = commitFixtureTree(prClone, 'escape-home fixture');
+      }
       const artifactDir = join(
         prClone,
         'tmp',
@@ -2133,12 +2194,6 @@ describe.skipIf(!liveProbe.ok)(
 
       const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
       seedPassingArtifacts(artifactDir, headOid);
-
-      // Symlink inside /work attempting to escape to host HOME.
-      const hostHome = process.env.HOME;
-      if (hostHome) {
-        symlinkSync(hostHome, join(prClone, 'escape-home'));
-      }
 
       // Spin up a real host-side upstream HTTP server for createModelProxy.
       let receivedAuth = null;
@@ -2295,6 +2350,225 @@ describe.skipIf(!liveProbe.ok)(
       expect(boundary.backend).toBe('bwrap');
       expect(boundary.writtenAfterTeardown).toBe(true);
       expect(boundary.executionRecordSha256).toBe(out.executionRecordSha256);
+    });
+
+    it('R1: certifies a workload that ran and returned non-zero, but never one that failed to start', () => {
+      for (const [label, cmd, shouldCertify] of [
+        ['true', ['/usr/bin/true'], true],
+        ['false', ['/usr/bin/false'], true],
+        ['sh-exit-7', ['/usr/bin/sh', '-c', 'exit 7'], true],
+        ['exec-missing', ['/nonexistent-r1-probe-xyz'], false],
+      ]) {
+        const root = makeTempDir('vbw-r1-');
+        const ctxDir = join(root, 'ctx');
+        const launcherDir = join(root, 'launcher');
+        const prClone = join(root, 'pr-clone');
+        const headOid = initGitPrClone(prClone);
+        const artifactDir = join(
+          prClone,
+          'tmp',
+          'pr18900-verify-20261201-120002',
+        );
+        mkdirSync(ctxDir, { recursive: true });
+        mkdirSync(artifactDir, { recursive: true });
+        const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+        seedPassingArtifacts(artifactDir, headOid);
+        const res = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            ctx.path,
+            '--context-sha256',
+            ctx.sha256,
+            '--launcher-dir',
+            launcherDir,
+            '--artifact-dir',
+            artifactDir,
+            '--pr-clone',
+            prClone,
+            '--',
+            ...cmd,
+          ],
+          { encoding: 'utf8', timeout: 60000 },
+        );
+        let parsed = null;
+        try {
+          parsed = JSON.parse(res.stdout);
+        } catch {
+          parsed = { parseError: true };
+        }
+        const recPath = join(launcherDir, 'execution-record.json');
+        const rec = existsSync(recPath)
+          ? JSON.parse(readFileSync(recPath, 'utf8'))
+          : null;
+        const boundaryExists = existsSync(join(artifactDir, 'boundary.json'));
+        expect(rec, `${label}: execution record written`).not.toBeNull();
+        if (shouldCertify) {
+          expect(res.status, label).toBe(0);
+          expect(parsed.ok, label).toBe(true);
+          expect(rec.outputStatus, label).toBe('complete');
+          expect(boundaryExists, label).toBe(true);
+        } else {
+          // bwrap started but the command never resolved: no boundary may be
+          // declared, and the record must not claim a complete round.
+          expect(res.status, label).not.toBe(0);
+          expect(parsed.ok, label).toBe(false);
+          expect(rec.outputStatus, label).toBe('failed');
+          expect(boundaryExists, label).toBe(false);
+          expect(parsed.errors.join('\n'), label).toMatch(
+            /workload never started/,
+          );
+        }
+        // The marker is round-local evidence, never a leftover artifact.
+        expect(existsSync(join(artifactDir, ROUND_START_MARKER)), label).toBe(
+          false,
+        );
+      }
+
+      // A marker the PR itself committed (or an earlier round left behind)
+      // must not certify a workload that never ran: the host clears it before
+      // launch, so only this round's sandbox can recreate it.
+      const root = makeTempDir('vbw-r1-stale-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'pr-clone');
+      const headOid = initGitPrClone(prClone);
+      const artifactDir = join(prClone, 'tmp', 'pr18900-verify-stale');
+      mkdirSync(ctxDir, { recursive: true });
+      mkdirSync(artifactDir, { recursive: true });
+      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      seedPassingArtifacts(artifactDir, headOid);
+      writeFileSync(join(artifactDir, ROUND_START_MARKER), '');
+      const stale = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          ctx.path,
+          '--context-sha256',
+          ctx.sha256,
+          '--launcher-dir',
+          join(root, 'launcher'),
+          '--artifact-dir',
+          artifactDir,
+          '--pr-clone',
+          prClone,
+          '--',
+          '/nonexistent-r1-stale-xyz',
+        ],
+        { encoding: 'utf8', timeout: 60000 },
+      );
+      expect(stale.status).not.toBe(0);
+      expect(JSON.parse(stale.stdout).ok).toBe(false);
+      expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
+    });
+
+    it('R2/R3/R4/R5: refuses a key under a sandbox mount source, credential-shaped ignored files and a dirty tree; injects the validated context read-only', async () => {
+      const root = makeTempDir('vbw-r2345-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'pr-clone');
+      const headOid = initGitPrClone(prClone);
+      const artifactDir = join(root, 'art');
+      mkdirSync(ctxDir, { recursive: true });
+      mkdirSync(artifactDir, { recursive: true });
+      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      seedPassingArtifacts(artifactDir, headOid);
+      const base = {
+        contextPath: ctx.path,
+        contextSha256: ctx.sha256,
+        artifactDir,
+        prCloneDir: prClone,
+        command: ['/usr/bin/true'],
+      };
+
+      // R2: the plan really binds system roots, and the enumeration the key
+      // check uses must cover them. A 0600 key cannot be created under /usr as
+      // an unprivileged user, so the refusal itself is pinned at the helper.
+      const plan = buildBwrapLaunchPlan({
+        runId: 'r2-roots',
+        prCloneDir: prClone,
+        artifactDir,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+      });
+      const roots = bindSourceRoots(plan.argv);
+      expect(roots).toContain('/usr');
+      expect(roots.length).toBeGreaterThan(1);
+
+      // R3: a credential-shaped gitignored file in the mounted workspace. The
+      // ignore rule is committed first so the credential itself stays ignored
+      // and untracked — exactly what the clean-tree check cannot see.
+      writeFileSync(join(prClone, '.gitignore'), 'secret.env\n');
+      commitFixtureTree(prClone, 'ignore rule');
+      writeFileSync(join(prClone, 'secret.env'), 'sk-live-host-secret\n');
+      const credCtx = writeHostContext(ctxDir, {
+        headRefOid: spawnSync('git', ['-C', prClone, 'rev-parse', 'HEAD'], {
+          encoding: 'utf8',
+        }).stdout.trim(),
+      });
+      const credOut = await runBwrapRound({
+        ...base,
+        contextPath: credCtx.path,
+        contextSha256: credCtx.sha256,
+        launcherDir: join(root, 'l-cred'),
+      });
+      expect(credOut.ok).toBe(false);
+      expect(credOut.errors.join('\n')).toMatch(/credential-shaped ignored/);
+      unlinkSync(join(prClone, 'secret.env'));
+      unlinkSync(join(prClone, '.gitignore'));
+      commitFixtureTree(prClone, 'remove credential fixture');
+
+      // R4: a tracked-file edit after prepare keeps HEAD but changes the code.
+      const cleanHead = spawnSync('git', ['-C', prClone, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const cleanCtx = writeHostContext(ctxDir, { headRefOid: cleanHead });
+      writeFileSync(join(prClone, 'tracked.txt'), 'original\n');
+      commitFixtureTree(prClone, 'tracked file');
+      const trackedHead = spawnSync(
+        'git',
+        ['-C', prClone, 'rev-parse', 'HEAD'],
+        { encoding: 'utf8' },
+      ).stdout.trim();
+      const trackedCtx = writeHostContext(ctxDir, { headRefOid: trackedHead });
+      writeFileSync(join(prClone, 'tracked.txt'), 'tampered after prepare\n');
+      const dirtyOut = await runBwrapRound({
+        ...base,
+        contextPath: trackedCtx.path,
+        contextSha256: trackedCtx.sha256,
+        launcherDir: join(root, 'l-dirty'),
+      });
+      expect(dirtyOut.ok).toBe(false);
+      expect(dirtyOut.errors.join('\n')).toMatch(
+        /uncommitted changes at launch/,
+      );
+      expect(dirtyOut.boundaryPath).toBeNull();
+      spawnSync('git', ['-C', prClone, 'checkout', '--', 'tracked.txt'], {
+        encoding: 'utf8',
+      });
+
+      // R5: the sandboxed command reads the validated context at the fixed
+      // guest path, and the bytes match the host-verified digest.
+      const okOut = await runBwrapRound({
+        ...base,
+        contextPath: trackedCtx.path,
+        contextSha256: trackedCtx.sha256,
+        launcherDir: join(root, 'l-ctx'),
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          'test -n "$QWEN_VERIFY_CONTEXT" && echo "$QWEN_VERIFY_CONTEXT" && cat "$QWEN_VERIFY_CONTEXT" && (touch "$QWEN_VERIFY_CONTEXT" 2>/dev/null && echo WRITABLE || echo READONLY)',
+        ],
+      });
+      expect(okOut.errors).toEqual([]);
+      expect(okOut.ok).toBe(true);
+      expect(okOut.plan.policySummary.contextMounted).toBe(true);
+      expect(okOut.stdout).toContain(GUEST_CONTEXT_PATH);
+      expect(okOut.stdout).toContain('"headRefOid"');
+      expect(okOut.stdout.trim().endsWith('READONLY')).toBe(true);
+      expect(cleanCtx.sha256).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('runs end-to-end through the real CLI `run --run-checker` entry point', () => {
@@ -2504,17 +2778,23 @@ describe.skipIf(!liveProbe.ok)(
       const trustedDir = join(root, 'trusted');
       const standaloneArt = join(root, 'standalone-artifacts');
       mkdirSync(ctxDir, { recursive: true });
-      const headOid = initGitPrClone(prClone);
+      let headOid = initGitPrClone(prClone);
       mkdirSync(join(outside, 'nested'), { recursive: true });
       mkdirSync(trustedDir, { recursive: true });
       mkdirSync(standaloneArt, { recursive: true });
       writeFileSync(join(trustedDir, 'marker.txt'), 'trusted\n');
 
+      // Hostile symlinks are committed up front so every sub-case runs on a
+      // clean tree: the launcher refuses a checkout that diverges from the
+      // recorded head, and a committed symlink is the stronger attack anyway.
+      symlinkSync(outside, join(prClone, 'tmp'));
+      symlinkSync(join(root, 'does-not-exist'), join(prClone, 'dangling'));
+      headOid = commitFixtureTree(prClone, 'hostile symlink fixtures');
+
       const okCtx = writeHostContext(ctxDir, { headRefOid: headOid });
       seedPassingArtifacts(standaloneArt, headOid);
 
       // 1. #A1 intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync.
-      symlinkSync(outside, join(prClone, 'tmp'));
       const symEscape = await runBwrapRound({
         contextPath: okCtx.path,
         contextSha256: okCtx.sha256,
@@ -2528,7 +2808,6 @@ describe.skipIf(!liveProbe.ok)(
       expect(existsSync(join(outside, 'nested', 'new-round'))).toBe(false);
 
       // 2. Dangling symlink at artifactDir parent also refused.
-      symlinkSync(join(root, 'does-not-exist'), join(prClone, 'dangling'));
       const dangEscape = await runBwrapRound({
         contextPath: okCtx.path,
         contextSha256: okCtx.sha256,
@@ -2630,6 +2909,12 @@ describe.skipIf(!liveProbe.ok)(
       expect(noSec.errors.join('\n')).toMatch(/requireSeccomp=false/);
 
       // 4. Standalone artifactDir outside prCloneDir + RO /trusted-scripts works end-to-end with runChecker=true.
+      // The drift/escape sub-cases left their own directories in the checkout;
+      // commit them so this successful round runs on a clean tree, and re-seed
+      // the standalone artifacts against the new head.
+      headOid = commitFixtureTree(prClone, 'drift and escape fixtures');
+      Object.assign(okCtx, writeHostContext(ctxDir, { headRefOid: headOid }));
+      seedPassingArtifacts(standaloneArt, headOid);
       const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
       const standOut = await runBwrapRound({
         contextPath: okCtx.path,
@@ -2718,13 +3003,18 @@ describe.skipIf(!liveProbe.ok)(
 
       // 7. R1-4: nonzero command exit (e.g. failing tests exiting 7) still certifies boundary.json and passes --run-checker.
       const nzClone = join(root, 'nz-clone');
-      initGitPrClone(nzClone);
+      const nzHead = initGitPrClone(nzClone);
       const nzArt = join(nzClone, 'tmp', 'pr18900-verify-20261201-120004');
       mkdirSync(nzArt, { recursive: true });
-      seedPassingArtifacts(nzArt, headOid);
+      seedPassingArtifacts(nzArt, nzHead);
+      // This clone is independent of prClone, whose fixture commits moved its
+      // HEAD, so it needs its own context rather than okCtx.
+      const nzCtxDir = join(root, 'nz-ctx');
+      mkdirSync(nzCtxDir, { recursive: true });
+      const nzCtx = writeHostContext(nzCtxDir, { headRefOid: nzHead });
       const nzOut = await runBwrapRound({
-        contextPath: okCtx.path,
-        contextSha256: okCtx.sha256,
+        contextPath: nzCtx.path,
+        contextSha256: nzCtx.sha256,
         launcherDir: join(root, 'l-nz'),
         artifactDir: nzArt,
         prCloneDir: nzClone,
@@ -2742,14 +3032,17 @@ describe.skipIf(!liveProbe.ok)(
 
       // 8. R1-5: sandbox command replacing artifactDir inside /work with a symlink to an outside host dir must fail closed and never write boundary.json outside.
       const swapClone = join(root, 'swap-clone');
-      initGitPrClone(swapClone);
+      const swapHead = initGitPrClone(swapClone);
       const swapArt = join(swapClone, 'tmp', 'pr18900-verify-20261201-120005');
       const hostVictim = join(root, 'host-victim');
       mkdirSync(swapArt, { recursive: true });
       mkdirSync(hostVictim, { recursive: true });
+      const swapCtxDir = join(root, 'swap-ctx');
+      mkdirSync(swapCtxDir, { recursive: true });
+      const swapCtx = writeHostContext(swapCtxDir, { headRefOid: swapHead });
       const swapOut = await runBwrapRound({
-        contextPath: okCtx.path,
-        contextSha256: okCtx.sha256,
+        contextPath: swapCtx.path,
+        contextSha256: swapCtx.sha256,
         launcherDir: join(root, 'l-swap'),
         artifactDir: swapArt,
         prCloneDir: swapClone,
@@ -2779,21 +3072,26 @@ describe.skipIf(!liveProbe.ok)(
       const keyFile = join(root, 'model-key.txt');
       writeFileSync(keyFile, 'sk-cli-host-secret\n', { mode: 0o600 });
       const proxyClone = join(root, 'proxy-cli-clone');
-      initGitPrClone(proxyClone);
+      const proxyHead = initGitPrClone(proxyClone);
       const proxyArt = join(
         proxyClone,
         'tmp',
         'pr18900-verify-20261201-120006',
       );
       mkdirSync(proxyArt, { recursive: true });
-      seedPassingArtifacts(proxyArt, headOid);
+      seedPassingArtifacts(proxyArt, proxyHead);
+      const proxyCtxDir = join(root, 'proxy-ctx');
+      mkdirSync(proxyCtxDir, { recursive: true });
+      const proxyCtx = writeHostContext(proxyCtxDir, {
+        headRefOid: proxyHead,
+      });
       const cliProxyArgs = [
         BWRAP_SCRIPT,
         'run',
         '--context',
-        okCtx.path,
+        proxyCtx.path,
         '--context-sha256',
-        okCtx.sha256,
+        proxyCtx.sha256,
         '--launcher-dir',
         join(root, 'l-cli-proxy'),
         '--artifact-dir',

@@ -76,8 +76,10 @@ import {
   CREDENTIAL_ENV,
   CREDENTIAL_PATHS,
   GIT_SAFE_ENV_OVERRIDES,
+  gitStatusArgs,
   promisorLazyFetchHardeningError,
 } from './verify-pr-prepare.mjs';
+import { scanIgnoredCredentials } from './verify-pr-credential-scan.mjs';
 import { validateSocketPathLength } from './verify-pr-vm-collector.mjs';
 import {
   buildExecutionRecord,
@@ -816,6 +818,40 @@ function readSingleLinkJsonFile(filePath, label) {
   return { error: null, text, parsed };
 }
 
+// Positive evidence that the sandboxed workload was actually reached. bwrap
+// exits non-zero both when its own mount setup fails and when the command
+// returns non-zero, so the exit code alone cannot tell a round that never ran
+// from one that ran and failed. The wrapper writes this marker only after the
+// command resolves, then execs it; the host refuses to certify a round whose
+// marker is absent.
+export const ROUND_START_MARKER = '.verify-round-started';
+export const GUEST_CONTEXT_PATH = '/verify-context.json';
+
+// Every host path the plan binds into the sandbox, resolved. `--ro-bind-try`
+// sources may be absent on this host; those bind nothing and are skipped.
+export function bindSourceRoots(argv) {
+  const roots = [];
+  for (let i = 0; i < argv.length - 1; i++) {
+    if (
+      argv[i] !== '--bind' &&
+      argv[i] !== '--ro-bind' &&
+      argv[i] !== '--bind-try' &&
+      argv[i] !== '--ro-bind-try'
+    ) {
+      continue;
+    }
+    const src = argv[i + 1];
+    if (typeof src !== 'string' || !isAbsolute(src)) continue;
+    try {
+      const real = realpathSync(src);
+      if (!roots.includes(real)) roots.push(real);
+    } catch {
+      // Absent source: nothing is bound from it.
+    }
+  }
+  return roots;
+}
+
 /**
  * Builds a deterministic, credential-free Bubblewrap launch plan.
  * Refuses mounting `/` or host `$HOME`, credential paths, or credential env
@@ -839,6 +875,7 @@ export function buildBwrapLaunchPlan({
   maxFsizeBytes = DEFAULT_MAX_FSIZE_BYTES,
   workCwd = '/work',
   hostHome = null,
+  contextFile = null,
 } = {}) {
   if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) {
     throw new Error(
@@ -1163,6 +1200,20 @@ export function buildBwrapLaunchPlan({
   if (realProxyDir) {
     bwrapArgs.push('--ro-bind', realProxyDir, '/proxy');
   }
+  // The validated context is mounted read-only at a fixed guest path so the
+  // sandboxed command reads the same bytes the host verified, not a writable
+  // copy inside /work.
+  let realContextFile = null;
+  if (contextFile !== null) {
+    if (typeof contextFile !== 'string' || !isAbsolute(contextFile)) {
+      throw new Error('contextFile must be an absolute path');
+    }
+    realContextFile = realpathSync(contextFile);
+    if (!lstatSync(realContextFile).isFile()) {
+      throw new Error(`contextFile is not a regular file: ${contextFile}`);
+    }
+    bwrapArgs.push('--ro-bind', realContextFile, GUEST_CONTEXT_PATH);
+  }
 
   let nextFd = 3;
   const fdDescriptors = [];
@@ -1223,7 +1274,20 @@ export function buildBwrapLaunchPlan({
   if (prlimitApplied) {
     bwrapArgs.push(prlimitPath, ...prlimitFlags, '--');
   }
-  bwrapArgs.push(...command);
+  const guestArtifactPath = artifactInsideClone
+    ? `/work${realArtifact.slice(realPrClone.length).split(sep).join('/')}`
+    : '/artifacts';
+  const guestMarkerPath = `${guestArtifactPath}/${ROUND_START_MARKER}`;
+  // `command -v` resolves the program the way exec will, so a missing or
+  // non-executable command leaves no marker: the sandbox started but the
+  // workload never did, and the round must not be certified.
+  bwrapArgs.push(
+    '/usr/bin/sh',
+    '-c',
+    'if command -v "$1" >/dev/null 2>&1; then : > "$0"; exec "$@"; fi; exit 127',
+    guestMarkerPath,
+    ...command,
+  );
 
   const policySummary = {
     backend: 'bwrap',
@@ -1248,15 +1312,14 @@ export function buildBwrapLaunchPlan({
     toolchainMounts: normalizedToolchains.map((tc) => tc.guestPath),
     trustedScriptsMounted: Boolean(realTrustedScripts),
     proxySocketMounted: Boolean(realProxyDir),
+    contextMounted: Boolean(realContextFile),
+    startMarkerPath: guestMarkerPath,
     artifactInsideClone,
     workCwd,
     envKeys: Object.keys(env).sort(),
     command,
   };
 
-  const relArtifactPosix = artifactInsideClone
-    ? realArtifact.slice(realPrClone.length).split(sep).join('/')
-    : '';
   return {
     runId,
     bwrapPath,
@@ -1265,9 +1328,9 @@ export function buildBwrapLaunchPlan({
     fdDescriptors,
     seccompApplied,
     prlimitApplied,
-    artifactGuestPath: artifactInsideClone
-      ? `/work${relArtifactPosix}`
-      : '/artifacts',
+    artifactGuestPath: guestArtifactPath,
+    startMarkerGuestPath: guestMarkerPath,
+    contextMounted: Boolean(realContextFile),
     launchPolicyDigest: sha256Json(policySummary),
     policySummary,
   };
@@ -1478,6 +1541,37 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   const actualHead = headRes.stdout.trim();
   if (actualHead.toLowerCase() !== expectedHeadOid.toLowerCase()) {
     return `prCloneDir HEAD mismatch: expected ${expectedHeadOid}, got ${actualHead}`;
+  }
+  return null;
+}
+
+// prepare and run are separate invocations: a tracked-file edit between them
+// keeps HEAD unchanged, so the launcher would execute code the record does not
+// name. Re-check the tree at launch, excluding only this round's own artifact
+// directory, which the host seeds inside the clone before launch. Runs after
+// the shape/seccomp gates so their more specific refusals are not masked.
+function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
+  const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
+  delete gitSafeEnv.GIT_DIR;
+  delete gitSafeEnv.GIT_WORK_TREE;
+  delete gitSafeEnv.GIT_COMMON_DIR;
+  delete gitSafeEnv.GIT_INDEX_FILE;
+  const statusArgs = [...gitStatusArgs(realPrClone)];
+  if (typeof excludeRel === 'string' && excludeRel !== '') {
+    statusArgs.push('--', `:(exclude)${excludeRel}`);
+  }
+  const dirty = spawnSync('git', statusArgs, {
+    encoding: 'utf8',
+    env: gitSafeEnv,
+    timeout: 10000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (dirty.status !== 0) {
+    return `prCloneDir working tree status could not be read (${dirty.error?.code ?? dirty.status}): ${realPrClone}`;
+  }
+  if ((dirty.stdout ?? '').trim() !== '') {
+    const shown = dirty.stdout.trim().split('\n').slice(0, 5).join(', ');
+    return `prCloneDir working tree has uncommitted changes at launch (${shown}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
   return null;
 }
@@ -1772,6 +1866,12 @@ export async function runBwrapRound({
     return result;
   }
 
+  const artifactExcludeRel = withinPrefix(realPrClone, canonicalArtifact)
+    ? canonicalArtifact
+        .slice(realPrClone.length + 1)
+        .split(sep)
+        .join('/')
+    : null;
   const headErr = verifyPrCloneHead(realPrClone, contextSnapshot.headRefOid);
   if (headErr) {
     errors.push(headErr);
@@ -1782,6 +1882,32 @@ export async function runBwrapRound({
     errors.push(
       'bwrap rounds require nested-CLONE_NEWUSER seccomp enforcement (refusing requireSeccomp=false)',
     );
+    return result;
+  }
+
+  const cleanErr = verifyPrCloneClean(
+    realPrClone,
+    contextSnapshot.headRefOid,
+    artifactExcludeRel,
+  );
+  if (cleanErr) {
+    errors.push(cleanErr);
+    return result;
+  }
+
+  // The container recipe scans the workspace for gitignored credential files
+  // before running PR commands. bwrap mounts the same checkout read-write at
+  // /work, so it needs the same scan from the trusted host copy.
+  try {
+    const credentialHits = scanIgnoredCredentials(realPrClone);
+    if (credentialHits.length > 0) {
+      errors.push(
+        `prCloneDir carries credential-shaped ignored files readable by the sandbox at /work: ${credentialHits.slice(0, 5).join(', ')} — remove them before the round`,
+      );
+      return result;
+    }
+  } catch (error) {
+    errors.push(`prCloneDir credential scan failed: ${error.message}`);
     return result;
   }
 
@@ -1868,7 +1994,10 @@ export async function runBwrapRound({
   }
 
   let proxyServer = null;
-  const roundEnv = { ...envVars };
+  const roundEnv = {
+    ...envVars,
+    QWEN_VERIFY_CONTEXT: GUEST_CONTEXT_PATH,
+  };
   if (proxyOptions) {
     const sockLen = validateSocketPathLength(proxySocketPath);
     if (!sockLen.ok) {
@@ -1950,6 +2079,7 @@ export async function runBwrapRound({
       maxNproc,
       maxFsizeBytes,
       workCwd,
+      contextFile: realContext,
     });
     result.plan = {
       runId: plan.runId,
@@ -1967,12 +2097,45 @@ export async function runBwrapRound({
     return result;
   }
 
+  // The explicit key checks above enumerate the caller-supplied mounts only.
+  // The plan also binds system roots read-only, and a key under one of those is
+  // still readable by the same uid inside the sandbox, where per-round proxy
+  // token revocation cannot reach it. Refuse against the final mount sources.
+  if (proxyOptions?.keyFilePath) {
+    const mountedRoots = bindSourceRoots(plan.argv);
+    const realKey = realpathSync(proxyOptions.keyFilePath);
+    const hit = mountedRoots.find((root) => withinPrefix(root, realKey));
+    if (hit) {
+      if (proxyServer) {
+        await new Promise((r) => proxyServer.close(() => r()));
+      }
+      revokeTokenFileDirect(tokenFile);
+      removeScratchTree(scratchDir, effectiveApprovedRoots);
+      errors.push(
+        `--model-key-file must live outside every sandbox mount source (readable inside the sandbox): ${realKey} is under ${hit}`,
+      );
+      return result;
+    }
+  }
+
   const trustedInputDigest = sha256Json({
     contextSha256,
     bwrapPath: probe.bwrapPath,
     bwrapVersion: probe.bwrapVersion,
     launchPolicyDigest: plan.launchPolicyDigest,
   });
+
+  // A marker left by an earlier round, or committed by the PR itself, would
+  // certify a workload that never ran. Only this round's sandbox may create it.
+  const hostMarkerPath = join(realArtifact, ROUND_START_MARKER);
+  try {
+    const markerSt = lstatSync(hostMarkerPath);
+    if (markerSt.isFile() || markerSt.isSymbolicLink()) {
+      unlinkSync(hostMarkerPath);
+    }
+  } catch {
+    // Absent is the expected state.
+  }
 
   const openFds = [];
   const startedAt = new Date().toISOString();
@@ -2158,10 +2321,31 @@ export async function runBwrapRound({
   }
   const destroyedAt = new Date().toISOString();
 
+  // Positive evidence the workload was reached: bwrap's own mount-setup failure
+  // and a command that never resolved both leave the marker absent, while a
+  // command that ran and returned non-zero leaves it present.
+  let workloadStarted = false;
+  try {
+    workloadStarted = lstatSync(hostMarkerPath).isFile();
+  } catch {
+    workloadStarted = false;
+  }
+  try {
+    unlinkSync(hostMarkerPath);
+  } catch {
+    // Already absent.
+  }
+
   let outputStatus = 'complete';
   if (timedOut) outputStatus = 'timeout';
   else if (outputTruncated) outputStatus = 'truncated';
   else if (spawnError) outputStatus = 'failed';
+  else if (!workloadStarted) outputStatus = 'failed';
+  if (!workloadStarted && !timedOut && !outputTruncated && !spawnError) {
+    errors.push(
+      'sandbox workload never started: no round-start marker was written, so bwrap failed before the verification command ran (or the command could not be executed)',
+    );
+  }
 
   // R1-5: re-validate artifactDir after the untrusted sandbox exits so a
   // sandbox command inside /work cannot replace artifactDir with a symlink
@@ -2221,9 +2405,11 @@ export async function runBwrapRound({
     },
   });
 
-  if (!artifactPathIntact) {
+  if (!artifactPathIntact || !workloadStarted) {
     // Remove any sandbox-authored boundary.json so a failed/drifted round
-    // never leaves a guest-forged boundary declaration behind.
+    // never leaves a guest-forged boundary declaration behind. A round whose
+    // workload never started is refused here too: no boundary declaration may
+    // certify a sandbox that never ran the verification command.
     // R6-2 (fix-induced): ALWAYS resolve via realpathSync to catch both
     // leaf AND intermediate symlink components; only unlink if the fully
     // resolved path is within approved roots.

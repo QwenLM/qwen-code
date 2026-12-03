@@ -7111,6 +7111,17 @@ describe('bwrap lightweight backend contract', () => {
       // Each execution verb is independently load-bearing.
       'Run node:22-bookworm.',
       'Running node:22-bookworm.',
+      // S1 (round-19): the sibling verbs the closed class now names explicitly.
+      // Widening only adds warnings, so it cannot reopen a false negative.
+      'Started node:22-bookworm.',
+      'Launched node:22-bookworm.',
+      'Booted node:22-bookworm.',
+      'Pulled node:22-bookworm.',
+      'Started the node:22-bookworm image.',
+      // S3 (round-19): the auxiliary must sit AFTER the negator. An auxiliary
+      // before it ("there was no …") belongs to a different predicate, and
+      // dropping the position half would silence this affirmative claim.
+      'There was no network access inside a Docker container.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
