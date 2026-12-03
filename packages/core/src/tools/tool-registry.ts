@@ -555,6 +555,9 @@ export class ToolRegistry {
 
   unregisterTool(name: string): void {
     this.tools.delete(name);
+    this.factories.delete(name);
+    this.permissionDeferred.delete(name);
+    this.revealedDeferred.delete(name);
   }
 
   /**
