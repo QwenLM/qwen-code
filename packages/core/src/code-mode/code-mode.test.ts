@@ -309,6 +309,7 @@ describe('CodeModeOnly exposure', () => {
       'tools.z_tool(args: { "count": number })',
       'tools.a_tool(args: { "query": string })',
       'ImageContent',
+      'truncated?: boolean',
       'generatedImage',
       'text(result.value.output)',
       'setTimeout(callback: () => void, delayMs?: number)',
