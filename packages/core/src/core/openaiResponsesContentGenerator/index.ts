@@ -20,7 +20,7 @@ import {
   ResponsesPipeline,
   normalizeOpenAiWireBaseUrl,
 } from './responses-pipeline.js';
-import { resolveResponsesBaseUrl } from './responses-dialect.js';
+import { resolveResponsesBaseUrl } from '../openaiContentGenerator/constants.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
 import {
   buildRuntimeFetchOptions,

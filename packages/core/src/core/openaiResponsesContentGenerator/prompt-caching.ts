@@ -6,8 +6,10 @@
 
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import { supportsExplicitOpenAIPromptCaching } from '../openaiContentGenerator/prefix-caching.js';
-import { normalizeOpenAiWireBaseUrl } from '../openaiContentGenerator/constants.js';
-import { resolveResponsesBaseUrl } from './responses-dialect.js';
+import {
+  normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
+} from '../openaiContentGenerator/constants.js';
 import type { ResponsesApiRequest } from './types.js';
 
 /** End of the stable prefix, before request-only memory or image reattachment. */

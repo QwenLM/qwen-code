@@ -5,7 +5,7 @@
  */
 
 import { AuthType } from '../../utils/auth-type.js';
-import { getDashscopeProxyBaseUrl } from '../openaiContentGenerator/constants.js';
+import { resolveResponsesBaseUrl } from '../openaiContentGenerator/constants.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
 
 export type ResponsesWireDialectName = 'openai' | 'dashscope';
@@ -102,20 +102,6 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
   downgradeRequiredToolChoiceOnReasoning: true,
   supportsOssResourceResolveHeader: true,
 });
-
-/**
- * Resolve the effective Responses endpoint baseUrl. An unset/empty `baseUrl`
- * with `DASHSCOPE_PROXY_BASE_URL` configured routes to that proxy, so the wire
- * dialect (DashScope shaping) and the request target stay aligned — sending
- * DashScope-shaped payloads to the default OpenAI endpoint would be rejected.
- * Without the proxy env, an unset baseUrl keeps the OpenAI default.
- */
-export function resolveResponsesBaseUrl(baseUrl?: string): string | undefined {
-  if (!baseUrl) {
-    return getDashscopeProxyBaseUrl();
-  }
-  return baseUrl;
-}
 
 /**
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`

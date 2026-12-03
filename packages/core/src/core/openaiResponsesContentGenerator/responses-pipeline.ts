@@ -41,6 +41,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 import {
   normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_MAX_LIFETIME_MS,
   DISABLED_REQUEST_TIMEOUT_MS,
@@ -56,7 +57,6 @@ import {
   withoutDashScopeSourceConfig,
 } from '../dashscope-source-config.js';
 import {
-  resolveResponsesBaseUrl,
   resolveResponsesWireDialect,
   type ResponsesWireDialect,
 } from './responses-dialect.js';
