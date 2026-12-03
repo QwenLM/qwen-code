@@ -468,7 +468,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '启用内置 list_directory 工具。默认关闭；当它被显式列入 coreTools 白名单（--core-tools / tools.core）时会自动启用。',
   'settings.label.tools.mode': '工具调用模式',
   'settings.description.tools.mode':
-    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。',
+    '直接调用、在独立沙箱里执行代码，或在主会话中保留 REPL 变量。安全和精简模式直接调用。',
   'settings.option.tools.mode.direct': '直接调用',
   'settings.option.tools.mode.code_mode': '代码模式',
   'settings.option.tools.mode.repl': '持久化 REPL',
@@ -904,7 +904,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить встроенный инструмент list_directory. По умолчанию выключен; включается автоматически, если явно в белом списке coreTools (--core-tools / tools.core).',
   'settings.label.tools.mode': 'Режим вызова инструментов',
   'settings.description.tools.mode':
-    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе.',
+    'Прямой вызов, отдельная песочница на exec или REPL основного сеанса. Безопасный и минимальный режимы используют прямой вызов.',
   'settings.option.tools.mode.direct': 'Прямой вызов',
   'settings.option.tools.mode.code_mode': 'Режим кода',
   'settings.option.tools.mode.repl': 'REPL с сохранением состояния',
@@ -1287,7 +1287,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'تفعيل أداة list_directory المدمجة لسرد محتويات المجلدات.',
   'settings.label.tools.mode': 'وضع استدعاء الأدوات',
   'settings.description.tools.mode':
-    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية.',
+    'استدعاء مباشر، أو بيئة مستقلة لكل exec، أو REPL للجلسة الرئيسية. الوضعان الآمن والمجرّد يستخدمان الاستدعاء المباشر.',
   'settings.option.tools.mode.direct': 'استدعاء مباشر',
   'settings.option.tools.mode.code_mode': 'وضع الكود',
   'settings.option.tools.mode.repl': 'REPL مستمر',

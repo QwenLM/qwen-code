@@ -830,8 +830,8 @@ export default {
   // Settings Labels
   // ============================================================================
   'Tool Mode': 'Tool Mode',
-  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.':
-    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
   Direct: 'Direct',
   'Code Mode': 'Code Mode',
   'Persistent REPL': 'Persistent REPL',

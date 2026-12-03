@@ -663,15 +663,12 @@ function stripWorkspaceLoosenings(
   );
 }
 
-type ToolSettings = NonNullable<Settings['tools']> & {
-  codeModePersistent?: boolean;
-};
+type ToolSettings = NonNullable<Settings['tools']>;
 
 export function resolveToolMode(tools: ToolSettings | undefined) {
   if (tools?.mode !== undefined) return tools.mode;
   if (typeof tools?.codeModeOnly !== 'boolean') return undefined;
-  if (!tools.codeModeOnly) return 'direct';
-  return tools.codeModePersistent === true ? 'repl' : 'code_mode';
+  return tools.codeModeOnly ? 'code_mode' : 'direct';
 }
 
 function normalizeLegacyToolMode(settings: Settings): Settings {
@@ -679,13 +676,11 @@ function normalizeLegacyToolMode(settings: Settings): Settings {
   if (
     tools &&
     typeof tools === 'object' &&
-    (Object.hasOwn(tools, 'codeModeOnly') ||
-      Object.hasOwn(tools, 'codeModePersistent'))
+    Object.hasOwn(tools, 'codeModeOnly')
   ) {
     const mode = resolveToolMode(tools);
     if (mode !== undefined) tools.mode = mode;
     delete tools.codeModeOnly;
-    delete tools.codeModePersistent;
   }
   return settings;
 }
@@ -1794,7 +1789,6 @@ export function saveSettings(
         tools: {
           ...tools,
           codeModeOnly: undefined,
-          codeModePersistent: undefined,
         },
       };
     }

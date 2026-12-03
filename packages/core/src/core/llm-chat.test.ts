@@ -774,6 +774,7 @@ describe('LlmChat', async () => {
   });
 
   it('projects live REPL names only after committed main-chat compaction', async () => {
+    chat.enableCodeModeSessionOwnership();
     const repl = new CodeModeSession();
     const mark = vi.spyOn(repl, 'markCompacted');
     vi.spyOn(repl, 'getCompactedBindingNames').mockImplementation(() =>
@@ -796,12 +797,13 @@ describe('LlmChat', async () => {
     );
     await sendSessionCollect('before compression', 'before');
     await sendCollect('background', 'background');
+    expect(mark).toHaveBeenCalledOnce();
     chat.isForkedChat = true;
     await sendSessionCollect('fork', 'fork');
     chat.isForkedChat = false;
-    expect(mark).not.toHaveBeenCalled();
-    await sendSessionCollect('continue', 'after');
     expect(mark).toHaveBeenCalledOnce();
+    await sendSessionCollect('continue', 'after');
+    expect(mark).toHaveBeenCalledTimes(2);
     for (const index of [0, 1, 2]) {
       expect(JSON.stringify(requestAt(index).contents)).not.toContain(notice);
     }
@@ -810,6 +812,7 @@ describe('LlmChat', async () => {
   });
 
   it('adds the binding list to the retry after reactive compaction', async () => {
+    chat.enableCodeModeSessionOwnership();
     const repl = new CodeModeSession();
     mockConfig.getCodeModeSession = () => repl;
     const mark = vi.spyOn(repl, 'markCompacted');
@@ -6282,6 +6285,7 @@ describe('LlmChat', async () => {
     });
 
     it('budgets the pending REPL list before committing a hard-rescue compaction', async () => {
+      chat.enableCodeModeSessionOwnership();
       const repl = new CodeModeSession();
       mockConfig.getCodeModeSession = () => repl;
       const mark = vi.spyOn(repl, 'markCompacted');

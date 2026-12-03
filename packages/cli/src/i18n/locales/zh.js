@@ -824,8 +824,8 @@ export default {
   // Settings Labels
   // ============================================================================
   'Tool Mode': '工具调用模式',
-  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.':
-    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。 安全模式和精简模式使用直接调用。',
   Direct: '直接调用',
   'Code Mode': '代码模式',
   'Persistent REPL': '持久化 REPL',

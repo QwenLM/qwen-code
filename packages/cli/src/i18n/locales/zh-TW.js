@@ -784,8 +784,8 @@ export default {
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     '要查看更改，必須重啟 Qwen Code。按 r 退出並立即應用更改。',
   'Tool Mode': '工具呼叫模式',
-  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.':
-    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。 安全模式與精簡模式使用直接呼叫。',
   Direct: '直接呼叫',
   'Code Mode': '程式碼模式',
   'Persistent REPL': '持久化 REPL',

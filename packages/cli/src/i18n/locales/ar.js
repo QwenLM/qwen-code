@@ -842,8 +842,8 @@ export default {
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'لرؤية التغييرات، يجب إعادة تشغيل Qwen Code. اضغط r للخروج وتطبيق التغييرات الآن.',
   'Tool Mode': 'وضع استدعاء الأدوات',
-  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.':
-    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية.',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية. يستخدم الوضع الآمن والوضع المجرّد استدعاء الأدوات المباشر.',
   Direct: 'استدعاء مباشر',
   'Code Mode': 'وضع الكود',
   'Persistent REPL': 'REPL مستمر',

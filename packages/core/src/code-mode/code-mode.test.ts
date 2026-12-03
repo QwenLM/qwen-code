@@ -392,7 +392,7 @@ describe('CodeModeOnly exposure', () => {
   });
 
   it('describes persistence only for the main session', () => {
-    const registry = registryWith(['exec'], {
+    const registry = registryWith(['exec', 'read_file'], {
       toolMode: 'repl',
     });
     expect(registry.getFunctionDeclarations()[0]?.description).toContain(
@@ -401,9 +401,16 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getFunctionDeclarations()[0]?.description).toContain(
       'var result = await load()',
     );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var rows = JSON.parse',
+    );
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).not.toContain('var result = await load()');
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec', 'read_file'])[0]
+        ?.description,
+    ).not.toContain('var rows = JSON.parse');
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).toContain('fresh isolated');
@@ -1292,6 +1299,24 @@ describe('isolated code mode host', () => {
       finishOld();
       finishNew();
       expect((await next).output).toBe('The exec cell has ended.\ncurrent');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('starts a clean session evaluator after a cell exceeds its CPU budget', async () => {
+    const session = new CodeModeSession();
+    try {
+      await run('var earlier = 7;', { session });
+      await expect(
+        run(
+          'let sum = 0; for (let i = 0; i < 1_000_000_000; i++) sum += i; text(sum);',
+          { session, timeoutMs: 50 },
+        ),
+      ).rejects.toThrow('The runtime was reset; session bindings were lost.');
+      expect(
+        (await run('text(typeof earlier); text(2 + 3)', { session })).output,
+      ).toBe('undefined\n5');
     } finally {
       session.dispose();
     }

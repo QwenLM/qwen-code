@@ -6,7 +6,7 @@
 
 用 `tools.mode` 选择一种工具调用模式。默认值 `direct` 让模型直接调用工具。`code_mode` 为每次 `exec` 创建新的 JavaScript 沙箱。`repl` 让主会话跨调用保留 JavaScript 对象、函数和词法绑定。在两种 JavaScript 模式下，子代理都使用各自经过筛选的工具，每次调用使用新的沙箱。
 
-每份配置先解析自己的模式，再按原有的作用域优先级合并。同一文件显式设置的 `tools.mode` 优先。旧配置 `tools.codeModeOnly: true` 对应 `code_mode`，同一文件还设置了 `tools.codeModePersistent: true` 时对应 `repl`。`tools.codeModeOnly: false` 对应 `direct`。
+每份配置先解析自己的模式，再按原有的作用域优先级合并。同一文件显式设置的 `tools.mode` 优先。旧配置 `tools.codeModeOnly: true` 对应 `code_mode`。选择持久化 REPL 时请设置 `tools.mode: "repl"`。`tools.codeModeOnly: false` 对应 `direct`。
 
 ## 运行时与归属
 
@@ -16,7 +16,7 @@ Prime Agent 在同一个 Python 命名空间里运行多个单元，由宿主处
 
 ## 工具调用与验证
 
-主会话的默认 REPL 系统提示给出两次调用的示例。第一次读取 JSON 文件，将解析结果保存在 `rows` 中并输出总数。第二次直接筛选保留的记录，输出错误条数。
+主会话持久化 `exec` 的工具描述给出两次调用的示例。第一次读取 JSON 文件，将解析结果保存在 `rows` 中并输出总数。第二次直接筛选保留的记录，输出错误条数。
 
 恢复会话后，主会话的首个新模型请求会说明历史记录里的绑定已清空。提示跟随新建的求值器，重新加载同一个会话 ID 也会触发。首次启动和上下文压缩不会触发。持久化模式的 `exec` 描述给出同名顶层 `var` 的用法，便于异步初始化失败后重试。
 

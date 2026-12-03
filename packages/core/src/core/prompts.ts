@@ -271,7 +271,6 @@ export function getCustomSystemPrompt(
 export interface PromptToolSurface {
   declaredTools?: ReadonlySet<string>;
   agentReachable?: boolean;
-  persistentExec?: boolean;
   executionSandboxFilesystem?: 'read-only' | 'workspace-write';
   executionSandboxBackend?: 'bwrap' | 'landlock';
   executionSandboxNetwork?: 'open' | 'closed';
@@ -459,16 +458,10 @@ function getToolGuidanceSection(
     ? `'${ToolNames.TODO_WRITE}', '${ToolNames.AGENT}' and the other direct controls`
     : `'${ToolNames.AGENT}' and the other direct controls`;
   if (codeModeOnly) {
-    const replGuidance = surface?.persistentExec
-      ? `- **Reuse data across calls:** In the main session's persistent REPL, keep intermediate data in top-level variables and print only what you need for the next decision.
-  - First exec, count the entries in a small JSON array: \`var rows = JSON.parse((await tools.${ToolNames.READ_FILE}({ file_path: '/path/to/events.json' })).output); text(rows.length);\`
-  - Later exec, count errors in the same data: \`text(rows.filter(row => row.level === 'error').length);\`
-`
-      : '';
     return `
 ## Using Your Tools
 - **Calling Convention:** Ordinary tools exist only inside '${ToolNames.EXEC}', as \`tools.<jsName>(args)\`. Every other tool declared to you — ${directControls} — is called directly and is not reachable through \`tools\`.
-${replGuidance}- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
+- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
 - **Prefer Dedicated Tools:** Do NOT use \`tools.${ToolNames.SHELL}\` to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
   - To read files use \`tools.${ToolNames.READ_FILE}\` instead of cat, head, tail, or sed
   - To edit files use \`tools.${ToolNames.EDIT}\` instead of sed or awk
@@ -1075,16 +1068,18 @@ model: [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.SHELL}
 user: Refactor the auth logic in src/auth.py to use the requests library instead of urllib.
 model: I'll inspect the source, tests, and dependencies. Independent reads go in one program.
 [tool_call: ${ToolNames.EXEC} with source:
-const results = await Promise.allSettled([
-  tools.${ToolNames.GLOB}({ pattern: 'tests/test_auth.py' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/requirements.txt' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/src/auth.py' }),
-]);
-for (const [index, result] of results.entries()) {
-  if (result.status === 'fulfilled') {
-    text({ index, output: result.value.output });
-  } else {
-    text({ index, error: String(result.reason) });
+{
+  const results = await Promise.allSettled([
+    tools.${ToolNames.GLOB}({ pattern: 'tests/test_auth.py' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/requirements.txt' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/src/auth.py' }),
+  ]);
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      text({ index, output: result.value.output });
+    } else {
+      text({ index, error: String(result.reason) });
+    }
   }
 }
 ]
@@ -1095,8 +1090,10 @@ for (const [index, result] of results.entries()) {
 [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.EDIT}({ file_path: '/path/to/src/auth.py', old_string: '(exact old code)', new_string: '(new code)' });]
 Running the project's checks...
 [tool_call: ${ToolNames.EXEC} with source:
-const checks = await tools.${ToolNames.SHELL}({ command: 'ruff check src/auth.py && pytest' });
-text(checks.output);
+{
+  const checks = await tools.${ToolNames.SHELL}({ command: 'ruff check src/auth.py && pytest' });
+  text(checks.output);
+}
 ]
 (After verification passes)
 Refactored the auth logic; the linter and tests passed.
@@ -1107,16 +1104,18 @@ user: Write tests for someFile.ts
 model:
 I'll read the source and an existing test, and check whether the target test file exists.
 [tool_call: ${ToolNames.EXEC} with source:
-const results = await Promise.allSettled([
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.ts' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/existingTest.test.ts' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.test.ts' }),
-]);
-for (const [index, result] of results.entries()) {
-  if (result.status === 'fulfilled') {
-    text({ index, output: result.value.output });
-  } else {
-    text({ index, error: String(result.reason) });
+{
+  const results = await Promise.allSettled([
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.ts' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/existingTest.test.ts' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.test.ts' }),
+  ]);
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      text({ index, output: result.value.output });
+    } else {
+      text({ index, error: String(result.reason) });
+    }
   }
 }
 ]
@@ -1124,8 +1123,10 @@ for (const [index, result] of results.entries()) {
 [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.WRITE_FILE}({ file_path: '/path/to/someFile.test.ts', content: '(test code content)' });]
 (After confirming the project's test command)
 [tool_call: ${ToolNames.EXEC} with source:
-const result = await tools.${ToolNames.SHELL}({ command: 'npm run test' });
-text(result.output);
+{
+  const result = await tools.${ToolNames.SHELL}({ command: 'npm run test' });
+  text(result.output);
+}
 ]
 (After verification passes)
 Added the tests; the project's test command passed.

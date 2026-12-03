@@ -1231,22 +1231,29 @@ describe('Gemini Client (client.ts)', () => {
       return { freshClient, firstChat };
     };
 
-    it('arms the REPL notice once when a fresh evaluator replaces the one for the same session ID', async () => {
-      let repl = new CodeModeSession();
-      mockConfig.getCodeModeSession = () => repl;
-      const liveClient = await initializedClient();
-      expect(repl.resumeNoticePending).toBe(false);
+    it.each(['local', 'managed'] as const)(
+      'arms the REPL notice once on a fresh evaluator during %s resume',
+      async (source) => {
+        let repl = new CodeModeSession();
+        mockConfig.getCodeModeSession = () => repl;
+        const liveClient = await initializedClient();
+        expect(repl.resumeNoticePending).toBe(false);
 
-      vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
-        resumedSession([]),
-      );
-      repl = new CodeModeSession();
-      await liveClient.initialize();
-      expect(repl.resumeNoticePending).toBe(true);
-      repl.resumeNoticePending = false;
-      await liveClient.initialize();
-      expect(repl.resumeNoticePending).toBe(false);
-    });
+        if (source === 'managed') {
+          restoreFromRuntime({ apiHistory: [], uiTelemetryEvents: [] });
+        } else {
+          vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
+            resumedSession([]),
+          );
+        }
+        repl = new CodeModeSession();
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(true);
+        repl.resumeNoticePending = false;
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(false);
+      },
+    );
 
     it('binds the clock to the resumed conversation after successful initialization', async () => {
       const data = resumedSession([])!;
@@ -15732,7 +15739,6 @@ Other open files:
         {
           declaredTools: new Set(),
           agentReachable: false,
-          persistentExec: false,
           executionSandboxFilesystem: undefined,
           executionSandboxBackend: undefined,
           executionSandboxNetwork: undefined,

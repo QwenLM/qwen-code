@@ -2798,6 +2798,7 @@ export class LlmChat {
    * only the chat owning the authoritative session may.
    */
   isForkedChat = false;
+  private ownsCodeModeSession = false;
 
   /**
    * Reset both partial-push markers in lockstep. Every history-mutation
@@ -2867,6 +2868,16 @@ export class LlmChat {
         const provenance = getToolOutputProvenance(part);
         if (provenance) this.injectedToolResults.add(provenance);
       }
+  }
+
+  enableCodeModeSessionOwnership(): void {
+    this.ownsCodeModeSession = true;
+  }
+
+  private markCodeModeCompacted(): void {
+    if (this.ownsCodeModeSession && !this.isForkedChat) {
+      this.config.getCodeModeSession?.()?.markCompacted();
+    }
   }
 
   enableManualPlanExitNotices(): void {
@@ -3377,6 +3388,7 @@ export class LlmChat {
         });
       }
       this.setHistory(newHistory, this.completedToolCallIds);
+      if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
       try {
@@ -4452,12 +4464,7 @@ export class LlmChat {
               this.getHistoryShallow().length,
             completedToolCallIds: this.completedToolCallIds,
           });
-        }
-
-        if (
-          compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
-        ) {
-          repl?.markCompacted();
+          this.markCodeModeCompacted();
         }
 
         if (this.manualPlanExitNoticesEnabled) {
@@ -5461,7 +5468,6 @@ export class LlmChat {
                     reactiveInfo.compressionStatus ===
                     CompressionStatus.COMPRESSED
                   ) {
-                    repl?.markCompacted();
                     // No-op today: tryCompress's setHistory has already
                     // cleared the marker. Kept for uniformity with the
                     // other retry branches in case a future in-place

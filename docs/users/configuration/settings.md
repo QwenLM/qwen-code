@@ -414,7 +414,7 @@ Choose a value for `tools.mode` in `settings.json` or select **Tool Mode** in `/
 | `code_mode`        | The model invokes ordinary tools through `exec`. Each call starts a fresh JavaScript sandbox. |
 | `repl`             | The main conversation reuses its JavaScript sandbox across `exec` calls.                      |
 
-Existing `tools.codeModeOnly: true` settings select `code_mode`. If the same file also sets `tools.codeModePersistent: true`, it selects `repl`. An explicit `tools.mode` takes precedence in that file.
+Existing `tools.codeModeOnly: true` settings select `code_mode`. Set `tools.mode: "repl"` to select the persistent session REPL. An explicit `tools.mode` takes precedence over `tools.codeModeOnly` in that file.
 
 In `repl` mode, one call can define `let n = await Promise.resolve(20)`, and the next can run `text(n + 22)`. Use `text()` to print a result and `exit()` to finish early. Send `.reset` as the entire cell to clear the runtime while keeping the conversation. Loading a session or cancelling a running cell also clears it. Subagents use fresh runtimes.
 

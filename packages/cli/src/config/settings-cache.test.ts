@@ -113,7 +113,6 @@ describe('loadSettingsCached', () => {
     [{ codeModeOnly: true }, { mode: 'repl' }, 'repl'],
     [{}, { mode: 'direct', codeModeOnly: true }, 'direct'],
     [{}, { codeModeOnly: true }, 'code_mode'],
-    [{}, { codeModeOnly: true, codeModePersistent: true }, 'repl'],
   ] as const)(
     'resolves tool mode per scope (%j, %j)',
     (user, workspace, mode) => {
@@ -141,8 +140,8 @@ describe('loadSettingsCached', () => {
         workspaceSettingsPath(),
         versioned({
           tools: {
+            mode: 'repl',
             codeModeOnly: true,
-            codeModePersistent: true,
             freeform: true,
           },
         }),

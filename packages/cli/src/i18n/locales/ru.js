@@ -2628,8 +2628,8 @@ export default {
   'The local video could not be attached for /learn.':
     'Не удалось прикрепить локальное видео для /learn.',
   'Tool Mode': 'Режим вызова инструментов',
-  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.':
-    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе.',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе. В безопасном и минимальном режимах инструменты вызываются напрямую.',
   Direct: 'Прямой вызов',
   'Code Mode': 'Режим кода',
   'Persistent REPL': 'REPL с сохранением состояния',

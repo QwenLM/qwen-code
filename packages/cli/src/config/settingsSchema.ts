@@ -3195,7 +3195,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: 'direct',
         description:
-          'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session.',
+          'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
         showInDialog: true,
         options: [
           { value: 'direct', label: 'Direct' },

@@ -6345,7 +6345,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟用內建 list_directory 工具。預設關閉；當它被顯式列入 coreTools 白名單（--core-tools / tools.core）時會自動啟用。',
   'settings.label.tools.mode': '工具呼叫模式',
   'settings.description.tools.mode':
-    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。',
+    '直接呼叫、在獨立沙箱執行程式碼，或在主工作階段保留 REPL 變數。安全和精簡模式直接呼叫。',
   'settings.option.tools.mode.direct': '直接呼叫',
   'settings.option.tools.mode.code_mode': '程式碼模式',
   'settings.option.tools.mode.repl': '持久化 REPL',

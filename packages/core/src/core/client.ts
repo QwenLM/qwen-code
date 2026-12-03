@@ -709,7 +709,6 @@ export function getMainSessionBaseSystemPrompt(
         {
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
-          persistentExec: !!config.getCodeModeSession?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:
@@ -3287,6 +3286,7 @@ export class LlmClient {
         this.getMainSessionSystemInstruction(model),
       );
       chat.enableManualPlanExitNotices();
+      chat.enableCodeModeSessionOwnership();
       chat.enablePermissionContext();
       chat.setCompressionObserver(
         this.compressionObserver,
@@ -6778,7 +6778,6 @@ export class LlmClient {
       customInstructions ? { customInstructions } : undefined,
     );
     if (info.compressionStatus === CompressionStatus.COMPRESSED) {
-      this.config.getCodeModeSession?.()?.markCompacted();
       const compressedHistory =
         previousChat.getHistoryShallow?.() ?? previousChat.getHistory();
       await this.startChat(compressedHistory, SessionStartSource.Compact);

@@ -1033,7 +1033,7 @@ describe('main-session style: reminder decision matches prompt section', () => {
   });
 
   it.each(['direct', 'code_mode', 'repl'] as const)(
-    'shows the cross-call example only for a live REPL (%s)',
+    'leaves evaluator-specific guidance to the tool declaration (%s)',
     (mode) => {
       const session = mode === 'repl' ? new CodeModeSession() : undefined;
       const config = {
@@ -1045,12 +1045,8 @@ describe('main-session style: reminder decision matches prompt section', () => {
         getCodeModeSession: () => session,
       };
       const prompt = getMainSessionBaseSystemPrompt(config);
-      expect(prompt.includes('text(rows.length);')).toBe(mode === 'repl');
-      expect(
-        prompt.includes(
-          "text(rows.filter(row => row.level === 'error').length);",
-        ),
-      ).toBe(mode === 'repl');
+      expect(prompt).not.toContain('text(rows.length);');
+      expect(prompt).not.toContain('Reuse data across calls');
     },
   );
 

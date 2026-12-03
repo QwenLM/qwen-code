@@ -1600,7 +1600,7 @@
           "description": "Linux tool execution confinement. Operator scopes only; workspace settings cannot override it. Model/auth/session traffic stays on the host."
         },
         "mode": {
-          "description": "Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Options: direct, code_mode, repl",
+          "description": "Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools. Options: direct, code_mode, repl",
           "enum": [
             "direct",
             "code_mode",

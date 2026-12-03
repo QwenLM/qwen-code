@@ -6,7 +6,7 @@
 
 The `tools.mode` setting selects one of three modes. In `direct` (the default), the model calls tools directly. In `code_mode`, each `exec` call starts a fresh JavaScript sandbox. In `repl`, the main conversation keeps JavaScript objects, functions and lexical bindings between calls. Subagents use their own filtered tools and a fresh sandbox per call in either JavaScript mode.
 
-Each settings file resolves its mode before the usual scope precedence is applied. An explicit `tools.mode` wins within its file. A legacy `tools.codeModeOnly` value of `true` selects `code_mode`, or `repl` if the same file also sets `tools.codeModePersistent` to `true`. A legacy value of `false` selects `direct`.
+Each settings file resolves its mode before the usual scope precedence is applied. An explicit `tools.mode` wins within its file. A legacy `tools.codeModeOnly` value of `true` selects `code_mode`. Set `tools.mode: "repl"` to select the persistent REPL. A legacy value of `false` selects `direct`.
 
 ## Runtime and ownership
 
@@ -16,7 +16,7 @@ The session Config owns a lazily started child. Cells run sequentially in a shar
 
 ## Tool calls and verification
 
-The default main-session REPL system prompt shows two calls on the same JSON file. The first reads and parses the file into `rows` and prints the total count. The second filters the retained rows and prints the error count.
+The main-session persistent `exec` description shows two calls on the same JSON file. The first reads and parses the file into `rows` and prints the total count. The second filters the retained rows and prints the error count.
 
 On resume, the first new main-session model request explains that bindings from restored history are unavailable. The notice is scoped to the new evaluator, including a reload of the same session ID. Fresh sessions and context compaction do not trigger it. The persistent `exec` description shows how to retry an awaited initializer with a top-level `var` of the same name.
 
