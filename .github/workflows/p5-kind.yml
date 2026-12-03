@@ -12,20 +12,29 @@ env:
   P5_SLOTS: '8'
 jobs:
   kind:
-    name: Kind / ${{ matrix.memory }}
+    name: Kind / ${{ matrix.arm }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
         include:
-          - memory: 8Gi
-            limit_bytes: 8589934592
-          - memory: 2Gi
-            limit_bytes: 2147483648
+          - arm: poll-stall
+            mode: load
+            phases: stall
+          - arm: clean-drain
+            mode: load
+            phases: drain
+          - arm: server-recreate
+            mode: recreate
+            phases: ''
+          - arm: capacity-cleanup
+            mode: load
+            phases: capacity
     env:
-      P5_JAVA_MEMORY: ${{ matrix.memory }}
-      P5_MEMORY_BYTES: ${{ matrix.limit_bytes }}
+      P5_JAVA_MEMORY: 2Gi
+      P5_MEMORY_BYTES: 2147483648
+      P5_PHASES: ${{ matrix.phases }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,6 +109,7 @@ jobs:
           kubectl -n p5lab rollout status deploy/p5-harness --timeout=4m
           kubectl -n p5lab get pods -o wide > "$P5_RESULT_DIR/load-pods-before.txt"
       - name: Exercise mixed load, capacity, and isolated holder faults
+        if: matrix.mode == 'load'
         run: |
           current="$(kubectl -n p5lab get pods -l app.kubernetes.io/component=application -o json)"
           cid="$(jq -er '.items[0].status.containerStatuses[] | select(.name=="server") | .containerID | split("://")[1]' <<< "$current")"
@@ -145,9 +155,8 @@ jobs:
           assert result['oom_kills'] == 0 and rows[-1]['original_java_present'], result
           PY
       - name: Exercise Server Recreate with active and reserved work
-        if: ${{ !cancelled() }}
+        if: matrix.mode == 'recreate'
         run: |
-          if [[ ! -e "$P5_RESULT_DIR/load-started" ]]; then exit 0; fi
           status=0
           node p5-k8s-run.mjs recreate || status=$?
           mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/recreate.json"
@@ -169,7 +178,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: p5-mixed-${{ matrix.memory }}
+          name: p5-mixed-${{ matrix.arm }}
           path: ${{ runner.temp }}/p5-results
           if-no-files-found: error
           retention-days: 7

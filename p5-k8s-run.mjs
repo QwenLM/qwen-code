@@ -182,7 +182,12 @@ async function close(session) {
 }
 async function oneText(session, stream, label) {
   const turn = await submit(session, marker(label));
-  const start = await stream.next(matches(turn.id, 'turn.started'), 'started ' + turn.id);
+  const start = await stream.next(row => matches(turn.id)(row)
+    && (row.event.type === 'turn.started' || terminal(row.event)), 'started or terminal ' + turn.id, 135_000);
+  if (start.event.type !== 'turn.started') {
+    const {result} = await request('GET', routeFor(session) + '/turns/' + turn.id);
+    throw Error(`${session}/${turn.id} settled before starting: ${result.error_code ?? start.event.type}`);
+  }
   const text = await stream.next(matches(turn.id, 'item.output_text.delta'), 'text ' + turn.id);
   await complete(stream, turn.id);
   return {start: Math.max(0, start.at - turn.at), text: Math.max(0, text.at - turn.at)};
@@ -357,6 +362,7 @@ async function held(type) {
 }
 async function fullAndUnclaimed() {
   const holders = [];
+  const extra = [];
   const count = Number(process.env.P5_SLOTS) * 2;
   try {
     const settled = await Promise.allSettled(Array.from({length: count}, () => held('HOLD')));
@@ -366,7 +372,6 @@ async function fullAndUnclaimed() {
     const byHarness = Object.fromEntries([...new Set(rows.map(row => row.instance))].map(id =>
       [id, rows.filter(row => row.instance === id).length]));
     assert.deepEqual(Object.values(byHarness).sort(), [count / 2, count / 2]);
-    const extra = [];
     const oldestSamples = [];
     const zeroSlotsStart = Date.now();
     for (let j = 0; j < 40; j += 10) {
@@ -399,16 +404,20 @@ async function fullAndUnclaimed() {
       }));
       return {queued: statuses.length, occupants: byHarness, gauges: oldestSamples};
     } finally {
-      await Promise.all(extra.map(item => item.stream.close()));
+      await Promise.all(extra.map(async item => {
+        try { await close(item.session); } finally { await item.stream.close(); }
+      }));
     }
   } finally {
-    await Promise.allSettled(holders.map(async item => {
+    const results = await Promise.allSettled(holders.map(async item => {
       try {
         await modelRoute('release', item.prompt);
         await complete(item.stream, item.turn.id);
         await close(item.session);
       } finally {await item.stream.close();}
     }));
+    const failures = results.filter(result => result.status === 'rejected');
+    assert.equal(failures.length, 0, failures.map(result => result.reason.message).join('; '));
   }
 }
 
@@ -680,7 +689,10 @@ try {
     if (phaseSelection.has('steady')) await phase('steady', () => loadText('steady', 4, 600));
     if (phaseSelection.has('burst')) await phase('burst', () => loadText('burst', 8, 0));
     if (phaseSelection.has('signals')) await phase('held-signals', signals);
-    if (phaseSelection.has('capacity')) await phase('full-and-no-slot', fullAndUnclaimed);
+    if (phaseSelection.has('capacity')) {
+      await phase('full-and-no-slot', fullAndUnclaimed);
+      await phase('post-capacity-smoke', () => runSmoke({baseUrl: api, signingKey, tenant, actor, timeoutMs: 150_000}));
+    }
     if (phaseSelection.has('stall')) await phase('poll-stall', () => fault('stall'));
     if (phaseSelection.has('drain')) await phase('clean-drain', () => fault('drain'));
   }
