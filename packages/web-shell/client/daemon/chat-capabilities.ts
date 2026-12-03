@@ -180,6 +180,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_reload: [],
   workspace_model_reload: [],
   channel_delivery: [],
+  scheduled_task_multi_delivery: [],
   channel_reload: [],
   channel_control: [],
   channel_management: [],
