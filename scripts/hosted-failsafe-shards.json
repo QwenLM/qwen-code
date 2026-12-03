@@ -9,6 +9,7 @@
     "com.alibaba.qwen.code.managedagent.workspace.runtime.HostedWorkspaceRecoveryWorkerIT"
   ],
   "runtime-relay": [
+    "com.alibaba.qwen.code.managedagent.HostedAcpIT",
     "com.alibaba.qwen.code.managedagent.HostedCleanupRetentionMySqlIT",
     "com.alibaba.qwen.code.managedagent.HostedCommittedEventLineReplayIT",
     "com.alibaba.qwen.code.managedagent.HostedConcurrentTurnBurstMySqlIT",
