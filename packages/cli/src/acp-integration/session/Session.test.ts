@@ -69957,7 +69957,10 @@ describe('Session', () => {
       await vi.waitFor(() =>
         expect(mockClient.extNotification).toHaveBeenCalledWith(
           'qwen/notify/session/prompt-suggestion',
-          expect.objectContaining({ suggestion: 'run the tests', suggestions: [] }),
+          expect.objectContaining({
+            suggestion: 'run the tests',
+            suggestions: [],
+          }),
         ),
       );
       expect(generateMock).toHaveBeenCalledOnce();
@@ -70006,7 +70009,10 @@ describe('Session', () => {
       await vi.waitFor(() => {
         expect(logMock).toHaveBeenCalledWith(
           mockConfig,
-          expect.objectContaining({ outcome: 'suppressed', reason: 'filtered' }),
+          expect.objectContaining({
+            outcome: 'suppressed',
+            reason: 'filtered',
+          }),
         );
       });
       expect(generateMock).toHaveBeenCalledOnce();

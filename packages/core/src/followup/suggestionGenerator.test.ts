@@ -949,11 +949,16 @@ describe('generatePromptSuggestion with count > 1', () => {
         getModel: vi.fn(() => 'main-model'),
         getSessionId: vi.fn(() => 'test-session'),
       } as unknown as Config;
-      return generatePromptSuggestion(config, conversationHistory, {
-        aborted: false,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      } as unknown as AbortSignal, { enableCacheSharing: true, count });
+      return generatePromptSuggestion(
+        config,
+        conversationHistory,
+        {
+          aborted: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        } as unknown as AbortSignal,
+        { enableCacheSharing: true, count },
+      );
     }
 
     beforeEach(() => {
@@ -979,9 +984,9 @@ describe('generatePromptSuggestion with count > 1', () => {
         };
       };
       expect(forked.jsonSchema.properties.suggestions).toBeDefined();
-      expect(
-        forked.jsonSchema.properties.suggestions?.description,
-      ).toContain('2');
+      expect(forked.jsonSchema.properties.suggestions?.description).toContain(
+        '2',
+      );
       expect(
         forked.jsonSchema.properties.suggestions?.description,
       ).not.toContain('{count}');

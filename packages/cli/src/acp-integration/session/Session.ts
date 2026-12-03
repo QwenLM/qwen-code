@@ -7048,8 +7048,7 @@ export class Session implements SessionContext {
         }
 
         // Only an explicit false opts out. Merged settings omit schema defaults.
-        const enableCacheSharing =
-          liveUiSettings?.enableCacheSharing !== false;
+        const enableCacheSharing = liveUiSettings?.enableCacheSharing !== false;
         // Clamp before deciding which face to generate: the schema permits
         // fractional / out-of-range values, and the generator clamps too, so
         // an unclamped `> 1` check here would request chips the generator then

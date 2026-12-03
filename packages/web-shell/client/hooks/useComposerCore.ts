@@ -6803,7 +6803,8 @@ export function useComposerCore(
           return;
         }
         const currentDraft = readDraft();
-        if (currentDraft !== undefined && currentDraft !== draftAtSubmit) return;
+        if (currentDraft !== undefined && currentDraft !== draftAtSubmit)
+          return;
         commitAccepted();
       });
       if (accepted !== false) {

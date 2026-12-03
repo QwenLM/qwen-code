@@ -7752,10 +7752,9 @@ describe('ChatEditor mobile composer actions', () => {
     expect(mouseDown.defaultPrevented).toBe(true);
 
     act(() => chips[1]!.click());
-    expect(composerCoreState.selectFollowupChip).toHaveBeenCalledExactlyOnceWith(
-      'group by due date',
-      onDismissFollowup,
-    );
+    expect(
+      composerCoreState.selectFollowupChip,
+    ).toHaveBeenCalledExactlyOnceWith('group by due date', onDismissFollowup);
   });
 
   it('submits a chip once without touching the existing draft or attachments', () => {
