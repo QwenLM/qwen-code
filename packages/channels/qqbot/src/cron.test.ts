@@ -1251,6 +1251,31 @@ describe('disconnect cron cleanup', () => {
 
     expect(pvt['_inCronFlow']).toBe(0);
   });
+
+  it('accounts for cron text waiting for retry when disconnect cancels the timer', async () => {
+    const ch = makeChannel();
+    const pvt = ch as unknown as Record<string, unknown>;
+    pvt['_ready'] = true;
+    pvt['_inCronFlow'] = 1;
+    mockSendQQMessage.mockRejectedValueOnce(
+      new DeliveryError('RATE_LIMITED', 'rate limited'),
+    );
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      triggerTextChunk('sess-retry', 'queued for retry');
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mockSendQQMessage).toHaveBeenCalledTimes(1);
+      (ch as unknown as { disconnect: () => void }).disconnect();
+      expect(stderr.mock.calls.map(([text]) => text).join('')).toContain(
+        'Disconnect: discarding 1 buffered cron message(s)',
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockSendQQMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
