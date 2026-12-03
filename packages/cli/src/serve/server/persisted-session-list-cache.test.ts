@@ -592,13 +592,68 @@ describe('PersistedSessionListCache', () => {
       expect(watchers).toHaveLength(2);
       expect(watchers[1]?.closed).toBe(false);
 
-      // An invalidated watcher that receives no follow-up lookup closes after
-      // watchedTtlMs so idle workspaces never leak OS watchers.
+      // An invalidated watcher that receives no follow-up lookup closes at the
+      // original watchedTtlMs deadline even if background file events or
+      // repeated invalidate() calls keep arriving while idle.
       watchers[1]!.emit('later.jsonl');
       expect(watchers[1]?.closed).toBe(false);
-      await vi.advanceTimersByTimeAsync(30_001);
+      await vi.advanceTimersByTimeAsync(10_000);
+      watchers[1]!.emit('bg-write-1.jsonl');
+      cache.invalidate(SCOPE);
+      expect(watchers[1]?.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      watchers[1]!.emit('bg-write-2.jsonl');
+      expect(watchers[1]?.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_001);
       expect(watchers[1]?.closed).toBe(true);
       cache.clear();
+    });
+
+    it('reclaims an idle real fs.watch handle at the original deadline despite continuous writes and invalidations', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-idle-reclaim-'),
+      );
+      let closeCalls = 0;
+      const origWatch = fs.watch.bind(fs);
+      const watchSpy = vi.spyOn(fs, 'watch').mockImplementation(((
+        ...args: Parameters<typeof fs.watch>
+      ) => {
+        const watcher = origWatch(...args);
+        const origClose = watcher.close.bind(watcher);
+        watcher.close = () => {
+          closeCalls += 1;
+          return origClose();
+        };
+        return watcher;
+      }) as typeof fs.watch);
+      const cache = new PersistedSessionListCache(100, 50_000, {
+        watchedTtlMs: 350,
+      });
+      try {
+        const target = path.join(tempDir, 'active-session.jsonl');
+        fs.writeFileSync(target, '{"line":1}\n');
+        await cache.lookup(SCOPE, async () => snapshot(), { watchDir: tempDir })
+          .promise;
+        expect(closeCalls).toBe(0);
+
+        // First write/invalidation transitions the slot to idle (350ms deadline).
+        fs.appendFileSync(target, '{"line":2}\n');
+        cache.invalidate(SCOPE);
+        expect(closeCalls).toBe(0);
+
+        // Repeated background writes + invalidate() every 100ms must NOT extend
+        // the idle deadline when no follow-up lookup arrives.
+        for (let step = 0; step < 5; step++) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          fs.appendFileSync(target, `{"line":${step + 3}}\n`);
+          cache.invalidate(SCOPE);
+        }
+        expect(closeCalls).toBe(1);
+      } finally {
+        cache.clear();
+        watchSpy.mockRestore();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
 
     it('closes a parked same-dir watcher if a subsequent reload omits watchDir', async () => {

@@ -105,7 +105,7 @@
   - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
   - 扫描前后的目录指纹比对与 `slot.generation` 递增双重拦截 `inFlight` 期间的外部写入，避免将潜在陈旧快照装入缓存。
   - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
-  - 同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄，避免在刷新请求中同步调用 macOS FSEvents `FSWatcher.close()` 阻塞整个 daemon 事件循环；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或失效后空闲超时（`watchedTtlMs`）时，可靠关闭并按需重新绑定或释放 watcher。
+  - 同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄，避免在刷新请求中同步调用 macOS FSEvents `FSWatcher.close()` 阻塞整个 daemon 事件循环；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
   - 若 `fs.watch` 抛错或触发 `error` 事件，立即关闭 watcher 并 fail-closed 退回 `2_000 ms` `ttlMs`；在条目过期、淘汰或 `cache.clear()` 时可靠关闭全部 watcher，杜绝 fd 泄漏。
 
 ## 设计决策与权衡

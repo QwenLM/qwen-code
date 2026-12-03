@@ -33,7 +33,7 @@ import type {
 } from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
-  invalidateWorkspaceSessionListCache,
+  clearPersistedSessionListCacheForTest,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -84,15 +84,11 @@ describe('merged session catalog pagination', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     resetSessionTranscriptIndexCacheForTest();
+    clearPersistedSessionListCacheForTest();
     abortHarness.controller = undefined;
     abortHarness.beforeRead = undefined;
     await fs.rm(directory, { recursive: true, force: true });
-    invalidateWorkspaceSessionListCache({
-      runtimeBaseDir,
-      workspaceCwd,
-      archiveStates: ['active', 'archived'],
-    });
-  });
+  }, 30_000);
 
   function summary(index: number): BridgeSessionSummary {
     return {
@@ -1932,13 +1928,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    clearPersistedSessionListCacheForTest();
     await fs.rm(directory, { recursive: true, force: true });
-    invalidateWorkspaceSessionListCache({
-      runtimeBaseDir,
-      workspaceCwd,
-      archiveStates: ['active', 'archived'],
-    });
-  });
+  }, 30_000);
 
   it('reads worktree.baseCommit from worktreeBase, not originalHeadCommit, for restart survivors', async () => {
     // enrichWorktreeSidecars is the sole producer of worktree meta for sessions

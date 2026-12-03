@@ -588,10 +588,14 @@ export class PersistedSessionListCache {
 
   private armWatcherIdleTimer(key: string, slot: CacheSlot): void {
     const watcher = slot.watcher;
-    if (!watcher || slot.value !== undefined || slot.inFlight !== undefined) {
+    if (
+      !watcher ||
+      watcher.idleTimer !== undefined ||
+      slot.value !== undefined ||
+      slot.inFlight !== undefined
+    ) {
       return;
     }
-    this.clearWatcherIdleTimer(watcher);
     const idleTimer = setTimeout(() => {
       const current = this.slots.get(key);
       if (

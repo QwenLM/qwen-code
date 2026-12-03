@@ -190,6 +190,10 @@ export function invalidateWorkspaceSessionListCache(
   }
 }
 
+export function clearPersistedSessionListCacheForTest(): void {
+  persistedSessionListCache.clear();
+}
+
 export class InvalidCursorError extends Error {
   constructor(
     cursor: string,
