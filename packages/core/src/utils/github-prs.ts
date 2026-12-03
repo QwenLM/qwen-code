@@ -397,7 +397,12 @@ export function ghRepoArgHost(repo: string): string | undefined {
       .toLowerCase()
       .replace(/^www\./, '');
   } catch {
-    return undefined;
+    // The argv gate accepts shapes `new URL` rejects (an invalid punycode
+    // label, a port above 65535). Such a slug still names a host, so return
+    // the raw token: the trust gate then compares it and refuses. Returning
+    // undefined here would mean "hostless" to the caller and skip the gate,
+    // letting the raw host reach gh with the credential it holds.
+    return parts[0].toLowerCase().replace(/^www\./, '');
   }
 }
 

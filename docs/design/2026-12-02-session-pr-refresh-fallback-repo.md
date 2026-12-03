@@ -160,8 +160,11 @@ window for good. Under the rotation it is therefore written only for the
 repository the **closing-issue leg** addressed this sweep — never for another
 repository whose turn has not come, and never for a port-bearing repository
 whose issues cannot be looked up at all. Those bindings keep `issues`
-undefined, so a later sweep still reaches them. The same holds when the window
-was consulted but yielded nothing addressable at all — every host refused, or
+undefined, so a later sweep still reaches them. The comparison uses the
+**port-kept** selector, not the port-stripped identity key: `host/o/r` and
+`host:8443/o/r` are one repository for identity but two endpoints for a query,
+and the numbers sent to the issue leg are scoped the same way. The same holds
+when the window was consulted but yielded nothing addressable at all — every host refused, or
 every entry port-bearing: no lookup answered for any repository, so nothing is
 converged. A workspace that resolves its own GitHub repository never consults
 the window and keeps the pre-existing convergence rule unchanged.
@@ -180,6 +183,10 @@ slug is left to the argv gate so it keeps its own `invalid_repo` answer.
 
 The host is compared in `URL.host` spelling (`ghRepoArgHost`), so an explicit
 default port names the same endpoint as the bare host instead of being refused.
+A slug the argv gate accepts but `new URL` rejects (an invalid punycode label, a
+port above 65535) still names a host: the helper returns the raw lowercased
+token so the gate compares it and refuses. Answering `undefined` there would
+read as "hostless" and skip the gate, forwarding the raw host to gh.
 The slug handed to the helper is canonicalised the same way
 (`canonicalGhRepoArg`): gh builds its API base from the selector's host
 verbatim, so `host:443` would reach `https://host:443/api/graphql` and GitHub

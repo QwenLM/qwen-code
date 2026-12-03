@@ -668,10 +668,12 @@ export async function refreshWorkspaceSessionPrStates(
   // consulted and nothing in it was addressable" — the latter must not
   // converge anything, because no lookup answered for any repository.
   let fallbackWindowConsulted = false;
-  // The repository the CLOSING-ISSUE leg actually addressed. Convergence is
-  // scoped to it, not to the listing's: a port-bearing repository can be listed
-  // but never looked up, and an empty snapshot is final.
-  let issuesRepoKey: string | undefined;
+  // The endpoint the CLOSING-ISSUE leg actually addressed, in the port-KEPT
+  // selector spelling. Convergence is scoped to it, not to the listing's and
+  // not to the port-stripped identity key: `host/o/r` and `host:8443/o/r` are
+  // two endpoints, a port-bearing repository can be listed but never looked
+  // up, and an empty snapshot is final.
+  let issuesSelector: string | undefined;
   let ignoredHosts: string[] | undefined;
   let repoUnresolved = false;
   if (aoneRepo) {
@@ -855,35 +857,62 @@ export async function refreshWorkspaceSessionPrStates(
     ];
     if (issueNumbers.length > 0) {
       assertGenerationOpen();
+      // Numbers grouped by the port-KEPT selector their binding names. The
+      // identity key drops the port, but two spellings are two endpoints: an
+      // answer from one must never retire a binding naming the other.
+      const numbersBySelector = new Map<string, Set<number>>();
+      for (const target of pendingNumbers) {
+        for (const entry of target.issueEntries) {
+          const selector = pullRequestRepoSelector(entry.url);
+          if (selector === undefined) continue;
+          let set = numbersBySelector.get(selector);
+          if (set === undefined) {
+            set = new Set<number>();
+            numbersBySelector.set(selector, set);
+          }
+          set.add(entry.number);
+        }
+      }
+      const scopeTo = (selector: string): number[] => {
+        const set = numbersBySelector.get(selector);
+        return set === undefined
+          ? []
+          : issueNumbers.filter((number) => set.has(number));
+      };
       // The list leg may already have named this sweep's repository: pass it
       // into the FIRST call, so a workspace that resolves nothing does not pay
       // a second doomed placeholder spawn every tick. A port-bearing selector
       // cannot serve this leg at all (`gh api --hostname` rejects a port).
       const knownRepo = portlessSelector(fallbackRepo);
+      const knownNumbers =
+        knownRepo === undefined ? issueNumbers : scopeTo(knownRepo);
       // Call shape stays three-argument when no repository is named, so a
       // healthy workspace's call is indistinguishable from the pre-fallback one.
-      let issuesResult =
-        knownRepo === undefined
-          ? await fetchGitHubPullRequestIssues(
-              runtime.workspaceCwd,
-              runtime.env.effectiveEnv,
-              issueNumbers,
-            )
-          : await fetchGitHubPullRequestIssues(
-              runtime.workspaceCwd,
-              runtime.env.effectiveEnv,
-              issueNumbers,
-              knownRepo,
-            );
-      if (knownRepo !== undefined) {
-        issuesRepoKey = selectorRepoKey(knownRepo);
+      let issuesResult: FetchGitHubPullRequestIssuesResult | undefined;
+      if (knownRepo === undefined) {
+        issuesResult = await fetchGitHubPullRequestIssues(
+          runtime.workspaceCwd,
+          runtime.env.effectiveEnv,
+          issueNumbers,
+        );
+      } else if (knownNumbers.length > 0) {
+        issuesResult = await fetchGitHubPullRequestIssues(
+          runtime.workspaceCwd,
+          runtime.env.effectiveEnv,
+          knownNumbers,
+          knownRepo,
+        );
+        issuesSelector = knownRepo;
         if (issuesResult.kind !== 'ok') {
           fallbackRepoFailed.push({ selector: knownRepo, leg: 'issues' });
         } else {
           fallbackRepoOk.push({ selector: knownRepo, leg: 'issues' });
         }
-      } else if (
+      }
+      if (
+        knownRepo === undefined &&
         fallbackRepo === undefined &&
+        issuesResult !== undefined &&
         isStructuralRepoFailure(issuesResult)
       ) {
         // The merged-only case (nothing pending) never ran the list leg. Skip
@@ -903,20 +932,10 @@ export async function refreshWorkspaceSessionPrStates(
           fallbackRepo = pick.selector;
           fallbackConsumed = pick.consumed;
           repoKey ??= selectorRepoKey(pick.selector);
-          // Only numbers of the addressed repository can resolve here; a
-          // same-numbered PR of another repository would come back NOT_FOUND
-          // and spend a lookup that cannot answer.
-          const addressed = selectorRepoKey(pick.selector);
-          const inRepo = new Set<number>();
-          for (const target of pendingNumbers) {
-            for (const entry of target.issueEntries) {
-              const selector = pullRequestRepoSelector(entry.url);
-              if (selector && selectorRepoKey(selector) === addressed) {
-                inRepo.add(entry.number);
-              }
-            }
-          }
-          const scoped = issueNumbers.filter((number) => inRepo.has(number));
+          // Only numbers whose binding names this exact endpoint can resolve
+          // here; another repository's — or another port's — same-numbered PR
+          // would come back NOT_FOUND and spend a lookup that cannot answer.
+          const scoped = scopeTo(pick.selector);
           if (scoped.length > 0) {
             assertGenerationOpen();
             issuesResult = await fetchGitHubPullRequestIssues(
@@ -925,7 +944,7 @@ export async function refreshWorkspaceSessionPrStates(
               scoped,
               pick.selector,
             );
-            issuesRepoKey = addressed;
+            issuesSelector = pick.selector;
             if (issuesResult.kind !== 'ok') {
               fallbackRepoFailed.push({
                 selector: pick.selector,
@@ -937,7 +956,7 @@ export async function refreshWorkspaceSessionPrStates(
           }
         }
       }
-      if (issuesResult.kind === 'ok') {
+      if (issuesResult?.kind === 'ok') {
         convergeMerged = true;
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
@@ -949,9 +968,10 @@ export async function refreshWorkspaceSessionPrStates(
           });
         }
       } else if (
-        issuesResult.kind === 'cli_unavailable' ||
-        issuesResult.kind === 'not_a_repo' ||
-        issuesResult.kind === 'repo_unresolved'
+        issuesResult !== undefined &&
+        (issuesResult.kind === 'cli_unavailable' ||
+          issuesResult.kind === 'not_a_repo' ||
+          issuesResult.kind === 'repo_unresolved')
       ) {
         convergeMerged = true;
       }
@@ -984,8 +1004,8 @@ export async function refreshWorkspaceSessionPrStates(
         entry.merged &&
         (convergeMerged || isForeign(entry.url)) &&
         (!fallbackWindowConsulted ||
-          (issuesRepoKey !== undefined &&
-            pullRequestKey(entry.url)?.repo === issuesRepoKey))
+          (issuesSelector !== undefined &&
+            pullRequestRepoSelector(entry.url) === issuesSelector))
       ) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. Open ones

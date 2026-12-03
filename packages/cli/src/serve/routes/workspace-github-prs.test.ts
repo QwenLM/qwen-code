@@ -845,6 +845,23 @@ describe('workspace GitHub PR routes', () => {
     expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
   });
 
+  it.each(['xn--x.localhost:8443/o/r', 'o.example.com:99999/o/r'])(
+    'refuses a slug the argv gate accepts but URL rejects: %s',
+    async (slug) => {
+      // isSafeGhRepoArg accepts these shapes and `new URL` throws on them. If
+      // the host helper answered undefined the route would read it as
+      // "hostless", skip the trust gate, and forward the raw host to gh with
+      // the credential it holds for that host.
+      const app = mount();
+      const response = await request(app).get(
+        `/workspaces/primary/github/prs/42/files?repo=${encodeURIComponent(slug)}`,
+      );
+      expect(response.status).toBe(400);
+      expect(response.body.code).toBe('invalid_pr_reference');
+      expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
+    },
+  );
+
   it('forwards the workspace effectiveEnv to the PR files helper', async () => {
     // A workspace whose GH_TOKEN comes from its overlay must run gh under that
     // identity, not the daemon host's; pin the env argument is the overlay.

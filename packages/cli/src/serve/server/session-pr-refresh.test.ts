@@ -1999,6 +1999,81 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
   });
 
+  it('never lets one endpoint retire a merged binding naming another port of the same host', async () => {
+    // `host/o/r` and `host:8443/o/r` are one repository for identity but two
+    // endpoints for a query. The port-stripped key would let the 443 answer
+    // write a FINAL empty snapshot for the :8443 binding nobody looked up.
+    const ghConfig = await fsp.mkdtemp(path.join(os.tmpdir(), 'pr-gh-hosts-'));
+    await fsp.writeFile(
+      path.join(ghConfig, 'hosts.yml'),
+      '"ghe.corp.example":\n    oauth_token: x\n"ghe.corp.example:8443":\n    oauth_token: x\n',
+      'utf8',
+    );
+    const mixedRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_CONFIG_DIR: ghConfig },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 7,
+      url: 'https://ghe.corp.example/o/r/pull/7',
+      state: 'merged',
+    });
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        // The addressed endpoint must only be asked about its own numbers.
+        expect(numbers).toEqual([7]);
+        expect(repo).toBe('ghe.corp.example/o/r');
+        return {
+          kind: 'ok' as const,
+          pullRequests: new Map([
+            [
+              7,
+              {
+                url: 'https://ghe.corp.example/o/r/pull/7',
+                issues: [
+                  {
+                    number: 9,
+                    url: 'https://ghe.corp.example/o/r/issues/9',
+                    state: 'open' as const,
+                  },
+                ],
+              },
+            ],
+          ]),
+        };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(mixedRuntime);
+
+    expect(result.fallbackRepo).toBe('ghe.corp.example/o/r');
+    const entries = (await readSessionPrs(prPath)) ?? [];
+    expect(entries.find((e) => e.number === 7)?.issues).toEqual([
+      {
+        number: 9,
+        url: 'https://ghe.corp.example/o/r/issues/9',
+        state: 'open',
+      },
+    ]);
+    // The :8443 endpoint was never queried: no final snapshot for it.
+    expect(entries.find((e) => e.number === 42)?.issues).toBeUndefined();
+    await fsp.rm(ghConfig, { recursive: true, force: true });
+  });
+
   it('addresses the issue lookup once when the listing already named the repository', async () => {
     await seedSession(SESSION_A);
     const prPath = sessionService.getPrSessionPathForArchiveState(
