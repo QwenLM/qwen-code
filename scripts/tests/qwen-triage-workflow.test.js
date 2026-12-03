@@ -5685,6 +5685,99 @@ describe('qwen-triage verify hardening', () => {
       ).hasZhSummary,
     ).toBe(true);
 
+    // Review #7364596979 (1): pipes inside link/image titles and URLs inside a
+    // GFM table cell must stay escaped so the right-hand result column (`FAIL`)
+    // is never split or dropped in either markdown-it or marked.
+    for (const [tname, tsrc] of [
+      [
+        'link-title-pipe',
+        '| artifact | result |\n| --- | --- |\n| [log](https://example.com "macOS \\| Linux") | FAIL |\n',
+      ],
+      [
+        'image-title-pipe',
+        '| artifact | result |\n| --- | --- |\n| ![shot](evidence/ui.png "macOS \\| Linux") | FAIL |\n',
+      ],
+      [
+        'link-href-pipe',
+        '| artifact | result |\n| --- | --- |\n| [log](https://example.com/a\\|b "a \\| b") | FAIL |\n',
+      ],
+      [
+        'image-frag-pipe',
+        '| artifact | result |\n| --- | --- |\n| ![shot](evidence/ui.png#a\\|b "a \\| b") | FAIL |\n',
+      ],
+      [
+        'ref-link-title-pipe',
+        '| artifact | result |\n| --- | --- |\n| [log][r1] | FAIL |\n\n[r1]: https://example.com "macOS | Linux"\n',
+      ],
+    ]) {
+      const tr = sanitizeVerifyReport(tsrc, manifest);
+      expect(tr.ok, tname).toBe(true);
+      for (const [eng, html] of [
+        ['md', md.render(tr.output)],
+        ['marked', marked.parse(tr.output)],
+      ]) {
+        expect(html, `${tname}/${eng} keeps FAIL cell`).toContain(
+          '<td>FAIL</td>',
+        );
+        expect(html, `${tname}/${eng} keeps 2 cells`).toMatch(
+          /<tbody>[\s\S]*<tr>[\s\S]*<td>[\s\S]*<\/td>[\s\S]*<td>FAIL<\/td>[\s\S]*<\/tr>/,
+        );
+      }
+    }
+
+    // Review #7364596979 (2): a 中文摘要 nested inside an outer collapsed fold
+    // or carrying only HTML-entity whitespace (`&nbsp;`, `&nbsp`, `&#160;`,
+    // `&ZeroWidthSpace;`) inside an html_block must NOT set hasZhSummary.
+    for (const [zname, zsrc] of [
+      [
+        'nested-inside-english-fold',
+        '<details>\n<summary>Diagnostics</summary>\n\n<details>\n<summary>中文摘要</summary>\n\n真实正文\n\n</details>\n\n</details>\n',
+      ],
+      [
+        'html-block-nbsp',
+        '<details>\n<summary>中文摘要</summary>\n&nbsp;\n</details>\n',
+      ],
+      ['inline-nbsp', '<details><summary>中文摘要</summary>&nbsp;</details>\n'],
+      [
+        'html5-nbsp-no-semi',
+        '<details>\n<summary>中文摘要</summary>\n&nbsp\n</details>\n',
+      ],
+      [
+        'html-block-entity-ws',
+        '<details>\n<summary>中文摘要</summary>\n&#160; &ZeroWidthSpace; &ensp;\n</details>\n',
+      ],
+      [
+        'nested-hollow-inside-zh',
+        '<details>\n<summary>中文摘要</summary>\n\n<details>\n<summary>&nbsp;</summary>\n&nbsp;\n</details>\n\n</details>\n',
+      ],
+    ]) {
+      const zr = sanitizeVerifyReport(zsrc, '');
+      expect(zr.ok, zname).toBe(true);
+      expect(zr.hasZhSummary, `${zname} must not suppress outer zh`).toBe(
+        false,
+      );
+    }
+
+    // Review #7364596979 (3): GitHub footnote definitions keep their unescaped
+    // `[^label]:` prefix so GitHub renders clickable footnotes, while escaped
+    // CommonMark link reference definitions remain escaped literal text.
+    const fn = sanitizeVerifyReport(
+      'See details[^run].\n\n[^run]: Verified on Linux with Node 22.\n',
+      '',
+    );
+    expect(fn.ok).toBe(true);
+    expect(fn.output).toContain('See details[^run].');
+    expect(fn.output).toContain('\n[^run]: Verified on Linux with Node 22.\n');
+    expect(fn.output).not.toContain('\\[^run]:');
+
+    const escRef = sanitizeVerifyReport(
+      '\\[a]: https://evil.com\n\n\\[^run]: https://evil.com\n',
+      '',
+    );
+    expect(escRef.ok).toBe(true);
+    expect(escRef.output).toContain('\\[a]: https://evil.com');
+    expect(escRef.output).toContain('\\[^run]: https://evil.com');
+
     // R6-1: that same paragraph keeps its capture — rewritten in place, one
     // image, no dead relative address.
     const paraCapture = sanitizeVerifyReport(
@@ -11822,21 +11915,35 @@ describe('qwen-triage verify publish fidelity', () => {
             writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
           }
 
-          // R5-1: an EMPTY 中文摘要 body is not a replacement for the CI verdict.
-          writeFileSync(
-            reportPath,
-            '<details>\n<summary>中文摘要</summary>\n</details>\n\n## real report\n',
-          );
+          // R5-1 + #7364596979 (2): an EMPTY, entity-whitespace-only (`&nbsp;`),
+          // or nested-under-English-fold 中文摘要 is not a replacement for the CI
+          // Chinese verdict fold.
           try {
-            const hollowBody = render(dir, {
-              NAME: 'fold-pass-hollow-zh',
-              ...env,
-            });
-            const hollowSep = hollowBody.indexOf('\n---\n');
-            const hollowZh = hollowBody.indexOf('<summary>中文 — 判定：');
-            expect(hollowSep).toBeGreaterThan(-1);
-            expect(hollowZh).toBeGreaterThan(-1);
-            expect(hollowZh).toBeLessThan(hollowSep);
+            for (const [tag, bodyText] of [
+              [
+                'hollow',
+                '<details>\n<summary>中文摘要</summary>\n</details>\n\n## real report\n',
+              ],
+              [
+                'nbsp',
+                '<details>\n<summary>中文摘要</summary>\n&nbsp;\n</details>\n\n## real report\n',
+              ],
+              [
+                'nested',
+                '<details>\n<summary>Diagnostics</summary>\n\n<details>\n<summary>中文摘要</summary>\n\n真实正文\n\n</details>\n\n</details>\n\n## real report\n',
+              ],
+            ]) {
+              writeFileSync(reportPath, bodyText);
+              const hollowBody = render(dir, {
+                NAME: `fold-pass-${tag}-zh`,
+                ...env,
+              });
+              const hollowSep = hollowBody.indexOf('\n---\n');
+              const hollowZh = hollowBody.indexOf('<summary>中文 — 判定：');
+              expect(hollowSep, tag).toBeGreaterThan(-1);
+              expect(hollowZh, tag).toBeGreaterThan(-1);
+              expect(hollowZh, tag).toBeLessThan(hollowSep);
+            }
           } finally {
             writeFileSync(reportPath, reportWithZh);
           }

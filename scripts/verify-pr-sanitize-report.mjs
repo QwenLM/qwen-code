@@ -19,8 +19,27 @@ const HTML_AT_ENTITY_RE =
   /@|&#0*64;?(?![0-9])|&#[xX]0*40;?(?![0-9a-fA-F])|&commat;/gi;
 const HTML_AT_ENTITY_TEST_RE =
   /@|&#0*64;?(?![0-9])|&#[xX]0*40;?(?![0-9a-fA-F])|&commat;/i;
-const INVISIBLE_WS_RE = /[\s\u00a0\u200b-\u200d\ufeff]+/g;
+const INVISIBLE_WS_RE =
+  /[\s\u00a0\u00ad\u115f\u1160\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufeff\uffa0]+/g;
 const ASCII_PUNCT_RE = /\\(?=[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]|$)/g;
+
+function decodeHtmlEntities(s) {
+  return s.replace(
+    /&(?:#(\d+);?|#[xX]([0-9a-fA-F]+);?|[A-Za-z][A-Za-z0-9]+;|nbsp(?![A-Za-z0-9;]))/g,
+    (m, dec, hex) => {
+      if (dec !== undefined) {
+        const cp = Number(dec);
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      if (hex !== undefined) {
+        const cp = parseInt(hex, 16);
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      if (m === '&nbsp') return '\u00a0';
+      return md.utils.unescapeAll(m);
+    },
+  );
+}
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -163,16 +182,30 @@ function renderCodeInline(content, { inTableCell = false } = {}) {
   return needsPad ? `${delim} ${safe} ${delim}` : `${delim}${safe}${delim}`;
 }
 
-function escapeLineStart(line) {
+function isCommonMarkRefDef(line, nextLine = '') {
+  const probe =
+    /^ {0,3}\[[^\]]+\]:[ \t]*$/.test(line) && nextLine
+      ? `${line}\n${nextLine}\n`
+      : `${line}\n`;
+  const env = {};
+  const toks = md.parse(probe, env);
+  return toks.length === 0 && Boolean(env.references);
+}
+
+function escapeLineStart(line, nextLine = '') {
   if (/^(?: {4,}|\t)/.test(line)) {
     return line.replace(/^[ \t]/, (ch) => (ch === '\t' ? '&#9;' : '&#32;'));
   }
   let m = line.match(/^( {0,3})(\d{1,9})([.)])(?=[ \t]|$)/);
   if (m) return `${m[1]}${m[2]}\\${m[3]}${line.slice(m[0].length)}`;
   m = line.match(
-    /^( {0,3})(~{3,}|#{1,6}(?=[ \t]|$)|>|[-+*](?=[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|\[(?=[^\]]+\]:))/,
+    /^( {0,3})(~{3,}|#{1,6}(?=[ \t]|$)|>|[-+*](?=[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/,
   );
   if (m) return `${m[1]}\\${line.slice(m[1].length)}`;
+  m = line.match(/^( {0,3})\[(?=[^\]]+\]:)/);
+  if (m && isCommonMarkRefDef(line, nextLine)) {
+    return `${m[1]}\\${line.slice(m[1].length)}`;
+  }
   return line;
 }
 
@@ -280,7 +313,7 @@ function escapeInertHtmlBlock(raw) {
   return text
     .replace(/\n$/, '')
     .split('\n')
-    .map((line) => escapeLineStart(line))
+    .map((line, idx, arr) => escapeLineStart(line, arr[idx + 1] || ''))
     .join('\n');
 }
 
@@ -297,12 +330,13 @@ function encodeControlChars(s) {
   return out;
 }
 
-function formatDest(dest) {
-  const safe = encodeControlChars(dest.replace(/[\r\n]/g, ''))
+function formatDest(dest, { inTableCell = false } = {}) {
+  let safe = encodeControlChars(dest.replace(/[\r\n]/g, ''))
     .replace(/<!--/g, '%3C!--')
     .replace(/</g, '%3C')
     .replace(/>/g, '%3E');
   if (!safe) return '';
+  if (inTableCell) safe = safe.replace(/\|/g, '%7C');
   let parens = 0;
   let balanced = true;
   for (let i = 0; i < safe.length; i += 1) {
@@ -322,8 +356,8 @@ function formatDest(dest) {
   return safe;
 }
 
-function formatTitle(title) {
-  const safe = defuseAtPlain(
+function formatTitle(title, { inTableCell = false } = {}) {
+  let safe = defuseAtPlain(
     title
       .replace(/[\r\n]+/g, ' ')
       .replace(HTML_ENTITY_HEAD_RE, '&amp;')
@@ -331,6 +365,7 @@ function formatTitle(title) {
       .replace(/\\/g, '\\\\')
       .replace(/"/g, '\\"'),
   );
+  if (inTableCell) safe = safe.replace(/\|/g, '\\|');
   return `"${safe}"`;
 }
 
@@ -655,8 +690,10 @@ function renderInlineChildren(children, state, opts = {}) {
         break;
       case 'link_close': {
         const info = linkStack.pop() || { href: '', title: '' };
-        const dest = formatDest(info.href);
-        const title = info.title ? ` ${formatTitle(info.title)}` : '';
+        const dest = formatDest(info.href, { inTableCell });
+        const title = info.title
+          ? ` ${formatTitle(info.title, { inTableCell })}`
+          : '';
         out += `](${dest}${title})`;
         break;
       }
@@ -668,12 +705,14 @@ function renderInlineChildren(children, state, opts = {}) {
           state.hosted.length > 0 ? matchHostedTarget(state.hosted, src) : null;
         if (matched) {
           state.placed.add(matched.img.name);
-          const dest = formatDest(`${matched.img.url}${matched.frag || ''}`);
-          const tStr = title ? ` ${formatTitle(title)}` : '';
+          const dest = formatDest(`${matched.img.url}${matched.frag || ''}`, {
+            inTableCell,
+          });
+          const tStr = title ? ` ${formatTitle(title, { inTableCell })}` : '';
           out += `![${alt}](${dest}${tStr})`;
         } else {
-          const dest = formatDest(src);
-          const tStr = title ? ` ${formatTitle(title)}` : '';
+          const dest = formatDest(src, { inTableCell });
+          const tStr = title ? ` ${formatTitle(title, { inTableCell })}` : '';
           out += `![${alt}](${dest}${tStr})`;
         }
         break;
@@ -797,7 +836,9 @@ function renderBlocks(tokens, start, end, state) {
         inlineTok && inlineTok.type === 'inline'
           ? renderInlineChildren(inlineTok.children, state)
               .split('\n')
-              .map((line) => escapeLineStart(line))
+              .map((line, idx, arr) =>
+                escapeLineStart(line, arr[idx + 1] || ''),
+              )
               .join('\n')
           : '';
       const mentionText =
@@ -1103,11 +1144,16 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
                 return { ok: false, reason: 'post-unbalanced-fold' };
               }
               const closed = folds.pop();
-              if (closed.isZh && closed.hasBody) hasZhSummary = true;
+              if (folds.length === 0 && closed.isZh && closed.hasBody) {
+                hasZhSummary = true;
+              }
               if (
                 folds.length > 0 &&
                 (closed.hasBody ||
-                  closed.summaryText.replace(INVISIBLE_WS_RE, '') !== '')
+                  decodeHtmlEntities(closed.summaryText).replace(
+                    INVISIBLE_WS_RE,
+                    '',
+                  ) !== '')
               ) {
                 folds[folds.length - 1].hasBody = true;
               }
@@ -1147,7 +1193,7 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
                 top.summaryText += p.raw;
               } else if (
                 !top.inSummary &&
-                p.raw.replace(INVISIBLE_WS_RE, '') !== ''
+                decodeHtmlEntities(p.raw).replace(INVISIBLE_WS_RE, '') !== ''
               ) {
                 top.hasBody = true;
               }
