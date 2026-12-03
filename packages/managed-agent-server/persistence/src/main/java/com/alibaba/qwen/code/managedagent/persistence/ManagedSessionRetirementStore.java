@@ -198,6 +198,14 @@ final class ManagedSessionRetirementStore {
         if (!cleanupOwners.isEmpty()) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND session_id = ? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
+        if (jdbc.update("DELETE FROM ma_wake_recovery_proof WHERE tenant_id = ? AND session_id = ?",
+                tenant, session) > 0) {
+            return true;
+        }
         var stagedRows = jdbc.queryForList(
                 "SELECT id, execution_call_id_hash, delivery_seq FROM ma_runtime_stage"
                         + " WHERE runtime_session_key = ? ORDER BY execution_call_id_hash, delivery_seq"
