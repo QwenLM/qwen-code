@@ -138,11 +138,11 @@ Keeping these three paths duplicates routing, configuration, preflight, security
 
 ## 6. Follow-up slice: listener-less Harness pull mode (P6.4)
 
-After P6.1–P6.3 land and CI passes:
+Designed and implemented in [Managed Harness Pull: Listener-less Pull Execution and SIGTERM Drain (P6.4)](2026-12-03-managed-harness-pull-listenerless.md) (stacked on [#19031](https://github.com/QwenLM/qwen-code/pull/19031)):
 
-1. Replace the local loopback `fetch(selfUrl() + ...)` calls in `packages/cli/src/serve/hosted-harness-work-poll.ts` with an in-process Express dispatch adapter so a pull-mode Harness executes `/capabilities`, `/session/:id/load`, and channel requests without binding a TCP socket.
-2. Allow `--profile hosted-harness` with `QWEN_MANAGED_HARNESS_WORK_URL` to start without `--hostname` / `--port` (no private listener) and wire `SIGTERM` directly to graceful ownership drain (`HostedHarnessInstance` drain + poll shutdown).
-3. Update `deploy/kubernetes/chart/templates/deployment.yaml` and `distribution/systemd/qwen-hosted-harness.service` to drop `--hostname` / `--port` and switch Harness probes off loopback HTTP.
+1. Replace the local loopback `fetch(selfUrl() + ...)` calls in `packages/cli/src/serve/hosted-harness-work-poll.ts` with an in-process Express dispatch adapter so a pull-mode Harness executes `/capabilities`, `/session/:id/load`, channel requests, and linked package preparations without binding a TCP socket.
+2. Run `--profile hosted-harness` strictly listener-less whenever `QWEN_MANAGED_HARNESS_WORK_URL` is set (failing closed on `--port` / `--hostname` / TLS flags) and wire `SIGTERM` directly to graceful ownership drain (`HostedHarnessInstance.beginDrain()` + bounded drain wait before stopping poll and package preparation).
+3. Update `deploy/kubernetes/chart/templates/deployment-harness.yaml`, `distribution/systemd/qwen-hosted-harness.service`, local launchers, and pull-mode integration fixtures to drop `--hostname` / `--port` and switch Harness probes onto the atomic health status file (`hosted-harness-health.json`).
 
 ## 7. Failure, security, and race semantics
 

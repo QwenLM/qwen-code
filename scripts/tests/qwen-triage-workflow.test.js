@@ -8691,8 +8691,8 @@ describe('qwen-triage verify hardening round 2', () => {
     );
     expect(rule).toContain('with its workflow and job');
 
-    // The instance holds only while the lane's JDK trigger stays narrower
-    // than the daemon coverage that runs a JDK job in sdk-java.yml.
+    // The example needs a JDK in CI but falls outside the verify lane's
+    // automatic toolchain provisioning.
     const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
     const javaTrigger = resolve.match(
       /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
@@ -8701,25 +8701,16 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(rule).toContain(
       'the verify lane provisions a JDK only for diffs under `packages/sdk-java/` and `packages/managed-agent-server/`',
     );
-    const laneJdk = new RegExp(javaTrigger);
-    for (const dir of [
-      'packages/cli/src/serve/',
-      'packages/core/src/managed-runtime/',
-    ]) {
-      expect(rule).toContain(`\`${dir}\``);
-      expect(managedAgentCoverage([`${dir}index.ts`])).toBe('daemon');
-      expect(laneJdk.test(`${dir}index.ts`)).toBe(false);
-    }
+    const outsideVerify = 'scripts/check-failsafe-reports.js';
+    expect(rule).toContain(`\`${outsideVerify}\``);
+    expect(managedAgentCoverage([outsideVerify])).toBe('java');
+    expect(new RegExp(javaTrigger).test(outsideVerify)).toBe(false);
+    expect(rule).toContain('Linux Java 21 SDK job in `sdk-java.yml`');
     expect(rule).toContain(
-      '`daemon` coverage that runs the `Real daemon E2E / Java 11` job in `sdk-java.yml`',
+      'A round with no JDK lists that job under _Not covered_',
     );
-    expect(rule).toContain(
-      'so a round with no JDK lists that job under _Not covered_ for a diff under those paths even when no Java changed',
-    );
-    const daemonJob = parse(sdkJavaWorkflow).jobs['daemon-e2e'];
-    expect(daemonJob.name).toBe('Real daemon E2E / Java 11');
-    expect(daemonJob.if).toBe(
-      "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
+    expect(parse(sdkJavaWorkflow).jobs.test.strategy.matrix.include).toContain(
+      '{"os":"ubuntu-latest","java":"21"}',
     );
 
     // The script reads NUL-separated paths, so a round that feeds it a
@@ -8740,11 +8731,11 @@ describe('qwen-triage verify hardening round 2', () => {
         input,
         encoding: 'utf8',
       }).stdout.trim();
-    const mixed = ['docs/design/x.md', 'packages/cli/src/serve/a.ts'];
-    expect(classify(mixed.join('\0'))).toBe('daemon');
+    const mixed = ['docs/design/x.md', outsideVerify];
+    expect(classify(mixed.join('\0'))).toBe('java');
     expect(classify(mixed.join('\n'))).toBe('none');
     expect(rule).toContain(
-      'classified as `daemon` that way, and as `none` from a newline-separated list',
+      'as `java` that way, and as `none` from a newline-separated list',
     );
   });
 

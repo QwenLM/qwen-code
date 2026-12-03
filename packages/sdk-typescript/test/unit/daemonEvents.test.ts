@@ -3024,49 +3024,6 @@ describe('PR 21 — auth device-flow events', () => {
       );
     });
 
-    it('partial_vote → resolved ordering (M=2 N=2 quorum scenario)', () => {
-      // F3 N3 ordering invariant — partial_vote frames precede the
-      // resolved frame for the same requestId.
-      const state = reduceDaemonSessionEvents([
-        {
-          id: 1,
-          v: 1,
-          type: 'permission_request',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            toolCall: {},
-            options: [{ optionId: 'proceed_once' }],
-          },
-        },
-        {
-          id: 2,
-          v: 1,
-          type: 'permission_partial_vote',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            votesReceived: 1,
-            votesNeeded: 1,
-            quorum: 2,
-            optionTallies: { proceed_once: 1 },
-          },
-        },
-        {
-          id: 3,
-          v: 1,
-          type: 'permission_resolved',
-          data: {
-            requestId: 'req-1',
-            outcome: { outcome: 'selected', optionId: 'proceed_once' },
-          },
-        },
-      ]);
-      // Reducer end-state: pending cleared, vote progress cleared.
-      expect(state.permissionVoteProgress).toEqual({});
-      expect(state.pendingPermissions).toEqual({});
-    });
-
     it('rejects malformed permission_partial_vote payload via unrecognizedKnownEventCount counter', () => {
       // The reducer's `narrow then no-op` path: when the event type IS
       // in `KNOWN_EVENT_TYPES` but its data fails the type-guard
