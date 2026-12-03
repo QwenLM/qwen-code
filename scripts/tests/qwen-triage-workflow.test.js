@@ -5710,18 +5710,167 @@ describe('qwen-triage verify hardening', () => {
     expect(tableHtml).toContain('<table>');
     expect(tableHtml).toContain('<code>a | b</code>');
 
-    // F9-1: bare URLs carrying `@` (e.g. GitHub profile or scoped npm package
-    // URLs) must render unfolded without tripping the `mdLinkify` post-check
-    // while still defusing `@` in rendered text.
-    for (const [uname, usrc] of [
-      ['bare-github-at-url', 'See https://github.com/@octocat for context.\n'],
-      ['bare-path-at-url', 'https://example.com/a@b\n'],
-      ['bare-npm-scope-url', 'https://www.npmjs.com/package/@qwen-code/cli\n'],
-      ['bare-www-at-url', 'See www.example.com/@octocat for context.\n'],
+    // F9-1 + F10-1: bare GFM autolinks carrying `@` (GitHub profiles, scoped
+    // npm URLs, `www.` URLs, table/footnote URLs, URLs with intra-URL `_`/`*`/
+    // `~~` or quotes/brackets) emit explicit `[defused-label](exact-url)` links
+    // so both `md` and `mdLinkify` render exact clickable `href`s with ZERO
+    // literal `&#8203;` in link text or href while still defusing `@` in
+    // visible text.
+    const mdLinkify = new MarkdownIt({ html: true, linkify: true });
+    const coreRequire = createRequire(
+      join(process.cwd(), 'packages', 'core', 'package.json'),
+    );
+    const { marked } = coreRequire('marked');
+    for (const [uname, usrc, expectedHref, extraCheck] of [
+      [
+        'bare-github-at-url',
+        'See https://github.com/@octocat for context.\n',
+        'href="https://github.com/@octocat"',
+      ],
+      [
+        'bare-path-at-url',
+        'https://example.com/a@b\n',
+        'href="https://example.com/a@b"',
+      ],
+      [
+        'bare-npm-scope-url',
+        'https://www.npmjs.com/package/@qwen-code/cli\n',
+        'href="https://www.npmjs.com/package/@qwen-code/cli"',
+      ],
+      [
+        'bare-www-at-url',
+        'See www.example.com/@octocat for context.\n',
+        'href="http://www.example.com/@octocat"',
+      ],
+      [
+        'table-cell-at-url',
+        '| URL | Status |\n| --- | --- |\n| https://github.com/@octocat | FAIL |\n',
+        'href="https://github.com/@octocat"',
+        (html) => expect(html).toContain('<td>FAIL</td>'),
+      ],
+      [
+        'table-pipe-at-url',
+        '| URL | Status |\n| --- | --- |\n| https://example.com/@a\\|b | FAIL |\n',
+        'href="https://example.com/@a%7Cb"',
+        (html) => expect(html).toContain('<td>FAIL</td>'),
+      ],
+      [
+        'footnote-at-url',
+        'See[^1].\n\n[^1]: https://github.com/@octocat\n',
+        'href="https://github.com/@octocat"',
+      ],
+      [
+        'url-next-to-mention',
+        'See https://github.com/@octocat and ping @octocat now.\n',
+        'href="https://github.com/@octocat"',
+      ],
+      [
+        'bang-and-bs-before-url',
+        'Watch !https://github.com/@octocat and \\\\https://example.com/a@b.\n',
+        'href="https://github.com/@octocat"',
+        (html) => expect(html).not.toMatch(/<img\b/i),
+      ],
+      [
+        'intra-url-underscore-star-strike',
+        'See https://example.com/_foo_/@octocat and *https://example.com/a*@octocat and ~~https://example.com/b~~@octocat.\n',
+        'href="https://example.com/_foo_/@octocat"',
+        (html) => {
+          expect(html).toContain('href="https://example.com/a*@octocat"');
+          expect(html).toContain('href="https://example.com/b~~@octocat"');
+          expect(html).not.toContain('<em>');
+        },
+      ],
+      [
+        'outer-em-inner-underscore',
+        'See _https://example.com/a_/_@octocat_ and *www.example.com/a*@octocat.\n',
+        'href="https://example.com/a_/_@octocat"',
+        (html) =>
+          expect(html).toContain('href="http://www.example.com/a*@octocat"'),
+      ],
+      [
+        'quotes-brackets-in-url-and-explicit-link',
+        "Prefix before https://example.com/@a'b and [https://example.com/@a'b](https://example.com/@a'b) and [https://example.com/@a\\]b](https://example.com/@a]b).\n",
+        'href="https://example.com/@a\'b"',
+        (html) => expect(html).toContain('href="https://example.com/@a%5Db"'),
+      ],
+      [
+        'query-entity-preserved',
+        'See https://example.com/@octocat?a=1&copy;2 and https://example.com/@octocat?a=1&amp;copy;3 here.\n',
+        'href="https://example.com/@octocat?a=1&amp;copy;2"',
+        (html) => {
+          expect(html).not.toContain('©');
+          expect(html).toContain(
+            'href="https://example.com/@octocat?a=1&amp;amp;copy;3"',
+          );
+        },
+      ],
+      [
+        'html-inline-and-details-close-after-url',
+        'See https://example.com/a<span>x</span>/@octocat and https://example.com/b</details>/@octocat.\n',
+        'href="https://example.com/a"',
+        (html) => {
+          expect(html).toContain('href="https://example.com/b"');
+          expect(html).not.toContain('span%3E');
+        },
+      ],
+      [
+        'ftp-at-broken-no-mangle',
+        'Get ftp://user@example.com/file.tar.gz and *ftp://example.com/a*@octocat.\n',
+        null,
+        (html) => expect(html).not.toContain('<a '),
+      ],
+      [
+        'non-autolink-preserves-em',
+        'See WWW.example.com/@octocat and WWW.example.com/*foo*/@octocat and xhttps://example.com/*foo*/@octocat and `x`www.example.com/@octocat.\n',
+        null,
+        (html) => {
+          expect(html).toContain('<em>foo</em>');
+          expect(html).not.toContain('<a ');
+        },
+      ],
+      [
+        'bracketed-ipv6-imgalt-at-urls',
+        'See [https://github.com/@octocat] and http://[::1]:8080/@octocat and ![see https://github.com/@octocat](https://example.com/a.png).\n',
+        null,
+      ],
     ]) {
       const ur = sanitizeVerifyReport(usrc, '');
-      expect(ur.ok, uname).toBe(true);
-      expect(bareMention(ur.output), `${uname} defuses @`).toBe(false);
+      expect(ur.ok, `${uname} (${ur.reason})`).toBe(true);
+      const renderSrc =
+        uname === 'footnote-at-url'
+          ? (() => {
+              expect(ur.output).toContain(
+                '[^1]: [https://github.com/@&#8203;octocat](https://github.com/@octocat)',
+              );
+              return ur.output.replace(/^\[\^1\]: /m, '');
+            })()
+          : ur.output;
+      for (const [eng, html] of [
+        ['md', md.render(renderSrc)],
+        ['mdLinkify', mdLinkify.render(renderSrc)],
+      ]) {
+        // Bracketed/IPv6/alt diverge in mdLinkify (linkify-it links them even
+        // though GitHub cmark-gfm does not); all real GFM autolink shapes must
+        // keep zero literal `&#8203;` in both parsers.
+        if (uname !== 'bracketed-ipv6-imgalt-at-urls' || eng === 'md') {
+          expect(html, `${uname}/${eng} no literal &#8203;`).not.toContain(
+            '&#8203;',
+          );
+          expect(html, `${uname}/${eng} no escaped &#8203;`).not.toContain(
+            '&amp;#8203;',
+          );
+        }
+        if (expectedHref) {
+          expect(html, `${uname}/${eng} exact href`).toContain(expectedHref);
+        }
+        const visibleText = html
+          .replace(/<code[\s\S]*?<\/code>/g, '')
+          .replace(/<[^>]+>/g, '');
+        expect(bareMention(visibleText), `${uname}/${eng} defuses @`).toBe(
+          false,
+        );
+        if (extraCheck && eng === 'md') extraCheck(html);
+      }
     }
 
     // Cross-renderer (markdown-it + marked) differential-fuzzing pins:
@@ -5729,12 +5878,12 @@ describe('qwen-triage verify hardening', () => {
     // code spans, backslash+backtick inside escaped HTML, unbalanced brackets
     // in image alt / link labels, splice-safe `@` verification, and invisible
     // zero-width hollow 中文摘要 folds.
-    const coreRequire = createRequire(
-      join(process.cwd(), 'packages', 'core', 'package.json'),
-    );
-    const { marked } = coreRequire('marked');
     for (const [name, src] of [
       ['url-em-code', 'https://evil.com/*x*`<img src=x> @everyone`\n'],
+      [
+        'url-at-em-code',
+        'https://evil.com/@octocat/*x*`<img src=x> @everyone`\n',
+      ],
       ['www-em-code', 'www.evil.com/*x*`<img src=x> @everyone`\n'],
       ['word-www-code', 'teamwww.evil.com/*x*`<img src=x> @everyone`\n'],
       ['strike-tilde-code', '~~a `<img src=x> ~~b~~` c~~\n'],

@@ -221,13 +221,16 @@ function registerGfmFootnotes(parser) {
   });
 }
 
+const mdInput = new MarkdownIt({ html: true, linkify: false });
 const md = new MarkdownIt({ html: true, linkify: false });
 const mdLinkify = new MarkdownIt({ html: true, linkify: true });
+registerGfmFootnotes(mdInput);
 registerGfmFootnotes(md);
 registerGfmFootnotes(mdLinkify);
 
 const EXTERNAL_URL_RE = /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g;
 const GFM_AUTOLINK_HEAD_RE = /(https?|ftp):\/\/|(www)\.|(mailto|xmpp):/gi;
+const GFM_AT_AUTOLINK_CANDIDATE_RE = /(https?|ftp):\/\/|www\./gi;
 const HTML_ENTITY_HEAD_RE =
   /&(?=#\d+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)/g;
 const HTML_AT_ENTITY_RE =
@@ -457,17 +460,22 @@ function escapeMarkdownText(
     prevIsStrike = false,
     nextIsStrike = false,
     inLinkLabel = false,
+    escapeUnderscore = false,
   } = {},
 ) {
   let out = escapeTildeRuns(
-    s
-      .replace(ASCII_PUNCT_RE, '\\\\')
-      .replace(HTML_ENTITY_HEAD_RE, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/@/g, '@&#8203;')
+    defuseAtPlain(
+      s
+        .replace(ASCII_PUNCT_RE, '\\\\')
+        .replace(HTML_ENTITY_HEAD_RE, '&amp;')
+        .replace(/</g, '&lt;'),
+    )
       .replace(/`/g, '\\`')
       .replace(/\*/g, '\\*'),
   );
+  if (escapeUnderscore) {
+    out = out.replace(/_/g, '\\_');
+  }
   if (prevIsStrike && out.startsWith('~')) {
     out = `\\${out}`;
   }
@@ -478,7 +486,14 @@ function escapeMarkdownText(
     out = breakGfmAutolinks(out);
   }
   if (inLinkLabel) {
-    out = out.replace(/[[\]]/g, '\\$&');
+    // Entity-encode quotes and brackets inside link/image labels so neither
+    // CommonMark bracket matching nor linkify-it's quote/bracket pairing across
+    // `](dest)` can split or hijack the link.
+    out = out
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/\[/g, '&#91;')
+      .replace(/\]/g, '&#93;');
   } else {
     out = out
       .replace(/!\[/g, '\\![')
@@ -490,6 +505,181 @@ function escapeMarkdownText(
   }
   if (inTableCell) out = out.replace(/\|/g, '\\|');
   return out;
+}
+
+// Match GitHub cmark-gfm extended autolink domain check (`extensions/autolink.c`):
+// consumes `[A-Za-z0-9._-]+`, starts with `[A-Za-z0-9]`, and forbids `_` in the
+// last two dot-separated segments (ignoring trailing empty segments such as
+// `example.com.`).
+function scanGfmDomainEnd(s, start) {
+  let i = start;
+  while (i < s.length && /[A-Za-z0-9._-]/.test(s[i])) i += 1;
+  if (i === start || !/[A-Za-z0-9]/.test(s[start])) return -1;
+  const segs = s.slice(start, i).split('.');
+  while (segs.length > 0 && segs[segs.length - 1] === '') segs.pop();
+  if (segs.length === 0) return -1;
+  for (let k = Math.max(0, segs.length - 2); k < segs.length; k += 1) {
+    if (segs[k].includes('_')) return -1;
+  }
+  return i;
+}
+
+// Trim trailing punctuation, unmatched closing `)`, and trailing HTML entity
+// references per GFM spec §6.9 (`cmark-gfm` `autolink_delim`) in strictly O(n).
+function trimGfmAutolinkEnd(s, start, rawEnd) {
+  let end = rawEnd;
+  let parenDelta = null;
+  const countParenDelta = () => {
+    let delta = 0;
+    for (let k = start; k < end; k += 1) {
+      if (s[k] === ')') delta += 1;
+      else if (s[k] === '(') delta -= 1;
+    }
+    return delta;
+  };
+  while (end > start) {
+    const last = s[end - 1];
+    if ('?!.,:*_~\'"'.includes(last)) {
+      end -= 1;
+      continue;
+    }
+    if (last === ';') {
+      let amp = end - 2;
+      while (amp >= start && /[A-Za-z0-9]/.test(s[amp])) amp -= 1;
+      end = amp >= start && amp < end - 2 && s[amp] === '&' ? amp : end - 1;
+      continue;
+    }
+    if (last === ')') {
+      if (parenDelta === null) parenDelta = countParenDelta();
+      if (parenDelta > 0) {
+        parenDelta -= 1;
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return end;
+}
+
+function prevTokenAllowsWww(prev) {
+  return (
+    !prev ||
+    prev.type === 'softbreak' ||
+    prev.type === 'hardbreak' ||
+    prev.type === 'em_open' ||
+    prev.type === 'strong_open' ||
+    prev.type === 's_open'
+  );
+}
+
+function updateOpenBrackets(s, openBrackets) {
+  if (!s.includes('[') && !s.includes(']')) return openBrackets;
+  let brackets = openBrackets;
+  for (let k = 0; k < s.length; k += 1) {
+    if (s[k] === '[') brackets += 1;
+    else if (s[k] === ']' && brackets > 0) brackets -= 1;
+  }
+  return brackets;
+}
+
+// Locate GFM extended autolinks inside a plain text token (used as a fallback
+// for entity-decoded `@` such as `&#64;` / `&commat;`, and to terminate a bare
+// URL cleanly before an escaped `html_inline` token whose `<` becomes `&lt;`).
+function scanGfmAtAutolinks(
+  s,
+  { prevAllowsWww = true, openBrackets = 0, requireAt = true } = {},
+) {
+  const matches = [];
+  let brackets = openBrackets;
+  let scannedTo = 0;
+  const advanceBrackets = (limit) => {
+    for (let k = scannedTo; k < limit; k += 1) {
+      if (s[k] === '[') brackets += 1;
+      else if (s[k] === ']' && brackets > 0) brackets -= 1;
+    }
+    scannedTo = limit;
+  };
+
+  const re = new RegExp(GFM_AT_AUTOLINK_CANDIDATE_RE.source, 'gi');
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const start = m.index;
+    const prefix = m[0];
+    advanceBrackets(start);
+
+    if (m[1]) {
+      if (start > 0 && /[A-Za-z]/.test(s[start - 1])) continue;
+      const scheme = m[1];
+      const schemeEnd = start + prefix.length;
+      if (scheme.toLowerCase() === 'ftp') {
+        let rawEnd = schemeEnd;
+        while (rawEnd < s.length && !/[\s<]/.test(s[rawEnd])) rawEnd += 1;
+        if (!requireAt || s.slice(schemeEnd, rawEnd).includes('@')) {
+          matches.push({
+            kind: 'ftp',
+            start,
+            end: schemeEnd,
+            urlEnd: rawEnd,
+            scheme,
+          });
+          scannedTo = schemeEnd;
+          re.lastIndex = schemeEnd;
+        }
+        continue;
+      }
+      if (brackets > 0) continue;
+      const domEnd = scanGfmDomainEnd(s, schemeEnd);
+      if (domEnd === -1) continue;
+      let rawEnd = domEnd;
+      while (rawEnd < s.length && !/[\s<]/.test(s[rawEnd])) rawEnd += 1;
+      const end = trimGfmAutolinkEnd(s, start, rawEnd);
+      if (end <= schemeEnd) continue;
+      const urlText = s.slice(start, end);
+      if (requireAt && !urlText.includes('@')) {
+        scannedTo = end;
+        re.lastIndex = end;
+        continue;
+      }
+      matches.push({ kind: 'url', start, end, text: urlText, href: urlText });
+      scannedTo = end;
+      re.lastIndex = end;
+      continue;
+    }
+
+    // Strictly lowercase `www.` per GFM spec §6.9 (`WWW.` is not autolinked).
+    if (prefix !== 'www.') continue;
+    if (brackets > 0) continue;
+    if (start > 0) {
+      if (!/[\s(*_~]/.test(s[start - 1])) continue;
+    } else if (!prevAllowsWww) {
+      continue;
+    }
+    const domEnd = scanGfmDomainEnd(s, start);
+    if (domEnd === -1) continue;
+    let rawEnd = domEnd;
+    while (rawEnd < s.length && !/[\s<]/.test(s[rawEnd])) rawEnd += 1;
+    const end = trimGfmAutolinkEnd(s, start, rawEnd);
+    if (end <= start + 4) continue;
+    const urlText = s.slice(start, end);
+    if (requireAt && !urlText.includes('@')) {
+      scannedTo = end;
+      re.lastIndex = end;
+      continue;
+    }
+    matches.push({
+      kind: 'url',
+      start,
+      end,
+      text: urlText,
+      href: `http://${urlText}`,
+    });
+    scannedTo = end;
+    re.lastIndex = end;
+  }
+
+  advanceBrackets(s.length);
+  return { matches, openBrackets: brackets };
 }
 
 function escapeHtmlInlineAsText(
@@ -509,7 +699,11 @@ function escapeHtmlInlineAsText(
     ),
   );
   if (inLinkLabel) {
-    out = out.replace(/[[\]]/g, '\\$&');
+    out = out
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/\[/g, '&#91;')
+      .replace(/\]/g, '&#93;');
   } else {
     out = out
       .replace(/!\[/g, '\\![')
@@ -560,7 +754,8 @@ function formatDest(dest, { inTableCell = false } = {}) {
   let safe = encodeControlChars(dest.replace(/[\r\n]/g, ''))
     .replace(/<!--/g, '%3C!--')
     .replace(/</g, '%3C')
-    .replace(/>/g, '%3E');
+    .replace(/>/g, '%3E')
+    .replace(HTML_ENTITY_HEAD_RE, '&amp;');
   if (!safe) return '';
   if (inTableCell) safe = safe.replace(/\|/g, '%7C');
   let parens = 0;
@@ -819,6 +1014,18 @@ function renderAltChildren(children, { inTableCell = false } = {}) {
       case 'image':
         out += renderAltChildren(c.children, { inTableCell });
         break;
+      case 'gfm_at_autolink':
+        out += escapeMarkdownText(c.meta.text, {
+          inTableCell,
+          inLinkLabel: true,
+        });
+        break;
+      case 'gfm_at_ftp':
+        out += escapeMarkdownText(c.content, {
+          inTableCell,
+          inLinkLabel: true,
+        });
+        break;
       case 'gfm_footnote_ref':
         out += `\\[^${c.meta.label}\\]`;
         break;
@@ -844,12 +1051,155 @@ function strikeEnclosesTildeCode(children, openIdx) {
   return false;
 }
 
+function countOpenBracketsBefore(state, pendingCut) {
+  let cache = state.env._gfmBracketCache;
+  if (
+    !cache ||
+    cache.tokens !== state.tokens ||
+    cache.idx > state.tokens.length
+  ) {
+    cache = { tokens: state.tokens, idx: 0, brackets: 0 };
+    state.env._gfmBracketCache = cache;
+  }
+  while (cache.idx < state.tokens.length) {
+    const tok = state.tokens[cache.idx];
+    if (tok.type === 'text') {
+      cache.brackets = updateOpenBrackets(tok.content, cache.brackets);
+    }
+    cache.idx += 1;
+  }
+  return updateOpenBrackets(
+    pendingCut > 0 ? state.pending.slice(0, pendingCut) : '',
+    cache.brackets,
+  );
+}
+
+// First-class inline rule (registered only on `mdInput`, before `strikethrough`
+// and `emphasis`, after `backticks` and `escape`) matching GitHub cmark-gfm's
+// extended autolinks carrying `@`. Running before emphasis/strikethrough keeps
+// intra-URL `_`, `*`, and `~~` intact (matching GitHub's own parser) while
+// stopping before `` ` `` so code spans are never swallowed.
+function registerGfmAtAutolinks(parser) {
+  parser.inline.ruler.before(
+    'strikethrough',
+    'gfm_at_autolink',
+    (state, silent) => {
+      if (silent || state.linkLevel > 0) return false;
+      const pos = state.pos;
+      const max = state.posMax;
+      const src = state.src;
+      const ch = src.charCodeAt(pos);
+
+      // Branch 1: `http://`, `https://`, or `ftp://` triggered at `:`
+      if (ch === 0x3a /* : */ && src.startsWith('://', pos)) {
+        const sm = state.pending.match(/(https?|ftp)$/i);
+        if (sm) {
+          const scheme = sm[1];
+          const pendingCut = state.pending.length - scheme.length;
+          const urlStart = pos - scheme.length;
+          if (
+            urlStart >= 0 &&
+            src.slice(urlStart, pos) === scheme &&
+            (urlStart === 0 || !/[A-Za-z]/.test(src[urlStart - 1]))
+          ) {
+            const schemeEnd = pos + 3;
+            if (scheme.toLowerCase() === 'ftp') {
+              let rawEnd = schemeEnd;
+              while (rawEnd < max && !/[\s<`]/.test(src[rawEnd])) rawEnd += 1;
+              if (src.slice(schemeEnd, rawEnd).includes('@')) {
+                state.pending = state.pending.slice(0, pendingCut);
+                const tok = state.push('gfm_at_ftp', '', 0);
+                tok.content = `${scheme}://`;
+                tok.meta = { scheme };
+                state.pos = schemeEnd;
+                return true;
+              }
+            } else if (countOpenBracketsBefore(state, pendingCut) === 0) {
+              const domEnd = scanGfmDomainEnd(src, schemeEnd);
+              if (domEnd !== -1) {
+                let rawEnd = domEnd;
+                while (rawEnd < max && !/[\s<`]/.test(src[rawEnd])) rawEnd += 1;
+                const end = trimGfmAutolinkEnd(src, urlStart, rawEnd);
+                if (end > schemeEnd) {
+                  const urlText = src.slice(urlStart, end);
+                  if (urlText.includes('@')) {
+                    state.pending = state.pending.slice(0, pendingCut);
+                    const tok = state.push('gfm_at_autolink', '', 0);
+                    tok.meta = { text: urlText, href: urlText };
+                    state.pos = end;
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Branch 2: strictly lowercase `www.` sitting in `state.pending` right
+      // before any terminator char (`@`, `_`, `*`, `~`, `-`, etc.).
+      const wwwIdx = state.pending.lastIndexOf('www.');
+      if (wwwIdx !== -1) {
+        const suffix = state.pending.slice(wwwIdx);
+        if (!/[\s<`]/.test(suffix)) {
+          const urlStart = pos - suffix.length;
+          if (
+            urlStart >= 0 &&
+            src.slice(urlStart, pos) === suffix &&
+            (urlStart === 0 || /[\s(*_~]/.test(src[urlStart - 1])) &&
+            countOpenBracketsBefore(state, wwwIdx) === 0
+          ) {
+            const domEnd = scanGfmDomainEnd(src, urlStart);
+            if (domEnd !== -1) {
+              let rawEnd = domEnd;
+              while (rawEnd < max && !/[\s<`]/.test(src[rawEnd])) rawEnd += 1;
+              const end = trimGfmAutolinkEnd(src, urlStart, rawEnd);
+              if (end > urlStart + 4) {
+                const urlText = src.slice(urlStart, end);
+                if (urlText.includes('@')) {
+                  state.pending = state.pending.slice(0, wwwIdx);
+                  const tok = state.push('gfm_at_autolink', '', 0);
+                  tok.meta = { text: urlText, href: `http://${urlText}` };
+                  state.pos = end;
+                  return true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return false;
+    },
+  );
+}
+
+registerGfmAtAutolinks(mdInput);
+
+function followedByHtmlInlineWithoutSpace(children, idx) {
+  for (let j = idx + 1; j < children.length; j += 1) {
+    const tok = children[j];
+    if (tok.type === 'html_inline') return true;
+    if (
+      tok.type === 'softbreak' ||
+      tok.type === 'hardbreak' ||
+      tok.type === 'code_inline' ||
+      tok.type === 'gfm_at_autolink'
+    ) {
+      return false;
+    }
+    if (tok.type === 'text' && /\s/.test(tok.content)) return false;
+  }
+  return false;
+}
+
 function renderInlineChildren(children, state, opts = {}) {
   const { inTableCell = false, collapseBreaks = false } = opts;
   if (!children || children.length === 0) return '';
   let out = '';
   const linkStack = [];
   const strikeStack = [];
+  let openBrackets = 0;
 
   for (let i = 0; i < children.length; i += 1) {
     const prev = i > 0 ? children[i - 1] : null;
@@ -859,27 +1209,108 @@ function renderInlineChildren(children, state, opts = {}) {
     switch (c.type) {
       case 'text': {
         const nextStartsBracket = Boolean(
-          next && (next.type === 'link_open' || next.type === 'image'),
+          next &&
+            (next.type === 'link_open' ||
+              next.type === 'image' ||
+              next.type === 'gfm_at_autolink'),
         );
         const nextIsCodeInline =
           !/\s$/.test(c.content) &&
           followedByCodeInlineWithoutSpace(children, i);
+        const nextIsDirectHtml = Boolean(
+          !inLinkLabel &&
+            !/\s$/.test(c.content) &&
+            next &&
+            next.type === 'html_inline',
+        );
+        const nextIsIndirectHtml = Boolean(
+          !inLinkLabel &&
+            !nextIsDirectHtml &&
+            !/\s$/.test(c.content) &&
+            followedByHtmlInlineWithoutSpace(children, i),
+        );
         const prevIsStrike = Boolean(
           prev && (prev.type === 's_open' || prev.type === 's_close'),
         );
         const nextIsStrike = Boolean(
           next && (next.type === 's_open' || next.type === 's_close'),
         );
+        if (!inLinkLabel && (c.content.includes('@') || nextIsDirectHtml)) {
+          const scanned = scanGfmAtAutolinks(c.content, {
+            prevAllowsWww: prevTokenAllowsWww(prev),
+            openBrackets,
+            requireAt: !nextIsDirectHtml,
+          });
+          openBrackets = scanned.openBrackets;
+          const activeMatches = nextIsDirectHtml
+            ? scanned.matches.filter(
+                (mt) =>
+                  (mt.kind === 'url' && mt.text.includes('@')) ||
+                  mt.kind === 'ftp' ||
+                  (mt.kind === 'url' && mt.end === c.content.length),
+              )
+            : scanned.matches;
+          if (activeMatches.length > 0) {
+            let cursor = 0;
+            for (const match of activeMatches) {
+              const prefix = c.content.slice(cursor, match.start);
+              if (prefix) {
+                out += escapeMarkdownText(prefix, {
+                  inTableCell,
+                  nextStartsBracket: match.kind === 'url',
+                  prevIsStrike: cursor === 0 && prevIsStrike,
+                });
+              }
+              if (match.kind === 'url') {
+                const label = escapeMarkdownText(match.text, {
+                  inTableCell,
+                  inLinkLabel: true,
+                  escapeUnderscore: true,
+                });
+                const dest = formatDest(match.href, { inTableCell });
+                out += `[${label}](${dest})`;
+              } else {
+                out += `${match.scheme}:&#8203;//`;
+              }
+              cursor = match.end;
+            }
+            const tail = c.content.slice(cursor);
+            if (tail) {
+              out += escapeMarkdownText(tail, {
+                inTableCell,
+                nextStartsBracket,
+                nextIsCodeInline: nextIsCodeInline || nextIsIndirectHtml,
+                nextIsStrike,
+              });
+            }
+            break;
+          }
+        } else if (!inLinkLabel) {
+          openBrackets = updateOpenBrackets(c.content, openBrackets);
+        }
         out += escapeMarkdownText(c.content, {
           inTableCell,
           nextStartsBracket,
-          nextIsCodeInline,
+          nextIsCodeInline: nextIsCodeInline || nextIsIndirectHtml,
           prevIsStrike,
           nextIsStrike,
           inLinkLabel,
         });
         break;
       }
+      case 'gfm_at_autolink': {
+        const label = escapeMarkdownText(c.meta.text, {
+          inTableCell,
+          inLinkLabel: true,
+          escapeUnderscore: true,
+        });
+        const dest = formatDest(c.meta.href, { inTableCell });
+        out += `[${label}](${dest})`;
+        break;
+      }
+      case 'gfm_at_ftp':
+        out += `${c.meta.scheme}:&#8203;//`;
+        break;
       case 'code_inline':
         out += renderCodeInline(c.content, { inTableCell });
         break;
@@ -1682,7 +2113,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
 
   const hosted = parseManifest(manifestText);
   const parseEnv = {};
-  const tokens = md.parse(normalized, parseEnv);
+  const tokens = mdInput.parse(normalized, parseEnv);
   if (parseEnv._footnoteIncomplete) {
     return { ok: false, reason: 'footnote-incomplete' };
   }
