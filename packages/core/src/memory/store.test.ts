@@ -28,6 +28,7 @@ import {
 import * as store from './store.js';
 import { Storage } from '../config/storage.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
+import { MAX_SCANNED_MEMORY_FILES } from './structured-scan.js';
 
 const ENV_KEYS = [
   'QWEN_CODE_MEMORY_LOCAL',
@@ -405,6 +406,9 @@ describe('auto-memory storage scaffold', () => {
         '---\nname: role\ndescription: t\ntype: user\n---\n\nRole fact.\n',
         'utf-8',
       );
+      // Sorts after the escaping kind directory: skipping one topic must not
+      // abort the rest of the walk (`continue`, not `break`).
+      await seedTopic(path.join(legacy, 'zeta'), 'notes', 'Kept fact.\n');
       const current = getAutoMemoryRoot(projectRoot, owner);
       const outside = path.join(tempDir, 'outside');
       await fs.mkdir(current, { recursive: true });
@@ -414,7 +418,9 @@ describe('auto-memory storage scaffold', () => {
       // `commitProjectMemoryWrite` refuses a topic that resolves outside the
       // memory root; the import must not accept the same shape and report a
       // successful copy whose bytes landed at the link target.
-      await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
+      await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+        '(zeta/notes.md)',
+      );
       await expect(fs.readdir(outside)).resolves.toEqual([]);
     },
   );
@@ -524,12 +530,18 @@ describe('auto-memory storage scaffold', () => {
       'utf-8',
     );
 
-    // The legacy directory is shared and records no owner, so a sibling's
-    // entry may be imported; what must never happen is another project being
-    // served this directory's index, or the source being written or deleted.
-    await expect(readAutoMemoryIndex(balloonRoot, balloon)).resolves.not.toBe(
-      '- [Coaster](coaster.md)\n',
+    // Premise: both CJK paths collapse to one pre-injective directory.
+    expect(legacyRoot(runtimeDir, balloonRoot)).toBe(legacy);
+    expect(getAutoMemoryRoot(balloonRoot, balloon)).not.toBe(
+      getAutoMemoryRoot(coasterRoot, coaster),
     );
+    // The shared directory records no owner, so the balloon imports the
+    // coaster's topic into its own root; what must never happen is either
+    // project being served the shared directory's raw index, or the source
+    // being written or deleted.
+    const balloonIndex = await readAutoMemoryIndex(balloonRoot, balloon);
+    expect(balloonIndex).not.toBe('- [Coaster](coaster.md)\n');
+    expect(balloonIndex).toContain('(coaster.md)');
     await expect(readAutoMemoryIndex(coasterRoot, coaster)).resolves.toContain(
       '(coaster.md)',
     );
@@ -544,6 +556,148 @@ describe('auto-memory storage scaffold', () => {
         .readdir(getAutoMemoryRoot(coasterRoot, coaster))
         .then((names) => names.sort()),
     ).toEqual(['MEMORY.md', 'coaster.md']);
+  });
+
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'does not record a partial legacy scan as the final import (R5-1)',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+      const legacy = legacyRoot(runtimeDir, projectRoot);
+      const kindDir = path.join(legacy, 'user');
+      await seedTopic(kindDir, 'role', 'Role fact.\n');
+      const metadataFile = getAutoMemoryMetadataPath(projectRoot);
+
+      await fs.chmod(kindDir, 0o000);
+      try {
+        await expect(
+          readAutoMemoryIndex(projectRoot, owner),
+        ).resolves.toBeNull();
+      } finally {
+        await fs.chmod(kindDir, 0o755);
+      }
+      const first = await fs.readFile(metadataFile, 'utf-8').catch(() => '{}');
+      expect(JSON.parse(first).legacyMemoryImport).toBeUndefined();
+
+      // Restoring permission must let the next read import what it could not
+      // see; a recorded 'empty' would short-circuit that forever.
+      await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+        '(user/role.md)',
+      );
+      await expect(fs.readFile(metadataFile, 'utf-8')).resolves.toContain(
+        '"legacyMemoryImport": "imported"',
+      );
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'does not create the memory root through a symlinked state directory (R5-8)',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+      await seedTopic(
+        legacyRoot(runtimeDir, projectRoot),
+        'old',
+        'Old fact.\n',
+      );
+      const outside = path.join(tempDir, 'outside');
+      await fs.mkdir(outside, { recursive: true });
+      const stateDir = path.dirname(getAutoMemoryRoot(projectRoot, owner));
+      await fs.mkdir(path.dirname(stateDir), { recursive: true });
+      await fs.symlink(outside, stateDir, 'dir');
+
+      await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
+      // Creating the root before the commit would follow the link and leave
+      // `memory/` in the untrusted tree on every read.
+      await expect(fs.readdir(outside)).resolves.toEqual([]);
+    },
+  );
+
+  it('imports from the owner memory base, not the process base (R5-12)', async () => {
+    const processBase = useRuntimeDir('process-base');
+    const ownerBase = path.join(tempDir, 'owner-base');
+    const owner = { cwd: projectRoot, memoryBaseDir: ownerBase };
+    await seedTopic(
+      legacyRoot(ownerBase, projectRoot),
+      'owner-topic',
+      'Owner fact.\n',
+    );
+    await seedTopic(
+      legacyRoot(processBase, projectRoot),
+      'process-topic',
+      'Process fact.\n',
+    );
+
+    const index = await readAutoMemoryIndex(projectRoot, owner);
+    expect(index).toContain('(owner-topic.md)');
+    expect(index).not.toContain('process-topic');
+    // The process base is not this workspace's source; nothing was written
+    // under it.
+    await expect(
+      fs.access(getAutoMemoryRoot(projectRoot)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not import when local memory mode is enabled (R5-12)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    await seedTopic(legacyRoot(runtimeDir, projectRoot), 'old', 'Old fact.\n');
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
+
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
+    await expect(
+      fs.access(path.join(projectRoot, '.qwen', 'memory')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps imported topic timestamps so index order is preserved (R5-11)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(legacy, 'old', 'Old fact.\n');
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    await seedTopic(current, 'newer', 'Newer fact.\n');
+    const oldTime = new Date('2020-01-01T00:00:00Z');
+    const newerTime = new Date('2025-01-01T00:00:00Z');
+    await fs.utimes(path.join(legacy, 'old.md'), oldTime, oldTime);
+    await fs.utimes(path.join(current, 'newer.md'), newerTime, newerTime);
+
+    const index = await readAutoMemoryIndex(projectRoot, owner);
+    expect(index).toContain('(old.md)');
+    expect(index).toContain('(newer.md)');
+    expect(index!.indexOf('(newer.md)')).toBeLessThan(
+      index!.indexOf('(old.md)'),
+    );
+    // `copyFile` would stamp the destination with "now" and outrank `newer.md`.
+    const imported = await fs.stat(path.join(current, 'old.md'));
+    expect(Math.floor(imported.mtimeMs / 1000)).toBe(
+      Math.floor(oldTime.getTime() / 1000),
+    );
+  });
+
+  it('bounds the one-time import by the index file cap (R5-10)', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    for (let i = 0; i < MAX_SCANNED_MEMORY_FILES + 2; i += 1) {
+      await seedTopic(legacy, `topic-${String(i).padStart(3, '0')}`);
+    }
+    // An oversized topic beyond the byte bound is skipped, not copied.
+    const huge = path.join(legacy, 'huge.md');
+    await fs.writeFile(huge, '', 'utf-8');
+    await fs.truncate(huge, 17 * 1024 * 1024);
+    const future = new Date(Date.now() + 60_000);
+    await fs.utimes(huge, future, future);
+
+    await readAutoMemoryIndex(projectRoot, owner);
+
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    const names = (await fs.readdir(current)).filter(
+      (name) => name.endsWith('.md') && name !== 'MEMORY.md',
+    );
+    expect(names).not.toContain('huge.md');
+    expect(names.length).toBeLessThanOrEqual(MAX_SCANNED_MEMORY_FILES);
+    expect(names.length).toBeGreaterThan(0);
   });
 
   it('does not serve a legacy index whose topics are gone', async () => {

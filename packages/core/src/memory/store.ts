@@ -32,6 +32,7 @@ import {
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from './paths.js';
+import { MAX_SCANNED_MEMORY_FILES } from './structured-scan.js';
 import {
   listTrustedMemoryMarkdownFiles,
   resolveTrustedMemoryRoot,
@@ -282,15 +283,25 @@ async function importLegacyProjectMemory(
   // `reference/`, protected `pinned/`), which is the layer the recursive index
   // scan and the subpath sandbox boundary resolve, so the walk's relative path
   // is preserved rather than flattened (R3-1).
+  // A failed or partial walk is not an empty library: recording that outcome
+  // would settle the one-time decision permanently, so a later read could
+  // never import topics that were merely unreadable this time.
+  let incomplete = false;
   const topics = await listTrustedMemoryMarkdownFiles(
     legacy,
     memoryBaseDir,
     '',
+    {
+      onUnreadableDir: () => {
+        incomplete = true;
+      },
+    },
   ).catch((error: unknown) => {
     debugLogger.warn(
       'Failed to read the pre-injective memory directory:',
       error,
     );
+    incomplete = true;
     return [];
   });
   const imports = topics.filter(
@@ -298,8 +309,9 @@ async function importLegacyProjectMemory(
   );
   const root = getAutoMemoryRoot(projectRoot, owner);
   if (imports.length === 0) {
-    // Nothing to copy, but the decision is still recorded so the shared
-    // directory is not rescanned on every read.
+    // Nothing readable to copy. Record the decision only when the walk
+    // completed, so an unreadable directory is retried on the next read.
+    if (incomplete) return false;
     await withProjectMemoryCommit(
       root,
       () => recordLegacyMemoryImport(projectRoot, 'empty', owner),
@@ -309,11 +321,14 @@ async function importLegacyProjectMemory(
   }
   // Its index cannot be trusted, but the topics are the only copy, so they are
   // copied and the index is rebuilt from what landed in the current root.
-  await fs.mkdir(root, { recursive: true });
   let copied = false;
   await withProjectMemoryCommit(
     root,
     async () => {
+      // Creating the root inside the commit keeps it behind the trusted-state
+      // validation: a symlinked state directory is rejected before any
+      // directory is created through it.
+      await fs.mkdir(root, { recursive: true });
       const trustedRoot = await resolveTrustedMemoryRoot(
         root,
         getMemoryRootTrustedAnchor(root, owner),
@@ -321,7 +336,11 @@ async function importLegacyProjectMemory(
       if (!trustedRoot) return;
       await copyLegacyTopics(imports, root, trustedRoot);
       await rebuildProjectMemoryIndexLocked(root, owner);
-      await recordLegacyMemoryImport(projectRoot, 'imported', owner);
+      // A partial copy is safe to retry (`COPYFILE_EXCL` keeps it idempotent),
+      // so only a complete walk may settle the one-time import.
+      if (!incomplete) {
+        await recordLegacyMemoryImport(projectRoot, 'imported', owner);
+      }
       copied = true;
     },
     owner,
@@ -333,18 +352,42 @@ async function importLegacyProjectMemory(
   return true;
 }
 
+/** Upper bound on the bytes a one-time import may copy. */
+const MAX_LEGACY_IMPORT_BYTES = 16 * 1024 * 1024;
+
 /**
  * Copies each pre-injective topic into the current root. A kind directory that
  * a symlink already relocated outside the root is skipped: every canonical
  * write path rejects that shape, so an import must not accept it.
  * `COPYFILE_EXCL` keeps a topic the project already wrote under this key.
+ *
+ * The legacy key is lossy, so its directory may hold a sibling's whole library
+ * on a path that runs for every prompt. The copy is bounded to the index's own
+ * file cap, newest first, so the bound cannot evict a topic the index would
+ * keep; skipped entries are logged instead of copied silently.
  */
 async function copyLegacyTopics(
   topics: TrustedMemoryFile[],
   root: string,
   trustedRoot: string,
 ): Promise<void> {
+  const candidates: Array<{ topic: TrustedMemoryFile; stats: Stats }> = [];
   for (const topic of topics) {
+    const stats = await fs.stat(topic.resolvedPath).catch(() => null);
+    if (stats?.isFile()) candidates.push({ topic, stats });
+  }
+  candidates.sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs);
+  let copied = 0;
+  let copiedBytes = 0;
+  let skipped = 0;
+  for (const { topic, stats } of candidates) {
+    if (
+      copied >= MAX_SCANNED_MEMORY_FILES ||
+      stats.size > MAX_LEGACY_IMPORT_BYTES - copiedBytes
+    ) {
+      skipped += 1;
+      continue;
+    }
     const destination = path.join(root, topic.relativePath);
     const destinationDir = path.dirname(destination);
     if (!isSubpath(trustedRoot, realpathNearestExisting(destinationDir))) {
@@ -362,7 +405,27 @@ async function copyLegacyTopics(
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      continue;
     }
+    // `copyFile` stamps the destination with "now", but the index sorts by
+    // mtime: an imported pre-upgrade topic would outrank what the project
+    // wrote after upgrading. Keep the source's own timestamp; a filesystem
+    // that refuses it must not abort an otherwise complete import.
+    await fs
+      .utimes(destination, stats.atime, stats.mtime)
+      .catch((error: unknown) => {
+        debugLogger.warn(
+          `Failed to preserve the timestamp of an imported topic: ${topic.relativePath}`,
+          error,
+        );
+      });
+    copied += 1;
+    copiedBytes += stats.size;
+  }
+  if (skipped > 0) {
+    debugLogger.warn(
+      `Skipped ${skipped} pre-injective memory topic(s) beyond the import bound (${MAX_SCANNED_MEMORY_FILES} files or ${MAX_LEGACY_IMPORT_BYTES} bytes).`,
+    );
   }
 }
 

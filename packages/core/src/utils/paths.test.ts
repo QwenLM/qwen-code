@@ -942,6 +942,15 @@ describe('getProjectKey', () => {
       getProjectKey('/work/src/热气球'),
     );
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'keeps differently-cased spellings distinct instead of folding case',
+    () => {
+      // macOS may treat these as one volume entry, but folding case into the
+      // key would change every existing key and orphan written directories.
+      expect(getProjectKey('/work/App')).not.toBe(getProjectKey('/work/app'));
+    },
+  );
 });
 
 describe('expandHomeDir', () => {

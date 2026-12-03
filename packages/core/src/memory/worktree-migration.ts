@@ -14,6 +14,7 @@ import {
   type SandboxFileVersion,
 } from '../sandbox/file-version.js';
 import { estimateContextTextTokens } from '../services/tokenEstimation.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   isSubpath,
   realpathNearestExisting,
@@ -38,6 +39,8 @@ import {
   listTrustedMemoryMarkdownFiles,
   resolveTrustedMemoryRoot,
 } from './trusted-memory-filesystem.js';
+
+const debugLogger = createDebugLogger('WORKTREE_MEMORY_MIGRATION');
 
 const MAX_CONTEXT_BYTES = 512 * 1024;
 const LIBRARY_TOO_LARGE =
@@ -119,13 +122,19 @@ async function readLibrary(
   directory: string,
   signal: AbortSignal,
   budget: { remaining: number },
+  excludedFilename = '',
 ): Promise<LibraryTopic[]> {
   const topics: LibraryTopic[] = [];
-  const files = await listTrustedMemoryMarkdownFiles(directory, base, '', {
-    onUnreadableDir: () => {
-      throw new Error(`A subdirectory of ${directory} could not be read.`);
+  const files = await listTrustedMemoryMarkdownFiles(
+    directory,
+    base,
+    excludedFilename,
+    {
+      onUnreadableDir: () => {
+        throw new Error(`A subdirectory of ${directory} could not be read.`);
+      },
     },
-  });
+  );
   for (const { relativePath: filename, resolvedPath } of files) {
     signal.throwIfAborted();
     const version = getSandboxFileVersion(resolvedPath);
@@ -182,7 +191,15 @@ async function readSourceLibrary(
   const seen = new Set<string>();
   const topics: LibraryTopic[] = [];
   for (const directory of secondary ? [primary, secondary] : [primary]) {
-    for (const topic of await readLibrary(base, directory, signal, budget)) {
+    // A generated index is not a topic: the legacy root's `MEMORY.md` may list
+    // a sibling project's memories, and `store.ts` never imports it.
+    for (const topic of await readLibrary(
+      base,
+      directory,
+      signal,
+      budget,
+      AUTO_MEMORY_INDEX_FILENAME,
+    )) {
       const key = topic.filename.normalize('NFC').toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -230,9 +247,30 @@ export async function prepareWorktreeMemoryMigration(
     // key names the target for the same cwd, and naming the live checkout has
     // to keep failing the "must be different" check, so it wins when populated.
     const current = getWorkspaceProjectMemoryRoot(provided, base);
+    if (path.resolve(current) === path.resolve(target)) {
+      // Right after the upgrade the live current root is still empty while
+      // its legacy sibling is populated; widening the source must not turn
+      // naming the live checkout into a merge into itself.
+      throw new Error(
+        'Source and target project memory directories must be different.',
+      );
+    }
     const legacy = getLegacyWorkspaceProjectMemoryRoot(provided, base);
+    // The pre-injective directory is a shared, ownerless source. A legacy
+    // sibling that cannot be trusted (symlink, over-length key, EACCES) must
+    // not abort a migration the current root can serve; the `current` probe
+    // below stays strict.
     const populatedLegacy =
-      legacy && (await hasProjectMemoryContent(legacy, base)) ? legacy : null;
+      legacy &&
+      (await hasProjectMemoryContent(legacy, base).catch((error: unknown) => {
+        debugLogger.debug(
+          'Ignoring an untrustable pre-injective memory directory:',
+          error,
+        );
+        return false;
+      }))
+        ? legacy
+        : null;
     if (await hasProjectMemoryContent(current, base)) {
       source = current;
       sibling = populatedLegacy;
@@ -258,10 +296,13 @@ export async function prepareWorktreeMemoryMigration(
     throw new Error(`Project memory directory was not found: ${source}`);
   }
   const budget = { remaining: MAX_CONTEXT_BYTES };
+  const realSibling = sibling
+    ? resolveLibraryPath(base, realBase, sibling)
+    : null;
   const sourceTopics = await readSourceLibrary(
     realBase,
     realSource,
-    sibling ? resolveLibraryPath(base, realBase, sibling) : null,
+    realSibling,
     signal,
     budget,
   );
@@ -336,7 +377,10 @@ export async function prepareWorktreeMemoryMigration(
     };
   });
   return {
+    // `source` stays the single contract path; `sources` discloses every
+    // directory actually read, including a shared legacy sibling.
     source,
+    sources: [source, ...(sibling ? [sibling] : [])],
     target,
     topics: changes.map(({ filename, summary, expected }) => ({
       filename,
