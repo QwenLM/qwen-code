@@ -127,6 +127,17 @@ function fingerprintsMatch(
   return true;
 }
 
+type DirectoryFreshness = 'fresh' | 'content_changed' | 'dir_replaced';
+
+function isDirectorySameInode(dir: string, dev: number, ino: number): boolean {
+  try {
+    const st = fs.statSync(dir);
+    return st.isDirectory() && st.dev === dev && st.ino === ino;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Fast directory-entry freshness check that catches external file creates,
  * deletes, renames, atomic replaces, and directory self-renames even when
@@ -139,27 +150,27 @@ function checkCatalogDirEntriesFresh(
   fp: CatalogDirFingerprint,
   shouldInvalidateFilename: (filename: string | null) => boolean,
   now: number,
-): boolean {
+): DirectoryFreshness {
   let dirStat: fs.Stats;
   let names: string[];
   try {
     dirStat = fs.statSync(dir);
-    if (!dirStat.isDirectory()) return false;
+    if (!dirStat.isDirectory()) return 'dir_replaced';
     names = fs.readdirSync(dir);
   } catch {
-    return false;
+    return 'dir_replaced';
   }
   if (dirStat.dev !== fp.dirDev || dirStat.ino !== fp.dirIno) {
-    return false;
+    return 'dir_replaced';
   }
 
   let relevantCount = 0;
   for (const name of names) {
     if (!shouldInvalidateFilename(name)) continue;
-    if (!fp.relevantFiles.has(name)) return false;
+    if (!fp.relevantFiles.has(name)) return 'content_changed';
     relevantCount += 1;
   }
-  if (relevantCount !== fp.relevantFiles.size) return false;
+  if (relevantCount !== fp.relevantFiles.size) return 'content_changed';
 
   const dirClockChanged =
     dirStat.mtimeMs !== fp.dirMtimeMs || dirStat.ctimeMs !== fp.dirCtimeMs;
@@ -178,10 +189,10 @@ function checkCatalogDirEntriesFresh(
           st.mtimeMs !== prev.mtimeMs ||
           st.ctimeMs !== prev.ctimeMs
         ) {
-          return false;
+          return 'content_changed';
         }
       } catch {
-        return false;
+        return 'content_changed';
       }
     }
     if (dirClockChanged) {
@@ -189,7 +200,7 @@ function checkCatalogDirEntriesFresh(
       fp.dirCtimeMs = dirStat.ctimeMs;
     }
   }
-  return true;
+  return 'fresh';
 }
 
 export function isSessionCatalogRelevantFilename(
@@ -251,7 +262,10 @@ interface CachedSnapshot {
 
 interface SlotWatcher {
   dir: string;
+  dirDev?: number;
+  dirIno?: number;
   handle: PersistedSessionListWatcher;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface SessionListLoad<T> {
@@ -347,10 +361,11 @@ export class PersistedSessionListCache {
     const now = Date.now();
     if (slot.value) {
       const cacheAgeMs = Math.max(0, now - slot.value.completedAt);
-      if (
-        cacheAgeMs < slot.value.ttlMs &&
-        this.isCachedDirectoryStillFresh(slot.value, now)
-      ) {
+      const expired = cacheAgeMs >= slot.value.ttlMs;
+      const freshness: DirectoryFreshness = expired
+        ? 'content_changed'
+        : this.isCachedDirectoryStillFresh(slot.value, now);
+      if (!expired && freshness === 'fresh') {
         const snapshot = slot.value.snapshot;
         return {
           status: 'cache_hit',
@@ -363,7 +378,12 @@ export class PersistedSessionListCache {
       }
       this.removeValue(slot);
       if (slot.inFlight === undefined) {
-        this.closeWatcher(slot);
+        const keepWatcher =
+          freshness !== 'dir_replaced' &&
+          this.canReuseSlotWatcher(slot, options.watchDir);
+        if (!keepWatcher) {
+          this.closeWatcher(slot);
+        }
       }
     }
 
@@ -388,22 +408,22 @@ export class PersistedSessionListCache {
       waiterCount: 0,
       settled: false,
     };
+    this.clearWatcherIdleTimer(slot.watcher);
     let preFingerprint: CatalogDirFingerprint | undefined;
     const managed = Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
-        if (
-          watchDir &&
-          this.watchedTtlMs > this.ttlMs &&
-          this.slots.get(key) === slot &&
-          slot.generation === generation
-        ) {
-          this.ensureWatcher(key, slot, watchDir);
-          if (this.enableDirectoryFingerprint && slot.watcher !== undefined) {
-            preFingerprint = captureCatalogDirFingerprint(
-              watchDir,
-              this.shouldInvalidateFilename,
-            );
+        if (this.slots.get(key) === slot && slot.generation === generation) {
+          if (watchDir && this.watchedTtlMs > this.ttlMs) {
+            this.ensureWatcher(key, slot, watchDir);
+            if (this.enableDirectoryFingerprint && slot.watcher !== undefined) {
+              preFingerprint = captureCatalogDirFingerprint(
+                watchDir,
+                this.shouldInvalidateFilename,
+              );
+            }
+          } else if (slot.watcher !== undefined) {
+            this.closeWatcher(slot);
           }
         }
         return loader(controller.signal);
@@ -421,6 +441,7 @@ export class PersistedSessionListCache {
             ) {
               let dirFingerprint: CatalogDirFingerprint | undefined;
               let mutatedDuringScan = false;
+              let dirReplacedDuringScan = false;
               if (
                 watchDir &&
                 this.enableDirectoryFingerprint &&
@@ -430,26 +451,47 @@ export class PersistedSessionListCache {
                   watchDir,
                   this.shouldInvalidateFilename,
                 );
-                if (
-                  postFingerprint === undefined ||
+                if (postFingerprint === undefined) {
+                  mutatedDuringScan = true;
+                  dirReplacedDuringScan =
+                    current.watcher === undefined ||
+                    !this.isSlotWatcherSameDir(current.watcher);
+                } else if (
                   !fingerprintsMatch(preFingerprint, postFingerprint)
                 ) {
                   mutatedDuringScan = true;
+                  dirReplacedDuringScan =
+                    preFingerprint.dirDev !== postFingerprint.dirDev ||
+                    preFingerprint.dirIno !== postFingerprint.dirIno;
                 } else {
                   dirFingerprint = postFingerprint;
                 }
               }
               if (mutatedDuringScan) {
-                if (current.value === undefined) {
-                  this.closeWatcher(current);
-                  this.slots.delete(key);
-                }
+                this.parkOrCloseWatcher(
+                  key,
+                  current,
+                  !dirReplacedDuringScan &&
+                    current.watcher !== undefined &&
+                    this.isSlotWatcherSameDir(current.watcher),
+                );
               } else {
-                const canExtendTtl =
-                  current.watcher !== undefined &&
+                const watcherMatchesDir =
+                  watchDir !== undefined &&
+                  current.watcher?.dir === watchDir &&
                   (!this.enableDirectoryFingerprint ||
-                    dirFingerprint !== undefined);
-                const effectiveTtlMs = canExtendTtl
+                    (dirFingerprint !== undefined &&
+                      current.watcher.dirDev === dirFingerprint.dirDev &&
+                      current.watcher.dirIno === dirFingerprint.dirIno));
+                if (
+                  current.watcher !== undefined &&
+                  this.enableDirectoryFingerprint &&
+                  dirFingerprint !== undefined &&
+                  !watcherMatchesDir
+                ) {
+                  this.closeWatcher(current);
+                }
+                const effectiveTtlMs = watcherMatchesDir
                   ? this.watchedTtlMs
                   : this.ttlMs;
                 this.installValue(
@@ -462,8 +504,13 @@ export class PersistedSessionListCache {
                 );
               }
             } else if (current.value === undefined) {
-              this.closeWatcher(current);
-              this.slots.delete(key);
+              const keepWatcher =
+                !controller.signal.aborted &&
+                snapshot.sessions.length <= this.maxRetainedSummaries &&
+                current.generation !== generation &&
+                current.watcher !== undefined &&
+                this.isSlotWatcherSameDir(current.watcher);
+              this.parkOrCloseWatcher(key, current, keepWatcher);
             }
           }
           return snapshot;
@@ -473,10 +520,10 @@ export class PersistedSessionListCache {
           const current = this.slots.get(key);
           if (current === slot && current.inFlight === load) {
             current.inFlight = undefined;
-            if (current.value === undefined) {
-              this.closeWatcher(current);
-              this.slots.delete(key);
-            }
+            const keepWatcher =
+              current.watcher !== undefined &&
+              this.isSlotWatcherSameDir(current.watcher);
+            this.parkOrCloseWatcher(key, current, keepWatcher);
           }
           throw error;
         },
@@ -494,7 +541,9 @@ export class PersistedSessionListCache {
     const key = this.key(scope);
     const slot = this.slots.get(key);
     if (!slot) return;
-    this.invalidateSlot(key, slot);
+    const keepWatcher =
+      slot.watcher !== undefined && this.isSlotWatcherSameDir(slot.watcher);
+    this.invalidateSlot(key, slot, keepWatcher);
   }
 
   clear(): void {
@@ -506,16 +555,107 @@ export class PersistedSessionListCache {
     this.retainedSummaries = 0;
   }
 
-  private invalidateSlot(key: string, slot: CacheSlot): void {
+  private isSlotWatcherSameDir(watcher: SlotWatcher): boolean {
+    if (!this.enableDirectoryFingerprint) return true;
+    return (
+      watcher.dirDev !== undefined &&
+      watcher.dirIno !== undefined &&
+      isDirectorySameInode(watcher.dir, watcher.dirDev, watcher.dirIno)
+    );
+  }
+
+  private canReuseSlotWatcher(
+    slot: CacheSlot,
+    watchDir: string | undefined,
+  ): boolean {
+    const watcher = slot.watcher;
+    if (
+      !watcher ||
+      !watchDir ||
+      this.watchedTtlMs <= this.ttlMs ||
+      watcher.dir !== watchDir
+    ) {
+      return false;
+    }
+    return this.isSlotWatcherSameDir(watcher);
+  }
+
+  private clearWatcherIdleTimer(watcher: SlotWatcher | undefined): void {
+    if (!watcher?.idleTimer) return;
+    clearTimeout(watcher.idleTimer);
+    watcher.idleTimer = undefined;
+  }
+
+  private armWatcherIdleTimer(key: string, slot: CacheSlot): void {
+    const watcher = slot.watcher;
+    if (!watcher || slot.value !== undefined || slot.inFlight !== undefined) {
+      return;
+    }
+    this.clearWatcherIdleTimer(watcher);
+    const idleTimer = setTimeout(() => {
+      const current = this.slots.get(key);
+      if (
+        current !== slot ||
+        current.watcher !== watcher ||
+        current.value !== undefined ||
+        current.inFlight !== undefined
+      ) {
+        return;
+      }
+      this.closeWatcher(current);
+      this.slots.delete(key);
+    }, this.watchedTtlMs);
+    if (typeof idleTimer.unref === 'function') idleTimer.unref();
+    watcher.idleTimer = idleTimer;
+  }
+
+  private parkOrCloseWatcher(
+    key: string,
+    slot: CacheSlot,
+    keepWatcher: boolean,
+  ): void {
+    if (slot.value !== undefined || slot.inFlight !== undefined) return;
+    if (keepWatcher && slot.watcher !== undefined) {
+      this.armWatcherIdleTimer(key, slot);
+      return;
+    }
+    this.closeWatcher(slot);
+    this.slots.delete(key);
+  }
+
+  private invalidateSlot(
+    key: string,
+    slot: CacheSlot,
+    keepWatcher: boolean,
+  ): void {
     slot.generation += 1;
     this.removeValue(slot);
-    this.closeWatcher(slot);
-    if (slot.inFlight === undefined) this.slots.delete(key);
+    if (!keepWatcher) {
+      this.closeWatcher(slot);
+    }
+    if (slot.inFlight === undefined) {
+      this.parkOrCloseWatcher(key, slot, keepWatcher);
+    }
   }
 
   private ensureWatcher(key: string, slot: CacheSlot, dir: string): void {
-    if (slot.watcher?.dir === dir) return;
+    if (this.canReuseSlotWatcher(slot, dir)) {
+      this.clearWatcherIdleTimer(slot.watcher);
+      return;
+    }
     this.closeWatcher(slot);
+    let dirDev: number | undefined;
+    let dirIno: number | undefined;
+    if (this.enableDirectoryFingerprint) {
+      try {
+        const st = fs.statSync(dir);
+        if (!st.isDirectory()) return;
+        dirDev = st.dev;
+        dirIno = st.ino;
+      } catch {
+        return;
+      }
+    }
     const dirBasename = path.basename(dir);
     let watcherEntry: SlotWatcher | undefined;
     let revokedBeforeAttach = false;
@@ -531,13 +671,18 @@ export class PersistedSessionListCache {
           }
           if (watcherEntry === undefined) {
             revokedBeforeAttach = true;
-            this.invalidateSlot(key, slot);
+            this.invalidateSlot(key, slot, false);
             return;
           }
           if (this.slots.get(key) !== slot || slot.watcher !== watcherEntry) {
             return;
           }
-          this.invalidateSlot(key, slot);
+          const mayBeDirEvent =
+            filename === null || filename === '' || filename === dirBasename;
+          const keepWatcher = this.enableDirectoryFingerprint
+            ? this.isSlotWatcherSameDir(watcherEntry)
+            : !mayBeDirEvent;
+          this.invalidateSlot(key, slot, keepWatcher);
         },
         () => {
           if (watcherEntry === undefined) {
@@ -559,7 +704,7 @@ export class PersistedSessionListCache {
         }
         return;
       }
-      watcherEntry = { dir, handle };
+      watcherEntry = { dir, dirDev, dirIno, handle };
       slot.watcher = watcherEntry;
     } catch {
       // Fail closed to the short `ttlMs` when the directory does not exist yet
@@ -570,7 +715,11 @@ export class PersistedSessionListCache {
   private downgradeWatchedSlotToShortTtl(key: string, slot: CacheSlot): void {
     this.closeWatcher(slot);
     const value = slot.value;
-    if (!value || value.ttlMs <= this.ttlMs) return;
+    if (!value) {
+      if (slot.inFlight === undefined) this.slots.delete(key);
+      return;
+    }
+    if (value.ttlMs <= this.ttlMs) return;
     const elapsed = Math.max(0, Date.now() - value.completedAt);
     if (elapsed >= this.ttlMs) {
       this.removeValue(slot);
@@ -586,6 +735,7 @@ export class PersistedSessionListCache {
   private closeWatcher(slot: CacheSlot): void {
     const watcher = slot.watcher;
     if (!watcher) return;
+    this.clearWatcherIdleTimer(watcher);
     slot.watcher = undefined;
     try {
       watcher.handle.close();
@@ -617,22 +767,46 @@ export class PersistedSessionListCache {
   private isCachedDirectoryStillFresh(
     value: CachedSnapshot,
     now: number,
-  ): boolean {
-    if (!value.watchDir || !value.dirFingerprint) return true;
+  ): DirectoryFreshness {
+    if (!value.watchDir || !value.dirFingerprint) return 'fresh';
     if (
       now < value.lastVerifiedAt ||
       now - value.lastVerifiedAt >= this.ttlMs
     ) {
+      if (
+        !isDirectorySameInode(
+          value.watchDir,
+          value.dirFingerprint.dirDev,
+          value.dirFingerprint.dirIno,
+        )
+      ) {
+        return 'dir_replaced';
+      }
       const next = captureCatalogDirFingerprint(
         value.watchDir,
         this.shouldInvalidateFilename,
       );
-      if (!next || !fingerprintsMatch(value.dirFingerprint, next)) {
-        return false;
+      if (!next) {
+        return isDirectorySameInode(
+          value.watchDir,
+          value.dirFingerprint.dirDev,
+          value.dirFingerprint.dirIno,
+        )
+          ? 'content_changed'
+          : 'dir_replaced';
+      }
+      if (
+        next.dirDev !== value.dirFingerprint.dirDev ||
+        next.dirIno !== value.dirFingerprint.dirIno
+      ) {
+        return 'dir_replaced';
+      }
+      if (!fingerprintsMatch(value.dirFingerprint, next)) {
+        return 'content_changed';
       }
       value.dirFingerprint = next;
       value.lastVerifiedAt = now;
-      return true;
+      return 'fresh';
     }
     return checkCatalogDirEntriesFresh(
       value.watchDir,
@@ -650,6 +824,7 @@ export class PersistedSessionListCache {
     watchDir?: string,
     dirFingerprint?: CatalogDirFingerprint,
   ): void {
+    this.clearWatcherIdleTimer(slot.watcher);
     const completedAt = Date.now();
     this.evictFor(snapshot.sessions.length);
     const remainingTtlMs = Math.max(
@@ -713,10 +888,10 @@ export class PersistedSessionListCache {
       const current = this.slots.get(key);
       if (current === slot && current.inFlight === load) {
         current.inFlight = undefined;
-        if (current.value === undefined) {
-          this.closeWatcher(current);
-          this.slots.delete(key);
-        }
+        const keepWatcher =
+          current.watcher !== undefined &&
+          this.isSlotWatcherSameDir(current.watcher);
+        this.parkOrCloseWatcher(key, current, keepWatcher);
       }
     });
   }

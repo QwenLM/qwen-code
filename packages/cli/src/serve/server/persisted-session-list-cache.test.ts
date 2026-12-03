@@ -533,7 +533,8 @@ describe('PersistedSessionListCache', () => {
       cache.clear();
     });
 
-    it('invalidates immediately on relevant watch events and blocks stale in-flight installs', async () => {
+    it('invalidates immediately on relevant watch events, reuses the watcher for same-dir files, and rebinds on dir events', async () => {
+      vi.useFakeTimers();
       const { watchers, watchDirectory } = createWatcherHarness();
       const cache = new PersistedSessionListCache(2_000, 50_000, {
         watchedTtlMs: 30_000,
@@ -543,35 +544,81 @@ describe('PersistedSessionListCache', () => {
       const loader = vi
         .fn<() => Promise<PersistedSessionListSnapshot>>()
         .mockImplementationOnce(() => firstLoad.promise)
-        .mockResolvedValueOnce(snapshot(2));
+        .mockResolvedValue(snapshot(2));
 
       const pending = cache.lookup(SCOPE, loader, { watchDir: '/chats/one' });
       await Promise.resolve();
       expect(watchers).toHaveLength(1);
 
-      // A transcript changes while the initial scan is in flight.
+      // A transcript changes while the initial scan is in flight: stale snapshot
+      // is blocked, while the same-directory watcher stays open for reuse.
       watchers[0]!.emit('new-session.jsonl');
-      expect(watchers[0]?.closed).toBe(true);
+      expect(watchers[0]?.closed).toBe(false);
 
       firstLoad.resolve(snapshot(1));
       await expect(pending.promise).resolves.toMatchObject({
         sessions: [expect.objectContaining({ sessionId: 'session-0' })],
       });
 
-      // The stale snapshot must NOT have been installed.
+      // The stale snapshot must NOT have been installed, and the rescan reuses watchers[0].
       const next = cache.lookup(SCOPE, loader, { watchDir: '/chats/one' });
       expect(next.status).toBe('scan');
       await next.promise;
+      expect(watchers).toHaveLength(1);
+      expect(watchers[0]?.closed).toBe(false);
 
-      // Once cached, a title sidecar event invalidates it immediately.
+      // Once cached, a title sidecar event invalidates the snapshot immediately
+      // without closing the watcher; the subsequent rescan keeps reusing it.
       expect(
         cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
       ).toBe('cache_hit');
-      watchers[1]!.emit('session-0.title.json');
+      watchers[0]!.emit('session-0.title.json');
+      expect(watchers[0]?.closed).toBe(false);
+      const afterTitle = cache.lookup(SCOPE, loader, {
+        watchDir: '/chats/one',
+      });
+      expect(afterTitle.status).toBe('scan');
+      await afterTitle.promise;
+      expect(watchers).toHaveLength(1);
+
+      // A directory-level event (basename or null) closes and rebinds the watcher.
+      watchers[0]!.emit('one');
+      expect(watchers[0]?.closed).toBe(true);
+      const afterDirEvent = cache.lookup(SCOPE, loader, {
+        watchDir: '/chats/one',
+      });
+      expect(afterDirEvent.status).toBe('scan');
+      await afterDirEvent.promise;
+      expect(watchers).toHaveLength(2);
+      expect(watchers[1]?.closed).toBe(false);
+
+      // An invalidated watcher that receives no follow-up lookup closes after
+      // watchedTtlMs so idle workspaces never leak OS watchers.
+      watchers[1]!.emit('later.jsonl');
+      expect(watchers[1]?.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_001);
       expect(watchers[1]?.closed).toBe(true);
-      expect(
-        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
-      ).toBe('scan');
+      cache.clear();
+    });
+
+    it('closes a parked same-dir watcher if a subsequent reload omits watchDir', async () => {
+      vi.useFakeTimers();
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      const loader = vi.fn(async () => snapshot());
+
+      await cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).promise;
+      watchers[0]!.emit('external.jsonl');
+      expect(watchers[0]?.closed).toBe(false);
+
+      // Reload without watchDir must close the parked watcher and use short ttlMs.
+      await cache.lookup(SCOPE, loader).promise;
+      expect(watchers[0]?.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(cache.lookup(SCOPE, loader).status).toBe('scan');
       cache.clear();
     });
 
@@ -780,20 +827,26 @@ describe('PersistedSessionListCache', () => {
       const tempDir = fs.mkdtempSync(
         path.join(tmpdir(), 'qwen-cache-silent-watch-'),
       );
+      let watchCount = 0;
       let closeCount = 0;
       const cache = new PersistedSessionListCache(150, 50_000, {
         watchedTtlMs: 30_000,
         // Simulates macOS FSEvents returning a valid handle with zero callbacks and zero errors.
-        watchDirectory: () => ({
-          close: () => {
-            closeCount += 1;
-          },
-        }),
+        watchDirectory: () => {
+          watchCount += 1;
+          return {
+            close: () => {
+              closeCount += 1;
+            },
+          };
+        },
         enableDirectoryFingerprint: true,
       });
       try {
         const loader = vi.fn(async () => snapshot());
         await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(watchCount).toBe(1);
+        expect(closeCount).toBe(0);
 
         // Past short ttlMs (150ms) with no disk changes: stat revalidation keeps cache_hit.
         await new Promise((resolve) => setTimeout(resolve, 200));
@@ -812,13 +865,16 @@ describe('PersistedSessionListCache', () => {
           'cache_hit',
         );
 
-        // External .jsonl create invalidates IMMEDIATELY (before ttlMs) despite silent watcher.
+        // External .jsonl create invalidates IMMEDIATELY (before ttlMs) despite silent watcher
+        // while reusing the existing watcher without calling close().
         const target = path.join(tempDir, 'external.jsonl');
         fs.writeFileSync(target, '{"line":1}\n');
         expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
           'scan',
         );
         await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(closeCount).toBe(0);
+        expect(watchCount).toBe(1);
 
         // External in-place append invalidates once ttlMs elapses (never hidden for 30s).
         fs.appendFileSync(target, '{"line":2}\n');
@@ -827,6 +883,7 @@ describe('PersistedSessionListCache', () => {
           'scan',
         );
         await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(closeCount).toBe(0);
 
         // Atomic temp-file replace overwriting an existing .title.json invalidates immediately.
         const titlePath = path.join(tempDir, 'external.title.json');
@@ -848,8 +905,9 @@ describe('PersistedSessionListCache', () => {
           'scan',
         );
         await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(closeCount).toBe(0);
 
-        // Rename & unlink invalidate immediately.
+        // Rename & unlink invalidate immediately without closing the watcher.
         const renamed = path.join(tempDir, 'renamed.jsonl');
         fs.renameSync(target, renamed);
         expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
@@ -860,8 +918,16 @@ describe('PersistedSessionListCache', () => {
         expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
           'scan',
         );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
 
-        // In-flight mutation during scan prevents installing a stale snapshot even with silent watcher.
+        // Explicit invalidate on the same directory keeps the watcher open too.
+        cache.invalidate(SCOPE);
+        expect(closeCount).toBe(0);
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(watchCount).toBe(1);
+
+        // In-flight mutation during scan prevents installing a stale snapshot even with silent watcher,
+        // without tearing down the same-directory watcher.
         const pending = deferred<PersistedSessionListSnapshot>();
         const race = cache.lookup(SCOPE, () => pending.promise, {
           watchDir: tempDir,
@@ -873,8 +939,119 @@ describe('PersistedSessionListCache', () => {
         expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
           'scan',
         );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(closeCount).toBe(0);
+        expect(watchCount).toBe(1);
 
-        expect(closeCount).toBeGreaterThan(0);
+        // Replacing the watched directory itself (new inode) MUST close the
+        // orphaned watcher and rebind a fresh watcher on the new directory.
+        const movedDir = `${tempDir}-replaced`;
+        fs.renameSync(tempDir, movedDir);
+        fs.mkdirSync(tempDir);
+        try {
+          const afterReplace = cache.lookup(SCOPE, loader, {
+            watchDir: tempDir,
+          });
+          expect(afterReplace.status).toBe('scan');
+          await afterReplace.promise;
+          expect(closeCount).toBe(1);
+          expect(watchCount).toBe(2);
+          expect(
+            cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+          ).toBe('cache_hit');
+        } finally {
+          fs.rmSync(movedDir, { recursive: true, force: true });
+        }
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('reuses watcher without invoking a slow/blocking close() when an external transcript is added to the same chats dir', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-slow-close-'),
+      );
+      let closeCalls = 0;
+      let watchCalls = 0;
+      let emitEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: (_dir, onEvent) => {
+          watchCalls += 1;
+          emitEvent = onEvent;
+          return {
+            close: () => {
+              closeCalls += 1;
+            },
+          };
+        },
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        const readDiskSessions =
+          async (): Promise<PersistedSessionListSnapshot> => {
+            const files = fs
+              .readdirSync(tempDir)
+              .filter((name) => name.endsWith('.jsonl'))
+              .sort();
+            return snapshot(files.length);
+          };
+
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"id":1}\n');
+        const first = await cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        }).promise;
+        expect(first.sessions).toHaveLength(1);
+        expect(watchCalls).toBe(1);
+        expect(closeCalls).toBe(0);
+
+        // External write detected on lookup path before watcher callback fires:
+        // must see the second session immediately with ZERO close() calls.
+        fs.writeFileSync(path.join(tempDir, 's2.jsonl'), '{"id":2}\n');
+        const refreshed = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(refreshed.status).toBe('scan');
+        expect((await refreshed.promise).sessions).toHaveLength(2);
+        expect(closeCalls).toBe(0);
+        expect(watchCalls).toBe(1);
+
+        // External write delivered via fs.watch callback (both filename and
+        // coalesced null/basename) on the same inode also keeps closeCalls at 0.
+        fs.writeFileSync(path.join(tempDir, 's3.jsonl'), '{"id":3}\n');
+        emitEvent?.('s3.jsonl');
+        expect(closeCalls).toBe(0);
+        const third = await cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        }).promise;
+        expect(third.sessions).toHaveLength(3);
+        expect(closeCalls).toBe(0);
+        expect(watchCalls).toBe(1);
+
+        emitEvent?.(null);
+        expect(closeCalls).toBe(0);
+        await cache.lookup(SCOPE, readDiskSessions, { watchDir: tempDir })
+          .promise;
+        expect(closeCalls).toBe(0);
+        expect(watchCalls).toBe(1);
+
+        // If the directory itself is replaced while the watcher is parked
+        // (slot.value === undefined after an invalidation), ensureWatcher must
+        // detect the inode change via isDirectorySameInode and rebind.
+        cache.invalidate(SCOPE);
+        expect(closeCalls).toBe(0);
+        const moved = `${tempDir}-parked-replace`;
+        fs.renameSync(tempDir, moved);
+        fs.mkdirSync(tempDir);
+        try {
+          await cache.lookup(SCOPE, readDiskSessions, { watchDir: tempDir })
+            .promise;
+          expect(closeCalls).toBe(1);
+          expect(watchCalls).toBe(2);
+        } finally {
+          fs.rmSync(moved, { recursive: true, force: true });
+        }
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });

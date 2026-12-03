@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,7 @@ import type {
 } from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
+  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -85,6 +87,11 @@ describe('merged session catalog pagination', () => {
     abortHarness.controller = undefined;
     abortHarness.beforeRead = undefined;
     await fs.rm(directory, { recursive: true, force: true });
+    invalidateWorkspaceSessionListCache({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveStates: ['active', 'archived'],
+    });
   });
 
   function summary(index: number): BridgeSessionSummary {
@@ -1926,6 +1933,11 @@ describe('worktree sidecar enrichment (R3-1)', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.rm(directory, { recursive: true, force: true });
+    invalidateWorkspaceSessionListCache({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveStates: ['active', 'archived'],
+    });
   });
 
   it('reads worktree.baseCommit from worktreeBase, not originalHeadCommit, for restart survivors', async () => {
@@ -2075,6 +2087,21 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listWorkspaceSessions: vi.fn(() => []),
     } as unknown as AcpSessionBridge;
     const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const origWatch = fsSync.watch.bind(fsSync);
+    let watchCalls = 0;
+    let closeCalls = 0;
+    const watchSpy = vi.spyOn(fsSync, 'watch').mockImplementation(((
+      ...args: Parameters<typeof fsSync.watch>
+    ) => {
+      watchCalls += 1;
+      const watcher = origWatch(...args);
+      const origClose = watcher.close.bind(watcher);
+      watcher.close = () => {
+        closeCalls += 1;
+        return origClose();
+      };
+      return watcher;
+    }) as typeof fsSync.watch);
 
     try {
       const first = await listWorkspaceSessionsForResponse(
@@ -2085,6 +2112,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
 
       // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
       // must still hit the 30s watched cache and avoid rescanning disk.
@@ -2097,26 +2126,100 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(second.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
 
-      // An external transcript write in chats/ must invalidate the watched
-      // slot immediately so the next call rescans and returns both sessions.
-      await writeTranscript(secondId, 'externally added session');
-      await vi.waitFor(
-        async () => {
-          const refreshed = await listWorkspaceSessionsForResponse(
-            bridge,
-            workspaceCwd,
-            { view: 'organized' },
-            { runtimeBaseDir },
-          );
-          expect(refreshed.sessions.map((s) => s.sessionId)).toContain(
-            secondId,
-          );
-        },
-        { timeout: 3_000 },
+      // An external transcript write in chats/ detected synchronously on the
+      // lookup path (before fs.watch delivers an event, as under macOS FSEvents)
+      // must invalidate the snapshot and return both sessions while reusing the
+      // watcher (zero synchronous FSWatcher.close() calls).
+      fsSync.writeFileSync(
+        path.join(chats, `${secondId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${secondId}-user`,
+          parentUuid: null,
+          sessionId: secondId,
+          timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [{ text: 'externally added session' }],
+          },
+          cwd: workspaceCwd,
+        })}\n`,
       );
-      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      const refreshStart = performance.now();
+      let maxEventLoopTickMs = 0;
+      let lastTick = performance.now();
+      const tickTimer = setInterval(() => {
+        const now = performance.now();
+        maxEventLoopTickMs = Math.max(maxEventLoopTickMs, now - lastTick);
+        lastTick = now;
+      }, 20);
+      try {
+        const refreshed = await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { view: 'organized' },
+          { runtimeBaseDir },
+        );
+        expect(refreshed.sessions.map((s) => s.sessionId)).toContain(secondId);
+
+        // Also exercise the async fs.watch event-first path on the same dir.
+        const secondAsyncId = '00000000-0000-4000-8000-000000000104';
+        await writeTranscript(secondAsyncId, 'async externally added session');
+        await vi.waitFor(
+          async () => {
+            const afterAsync = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized' },
+              { runtimeBaseDir },
+            );
+            expect(afterAsync.sessions.map((s) => s.sessionId)).toContain(
+              secondAsyncId,
+            );
+          },
+          { timeout: 3_000 },
+        );
+      } finally {
+        clearInterval(tickTimer);
+      }
+      expect(performance.now() - refreshStart).toBeLessThan(3_000);
+      expect(maxEventLoopTickMs).toBeLessThan(1_000);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+      // Replacing chats/ itself (new directory inode) must close the orphaned
+      // watcher and rebind to the new directory so new transcripts stay visible.
+      const thirdId = '00000000-0000-4000-8000-000000000103';
+      const movedChats = `${chats}-replaced`;
+      await fs.rename(chats, movedChats);
+      await fs.mkdir(chats, { recursive: true });
+      try {
+        await writeTranscript(thirdId, 'after directory replace');
+        await vi.waitFor(
+          async () => {
+            const afterReplace = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized' },
+              { runtimeBaseDir },
+            );
+            expect(afterReplace.sessions.map((s) => s.sessionId)).toEqual([
+              thirdId,
+            ]);
+          },
+          { timeout: 3_000 },
+        );
+        expect(closeCalls).toBe(1);
+        expect(watchCalls).toBe(2);
+      } finally {
+        await fs.rm(movedChats, { recursive: true, force: true });
+      }
     } finally {
+      watchSpy.mockRestore();
       listSpy.mockRestore();
     }
   }, 15_000);
