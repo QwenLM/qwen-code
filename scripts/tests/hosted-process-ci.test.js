@@ -424,11 +424,12 @@ describe('Hosted real-process gates', () => {
     const job = java.jobs['hosted-harness-mysql'];
     expect(job.services).toBeUndefined();
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    const shards = Object.keys(hostedRoster);
+    expect(shards).toHaveLength(3);
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: ['workspace', 'runtime-relay', 'workflow-extensions'] },
+      matrix: { shard: shards },
     });
-    expect(Object.keys(hostedRoster)).toEqual(job.strategy.matrix.shard);
     expect(job.name).toContain('${{ matrix.shard }}');
     expect(job.env.MYSQL_CONTAINER).toBe(
       'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}',
@@ -491,12 +492,10 @@ describe('Hosted real-process gates', () => {
       (step) =>
         step.name === 'Check that every Hosted integration test class ran',
     );
-    expect(coverage.run).toContain(
-      'node scripts/check-failsafe-reports.js hosted-shard "${HOSTED_SHARD}" packages/managed-agent-server',
-    );
-    expect(coverage.run).toContain(
-      'node scripts/check-failsafe-reports.js hosted packages/managed-agent-server',
-    );
+    expect(coverage.env).toEqual({
+      HOSTED_SHARD: '${{ matrix.shard }}',
+      HOSTED_SHARDED: '${{ steps.hosted_shard.outputs.sharded }}',
+    });
     expect(coverage.if).toBe(hostedActive);
     const latency = job.steps.find(
       (step) => step.name === 'Check Hosted latency measurements',
@@ -848,6 +847,40 @@ describe('Hosted real-process gates', () => {
       rmSync(temp, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32').each([
+    {
+      sharded: 'true',
+      shard: 'runtime-relay',
+      args: ['hosted-shard', 'runtime-relay'],
+    },
+    { sharded: 'false', shard: 'workspace', args: ['hosted'] },
+  ])(
+    'checks coverage for the $shard job (sharded: $sharded)',
+    ({ sharded, shard, args }) => {
+      const coverage = java.jobs['hosted-harness-mysql'].steps.find(
+        (step) =>
+          step.name === 'Check that every Hosted integration test class ran',
+      );
+      const stub = `node() { printf '%s\\n' "$@"; }`;
+      const result = spawnSync(
+        'bash',
+        ['-e', '-c', `${stub}\n${coverage.run}`],
+        {
+          env: { ...process.env, HOSTED_SHARD: shard, HOSTED_SHARDED: sharded },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split('\n')).toEqual([
+        'scripts/check-failsafe-reports.js',
+        ...args,
+        'packages/managed-agent-server',
+      ]);
+    },
+  );
 
   it('delegates and enters the rewritten-command arm cgroup before its real stack starts', () => {
     const job = java.jobs['hosted-failover-e2e'];
