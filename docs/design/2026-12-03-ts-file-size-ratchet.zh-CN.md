@@ -7,11 +7,11 @@
 - 状态：已实现；校验运行于 `npm run test:scripts`。
 - 日期：2026-12-03
 - 范围：`packages/core/src`、`packages/cli/src`、`packages/web-shell/client`、`packages/acp-bridge/src`、`packages/sdk-typescript/src` 以及 `packages/channels/*/src` 下的生产 `.ts` 和 `.tsx` 源码。
-- 基线：`origin/main` `4886d6c8635`。
+- 基线：`origin/main` `437116a4232`。
 
 ## 背景与问题
 
-多个核心 TypeScript / TSX 模块已经膨胀到 1 万至 3 万行以上（`packages/web-shell/client/App.tsx` 31,383 行、`packages/cli/src/acp-integration/session/Session.ts` 21,955 行、`packages/cli/src/acp-integration/acpAgent.ts` 19,615 行、`packages/acp-bridge/src/session-control-plane.ts` 18,356 行、`packages/core/src/config/config.ts` 15,093 行、`packages/cli/src/serve/routes/session.ts` 14,474 行）。虽然 `packages/managed-agent-server` 已有 `ClassSizeRatchetTest` 保护 Java 持久化层与 Broker，但 TypeScript 包此前没有对等守卫：新功能可以在没有任何门禁报错的情况下继续向现有上帝文件追加数百行代码，或让普通文件静默突破 5,000 行。
+多个核心 TypeScript / TSX 模块已经膨胀到 1 万至 3 万行以上（`packages/web-shell/client/App.tsx` 31,446 行、`packages/cli/src/acp-integration/session/Session.ts` 21,955 行、`packages/cli/src/acp-integration/acpAgent.ts` 19,615 行、`packages/acp-bridge/src/session-control-plane.ts` 18,356 行、`packages/core/src/config/config.ts` 15,093 行、`packages/cli/src/serve/routes/session.ts` 14,474 行）。虽然 `packages/managed-agent-server` 已有 `ClassSizeRatchetTest` 保护 Java 持久化层与 Broker，但 TypeScript 包此前没有对等守卫：新功能可以在没有任何门禁报错的情况下继续向现有上帝文件追加数百行代码，或让普通文件静默突破 5,000 行。
 
 ## 目标与非目标
 
@@ -30,7 +30,7 @@
 
 对标 `packages/managed-agent-server` 的 `ClassSizeRatchetTest`，引入三个产物：
 
-1. `scripts/ts-file-size-ratchet.json` — 纳入版本控制的基线清单，记录 `largeFileThreshold`（`5000`）、`globalMaxLines`（`31383`）以及当前全部 35 个达到或超过 5,000 行生产文件的按文件上限（按路径排序）。
+1. `scripts/ts-file-size-ratchet.json` — 纳入版本控制的基线清单，记录 `largeFileThreshold`（`5000`）、`globalMaxLines`（`31446`）以及当前全部 35 个达到或超过 5,000 行生产文件的按文件上限（按路径排序）。
 2. `scripts/ts-file-size-ratchet.mjs` — 零依赖 Node 模块（同时支持 CLI 直接运行），遍历上述六个源码根，按换行字节（`0x0a`，与 `wc -l` 一致）统计行数，并执行四条规则与清单完整性校验：
    - **全局上限**：任何纳入度量的生产文件不得超过 `globalMaxLines`。
    - **单文件上限**：任何已登记文件不得超过 `pins` 中记录的上限。
@@ -52,13 +52,13 @@
 
 ## 约束与风险
 
-- **高频修改文件在合并队列中的摩擦**：对 `App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts`、`routes/session.ts` 等活跃巨石文件采用零余量锁定，意味着向其净增行数的 PR 必须优先抽离辅助模块或在评审中显式调整上限。该摩擦是有意设计；阈值定为 `5,000` 行（覆盖 3,942 个生产文件中的 35 个，占比不足 1%），不干扰绝大多数常规模块开发。
+- **高频修改文件在合并队列中的摩擦**：对 `App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts`、`routes/session.ts` 等活跃巨石文件采用零余量锁定，意味着向其净增行数的 PR 必须优先抽离辅助模块或在评审中显式调整上限。该摩擦是有意设计；阈值定为 `5,000` 行（覆盖 3,943 个生产文件中的 35 个，占比不足 1%），不干扰绝大多数常规模块开发。
 - **不自动收紧**：与 `ClassSizeRatchetTest` 一致，上限下调通过经过评审的提交显式完成，避免基线静默漂移。
 
 ## 验证与验收标准
 
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 全部通过（覆盖四条规则、过滤边界、清单不变量以及真实仓库门禁）。
-- `node scripts/ts-file-size-ratchet.mjs` 在干净树上以 `0` 退出，并输出实际度量文件数（`3,942`）与登记数（`35`）。
+- `node scripts/ts-file-size-ratchet.mjs` 在干净树上以 `0` 退出，并输出实际度量文件数（`3,943`）与登记数（`35`）。
 - `npm run lint:ci` 与 Prettier 格式检查零告警通过。
 
 ## 后续演进
