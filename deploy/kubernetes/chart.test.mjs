@@ -130,6 +130,10 @@ test('renders separated server and pull-only Harness Deployments over internal H
     'https://fixture-internal:8081',
   );
   assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP,
+    undefined,
+  );
+  assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED.value,
     'false',
   );
@@ -202,10 +206,17 @@ test('renders separated server and pull-only Harness Deployments over internal H
     '/run/qwen-internal-tls/ca.crt',
   );
   assert.equal(
-    harness.args[harness.args.indexOf('--hostname') + 1],
-    '127.0.0.1',
+    harnessEnv.QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP,
+    undefined,
   );
-  assert.equal(harness.args[harness.args.indexOf('--port') + 1], '4170');
+  assert.deepEqual(harness.args, [
+    'serve',
+    '--profile',
+    'hosted-harness',
+    '--no-web',
+  ]);
+  assert.equal(harness.args.includes('--hostname'), false);
+  assert.equal(harness.args.includes('--port'), false);
   assert.deepEqual(
     serverEnv.QWEN_MANAGED_AGENT_HARNESS_TOKEN.valueFrom,
     harnessEnv.QWEN_SERVER_TOKEN.valueFrom,
@@ -222,11 +233,15 @@ test('renders separated server and pull-only Harness Deployments over internal H
   ]) {
     assert.equal(harnessEnv[serverOnlyKey], undefined, serverOnlyKey);
   }
-  const probe = harness.readinessProbe.exec;
-  assert(probe.command[2].includes('http://127.0.0.1:4170/health'));
-  assert.match(probe.command[2], /Bearer.*QWEN_SERVER_TOKEN/);
-  assert.deepEqual(harness.startupProbe.exec, probe);
-  assert.deepEqual(harness.livenessProbe.exec, probe);
+  const aliveProbe = harness.livenessProbe.exec;
+  assert(aliveProbe.command[2].includes('hosted-harness-health.json'));
+  assert(aliveProbe.command[2].includes('qwen-hosted-harness-health/1'));
+  assert(!aliveProbe.command[2].includes('127.0.0.1:4170'));
+  assert.deepEqual(harness.startupProbe.exec, aliveProbe);
+  const readyProbe = harness.readinessProbe.exec;
+  assert(readyProbe.command[2].includes('hosted-harness-health.json'));
+  assert(readyProbe.command[2].includes("d.state!=='ACCEPTING'"));
+  assert(readyProbe.command[2].includes("d.pollStatus!=='ok'"));
   for (const [name, mountPath] of [
     ['harness-home', harnessEnv.QWEN_HOME.value],
     ['harness-tmp', '/tmp'],
@@ -287,6 +302,46 @@ test('renders separated server and pull-only Harness Deployments over internal H
     serverDeployment.spec.selector.matchLabels,
   );
   assert.equal(internal.spec.publishNotReadyAddresses, true);
+
+  // Verify container named ports stay coupled to Service targetPorts and server env.
+  assert.deepEqual(
+    server.ports.find((port) => port.name === api.spec.ports[0].targetPort),
+    { name: 'api', containerPort: 8080 },
+  );
+  assert.deepEqual(
+    server.ports.find(
+      (port) => port.name === internal.spec.ports[0].targetPort,
+    ),
+    {
+      name: 'internal',
+      containerPort: Number(
+        serverEnv.QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT.value,
+      ),
+    },
+  );
+
+  // Verify each Deployment selector is a subset of its own Pod template labels,
+  // and Harness Pods never match the server Services' component selector.
+  for (const deployment of [serverDeployment, harnessDeployment]) {
+    const podLabels = deployment.spec.template.metadata.labels;
+    for (const [key, value] of Object.entries(
+      deployment.spec.selector.matchLabels,
+    )) {
+      assert.equal(podLabels[key], value);
+    }
+  }
+  assert.notEqual(
+    harnessDeployment.spec.template.metadata.labels[
+      'app.kubernetes.io/component'
+    ],
+    internal.spec.selector['app.kubernetes.io/component'],
+  );
+  assert.notEqual(
+    harnessDeployment.spec.template.metadata.labels[
+      'app.kubernetes.io/component'
+    ],
+    api.spec.selector['app.kubernetes.io/component'],
+  );
 });
 
 test('supports independent multi-replica scaling and fails closed on invalid replica counts', async () => {
@@ -308,6 +363,8 @@ test('supports independent multi-replica scaling and fails closed on invalid rep
       ['--set', '0'],
       ['--set', '-1'],
       ['--set', '1.5'],
+      ['--set', '1001'],
+      ['--set', '3000000000'],
       ['--set', ''],
       ['--set', 'null'],
       ['--set', 'true'],
@@ -316,7 +373,9 @@ test('supports independent multi-replica scaling and fails closed on invalid rep
     ]) {
       await assert.rejects(
         render([flag, `${key}=${value}`]),
-        new RegExp(`Set ${key.replace('.', '\\.')} to a positive integer\\.`),
+        new RegExp(
+          `Set ${key.replace('.', '\\.')} to an integer between 1 and 1000\\.`,
+        ),
       );
     }
   }
@@ -343,6 +402,15 @@ test('generates a CA-signed internal TLS Secret with cluster DNS SANs and suppor
   assert.equal(cert.ca, false);
   assert.equal(cert.checkIssued(ca), true);
   assert.equal(cert.verify(ca.publicKey), true);
+  const leafDays =
+    (Date.parse(cert.validTo) - Date.parse(cert.validFrom)) / 86_400_000;
+  const caDays =
+    (Date.parse(ca.validTo) - Date.parse(ca.validFrom)) / 86_400_000;
+  assert(
+    leafDays >= 364 && leafDays <= 366,
+    `unexpected leaf validity ${leafDays}`,
+  );
+  assert(caDays >= 3649 && caDays <= 3651, `unexpected CA validity ${caDays}`);
   for (const dns of [
     'DNS:fixture-internal',
     'DNS:fixture-internal.test-space',
@@ -382,6 +450,125 @@ test('generates a CA-signed internal TLS Secret with cluster DNS SANs and suppor
     ).secret.secretName,
     'cert-manager-tls',
   );
+});
+
+test('supports opt-in internal HTTP when internalTls.enabled is false and fails closed on invalid combinations', async () => {
+  const objects = await render([
+    '--set',
+    'internalTls.enabled=false',
+    '--set',
+    'server.replicas=3',
+    '--set',
+    'harness.replicas=4',
+  ]);
+  assert.equal(find(objects, 'Secret', 'fixture-internal-tls'), undefined);
+
+  const serverDeployment = find(objects, 'Deployment', 'fixture');
+  const serverPod = serverDeployment.spec.template.spec;
+  const [server] = serverPod.containers;
+  const serverEnv = env(server);
+  assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL.value,
+    'http://fixture-internal:8081',
+  );
+  assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP.value,
+    'true',
+  );
+  for (const tlsEnv of [
+    'QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE',
+    'SPRING_SSL_BUNDLE_PEM_INTERNAL_KEYSTORE_CERTIFICATE',
+    'SPRING_SSL_BUNDLE_PEM_INTERNAL_KEYSTORE_PRIVATE_KEY',
+    'SPRING_SSL_BUNDLE_PEM_INTERNAL_RELOAD_ON_UPDATE',
+  ]) {
+    assert.equal(serverEnv[tlsEnv], undefined, tlsEnv);
+  }
+  assert.equal(
+    server.volumeMounts.find((mount) => mount.name === 'internal-tls'),
+    undefined,
+  );
+  assert.equal(
+    serverPod.volumes.find((volume) => volume.name === 'internal-tls'),
+    undefined,
+  );
+
+  const harnessDeployment = find(objects, 'Deployment', 'fixture-harness');
+  assert.equal(
+    harnessDeployment.spec.template.metadata.annotations[
+      'checksum/internal-tls-ca'
+    ],
+    undefined,
+  );
+  const harnessPod = harnessDeployment.spec.template.spec;
+  const [harness] = harnessPod.containers;
+  const harnessEnv = env(harness);
+  assert.equal(
+    harnessEnv.QWEN_MANAGED_HARNESS_WORK_URL.value,
+    'http://fixture-internal:8081',
+  );
+  assert.equal(
+    harnessEnv.QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP.value,
+    'true',
+  );
+  assert.equal(harnessEnv.NODE_EXTRA_CA_CERTS, undefined);
+  assert.equal(
+    harness.volumeMounts.find((mount) => mount.name === 'internal-tls-ca'),
+    undefined,
+  );
+  assert.equal(
+    harnessPod.volumes.find((volume) => volume.name === 'internal-tls-ca'),
+    undefined,
+  );
+
+  // Offline GitOps upgrade with internalTls.enabled=false and external credentials
+  // succeeds without requiring an internal TLS Secret.
+  const offlineUpgrade = await render([
+    '--is-upgrade',
+    '--set',
+    'model.apiKey=',
+    '--set',
+    'credentials.existingSecret=operator-keys',
+    '--set',
+    'internalTls.enabled=false',
+  ]);
+  assert.deepEqual(
+    offlineUpgrade.filter((object) => object.kind === 'Secret'),
+    [],
+  );
+
+  // Fail closed on incompatible options and non-boolean internalTls.enabled.
+  await assert.rejects(
+    render([
+      '--set',
+      'internalTls.enabled=false',
+      '--set',
+      'runtime.enabled=true',
+      '--set',
+      'runtime.nodeName=trusted-node',
+    ]),
+    /runtime\.enabled requires internalTls\.enabled=true/,
+  );
+  await assert.rejects(
+    render([
+      '--set',
+      'internalTls.enabled=false',
+      '--set',
+      'internalTls.existingSecret=operator-tls',
+    ]),
+    /internalTls\.existingSecret cannot be set when internalTls\.enabled is false/,
+  );
+  for (const [flag, value] of [
+    ['--set-string', 'false'],
+    ['--set-string', 'true'],
+    ['--set', 'null'],
+    ['--set', '1'],
+    ['--set', '""'],
+  ]) {
+    await assert.rejects(
+      render([flag, `internalTls.enabled=${value}`]),
+      /Set internalTls\.enabled to a boolean/,
+    );
+  }
 });
 
 test('secrets are distinct, retained and absent from model ConfigMap and argv', async () => {
@@ -724,28 +911,17 @@ test('missing installation inputs or missing upgrade credentials fail closed', a
     await assert.rejects(render(['--set', `${key}=`]), /Set /);
   }
   await assert.rejects(render(['--is-upgrade']), /restore it before upgrading/);
-  const externalKeysOnly = await render([
-    '--is-upgrade',
-    '--set',
-    'model.apiKey=',
-    '--set',
-    'credentials.existingSecret=operator-keys',
-  ]);
-  assert.equal(find(externalKeysOnly, 'Secret', 'fixture-keys'), undefined);
-  assert(find(externalKeysOnly, 'Secret', 'fixture-internal-tls'));
-  assert.equal(
-    env(
-      find(externalKeysOnly, 'Deployment', 'fixture').spec.template.spec
-        .containers[0],
-    ).SPRING_DATASOURCE_PASSWORD.valueFrom.secretKeyRef.name,
-    'operator-keys',
-  );
-  assert.equal(
-    env(
-      find(externalKeysOnly, 'Deployment', 'fixture-harness').spec.template.spec
-        .containers[0],
-    ).QWEN_SERVER_TOKEN.valueFrom.secretKeyRef.name,
-    'operator-keys',
+  // Offline --is-upgrade with credentials.existingSecret still fails closed if
+  // internalTls.existingSecret is omitted, preventing silent CA regeneration.
+  await assert.rejects(
+    render([
+      '--is-upgrade',
+      '--set',
+      'model.apiKey=',
+      '--set',
+      'credentials.existingSecret=operator-keys',
+    ]),
+    /internal TLS Secret fixture-internal-tls is missing/,
   );
 
   const allExternal = await render([
@@ -761,6 +937,20 @@ test('missing installation inputs or missing upgrade credentials fail closed', a
     allExternal.filter((object) => object.kind === 'Secret'),
     [],
   );
+  assert.equal(
+    env(
+      find(allExternal, 'Deployment', 'fixture').spec.template.spec
+        .containers[0],
+    ).SPRING_DATASOURCE_PASSWORD.valueFrom.secretKeyRef.name,
+    'operator-keys',
+  );
+  assert.equal(
+    env(
+      find(allExternal, 'Deployment', 'fixture-harness').spec.template.spec
+        .containers[0],
+    ).QWEN_SERVER_TOKEN.valueFrom.secretKeyRef.name,
+    'operator-keys',
+  );
 });
 
 test('server-side Helm rendering preserves credentials and internal TLS across upgrades', async (t) => {
@@ -769,6 +959,12 @@ test('server-side Helm rendering preserves credentials and internal TLS across u
   let storedSecret = original;
   let storedTlsSecret;
   let externalTlsSecret;
+  let existingPublicService = {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: { name: 'fixture' },
+  };
+  let existingInternalService;
   let retainedClaim;
   let retainedRuntime;
   const visited = [];
@@ -835,6 +1031,9 @@ test('server-side Helm rendering preserves credentials and internal TLS across u
           },
         ],
       },
+      '/api/v1/namespaces/test-space/services/fixture': existingPublicService,
+      '/api/v1/namespaces/test-space/services/fixture-internal':
+        existingInternalService,
       '/api/v1/namespaces/test-space/secrets/fixture-keys': storedSecret,
       '/api/v1/namespaces/test-space/secrets/fixture-internal-tls':
         storedTlsSecret,
@@ -917,7 +1116,13 @@ test('server-side Helm rendering preserves credentials and internal TLS across u
   assert(createdTls.data['tls.crt']);
   assert(createdTls.data['tls.key']);
 
-  // Subsequent upgrade preserves the existing managed internal TLS Secret verbatim.
+  // Subsequent upgrade preserves the existing managed internal TLS Secret verbatim
+  // and pins a checksum of ca.crt on the Harness Pod template so CA rotation rolls it.
+  existingInternalService = {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: { name: 'fixture-internal' },
+  };
   storedTlsSecret = createdTls;
   storedTlsSecret.data['operator-note'] =
     Buffer.from('preserve-tls-extra').toString('base64');
@@ -926,6 +1131,46 @@ test('server-side Helm rendering preserves credentials and internal TLS across u
     find(nextUpgrade, 'Secret', 'fixture-internal-tls').data,
     storedTlsSecret.data,
   );
+  const initialCaChecksum = find(nextUpgrade, 'Deployment', 'fixture-harness')
+    .spec.template.metadata.annotations['checksum/internal-tls-ca'];
+  assert.match(initialCaChecksum, /^[0-9a-f]{64}$/);
+
+  // Rotating ca.crt updates the Harness Pod annotation checksum.
+  const originalCa = storedTlsSecret.data['ca.crt'];
+  storedTlsSecret.data['ca.crt'] =
+    Buffer.from('rotated-ca-bundle').toString('base64');
+  const rotatedUpgrade = await render(['--is-upgrade', ...serverDryRun]);
+  const rotatedCaChecksum = find(
+    rotatedUpgrade,
+    'Deployment',
+    'fixture-harness',
+  ).spec.template.metadata.annotations['checksum/internal-tls-ca'];
+  assert.notEqual(rotatedCaChecksum, initialCaChecksum);
+  storedTlsSecret.data['ca.crt'] = originalCa;
+
+  // Missing internal TLS Secret on an already-split release fails closed
+  // rather than silently regenerating a new CA, unless internalTls.enabled=false.
+  storedTlsSecret = undefined;
+  await assert.rejects(
+    render(['--is-upgrade', ...serverDryRun]),
+    /internal TLS Secret fixture-internal-tls is missing/,
+  );
+  const plaintextUpgrade = await render([
+    '--is-upgrade',
+    ...serverDryRun,
+    '--set',
+    'internalTls.enabled=false',
+  ]);
+  assert.equal(
+    find(plaintextUpgrade, 'Secret', 'fixture-internal-tls'),
+    undefined,
+  );
+  assert.equal(
+    find(plaintextUpgrade, 'Deployment', 'fixture-harness').spec.template
+      .metadata.annotations['checksum/internal-tls-ca'],
+    undefined,
+  );
+  storedTlsSecret = createdTls;
 
   // Corrupt existing managed internal TLS Secret fails closed.
   const savedTlsKey = storedTlsSecret.data['tls.key'];

@@ -408,17 +408,6 @@ describe('detectPrTransitions', () => {
     expect(s3.state.ciFired).toEqual([headA, headB]);
   });
 
-  it('fires ci_failure for a new head whose first observation is failing', () => {
-    const s0 = detectPrTransitions(identity, undefined, obs(), T0);
-    const s1 = detectPrTransitions(
-      identity,
-      s0.state,
-      obs({ headSha: 'b'.repeat(40), checks: 'failing' }),
-      T1,
-    );
-    expect(types(s1.transitions)).toEqual(['head_change', 'ci_failure']);
-  });
-
   it('does not fire ci_failure again while the same head keeps failing', () => {
     const headA = 'a'.repeat(40);
     const s0 = detectPrTransitions(

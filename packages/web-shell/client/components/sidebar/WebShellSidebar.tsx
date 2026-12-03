@@ -540,6 +540,8 @@ export type WebShellSidebarPrimaryNavItem =
 export interface WebShellSidebarCustomPageContext {
   /** Close the custom page and return to the chat view. */
   close: () => void;
+  /** Whether the shell is currently rendered in compact layout. */
+  compact: boolean;
 }
 
 export interface WebShellSidebarCustomItem {
@@ -555,6 +557,12 @@ export interface WebShellSidebarCustomItem {
    * view leaves the custom page automatically.
    */
   renderContent?: (context: WebShellSidebarCustomPageContext) => ReactNode;
+  /**
+   * Optional shared panel mount key. When multiple custom items share the same
+   * `panelKey`, switching between them preserves the mounted panel subtree
+   * (such as an embedded iframe) instead of unmounting and remounting it.
+   */
+  panelKey?: string;
   /**
    * Optional click handler. Without `renderContent`, makes this an action or
    * host-managed navigation item. With `renderContent`, also called on selection.
@@ -614,6 +622,8 @@ export interface WebShellSidebarFooterOptions {
   items?: readonly WebShellSidebarFooterItem[];
   /** Structured custom entries shown in the footer (or More menu in rail layout). */
   customItems?: readonly WebShellSidebarCustomItem[];
+  /** Optional click handler overriding the built-in Settings action. */
+  onOpenSettings?: () => void;
   /** Additional custom content rendered before the built-in footer items (left side). */
   render?: () => ReactNode;
 }
@@ -1270,6 +1280,8 @@ function SidebarSessionSurface({
 
   useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
 
+  const isHome = Boolean(home);
+
   useEffect(() => {
     if (!collapsed || !open) return;
     const handlePointerMove = (event: PointerEvent) => {
@@ -1294,11 +1306,18 @@ function SidebarSessionSurface({
       }
     };
     document.addEventListener('pointermove', handlePointerMove);
+    const anchor = isHome ? anchorRef.current : null;
+    if (anchor) {
+      anchor.addEventListener('pointerleave', closeAfterDelay);
+    }
     return () => {
       document.removeEventListener('pointermove', handlePointerMove);
+      if (anchor) {
+        anchor.removeEventListener('pointerleave', closeAfterDelay);
+      }
       window.clearTimeout(closeTimerRef.current);
     };
-  }, [anchorRef, cancelClose, closeAfterDelay, collapsed, open]);
+  }, [anchorRef, cancelClose, closeAfterDelay, collapsed, isHome, open]);
 
   const surfaceContent = home ? (
     <div
@@ -1392,6 +1411,8 @@ function SidebarSessionSurface({
           style={
             {
               '--collapsed-session-popover-width': `${width}px`,
+              '--web-shell-popover-z-index':
+                'max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10))',
             } as CSSProperties
           }
           aria-label={home ? label : undefined}
@@ -1535,6 +1556,8 @@ export function WebShellSidebar({
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
   const homeTriggerRef = useRef<HTMLButtonElement>(null);
+  const railNavRef = useRef<HTMLElement>(null);
+  const [railHeight, setRailHeight] = useState(0);
   const [updateSlot, setUpdateSlot] = useState<HTMLDivElement | null>(null);
   const [desktopRelaySlot, setDesktopRelaySlot] =
     useState<HTMLDivElement | null>(null);
@@ -1549,6 +1572,32 @@ export function WebShellSidebar({
     setHomePreviewOpen(false);
   }, [mobileOpen, collapsed, activePage, layout]);
   const railLayout = layout === 'rail';
+  useLayoutEffect(() => {
+    if (!railLayout) {
+      setRailHeight(0);
+      return;
+    }
+    const element = railNavRef.current;
+    if (!element) return;
+    const updateHeight = () => {
+      const computed =
+        typeof window !== 'undefined' &&
+        typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(element)
+          : null;
+      const parsedPaddingY =
+        (Number.parseFloat(computed?.paddingTop ?? '') || 0) +
+        (Number.parseFloat(computed?.paddingBottom ?? '') || 0);
+      const paddingY = parsedPaddingY > 0 ? parsedPaddingY : 20;
+      const next = Math.max(0, Math.round(element.clientHeight - paddingY));
+      setRailHeight((current) => (current === next ? current : next));
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [railLayout, mobileOpen]);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
   // Every other clear site is a DOM handler on the rail `<nav>`, and removed
@@ -1580,6 +1629,16 @@ export function WebShellSidebar({
     }
     open?.();
   };
+  const handleLoadStandaloneSession = useMemo(
+    () =>
+      onLoadStandaloneSession
+        ? (sessionId: string, displayName?: string) => {
+            setHomePreviewOpen(false);
+            return onLoadStandaloneSession(sessionId, displayName);
+          }
+        : undefined,
+    [onLoadStandaloneSession],
+  );
   const { t, isRtl, language } = useI18n();
   const brand = useBrand();
   const brandName = useBrandName();
@@ -1643,13 +1702,12 @@ export function WebShellSidebar({
           ),
     [footer, primaryNavCustomItems],
   );
-  const showRailMore =
+  const hasBaseMoreContent =
     footer !== false &&
-    ([...footerItems].some((item) => item !== 'collapse') ||
+    ([...footerItems].some(
+      (item) => item !== 'collapse' && item !== 'settings',
+    ) ||
       footerCustomItems.length > 0);
-  useEffect(() => {
-    if (!showRailMore) setMoreOpen(false);
-  }, [showRailMore]);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -1760,6 +1818,7 @@ export function WebShellSidebar({
     railLayout &&
     (collapsed || (activePage !== 'home' && !sectionView)) &&
     !mobileOpen;
+  const homePreviewAvailable = homeHidden;
   // Whenever the Home column is not the visible status surface — the collapsed
   // strip, the rail with a full page open, or the Live section column (which
   // lists no project sessions) — the rail/collapsed icon carries the attention
@@ -2801,13 +2860,16 @@ export function WebShellSidebar({
       setSearchOpen(false);
     }
     setActivityOpen((value) => !value);
-    if (collapsed) onCollapsedChange(false);
-    if (homeHidden) onOpenHome?.();
+    if (!homePreviewOpen) {
+      if (collapsed) onCollapsedChange(false);
+      if (homeHidden) onOpenHome?.();
+    }
   }, [
     activityEnabled,
     activityOpen,
     collapsed,
     homeHidden,
+    homePreviewOpen,
     onCollapsedChange,
     onOpenHome,
   ]);
@@ -8388,7 +8450,7 @@ export function WebShellSidebar({
 
     const standaloneContent =
       showStandaloneInArchived &&
-      onLoadStandaloneSession &&
+      handleLoadStandaloneSession &&
       onStandaloneNotice ? (
         <StandaloneRecents
           sortBy={archivedServerSortBy}
@@ -8411,7 +8473,7 @@ export function WebShellSidebar({
               standalone,
             })
           }
-          onLoadSession={onLoadStandaloneSession}
+          onLoadSession={handleLoadStandaloneSession}
           onRenameSession={(sessionId, displayName) =>
             onSessionRenameConfirmed?.(undefined, sessionId, displayName)
           }
@@ -8491,6 +8553,7 @@ export function WebShellSidebar({
     handleStandaloneMutation,
     managedArchivedSessions,
     onError,
+    handleLoadStandaloneSession,
     onLoadStandaloneSession,
     onSessionRenameConfirmed,
     onStandaloneNotice,
@@ -8594,278 +8657,220 @@ export function WebShellSidebar({
       <SearchIcon size={18} strokeWidth={1.5} />
     </button>
   );
-  const primaryNavigation = hasScrollingPrimaryNav && (
-    <div className={styles.primaryNav}>
-      {projectFeaturesEnabled &&
-        onOpenAgents &&
-        primaryNavItems.has('agents') && (
-          <button
-            className={styles.pluginButton}
-            type="button"
-            title={railLayout ? undefined : t('agents.title')}
-            aria-label={t('agents.title')}
-            onClick={() => openNavigation(() => onOpenAgents('agents'))}
-          >
-            <span className={styles.navIcon}>
-              <BotIcon size={16} strokeWidth={1.2} />
-            </span>
-            {!collapsed && !railLayout && <span>{t('agents.title')}</span>}
-          </button>
-        )}
-      {projectFeaturesEnabled && primaryNavItems.has('plugins') && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          title={railLayout ? undefined : t('sidebar.plugins')}
-          aria-label={t('sidebar.plugins')}
-          aria-current={
-            railLayout && activePage === 'plugins' ? 'page' : undefined
-          }
-          onClick={() => openNavigation(onOpenPlugins)}
-        >
-          <span className={styles.navIcon}>
-            <BlocksIcon size={16} strokeWidth={1.2} />
-          </span>
-          {!collapsed && !railLayout && <span>{t('sidebar.plugins')}</span>}
-        </button>
-      )}
-      {projectFeaturesEnabled && primaryNavItems.has('channels') && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          title={railLayout ? undefined : t('sidebar.channels')}
-          aria-label={t('sidebar.channels')}
-          aria-current={
-            railLayout && activePage === 'channels' ? 'page' : undefined
-          }
-          onClick={() =>
-            openNavigation(onOpenChannels, channelNavigationEnabled)
-          }
-        >
-          <span className={styles.navIcon}>
-            <MessagesSquareIcon size={16} strokeWidth={1.2} />
-          </span>
-          {!collapsed && !railLayout && <span>{t('sidebar.channels')}</span>}
-        </button>
-      )}
-      {channelEventsNavigationEnabled && onOpenChannelEvents && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          title={railLayout ? undefined : t('sidebar.channelEvents')}
-          aria-label={t('sidebar.channelEvents')}
-          aria-current={
-            railLayout && activePage === 'channel-events' ? 'page' : undefined
-          }
-          onClick={() =>
-            openNavigation(onOpenChannelEvents, channelEventsNavigationEnabled)
-          }
-        >
-          <span className={styles.navIcon}>
-            <ActivityIcon size={16} strokeWidth={1.2} />
-          </span>
-          {!collapsed && !railLayout && (
-            <span>{t('sidebar.channelEvents')}</span>
-          )}
-        </button>
-      )}
-      {liveNavigationEnabled && onOpenLive && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          aria-label={t('sidebar.live')}
-          aria-current={activePage === 'live' ? 'page' : undefined}
-          onClick={() => openNavigation(onOpenLive, true)}
-        >
-          <span className={styles.navIcon}>
-            <AudioLinesIcon size={17} strokeWidth={1.8} />
-          </span>
-        </button>
-      )}
-      {projectFeaturesEnabled && primaryNavItems.has('scheduledTasks') && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          title={railLayout ? undefined : t('sidebar.scheduledTasks')}
-          aria-label={t('sidebar.scheduledTasks')}
-          aria-current={
-            railLayout && activePage === 'scheduledTasks' ? 'page' : undefined
-          }
-          onClick={() => openNavigation(onOpenScheduledTasks)}
-        >
-          <span className={styles.navIcon}>
-            <CalendarClockIcon size={16} strokeWidth={1.2} />
-          </span>
-          {!collapsed && !railLayout && (
-            <span>{t('sidebar.scheduledTasks')}</span>
-          )}
-        </button>
-      )}
-      {projectFeaturesEnabled &&
-        primaryNavItems.has('prWatches') &&
-        onOpenPrWatches &&
-        (() => {
-          const needsHuman = prWatchSummary?.needsHumanCount ?? 0;
-          const active = prWatchSummary?.activeCount ?? 0;
-          const hasAttention = needsHuman > 0;
-          const hasActive = !hasAttention && active > 0;
-          const prWatchesLabel = hasAttention
-            ? t('sidebar.prWatchesNeedsHuman', { count: needsHuman })
-            : hasActive
-              ? t('sidebar.prWatchesActive', { count: active })
-              : t('sidebar.prWatches');
-          return (
-            <button
-              className={styles.pluginButton}
-              type="button"
-              title={railLayout ? undefined : prWatchesLabel}
-              aria-label={prWatchesLabel}
-              aria-current={
-                railLayout && activePage === 'prWatches' ? 'page' : undefined
-              }
-              onClick={() => openNavigation(onOpenPrWatches)}
-            >
-              <span className={styles.navIcon}>
-                <GitPullRequestIcon size={16} strokeWidth={1.2} />
-                {(collapsed || railLayout) && (hasAttention || hasActive) && (
-                  <span
-                    className={cx(
-                      styles.prWatchesNavDot,
-                      hasAttention
-                        ? styles.prWatchesNavDotAttention
-                        : styles.prWatchesNavDotActive,
-                    )}
-                    data-pr-watches-attention={hasAttention ? '' : undefined}
-                    data-pr-watches-active={hasActive ? '' : undefined}
-                    aria-hidden="true"
-                  />
-                )}
-              </span>
-              {!collapsed && !railLayout && (
-                <>
-                  <span>{t('sidebar.prWatches')}</span>
-                  {(hasAttention || hasActive) && (
-                    <span
-                      className={cx(
-                        styles.prWatchesNavBadge,
-                        hasAttention
-                          ? styles.prWatchesNavBadgeAttention
-                          : styles.prWatchesNavBadgeActive,
-                      )}
-                      data-pr-watches-attention={hasAttention ? '' : undefined}
-                      data-pr-watches-active={hasActive ? '' : undefined}
-                      aria-hidden="true"
-                    >
-                      {hasAttention ? needsHuman : active}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
-          );
-        })()}
-      {projectFeaturesEnabled &&
-        primaryNavItems.has('workflows') &&
-        workflowsEnabled && (
-          <button
-            className={styles.pluginButton}
-            type="button"
-            title={railLayout ? undefined : t('sidebar.workflows')}
-            aria-label={t('sidebar.workflows')}
-            aria-current={
-              railLayout && activePage === 'workflows' ? 'page' : undefined
-            }
-            onClick={() => openNavigation(onOpenWorkflows)}
-          >
-            <span className={styles.navIcon}>
-              <WorkflowIcon size={16} strokeWidth={1.2} />
-            </span>
-            {!collapsed && !railLayout && <span>{t('sidebar.workflows')}</span>}
-          </button>
-        )}
-      {projectFeaturesEnabled && primaryNavItems.has('goals') && (
-        <button
-          className={styles.pluginButton}
-          type="button"
-          title={railLayout ? undefined : t('sidebar.goals')}
-          aria-label={t('sidebar.goals')}
-          aria-current={
-            railLayout && activePage === 'goals' ? 'page' : undefined
-          }
-          onClick={() => openNavigation(onOpenGoals)}
-        >
-          <span className={styles.navIcon}>
-            <TargetIcon size={16} strokeWidth={1.2} />
-          </span>
-          {!collapsed && !railLayout && <span>{t('sidebar.goals')}</span>}
-        </button>
-      )}
-      {projectFeaturesEnabled &&
-        primaryNavItems.has('artifacts') &&
-        onOpenArtifacts && (
-          <button
-            className={styles.pluginButton}
-            type="button"
-            data-testid="sidebar-artifacts-nav"
-            title={railLayout ? undefined : t('workspaceArtifactLibrary.title')}
-            aria-label={t('workspaceArtifactLibrary.title')}
-            aria-current={
-              railLayout && activePage === 'artifacts' ? 'page' : undefined
-            }
-            onClick={() => openNavigation(onOpenArtifacts)}
-          >
-            <span className={styles.navIcon}>
-              <FolderKanbanIcon size={16} strokeWidth={1.2} />
-            </span>
-            {!collapsed && !railLayout && (
-              <span>{t('workspaceArtifactLibrary.title')}</span>
+  const primaryNavEntries: Array<{
+    key: string;
+    label: string;
+    active: boolean;
+    disabled?: boolean;
+    testId?: string;
+    customId?: string;
+    icon: ReactNode;
+    iconOverlay?: ReactNode;
+    trailingBadge?: ReactNode;
+    onClick: () => void;
+  }> = [];
+  if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
+    primaryNavEntries.push({
+      key: 'agents',
+      label: t('agents.title'),
+      active: false,
+      icon: <BotIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(() => onOpenAgents('agents')),
+    });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('plugins')) {
+    primaryNavEntries.push({
+      key: 'plugins',
+      label: t('sidebar.plugins'),
+      active: activePage === 'plugins',
+      icon: <BlocksIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenPlugins),
+    });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('channels')) {
+    primaryNavEntries.push({
+      key: 'channels',
+      label: t('sidebar.channels'),
+      active: activePage === 'channels',
+      icon: <MessagesSquareIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenChannels, channelNavigationEnabled),
+    });
+  }
+  if (channelEventsNavigationEnabled && onOpenChannelEvents) {
+    primaryNavEntries.push({
+      key: 'channel-events',
+      label: t('sidebar.channelEvents'),
+      active: activePage === 'channel-events',
+      icon: <ActivityIcon size={16} strokeWidth={1.2} />,
+      onClick: () =>
+        openNavigation(onOpenChannelEvents, channelEventsNavigationEnabled),
+    });
+  }
+  if (liveNavigationEnabled && onOpenLive) {
+    primaryNavEntries.push({
+      key: 'live',
+      label: t('sidebar.live'),
+      active: activePage === 'live',
+      icon: <AudioLinesIcon size={17} strokeWidth={1.8} />,
+      onClick: () => openNavigation(onOpenLive, true),
+    });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('scheduledTasks')) {
+    primaryNavEntries.push({
+      key: 'scheduledTasks',
+      label: t('sidebar.scheduledTasks'),
+      active: activePage === 'scheduledTasks',
+      icon: <CalendarClockIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenScheduledTasks),
+    });
+  }
+  if (
+    projectFeaturesEnabled &&
+    primaryNavItems.has('prWatches') &&
+    onOpenPrWatches
+  ) {
+    const needsHuman = prWatchSummary?.needsHumanCount ?? 0;
+    const active = prWatchSummary?.activeCount ?? 0;
+    const hasAttention = needsHuman > 0;
+    const hasActive = !hasAttention && active > 0;
+    const prWatchesLabel = hasAttention
+      ? t('sidebar.prWatchesNeedsHuman', { count: needsHuman })
+      : hasActive
+        ? t('sidebar.prWatchesActive', { count: active })
+        : t('sidebar.prWatches');
+    primaryNavEntries.push({
+      key: 'prWatches',
+      label: prWatchesLabel,
+      active: activePage === 'prWatches',
+      icon: <GitPullRequestIcon size={16} strokeWidth={1.2} />,
+      iconOverlay:
+        hasAttention || hasActive ? (
+          <span
+            className={cx(
+              styles.prWatchesNavDot,
+              hasAttention
+                ? styles.prWatchesNavDotAttention
+                : styles.prWatchesNavDotActive,
             )}
-          </button>
-        )}
-      {primaryNavItems.has('managed') && onOpenManagedSessions && (
+            data-pr-watches-attention={hasAttention ? '' : undefined}
+            data-pr-watches-active={hasActive ? '' : undefined}
+            aria-hidden="true"
+          />
+        ) : undefined,
+      trailingBadge:
+        hasAttention || hasActive ? (
+          <span
+            className={cx(
+              styles.prWatchesNavBadge,
+              hasAttention
+                ? styles.prWatchesNavBadgeAttention
+                : styles.prWatchesNavBadgeActive,
+            )}
+            data-pr-watches-attention={hasAttention ? '' : undefined}
+            data-pr-watches-active={hasActive ? '' : undefined}
+            aria-hidden="true"
+          >
+            {hasAttention ? needsHuman : active}
+          </span>
+        ) : undefined,
+      onClick: () => openNavigation(onOpenPrWatches),
+    });
+  }
+  if (
+    projectFeaturesEnabled &&
+    primaryNavItems.has('workflows') &&
+    workflowsEnabled
+  ) {
+    primaryNavEntries.push({
+      key: 'workflows',
+      label: t('sidebar.workflows'),
+      active: activePage === 'workflows',
+      icon: <WorkflowIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenWorkflows),
+    });
+  }
+  if (projectFeaturesEnabled && primaryNavItems.has('goals')) {
+    primaryNavEntries.push({
+      key: 'goals',
+      label: t('sidebar.goals'),
+      active: activePage === 'goals',
+      icon: <TargetIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenGoals),
+    });
+  }
+  if (
+    projectFeaturesEnabled &&
+    primaryNavItems.has('artifacts') &&
+    onOpenArtifacts
+  ) {
+    primaryNavEntries.push({
+      key: 'artifacts',
+      label: t('workspaceArtifactLibrary.title'),
+      active: activePage === 'artifacts',
+      testId: 'sidebar-artifacts-nav',
+      icon: <FolderKanbanIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenArtifacts),
+    });
+  }
+  if (primaryNavItems.has('managed') && onOpenManagedSessions) {
+    primaryNavEntries.push({
+      key: 'managed',
+      label: t('managed.title'),
+      active: activePage === 'managed',
+      icon: <BotIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenManagedSessions),
+    });
+  }
+  for (const item of primaryNavCustomItems) {
+    const isActive = item.renderContent
+      ? activePage === toCustomSidebarPageKey(item.id)
+      : Boolean(item.active);
+    primaryNavEntries.push({
+      key: toCustomSidebarPageKey(item.id),
+      label: item.label,
+      active: isActive,
+      disabled: item.disabled,
+      customId: item.id,
+      icon: item.icon,
+      onClick: () =>
+        openNavigation(() => {
+          if (onSelectCustomItem) {
+            onSelectCustomItem(item);
+          } else {
+            if (mobileOpen) onMobileClose?.();
+            item.onClick?.();
+          }
+        }),
+    });
+  }
+  const primaryNavigation = !railLayout && hasScrollingPrimaryNav && (
+    <div className={styles.primaryNav}>
+      {primaryNavEntries.map((entry) => (
         <button
+          key={entry.key}
           className={styles.pluginButton}
           type="button"
-          title={railLayout ? undefined : t('managed.title')}
-          aria-label={t('managed.title')}
-          aria-current={
-            railLayout && activePage === 'managed' ? 'page' : undefined
-          }
-          onClick={() => openNavigation(onOpenManagedSessions)}
+          data-testid={entry.testId}
+          data-web-shell-sidebar-custom-item={entry.customId}
+          title={entry.label}
+          aria-label={entry.label}
+          aria-current={entry.customId && entry.active ? 'page' : undefined}
+          disabled={entry.disabled}
+          onClick={entry.onClick}
         >
           <span className={styles.navIcon}>
-            <BotIcon size={16} strokeWidth={1.2} />
+            {entry.icon}
+            {collapsed && entry.iconOverlay}
           </span>
-          {!collapsed && !railLayout && <span>{t('managed.title')}</span>}
+          {!collapsed && (
+            <>
+              <span>{entry.label}</span>
+              {entry.trailingBadge}
+            </>
+          )}
         </button>
-      )}
-      {primaryNavCustomItems.map((item) => {
-        const isActive = item.renderContent
-          ? activePage === toCustomSidebarPageKey(item.id)
-          : Boolean(item.active);
-        return (
-          <button
-            key={item.id}
-            className={styles.pluginButton}
-            type="button"
-            title={railLayout ? undefined : item.label}
-            aria-label={item.label}
-            aria-current={isActive ? 'page' : undefined}
-            disabled={item.disabled}
-            data-web-shell-sidebar-custom-item={item.id}
-            onClick={() =>
-              openNavigation(() => {
-                if (onSelectCustomItem) onSelectCustomItem(item);
-                else item.onClick?.();
-              })
-            }
-          >
-            <span className={styles.navIcon}>{item.icon}</span>
-            {!collapsed && !railLayout && <span>{item.label}</span>}
-          </button>
-        );
-      })}
-      {!railLayout && primaryNavOptions?.render?.()}
+      ))}
+      {primaryNavOptions?.render?.()}
     </div>
   );
   const collapseControl = (mobileOpen || footerItems.has('collapse')) && (
@@ -8904,6 +8909,82 @@ export function WebShellSidebar({
       )}
     </button>
   );
+  const footerOptions =
+    footer && typeof footer === 'object' ? footer : undefined;
+  const customSettingsHandler = footerOptions?.onOpenSettings;
+  const settingsEntryEnabled =
+    footer !== false &&
+    footerItems.has('settings') &&
+    (Boolean(customSettingsHandler) ||
+      (canOpenSettings ?? projectFeaturesEnabled));
+  const railSettingsVisible = railLayout && settingsEntryEnabled;
+  const handleSettingsClick = () => {
+    if (customSettingsHandler) {
+      setMoreOpen(false);
+      setHomePreviewOpen(false);
+      if (mobileOpen) onMobileClose?.();
+      customSettingsHandler();
+      return;
+    }
+    openNavigation(onOpenSettings);
+  };
+  const RAIL_ITEM_HEIGHT = 40;
+  const RAIL_ITEM_GAP = 6;
+  const RAIL_ITEM_STEP = RAIL_ITEM_HEIGHT + RAIL_ITEM_GAP;
+  const RAIL_SECTION_GAP = 16;
+  const overloadInRail =
+    overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
+  const railBaseFooterSlots =
+    (railSettingsVisible ? 1 : 0) +
+    (hasBaseMoreContent ? 1 : 0) +
+    (collapseControl ? 1 : 0);
+  const railBaseFooterHeight =
+    railBaseFooterSlots > 0
+      ? railBaseFooterSlots * RAIL_ITEM_HEIGHT +
+        (railBaseFooterSlots - 1) * RAIL_ITEM_GAP
+      : 0;
+  const railNavAvailableWithoutExtraMore =
+    railHeight -
+    RAIL_ITEM_HEIGHT -
+    (overloadInRail ? 38 : 0) -
+    (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
+    RAIL_ITEM_GAP;
+  const railNavTotalHeight =
+    primaryNavEntries.length > 0
+      ? primaryNavEntries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP
+      : 0;
+  const railNavOverflows =
+    railLayout &&
+    railHeight > 0 &&
+    primaryNavEntries.length > 0 &&
+    railNavTotalHeight > railNavAvailableWithoutExtraMore;
+  const railNavVisibleCount = !railNavOverflows
+    ? primaryNavEntries.length
+    : (() => {
+        const extraMoreHeight = hasBaseMoreContent
+          ? 0
+          : railBaseFooterSlots > 0
+            ? RAIL_ITEM_STEP
+            : RAIL_ITEM_HEIGHT + RAIL_SECTION_GAP;
+        const availWithMore =
+          railNavAvailableWithoutExtraMore - extraMoreHeight;
+        return Math.max(
+          0,
+          Math.floor((availWithMore + RAIL_ITEM_GAP) / RAIL_ITEM_STEP),
+        );
+      })();
+  const visibleRailNavEntries = primaryNavEntries.slice(0, railNavVisibleCount);
+  const overflowRailNavEntries = primaryNavEntries.slice(railNavVisibleCount);
+  const hasActiveOverflowNav = overflowRailNavEntries.some(
+    (entry) => entry.active,
+  );
+  const railMoreButtonVisible =
+    hasBaseMoreContent || overflowRailNavEntries.length > 0;
+  const railFooterVisible =
+    railSettingsVisible || railMoreButtonVisible || Boolean(collapseControl);
+  useEffect(() => {
+    if (!railMoreButtonVisible) setMoreOpen(false);
+  }, [railMoreButtonVisible]);
   const footerContent = (footer !== false || mobileOpen) && (
     <div
       data-web-shell-sidebar-footer
@@ -8937,32 +9018,25 @@ export function WebShellSidebar({
         )}
       </div>
       <div className={styles.footerPrimary}>
-        {!railLayout &&
-          footer &&
-          typeof footer === 'object' &&
-          footer.render?.()}
-        {(canOpenSettings ?? projectFeaturesEnabled) &&
-          footerItems.has('settings') && (
-            <button
-              className={styles.footerButton}
-              type="button"
-              title={t('sidebar.settings')}
-              aria-label={t('sidebar.settings')}
-              aria-current={
-                railLayout && activePage === 'settings' ? 'page' : undefined
-              }
-              onClick={() => openNavigation(onOpenSettings)}
-            >
-              <span className={`${styles.navIcon} ${styles.settingsIcon}`}>
-                <SettingsIcon size={16} strokeWidth={1.2} />
+        {!railLayout && footerOptions?.render?.()}
+        {!railLayout && settingsEntryEnabled && (
+          <button
+            className={styles.footerButton}
+            type="button"
+            title={t('sidebar.settings')}
+            aria-label={t('sidebar.settings')}
+            onClick={handleSettingsClick}
+          >
+            <span className={`${styles.navIcon} ${styles.settingsIcon}`}>
+              <SettingsIcon size={16} strokeWidth={1.2} />
+            </span>
+            {!collapsed && !footerCompact && (
+              <span className={styles.footerButtonLabel}>
+                {t('sidebar.settings')}
               </span>
-              {(railLayout || (!collapsed && !footerCompact)) && (
-                <span className={styles.footerButtonLabel}>
-                  {t('sidebar.settings')}
-                </span>
-              )}
-            </button>
-          )}
+            )}
+          </button>
+        )}
       </div>
       <div className={styles.footerActions}>
         {footerItems.has('theme') && (
@@ -9477,7 +9551,7 @@ export function WebShellSidebar({
               );
             else
               void Promise.resolve(
-                onLoadStandaloneSession?.(
+                handleLoadStandaloneSession?.(
                   session.sessionId,
                   session.displayName,
                 ),
@@ -9886,13 +9960,14 @@ export function WebShellSidebar({
               <PopoverAnchor virtualRef={{ current: navigationHint }} />
             )}
             <nav
+              ref={railNavRef}
               onPointerOver={(event) => {
                 if (event.pointerType !== 'mouse') return;
                 const button = (event.target as Element).closest('button');
                 setNavigationHint(
                   !moreOpen &&
                     !(
-                      collapsed &&
+                      homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
                     ) &&
                     event.currentTarget.contains(button)
@@ -9914,7 +9989,7 @@ export function WebShellSidebar({
                 setNavigationHint(
                   !moreOpen &&
                     !(
-                      collapsed &&
+                      homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
                     ) &&
                     event.currentTarget.contains(button)
@@ -9929,23 +10004,7 @@ export function WebShellSidebar({
               data-web-shell-navigation-rail
             >
               <div className={styles.railPrimary}>
-                {overloadPaused &&
-                  (homeHidden || sectionView) &&
-                  !homePreviewOpen &&
-                  renderOverloadStrip(true)}
-                {activityEnabled && (collapsed || homeHidden) && (
-                  <button
-                    type="button"
-                    className={cx(styles.pluginButton, styles.activityToggle)}
-                    aria-label={t(
-                      activityOpen ? 'activity.close' : 'activity.open',
-                    )}
-                    aria-pressed={activityOpen}
-                    onClick={toggleActivity}
-                  >
-                    <BellIcon size={16} />
-                  </button>
-                )}
+                {overloadInRail && renderOverloadStrip(true)}
                 <button
                   type="button"
                   className={styles.pluginButton}
@@ -9956,16 +10015,12 @@ export function WebShellSidebar({
                   }
                   aria-current={activePage === 'home' ? 'page' : undefined}
                   aria-expanded={!homeHidden || homePreviewOpen}
-                  aria-haspopup={collapsed ? 'dialog' : undefined}
+                  aria-haspopup={homePreviewAvailable ? 'dialog' : undefined}
                   onClick={() => openNavigation(onOpenHome, true)}
                   data-web-shell-home-trigger
                   ref={homeTriggerRef}
                   onPointerEnter={(event) => {
-                    if (
-                      event.pointerType === 'mouse' &&
-                      collapsed &&
-                      !mobileOpen
-                    ) {
+                    if (event.pointerType === 'mouse' && homePreviewAvailable) {
                       setMoreOpen(false);
                       setHomePreviewOpen(true);
                     }
@@ -9989,77 +10044,164 @@ export function WebShellSidebar({
                     )}
                   </span>
                 </button>
-                {primaryNavigation}
-              </div>
-              <div className={styles.footer} data-web-shell-rail-footer>
-                {showRailMore && (
-                  <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-                    <PopoverTrigger asChild>
+                {visibleRailNavEntries.length > 0 && (
+                  <div className={styles.primaryNav}>
+                    {visibleRailNavEntries.map((entry) => (
                       <button
+                        key={entry.key}
+                        className={styles.pluginButton}
                         type="button"
-                        className={styles.collapseButton}
-                        aria-label={t('sidebar.more')}
+                        data-testid={entry.testId}
+                        data-web-shell-sidebar-custom-item={entry.customId}
+                        aria-label={entry.label}
+                        aria-current={entry.active ? 'page' : undefined}
+                        disabled={entry.disabled}
+                        onClick={entry.onClick}
                       >
-                        <EllipsisIcon size={16} strokeWidth={1.2} />
+                        <span className={styles.navIcon}>
+                          {entry.icon}
+                          {entry.iconOverlay}
+                        </span>
                       </button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      side={isRtl ? 'left' : 'right'}
-                      align="end"
-                      sideOffset={8}
-                      className={styles.moreMenu}
-                      aria-label={t('sidebar.more')}
-                      data-web-shell-sidebar-more
-                      onInteractOutside={(event) => {
-                        const target =
-                          event.detail.originalEvent.composedPath()[0] ??
-                          event.target;
-                        if (
-                          target instanceof Element &&
-                          target.closest(
-                            '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-                          )
-                        )
-                          event.preventDefault();
-                      }}
-                    >
-                      {footerContent}
-                    </PopoverContent>
-                    {showUpdate && (
-                      <UpdateControl
-                        client={workspace.client}
-                        collapsed={false}
-                        currentVersion={qwenCodeVersion}
-                        onError={onError}
-                        portalContainer={updateSlot}
-                      />
-                    )}
-                    {footerItems.has('localFiles') &&
-                      isPageOriginDaemon(workspace.baseUrl) && (
-                        <LocalFilesControl
-                          triggerClassName={styles.moreLocalFiles}
-                          workspaces={workspaces}
-                          portalContainer={localFilesSlot}
-                        />
-                      )}
-                    {footerItems.has('desktopRelay') &&
-                      isPageOriginDaemon(workspace.baseUrl) && (
-                        <DesktopRelayControl
-                          triggerClassName={styles.moreLocalFiles}
-                          workspaces={workspaces}
-                          portalContainer={desktopRelaySlot}
-                          showWhenIdle={Boolean(
-                            footer?.items?.includes('desktopRelay') ||
-                              workspace.capabilities?.features?.includes(
-                                'client_mcp_over_ws',
-                              ),
-                          )}
-                        />
-                      )}
-                  </Popover>
+                    ))}
+                  </div>
                 )}
-                {collapseControl}
               </div>
+              {railFooterVisible && (
+                <div className={styles.footer} data-web-shell-rail-footer>
+                  {railSettingsVisible && (
+                    <button
+                      className={styles.collapseButton}
+                      type="button"
+                      data-web-shell-rail-settings
+                      aria-label={t('sidebar.settings')}
+                      aria-current={
+                        activePage === 'settings' ? 'page' : undefined
+                      }
+                      onClick={handleSettingsClick}
+                    >
+                      <span
+                        className={`${styles.navIcon} ${styles.settingsIcon}`}
+                      >
+                        <SettingsIcon size={16} strokeWidth={1.2} />
+                      </span>
+                    </button>
+                  )}
+                  {railMoreButtonVisible && (
+                    <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          className={styles.collapseButton}
+                          aria-label={t('sidebar.more')}
+                          aria-current={
+                            hasActiveOverflowNav ? 'page' : undefined
+                          }
+                          data-web-shell-rail-more-trigger
+                          data-has-overflow={
+                            overflowRailNavEntries.length > 0
+                              ? 'true'
+                              : undefined
+                          }
+                        >
+                          <EllipsisIcon size={16} strokeWidth={1.2} />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side={isRtl ? 'left' : 'right'}
+                        align="end"
+                        sideOffset={8}
+                        className={styles.moreMenu}
+                        aria-label={t('sidebar.more')}
+                        data-web-shell-sidebar-more
+                        onInteractOutside={(event) => {
+                          const target =
+                            event.detail.originalEvent.composedPath()[0] ??
+                            event.target;
+                          if (
+                            target instanceof Element &&
+                            target.closest(
+                              '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
+                            )
+                          )
+                            event.preventDefault();
+                        }}
+                      >
+                        {overflowRailNavEntries.length > 0 && (
+                          <div
+                            className={styles.moreOverflowNav}
+                            data-web-shell-rail-overflow-nav
+                          >
+                            {overflowRailNavEntries.map((entry) => (
+                              <button
+                                key={entry.key}
+                                className={styles.footerButton}
+                                type="button"
+                                data-testid={entry.testId}
+                                data-web-shell-sidebar-custom-item={
+                                  entry.customId
+                                }
+                                aria-label={entry.label}
+                                aria-current={entry.active ? 'page' : undefined}
+                                disabled={entry.disabled}
+                                onClick={entry.onClick}
+                              >
+                                <span className={styles.navIcon}>
+                                  {entry.icon}
+                                </span>
+                                <span className={styles.footerButtonLabel}>
+                                  {entry.label}
+                                </span>
+                                {entry.trailingBadge}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {overflowRailNavEntries.length > 0 &&
+                          hasBaseMoreContent && (
+                            <div
+                              className={styles.moreMenuDivider}
+                              role="separator"
+                            />
+                          )}
+                        {hasBaseMoreContent && footerContent}
+                      </PopoverContent>
+                      {showUpdate && (
+                        <UpdateControl
+                          client={workspace.client}
+                          collapsed={false}
+                          currentVersion={qwenCodeVersion}
+                          onError={onError}
+                          portalContainer={updateSlot}
+                        />
+                      )}
+                      {footerItems.has('localFiles') &&
+                        isPageOriginDaemon(workspace.baseUrl) && (
+                          <LocalFilesControl
+                            triggerClassName={styles.moreLocalFiles}
+                            workspaces={workspaces}
+                            portalContainer={localFilesSlot}
+                          />
+                        )}
+                      {footerItems.has('desktopRelay') &&
+                        isPageOriginDaemon(workspace.baseUrl) && (
+                          <DesktopRelayControl
+                            triggerClassName={styles.moreLocalFiles}
+                            workspaces={workspaces}
+                            portalContainer={desktopRelaySlot}
+                            showWhenIdle={Boolean(
+                              footerOptions?.items?.includes('desktopRelay') ||
+                                workspace.capabilities?.features?.includes(
+                                  'client_mcp_over_ws',
+                                ),
+                            )}
+                          />
+                        )}
+                    </Popover>
+                  )}
+                  {collapseControl}
+                </div>
+              )}
             </nav>
             <PopoverContent
               role="tooltip"
@@ -10074,7 +10216,7 @@ export function WebShellSidebar({
           </Popover>
         )}
         <SidebarSessionSurface
-          collapsed={railLayout && collapsed && !mobileOpen}
+          collapsed={homePreviewAvailable}
           label={t('sidebar.home')}
           width={sidebarWidth - SIDEBAR_RAIL_WIDTH}
           open={homePreviewOpen}
@@ -10137,7 +10279,10 @@ export function WebShellSidebar({
                 )}
                 <div className={styles.topRowActions}>
                   {activityEnabled &&
-                    (!railLayout || !collapsed || mobileOpen) && (
+                    (!railLayout ||
+                      !collapsed ||
+                      mobileOpen ||
+                      homePreviewOpen) && (
                       <button
                         type="button"
                         className={cx(
@@ -11286,7 +11431,7 @@ export function WebShellSidebar({
               </div>
               {!liveView &&
                 standaloneSessionsVisible &&
-                onLoadStandaloneSession &&
+                handleLoadStandaloneSession &&
                 onStandaloneNotice && (
                   <StandaloneRecents
                     sortBy={questionSortSupported ? sessionSort : undefined}
@@ -11309,7 +11454,7 @@ export function WebShellSidebar({
                     }
                     onNewSession={onNewStandaloneSession}
                     newSessionDisabled={newSessionDisabled}
-                    onLoadSession={onLoadStandaloneSession}
+                    onLoadSession={handleLoadStandaloneSession}
                     onRenameSession={(sessionId, displayName) =>
                       onSessionRenameConfirmed?.(
                         undefined,

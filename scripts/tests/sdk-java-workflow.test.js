@@ -39,8 +39,18 @@ const writeBackPurge =
   "find -P \"${HOME}/.m2/repository\" -xdev -depth \\( -path '*/com/alibaba/qwencode-sdk' -o -path '*/com/alibaba/qwencode-sdk/*' -o -path '*/com/alibaba/qwen-managed-agent-*' -o -path '*/com/alibaba/qwen-managed-agent-*/*' \\) -delete 9>&- || write_back=$?";
 
 const workflow = readFileSync('.github/workflows/sdk-java.yml', 'utf8');
-const javaFastCondition =
-  "${{ inputs.tier != 'fast' || inputs.coverage == 'java' || inputs.coverage == 'both' }}";
+const phaseActive = {
+  'hosted-harness-mysql': "steps.hosted_shard.outputs.active == 'true'",
+  'mysql-integration': "steps.managed_validation.outputs.mode != 'skip'",
+};
+const mysqlIntegrationOnly = "${{ matrix.suite == 'integration' }}";
+function poolStepCondition(
+  name,
+  condition = "runner.environment == 'self-hosted'",
+) {
+  const active = phaseActive[name] ? phaseActive[name] + ' && ' : '';
+  return '${{ ' + active + condition + ' }}';
+}
 const job = (name) => {
   const start = workflow.indexOf(`  ${name}:`);
   const next = workflow.slice(start + 1).search(/\n {2}[a-z0-9-]+:\n/);
@@ -334,8 +344,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
   });
 
-  it.each(['test', 'daemon-e2e'])('protects the %s job', (name) => {
-    const block = job(name);
+  it('protects the SDK matrix job', () => {
+    const block = job('test');
     for (const fragment of [
       "github.repository == ''QwenLM/qwen-code''",
       'github.event.pull_request.head.repo.full_name == github.repository',
@@ -351,39 +361,10 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
   });
 
-  it('sizes the daemon-e2e budget for the stretched setup on the fast tier', () => {
-    // The fast tier runs this leg on daemon-related PR pushes as well as nightly
-    // only, so it meets the ~44 min stretched-setup tail far more often than a
-    // 45 ceiling leaves room for. This budget was originally sized for the
-    // post-job Maven cache save, which #14396 has since suppressed on
-    // self-hosted runners; a killed job concludes cancelled and reddens the
-    // gate of a green suite either way. The full tier keeps the budget the
-    // stretched-setup sizing below justifies.
-    expect(parse(workflow).jobs['daemon-e2e']['timeout-minutes']).toBe(
-      "${{ inputs.tier == 'fast' && 90 || 45 }}",
-    );
-  });
-
-  it('keeps the daemon E2E install from rebuilding what its next steps build', () => {
-    // prepare would build and bundle the tree during install, then the two
-    // explicit steps below repeat both. #14861 failed inside that install-path
-    // build, so the install stays an install and the build steps below stay
-    // the only place this job compiles.
-    const steps = parse(workflow).jobs['daemon-e2e'].steps;
-    const install = steps.find(
-      (s) => s.name === 'Install Node.js dependencies',
-    );
-    expect(install.env?.QWEN_SKIP_PREPARE).toBe('1');
-    expect(steps.map((s) => s.name).indexOf('Build Qwen Code')).toBeGreaterThan(
-      steps.map((s) => s.name).indexOf('Install Node.js dependencies'),
-    );
-  });
-
-  it.each([
-    ['.github/workflows/sdk-java.yml', 'daemon-e2e'],
-    ['.github/workflows/release-sdk-java.yml', 'release'],
-  ])('%s %s pins the explicit Build/Bundle/Run steps', (file, jobName) => {
-    const steps = parse(readFileSync(file, 'utf8')).jobs[jobName].steps;
+  it('pins the explicit Build/Bundle/Run steps before releasing the SDK', () => {
+    const steps = parse(
+      readFileSync('.github/workflows/release-sdk-java.yml', 'utf8'),
+    ).jobs.release.steps;
     const names = steps.map((s) => s.name);
     let previous = -1;
     for (const [name, run] of [
@@ -392,7 +373,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       ['Run Java daemon E2E', 'npx tsx scripts/run-java-daemon-sdk-e2e.ts'],
     ]) {
       const index = names.indexOf(name);
-      expect(index, `${jobName}: ${name}`).toBeGreaterThan(previous);
+      expect(index, name).toBeGreaterThan(previous);
       previous = index;
       expect(steps[index].run, name).toBe(run);
       expect(steps[index]['continue-on-error'], name).toBeUndefined();
@@ -420,10 +401,15 @@ describe('SDK Java self-hosted workflow guards', () => {
         (candidate) => candidate.name === 'Disk floor gate (self-hosted)',
       );
       expect(gateIndex, name).toBeGreaterThan(-1);
-      expect(steps[gateIndex - 1]?.uses, name).toMatch(/^actions\/checkout@/);
-      expect(steps[gateIndex].if, name).toBe(
-        "${{ runner.environment == 'self-hosted' }}",
-      );
+      const checkoutIndex = gateIndex - (phaseActive[name] ? 2 : 1);
+      expect(steps[checkoutIndex]?.uses, name).toMatch(/^actions\/checkout@/);
+      if (name === 'hosted-harness-mysql') {
+        expect(steps[checkoutIndex + 1].id).toBe('hosted_shard');
+      }
+      if (name === 'mysql-integration') {
+        expect(steps[checkoutIndex + 1].id).toBe('managed_validation');
+      }
+      expect(steps[gateIndex].if, name).toBe(poolStepCondition(name));
       expect(steps[gateIndex].run, name).toBe(
         'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"',
       );
@@ -443,7 +429,6 @@ describe('SDK Java self-hosted workflow guards', () => {
       'hosted-failover-e2e': 8388608,
       'event-transport-broker': 8388608,
       'event-transport-multi-node': 8388608,
-      'daemon-e2e': 8388608,
     };
     for (const [name, kib] of Object.entries(heavyFloors)) {
       expect(
@@ -5977,7 +5962,8 @@ exec /usr/bin/find "$@"
     },
     {
       name: 'mysql-integration',
-      artifact: 'sdk-java-test-reports-mysql-integration-java-21',
+      artifact:
+        "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || 'sdk-java-test-reports-mysql-integration-java-21' }}",
       paths: [
         'packages/managed-agent-server/verification/src/test/embedding-host/target/surefire-reports/*',
         'packages/managed-agent-server/verification/target/surefire-reports/*.txt',
@@ -6028,7 +6014,13 @@ exec /usr/bin/find "$@"
     const checkstyle = steps.find(
       (step) => step.name === 'Run Java SDK Checkstyle',
     );
-    expect(checkstyle.if).toContain("inputs.tier == 'fast'");
+    expect(checkstyle.if).toBe("${{ matrix.os == 'ubuntu-latest' }}");
+    const artifacts = steps.find(
+      (step) => step.name === 'Build release artifacts',
+    );
+    expect(artifacts.if).toBe(
+      "${{ matrix.os == 'ubuntu-latest' && inputs.tier != 'fast' }}",
+    );
   });
 
   it.skipIf(process.platform === 'win32').each([0, 23])(
@@ -6124,7 +6116,6 @@ exec /usr/bin/find "$@"
     'mysql-integration',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
-    'daemon-e2e',
     'event-transport-broker',
     'event-transport-multi-node',
   ])('keeps setup-java Maven files job-local in the %s job', (name) => {
@@ -6137,7 +6128,7 @@ exec /usr/bin/find "$@"
       const seed = steps.find((step) =>
         step.run?.includes('maven-cache-seed.sh'),
       );
-      expect(seed.if).toBe("${{ runner.environment == 'self-hosted' }}");
+      expect(seed.if).toBe(poolStepCondition(name));
       expect(seed.run).toContain('source "${seed_helper}"');
       const mavenSteps = steps.filter((step) => step.run?.includes('mvn '));
       expect(mavenSteps).toHaveLength(name === 'hosted-harness-mysql' ? 5 : 2);
@@ -6166,7 +6157,6 @@ exec /usr/bin/find "$@"
       {
         test: 6,
         'mysql-integration': 2,
-        'daemon-e2e': 1,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
       }[name],
@@ -6211,19 +6201,16 @@ exec /usr/bin/find "$@"
         'mysql-integration',
         'hosted-harness-mysql',
         'hosted-failover-e2e',
-        'daemon-e2e',
         'event-transport-broker',
         'event-transport-multi-node',
-      ].map((name) => parsed.jobs[name]),
-      reference.jobs.build,
-    ].map((pooledJob, index) => {
+      ].map((name) => [name, parsed.jobs[name]]),
+      ['release-managed-agent-reference', reference.jobs.build],
+    ].map(([name, pooledJob]) => {
       const s = pooledJob.steps.find(
         (candidate) => candidate.name === 'Set up Maven (self-hosted)',
       );
-      expect(s, String(index)).toBeDefined();
-      expect(s.if, String(index)).toBe(
-        "${{ runner.environment == 'self-hosted' }}",
-      );
+      expect(s, name).toBeDefined();
+      expect(s.if, name).toBe(poolStepCondition(name));
       return s.run;
     });
     for (const body of bodies.slice(1)) expect(body).toBe(bodies[0]);
@@ -6247,7 +6234,7 @@ describe('SDK Java Flyway migration version guard', () => {
   it('runs the uniqueness check for Java coverage and the full tier', () => {
     const block = job('flyway-migrations');
     const parsed = parse(workflow).jobs['flyway-migrations'];
-    expect(parsed.if).toBe(javaFastCondition);
+    expect(parsed.if).toBeUndefined();
     for (const fragment of [
       "github.event_name != ''pull_request''",
       'github.event.pull_request.head.repo.full_name == github.repository',
@@ -6559,12 +6546,17 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(block).not.toContain('refs/pull/');
   });
 
-  it('runs the complete non-Hosted family on MySQL only', () => {
+  it('runs the complete non-Hosted family on the integration matrix leg', () => {
     const mysql = parse(workflow).jobs['mysql-integration'];
-    expect(mysql.name).toBe('Runtime Broker and Managed Agent MySQL / Java 21');
+    expect(mysql.name).toBe(
+      "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}",
+    );
     expect(mysql.services).toBeUndefined();
-    expect(mysql.strategy).toBeUndefined();
-    expect(JSON.stringify(mysql)).not.toMatch(/mariadb|matrix\./i);
+    expect(mysql.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { suite: ['unit', 'integration'] },
+    });
+    expect(JSON.stringify(mysql)).not.toMatch(/mariadb/i);
     expect(mysql.env).toEqual({
       // The lane writes a database, two Maven runs and the JUnit forks into
       // the same host volume, so it carries the heavy floor (#16003).
@@ -6590,6 +6582,23 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(guard.run).toBe(
       'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
     );
+    const embedding = mysql.steps.find(
+      (s) => s.name === 'Verify ordinary and enabled embedding hosts',
+    );
+    for (const step of [start, configure, guard, embedding]) {
+      expect(step.if, step.name).toBe(mysqlIntegrationOnly);
+      expect(step['continue-on-error'], step.name).toBeUndefined();
+    }
+    const active = '${{ ' + phaseActive['mysql-integration'] + ' }}';
+    expect(verify.if).toBe(active);
+    expect(verify['continue-on-error']).toBeUndefined();
+    expect(verify.env.MYSQL_VALIDATION_MODE).toBe(
+      '${{ steps.managed_validation.outputs.mode }}',
+    );
+    expect(
+      mysql.steps.find((s) => s.name === 'Build native producer prerequisites')
+        .if,
+    ).toBe(active);
     const command = verify.run
       .replace(/\\\n/g, ' ')
       .match(/^\s*mvn .*-Pmysql-integration.*$/m)[0];
@@ -6597,11 +6606,11 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(command).not.toMatch(
       /-D(?:skipTests|skipITs|test|it\.test|failsafe\.excludes(?:File)?)(?:=|\s)/,
     );
-    expect(command).toContain('-Dqwen.ci.deduplicate-broker-tests=true');
-    const brokerProfile = readFileSync(
+    const pom = readFileSync(
       'packages/managed-agent-server/verification/pom.xml',
       'utf8',
-    ).match(
+    );
+    const brokerProfile = pom.match(
       /<profile>\s*<id>ci-deduplicate-broker-tests<\/id>[\s\S]*?<\/profile>/,
     )?.[0];
     expect(brokerProfile).toContain(
@@ -6616,6 +6625,16 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(brokerProfile).toContain(
       '<include>**/ExternalWorkspaceBootContractTest.java</include>',
     );
+    const integrationProfile = pom.match(
+      /<profile>\s*<id>ci-mysql-integration-only<\/id>[\s\S]*?<\/profile>/,
+    )?.[0];
+    expect(integrationProfile).toMatch(
+      /<name>qwen\.ci\.mysql-integration-only<\/name>\s*<value>true<\/value>/,
+    );
+    expect(integrationProfile).toMatch(
+      /<artifactId>maven-surefire-plugin<\/artifactId>\s*<executions>\s*<execution>\s*<id>default-test<\/id>\s*<configuration>\s*<skipTests>true<\/skipTests>\s*<\/configuration>\s*<\/execution>\s*<\/executions>/,
+    );
+    expect(integrationProfile.match(/<plugin>/g)).toHaveLength(1);
     const cleanup = mysql.steps.at(-1);
     expect(start.shell).toBe('bash');
     // The shell tests below execute this body verbatim.
@@ -6669,9 +6688,102 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     );
     expect(cleanup.name).toBe('Remove the database containers');
     // The shell probe below cannot establish Actions cancellation scheduling.
-    expect(cleanup.if).toBe('${{ always() }}');
+    expect(cleanup.if).toBe("${{ always() && matrix.suite == 'integration' }}");
     expect(cleanup.shell).toBe('bash');
   });
+
+  it.skipIf(process.platform === 'win32').each([
+    { modern: true, suite: 'unit', mode: 'unit' },
+    { modern: true, suite: 'integration', mode: 'integration' },
+    { modern: false, suite: 'integration', mode: 'combined' },
+    { modern: false, suite: 'unit', mode: 'skip' },
+  ])(
+    'selects $mode for the $suite leg (new profile: $modern)',
+    ({ modern, suite, mode }) => {
+      const { steps } = parse(workflow).jobs['mysql-integration'];
+      const select = steps.find((s) => s.id === 'managed_validation');
+      const verify = steps.find((s) => s.run?.includes('-Pmysql-integration'));
+      expect(select.env.MANAGED_VALIDATION_SUITE).toBe('${{ matrix.suite }}');
+      const dir = mkdtempSync(join(tmpdir(), 'sdk-java-managed-phase-'));
+      const pom = 'packages/managed-agent-server/verification/pom.xml';
+      const home = join(dir, 'home');
+      const output = join(dir, 'output');
+      try {
+        mkdirSync(dirname(join(dir, pom)), { recursive: true });
+        mkdirSync(home);
+        writeFileSync(
+          join(dir, pom),
+          modern ? readFileSync(pom, 'utf8') : '<project/>',
+        );
+        const options = {
+          cwd: dir,
+          encoding: 'utf8',
+          timeout: 5000,
+          env: {
+            ...process.env,
+            HOME: home,
+            GITHUB_OUTPUT: output,
+            GITHUB_WORKSPACE: dir,
+            MANAGED_VALIDATION_SUITE: suite,
+            RUNNER_TEMP: dir,
+            MYSQL_PORT_1: '43219',
+            MYSQL_PORT_2: '43220',
+          },
+        };
+        const selected = spawnSync('bash', ['-e', '-c', select.run], options);
+        expect(selected.error).toBeUndefined();
+        expect(selected.status, selected.stderr).toBe(0);
+        const selectedMode = readFileSync(output, 'utf8');
+        expect(selectedMode).toBe(`mode=${mode}\n`);
+        if (mode === 'skip') return;
+
+        const helper = '.github/scripts/maven-cache-seed.sh';
+        mkdirSync(dirname(join(dir, helper)), { recursive: true });
+        writeFileSync(join(dir, helper), readFileSync(helper));
+        const body = verify.run.replaceAll(/\$\{\{[^}]+\}\}/g, 'fixture');
+        const setup = `
+        source "$GITHUB_OUTPUT"
+        export MYSQL_VALIDATION_MODE="$mode"
+        mvn() {
+          printf 'mvn <%s>\n' "$*"
+          if [[ "$*" != *' install' ]]; then return "$MVN_SUITE_STATUS"; fi
+        }
+        flock() { return 1; }
+      `;
+        for (const status of [0, 23]) {
+          const tested = spawnSync('bash', ['-e', '-c', `${setup}\n${body}`], {
+            ...options,
+            env: { ...options.env, MVN_SUITE_STATUS: String(status) },
+          });
+          expect(tested.error).toBeUndefined();
+          expect(tested.status, tested.stdout + tested.stderr).toBe(status);
+          const calls = tested.stdout.match(/^mvn .*$/gm);
+          expect(calls).toHaveLength(2);
+          expect(calls[0]).toContain('-Dmaven.javadoc.skip=true install>');
+          const command = calls[1];
+          if (mode === 'unit') {
+            expect(command).toBe(
+              'mvn <--batch-mode --no-transfer-progress -Dqwen.ci.deduplicate-broker-tests=true clean test>',
+            );
+          } else {
+            const flag =
+              mode === 'combined'
+                ? '-Dqwen.ci.deduplicate-broker-tests=true'
+                : '-Dqwen.ci.mysql-integration-only=true';
+            expect(command).toContain(
+              `-Pmysql-integration ${flag} -Dmysql.integration.forks=2 `,
+            );
+            expect(command.match(/-Dqwen\.ci\./g)).toHaveLength(1);
+            expect(command).toMatch(/ clean verify checkstyle:check>$/);
+          }
+          if (status !== 0)
+            expect(tested.stdout).toContain(`failed with status ${status}`);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it
     .skipIf(process.platform === 'win32')
@@ -6740,6 +6852,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
           source "$GITHUB_ENV"
           set +a
           mvn() { printf 'MAVEN<%s>\\n' "$@"; }
+          integration_flags=(-Dqwen.ci.mysql-integration-only=true)
           ${command}
         `,
           ],
@@ -6786,7 +6899,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
           );
           expect(result.stdout).toContain('MAVEN<-Dmysql.integration.forks=2>');
           expect(result.stdout).toContain(
-            'MAVEN<-Dqwen.ci.deduplicate-broker-tests=true>',
+            'MAVEN<-Dqwen.ci.mysql-integration-only=true>',
           );
           expect(result.stdout).toContain(
             'MAVEN<-Dqwen.o4.mysql.url=jdbc:mysql://127.0.0.1:43219/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false>',
@@ -7161,7 +7274,6 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
     ['sdk-java.yml', 'hosted-failover-e2e'],
     ['sdk-java.yml', 'event-transport-broker'],
     ['sdk-java.yml', 'event-transport-multi-node'],
-    ['sdk-java.yml', 'daemon-e2e'],
     ['sdk-java-flyway-open-prs.yml', 'recheck'],
     ['sdk-java-contract-open-prs.yml', 'recheck'],
     ['release-managed-agent-reference.yml', 'build'],
@@ -7241,11 +7353,7 @@ describe('Java SDK release validation gate', () => {
         entry.uses?.startsWith('actions/checkout@'),
       );
       expect(checkout.with.ref).toBe('${{ inputs.ref || github.sha }}');
-      expect([
-        "${{ inputs.tier != 'fast' }}",
-        javaFastCondition,
-        "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
-      ]).toContain(lane.if);
+      expect([undefined, "${{ inputs.tier != 'fast' }}"]).toContain(lane.if);
       expect(lane['continue-on-error']).toBeUndefined();
     }
     expect(release.jobs.java_checks).toMatchObject({
@@ -7314,7 +7422,7 @@ describe('setup-java Maven cache stays on hosted runners', () => {
     String(runsOn ?? '').includes('self-hosted'),
   );
   it('finds every pool-capable setup-java step', () => {
-    expect(poolCapable.length).toBe(8);
+    expect(poolCapable.length).toBe(7);
   });
   it.each(poolCapable)('%s caches Maven only on hosted runners', (_, step) => {
     expect(step.with?.cache).toBe(hostedOnly);
@@ -7343,19 +7451,17 @@ describe('SDK Java runner-local tool-cache repair', () => {
         String(s.uses ?? '').startsWith('actions/checkout'),
       );
       expect(repair, name).toBeGreaterThan(checkout);
-      if (name === 'daemon-e2e') {
-        expect(repair, name).toBe(java - 2);
-        expect(steps[repair + 1].name, name).toBe(
-          'Use pre-installed Node.js (self-hosted)',
-        );
-      } else {
-        expect(repair, name).toBe(java - 1);
-      }
+      expect(repair, name).toBe(java - 1);
       expect(steps[repair].if, name).toBe(
-        "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
+        poolStepCondition(
+          name,
+          "runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool')",
+        ),
       );
       expect(steps[repair]['continue-on-error'], name).toBeUndefined();
-      expect(steps[java].if, name).toBeUndefined();
+      expect(steps[java].if, name).toBe(
+        phaseActive[name] ? '${{ ' + phaseActive[name] + ' }}' : undefined,
+      );
       expect(steps[java].env?.RUNNER_TOOL_CACHE, name).toBeUndefined();
     }
   });
@@ -7368,9 +7474,7 @@ describe('SDK Java runner-local tool-cache repair', () => {
 // and qwen-autofix.yml already absorb (#11726); the heap class is capped in
 // pnpm-workspace.yaml, and a retry only offers it a quieter host. Pin the
 // recipe on every install so a new bare step fails here instead of on main.
-// For the installs that do not set QWEN_SKIP_PREPARE, each attempt
-// re-runs prepare's build (~4m32s observed), not just backoff; daemon-e2e
-// skips the build and only runs `npm run generate` on each attempt.
+// Each install that runs prepare repeats its build (~4m32s observed) on retry.
 // Scope is sdk-java.yml: release-sdk-java.yml's install is a bare one-liner
 // with no retry loop or prepare skip, so these assertions do not describe it;
 // its explicit Build/Bundle/Run steps are pinned separately above.
@@ -7396,7 +7500,6 @@ describe('SDK Java install-transient retry', () => {
 
   it('finds every install step', () => {
     expect(installs.map(([jobName]) => jobName).sort()).toEqual([
-      'daemon-e2e',
       'event-transport-multi-node',
       'hosted-failover-e2e',
       'hosted-harness-mysql',
@@ -7453,7 +7556,7 @@ describe('SDK Java install-transient retry', () => {
     'retries a failed install and exits 1 only after the third attempt',
     () => {
       const [, installStep] = installs.find(
-        ([jobName]) => jobName === 'daemon-e2e',
+        ([jobName]) => jobName === 'hosted-failover-e2e',
       );
       const runInstall = (failures) =>
         spawnSync(
