@@ -3742,8 +3742,11 @@ class HostedPublicWorkspaceIT {
                             Map.of("type", "agent.session.input.message", "input",
                                     List.of(Map.of("type", "input_text", "text", "G0_AGAIN"))),
                             "after-crash", "actor", 202).path("turn_id").asText();
-                    // The Harness load timeout (120 s) is the budget this Turn spends
-                    // before the lost generation settles it; wait past it, not at it.
+                    // The lost generation settles this Turn on the ordinary bounded
+                    // pre-admission retry budget (5 retries, 1s doubling backoff capped
+                    // at 1m = 31s of backoff plus the attempts and scan ticks), not on
+                    // the Harness load timeout; 180s leaves room over that budget
+                    // (docs/design/2026-11-20-managed-lost-runtime-turn-settlement.md §4).
                     await().atMost(Duration.ofSeconds(180)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                             "SELECT status FROM ma_turn WHERE session_id = ? AND turn_id = ?",
                             String.class, session, failedTurn)).isEqualTo("FAILED"));
