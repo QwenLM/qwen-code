@@ -5750,6 +5750,10 @@ describe('qwen-triage verify hardening', () => {
         'nested-hollow-inside-zh',
         '<details>\n<summary>中文摘要</summary>\n\n<details>\n<summary>&nbsp;</summary>\n&nbsp;\n</details>\n\n</details>\n',
       ],
+      [
+        'footnote-only-inside-zh',
+        '<details>\n<summary>中文摘要</summary>\n\n[^note]: 隐藏正文\n\n</details>\n',
+      ],
     ]) {
       const zr = sanitizeVerifyReport(zsrc, '');
       expect(zr.ok, zname).toBe(true);
@@ -5758,17 +5762,72 @@ describe('qwen-triage verify hardening', () => {
       );
     }
 
-    // Review #7364596979 (3): GitHub footnote definitions keep their unescaped
-    // `[^label]:` prefix so GitHub renders clickable footnotes, while escaped
-    // CommonMark link reference definitions remain escaped literal text.
-    const fn = sanitizeVerifyReport(
-      'See details[^run].\n\n[^run]: Verified on Linux with Node 22.\n',
+    // Review #7364596979 (3) + #7365231742: first-class GFM footnote support
+    // preserves sentence, single-word (`FAIL`), and URL footnotes (all three
+    // references and bodies remain visible, never rewritten to `[^single](FAIL)`),
+    // keeps intentionally escaped `\[^sample]: ...` and `\[^single]` escaped as
+    // visible prose, neutralizes HTML/`@` inside footnote bodies, and fails
+    // closed on unclosed fences inside footnotes.
+    const fnAll = sanitizeVerifyReport(
+      [
+        'Checks[^run], [^single], and [^url]. Literal \\[^single].',
+        '',
+        '\\[^sample]: Literal example text stands alone.',
+        '',
+        '[^run]: Verified on Linux with Node 22.',
+        '[^single]: FAIL',
+        '[^url]: https://example.com/run/1',
+        '',
+      ].join('\n'),
       '',
     );
-    expect(fn.ok).toBe(true);
-    expect(fn.output).toContain('See details[^run].');
-    expect(fn.output).toContain('\n[^run]: Verified on Linux with Node 22.\n');
-    expect(fn.output).not.toContain('\\[^run]:');
+    expect(fnAll.ok).toBe(true);
+    expect(fnAll.output).toContain(
+      'Checks[^run], [^single], and [^url]. Literal \\[^single].',
+    );
+    expect(fnAll.output).not.toContain('[^single](FAIL)');
+    expect(fnAll.output).not.toContain('[^url](https://example.com/run/1)');
+    expect(fnAll.output).toContain('\n[^run]: Verified on Linux with Node 22.');
+    expect(fnAll.output).toContain('\n[^single]: FAIL');
+    expect(fnAll.output).toContain('\n[^url]: https://example.com/run/1');
+    expect(fnAll.output).toContain(
+      '\n\\[^sample]: Literal example text stands alone.\n',
+    );
+    const fnRefMatches = fnAll.output.match(
+      /(?<!\\)\[\^(?:run|single|url)\](?!:)/g,
+    );
+    expect(fnRefMatches).toEqual(['[^run]', '[^single]', '[^url]']);
+
+    const fnHostile = sanitizeVerifyReport(
+      '[^h]: <img src=x onerror=alert(1)> @everyone <!-- qwen-triage:verify -->\n\n    <details>\n    <summary>中文摘要</summary>\n    正文\n    </details>\n',
+      '',
+    );
+    expect(fnHostile.ok).toBe(true);
+    expect(fnHostile.hasZhSummary).toBe(false);
+    expect(fnHostile.output).not.toContain('<!--');
+    expect(bareMention(fnHostile.output)).toBe(false);
+    expect(md.render(fnHostile.output)).not.toMatch(/<img\b|<details\b/i);
+
+    expect(
+      sanitizeVerifyReport('See[^f].\n\n[^f]:\n    ```bash\n    echo hi\n', '')
+        .ok,
+    ).toBe(false);
+
+    // Captures in a referenced footnote are placed; captures only in an
+    // unreferenced footnote (hidden by GitHub) stay unplaced so the bottom
+    // gallery still surfaces them.
+    expect(
+      sanitizeVerifyReport(
+        'See[^img].\n\n[^img]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'No reference.\n\n[^unused]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual([]);
 
     const escRef = sanitizeVerifyReport(
       '\\[a]: https://evil.com\n\n\\[^run]: https://evil.com\n',

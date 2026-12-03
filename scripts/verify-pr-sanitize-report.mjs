@@ -8,8 +8,163 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isEntryPoint } from './lib/entry-point.js';
 import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
+const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~:;&"]+$/;
+const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
+
+function registerGfmFootnotes(parser) {
+  parser.block.ruler.before(
+    'reference',
+    'gfm_footnote_def',
+    (state, startLine, endLine, silent) => {
+      if (state.parentType === 'footnote' || state.blkIndent > 0) return false;
+      if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+      const pos = state.bMarks[startLine] + state.tShift[startLine];
+      const max = state.eMarks[startLine];
+      if (pos + 4 > max) return false;
+      const firstLine = state.src.slice(pos, max);
+      const m = firstLine.match(FOOTNOTE_DEF_HEAD_RE);
+      if (!m) return false;
+      if (silent) return true;
+
+      const label = m[1];
+      let firstContentOffset = m[0].length;
+      while (
+        firstContentOffset < firstLine.length &&
+        (firstLine[firstContentOffset] === ' ' ||
+          firstLine[firstContentOffset] === '\t')
+      ) {
+        firstContentOffset += 1;
+      }
+      const hasFirstLineContent = firstContentOffset < firstLine.length;
+      const bodyIndent = state.blkIndent + 4;
+
+      let nextLine = startLine + 1;
+      let sawBlank = false;
+      let inFirstPara = hasFirstLineContent;
+      while (nextLine < endLine) {
+        if (state.isEmpty(nextLine)) {
+          sawBlank = true;
+          inFirstPara = false;
+          nextLine += 1;
+          continue;
+        }
+        const lineIndent = state.sCount[nextLine] - state.blkIndent;
+        if (lineIndent >= 4) {
+          sawBlank = false;
+          nextLine += 1;
+          continue;
+        }
+        if (sawBlank || !inFirstPara) break;
+        const lp = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lm = state.eMarks[nextLine];
+        const lt = state.src.slice(lp, lm);
+        if (
+          FOOTNOTE_DEF_HEAD_RE.test(lt) ||
+          /^(?:```|~~~|#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\/?[A-Za-z])/i.test(
+            lt,
+          )
+        ) {
+          break;
+        }
+        nextLine += 1;
+      }
+      while (nextLine > startLine + 1 && state.isEmpty(nextLine - 1)) {
+        nextLine -= 1;
+      }
+
+      const oldParentType = state.parentType;
+      const oldLineMax = state.lineMax;
+      const oldBlkIndent = state.blkIndent;
+      const oldBMark = state.bMarks[startLine];
+      const oldTShift = state.tShift[startLine];
+      const oldSCount = state.sCount[startLine];
+      const oldBsCount = state.bsCount[startLine];
+      const savedLines = [];
+
+      const openTok = state.push('gfm_footnote_def_open', '', 1);
+      openTok.meta = { label };
+      openTok.map = [startLine, nextLine];
+
+      if (hasFirstLineContent) {
+        state.bMarks[startLine] = pos + firstContentOffset;
+        state.tShift[startLine] = 0;
+        state.sCount[startLine] = bodyIndent;
+        state.bsCount[startLine] = 0;
+      }
+      for (let l = startLine + 1; l < nextLine; l += 1) {
+        savedLines.push([
+          l,
+          state.tShift[l],
+          state.sCount[l],
+          state.bsCount[l],
+        ]);
+        if (!state.isEmpty(l) && state.sCount[l] < bodyIndent) {
+          state.sCount[l] = bodyIndent;
+        }
+      }
+
+      state.parentType = 'footnote';
+      state.blkIndent = bodyIndent;
+      state.lineMax = nextLine;
+      if (hasFirstLineContent) {
+        state.md.block.tokenize(state, startLine, nextLine);
+      } else if (startLine + 1 < nextLine) {
+        state.md.block.tokenize(state, startLine + 1, nextLine);
+      }
+
+      state.bMarks[startLine] = oldBMark;
+      state.tShift[startLine] = oldTShift;
+      state.sCount[startLine] = oldSCount;
+      state.bsCount[startLine] = oldBsCount;
+      for (const [l, ts, sc, bsc] of savedLines) {
+        state.tShift[l] = ts;
+        state.sCount[l] = sc;
+        state.bsCount[l] = bsc;
+      }
+      state.blkIndent = oldBlkIndent;
+      state.lineMax = oldLineMax;
+      state.parentType = oldParentType;
+
+      const closeTok = state.push('gfm_footnote_def_close', '', -1);
+      closeTok.meta = { label };
+      state.line = nextLine;
+      return true;
+    },
+    { alt: ['paragraph', 'reference', 'blockquote', 'list'] },
+  );
+
+  parser.inline.ruler.after('link', 'gfm_footnote_ref', (state, silent) => {
+    const pos = state.pos;
+    const max = state.posMax;
+    if (pos + 4 > max) return false;
+    if (
+      state.src.charCodeAt(pos) !== 0x5b ||
+      state.src.charCodeAt(pos + 1) !== 0x5e
+    ) {
+      return false;
+    }
+    const close = state.src.indexOf(']', pos + 2);
+    if (close === -1 || close >= max) return false;
+    const label = state.src.slice(pos + 2, close);
+    if (!FOOTNOTE_LABEL_RE.test(label)) return false;
+    if (close + 1 < max) {
+      const nextCh = state.src.charCodeAt(close + 1);
+      if (nextCh === 0x28 || nextCh === 0x5b) return false;
+    }
+    if (!silent) {
+      const tok = state.push('gfm_footnote_ref', '', 0);
+      tok.meta = { label };
+      tok.content = `[^${label}]`;
+    }
+    state.pos = close + 1;
+    return true;
+  });
+}
+
 const md = new MarkdownIt({ html: true, linkify: false });
 const mdLinkify = new MarkdownIt({ html: true, linkify: true });
+registerGfmFootnotes(md);
+registerGfmFootnotes(mdLinkify);
 
 const EXTERNAL_URL_RE = /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g;
 const GFM_AUTOLINK_HEAD_RE = /(https?|ftp):\/\/|(www)\.|(mailto|xmpp):/gi;
@@ -261,7 +416,10 @@ function escapeMarkdownText(
   if (inLinkLabel) {
     out = out.replace(/[[\]]/g, '\\$&');
   } else {
-    out = out.replace(/!\[/g, '\\![').replace(/\]\(/g, ']\\(');
+    out = out
+      .replace(/!\[/g, '\\![')
+      .replace(/\[\^/g, '\\[^')
+      .replace(/\]\(/g, ']\\(');
   }
   if (nextStartsBracket && out.endsWith('!')) {
     out = `${out.slice(0, -1)}\\!`;
@@ -289,7 +447,10 @@ function escapeHtmlInlineAsText(
   if (inLinkLabel) {
     out = out.replace(/[[\]]/g, '\\$&');
   } else {
-    out = out.replace(/!\[/g, '\\![').replace(/\]\(/g, ']\\(');
+    out = out
+      .replace(/!\[/g, '\\![')
+      .replace(/\[\^/g, '\\[^')
+      .replace(/\]\(/g, ']\\(');
   }
   if (inTableCell) out = out.replace(/\|/g, '\\|');
   return out;
@@ -309,6 +470,7 @@ function escapeInertHtmlBlock(raw) {
     ),
   )
     .replace(/!\[/g, '\\![')
+    .replace(/\[\^/g, '\\[^')
     .replace(/\]\(/g, ']\\(');
   return text
     .replace(/\n$/, '')
@@ -593,6 +755,9 @@ function renderAltChildren(children, { inTableCell = false } = {}) {
       case 'image':
         out += renderAltChildren(c.children, { inTableCell });
         break;
+      case 'gfm_footnote_ref':
+        out += `\\[^${c.meta.label}\\]`;
+        break;
       default:
         break;
     }
@@ -725,6 +890,9 @@ function renderInlineChildren(children, state, opts = {}) {
         out += escapeHtmlInlineAsText(c.content, { inTableCell, inLinkLabel });
         break;
       }
+      case 'gfm_footnote_ref':
+        out += inLinkLabel ? `\\[^${c.meta.label}\\]` : `[^${c.meta.label}]`;
+        break;
       default:
         if (c.content) {
           out += escapeMarkdownText(c.content, { inTableCell, inLinkLabel });
@@ -963,6 +1131,43 @@ function renderBlocks(tokens, start, end, state) {
       continue;
     }
 
+    if (t.type === 'gfm_footnote_def_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const label = t.meta?.label || '';
+      const inner = renderBlocks(tokens, i + 1, closeIdx, {
+        ...state,
+        containerDepth: state.containerDepth + 1,
+      });
+      const body = joinRenderedBlocks(inner);
+      let rendered;
+      if (!body) {
+        rendered = `[^${label}]:`;
+      } else {
+        const firstBlock = tokens[i + 1];
+        const firstIsPara = firstBlock && firstBlock.type === 'paragraph_open';
+        const lines = body.split('\n');
+        if (firstIsPara) {
+          rendered = lines
+            .map((line, idx) =>
+              idx === 0
+                ? `[^${label}]: ${line}`
+                : line === ''
+                  ? ''
+                  : `    ${line}`,
+            )
+            .join('\n');
+        } else {
+          rendered = `[^${label}]:\n${lines
+            .map((line) => (line === '' ? '' : `    ${line}`))
+            .join('\n')}`;
+        }
+      }
+      blocks.push({ text: rendered, tight: false, mentionText: '' });
+      prevWasList = false;
+      i = closeIdx + 1;
+      continue;
+    }
+
     if (t.type === 'bullet_list_open' || t.type === 'ordered_list_open') {
       const closeIdx = findClosingIndex(tokens, i);
       const ordered = t.type === 'ordered_list_open';
@@ -1044,7 +1249,7 @@ function joinRenderedBlocks(blocks) {
 function hasVisibleInlineContent(children) {
   if (!children) return false;
   for (const c of children) {
-    if (c.type === 'image') return true;
+    if (c.type === 'image' || c.type === 'gfm_footnote_ref') return true;
     if (
       (c.type === 'text' || c.type === 'code_inline') &&
       c.content.replace(INVISIBLE_WS_RE, '') !== ''
@@ -1055,14 +1260,45 @@ function hasVisibleInlineContent(children) {
   return false;
 }
 
-function verifyInlineTokens(children, renderedImageSrcs) {
+function collectReferencedFootnoteLabels(tokens, limit) {
+  const refs = new Set();
+  const walk = (children) => {
+    if (!children) return;
+    for (const c of children) {
+      if (c.type === 'gfm_footnote_ref' && c.meta?.label) {
+        refs.add(c.meta.label);
+      }
+      if (c.children) walk(c.children);
+    }
+  };
+  let inFootnoteDef = 0;
+  for (let i = 0; i < limit; i += 1) {
+    const t = tokens[i];
+    if (t.type === 'gfm_footnote_def_open') {
+      inFootnoteDef += 1;
+      continue;
+    }
+    if (t.type === 'gfm_footnote_def_close') {
+      inFootnoteDef -= 1;
+      continue;
+    }
+    if (inFootnoteDef === 0 && t.type === 'inline') {
+      walk(t.children);
+    }
+  }
+  return refs;
+}
+
+function verifyInlineTokens(children, renderedImageSrcs, collectImages = true) {
   if (!children) return true;
   for (const c of children) {
     if (c.type === 'html_inline') return false;
     if (c.type === 'text' && /@(?!\u200b)/.test(c.content)) return false;
     if (c.type === 'image') {
-      renderedImageSrcs.add(c.attrGet('src') || '');
-      if (!verifyInlineTokens(c.children, renderedImageSrcs)) return false;
+      if (collectImages) renderedImageSrcs.add(c.attrGet('src') || '');
+      if (!verifyInlineTokens(c.children, renderedImageSrcs, collectImages)) {
+        return false;
+      }
     }
   }
   return true;
@@ -1095,19 +1331,41 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
       return { ok: false, reason: 'post-sentinel-swallowed' };
     }
 
+    const referencedFootnotes = collectReferencedFootnoteLabels(
+      tokens,
+      tokens.length - 3,
+    );
     let containerDepth = 0;
+    let inFootnoteDef = 0;
+    let footnoteVisible = true;
     const folds = [];
     let hasZhSummary = false;
     const renderedImageSrcs = new Set();
 
     for (let i = 0; i < tokens.length - 3; i += 1) {
       const t = tokens[i];
-      if (t.type === 'blockquote_open' || t.type === 'list_item_open') {
+      if (
+        t.type === 'blockquote_open' ||
+        t.type === 'list_item_open' ||
+        t.type === 'gfm_footnote_def_open'
+      ) {
         containerDepth += 1;
+        if (t.type === 'gfm_footnote_def_open') {
+          inFootnoteDef += 1;
+          footnoteVisible = referencedFootnotes.has(t.meta?.label || '');
+        }
         continue;
       }
-      if (t.type === 'blockquote_close' || t.type === 'list_item_close') {
+      if (
+        t.type === 'blockquote_close' ||
+        t.type === 'list_item_close' ||
+        t.type === 'gfm_footnote_def_close'
+      ) {
         containerDepth -= 1;
+        if (t.type === 'gfm_footnote_def_close') {
+          inFootnoteDef -= 1;
+          if (inFootnoteDef === 0) footnoteVisible = true;
+        }
         continue;
       }
       if (t.type === 'fence') {
@@ -1207,11 +1465,17 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
         continue;
       }
       if (t.type === 'inline') {
-        if (!verifyInlineTokens(t.children, renderedImageSrcs)) {
+        const collectImages = inFootnoteDef === 0 || footnoteVisible;
+        if (!verifyInlineTokens(t.children, renderedImageSrcs, collectImages)) {
           return { ok: false, reason: 'post-inline-check-failed' };
         }
         const top = folds[folds.length - 1];
-        if (top && !top.inSummary && hasVisibleInlineContent(t.children)) {
+        if (
+          top &&
+          !top.inSummary &&
+          inFootnoteDef === 0 &&
+          hasVisibleInlineContent(t.children)
+        ) {
           top.hasBody = true;
         }
       }
