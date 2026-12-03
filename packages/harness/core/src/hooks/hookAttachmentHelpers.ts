@@ -18,7 +18,7 @@
  * (e.g. `PreToolUse:Bash`, `SessionStart:startup`, `UserPromptSubmit`). The
  * attachment's `stderr` field carries display text for shell command
  * hooks (`Failed with non-blocking status code: ...` / `Failed to run: ...`).
- * Raw stderr/stdout/exitCode remain on `HookExecutionResult` for reporting
+ * Raw stderr/stdout/exitCode remain on `HookExecutionResult` for telemetry
  * and the `system.hook_response` wire stream.
  */
 

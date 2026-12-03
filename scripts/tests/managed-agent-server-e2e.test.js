@@ -2881,40 +2881,52 @@ describe('managed-agent-server e2e runner', () => {
     }
   });
 
-  // With the server defaults flipped on, dropping these pins would make the
-  // runner start the durable path off Linux and fail at server startup while
-  // `npm run test:scripts` stayed green: trusted recovery is pinned off at
-  // both Spring launch sites, and durable local process only ever follows the
-  // runtimeTakeover modes.
   it('pins the runtime recovery flags for every runner mode', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toContain(
       'const runtimeTakeover = inflightFailover || continuationFailover;',
     );
+    // Every pin here tolerates a formatter reflow: the contract is the
+    // predicate, not the line break the printer chose.
     expect(
       source.match(
-        /if \(runtimeTakeover && !harnessOnly && process\.platform !== 'linux'\)/,
+        /if \(\s*runtimeTakeover &&\s*!harnessOnly &&\s*process\.platform !== 'linux'\s*\)/,
       ),
       'only orphaned Runtime takeover modes must require Linux',
     ).not.toBeNull();
+    expect(source, 'off-Linux --big-output must stay runnable').not.toContain(
+      '--big-output requires Linux',
+    );
     expect(
       source.match(
         /QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:\s*'false'/g,
       ),
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
+    // Every Workspace-turn mode registers durably where the provisioner can
+    // build a host identity; Windows alone stays off.
+    expect(
+      source.match(/=\s*workspaceTurns &&\s*process\.platform !== 'win32';/),
+      'long-answer failover must durably register its Workspace Runtime',
+    ).not.toBeNull();
     expect(
       source.match(
-        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*'false'/g,
+        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(\s*durableLocalProcess,?\s*\),/g,
       ),
-      'both non-runtimeTakeover branches must pin durable local process off',
+      'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);
     expect(
-      source.match(
-        /\.\.\.\(runtimeTakeover\s*\?\s*\{\s*QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*process\.platform === 'linux' \? 'true' : 'false'/g,
-      ),
-      'both durable local process branches must follow runtimeTakeover, Linux-gated',
-    ).toHaveLength(2);
+      source,
+      'durable failover must preserve the Runtime worker during Broker replacement',
+    ).toMatch(
+      /(?<![!\w])durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,[\s\S]{0,160}?:\s*crashChild\(\s*spring\.child,/,
+    );
+    expect(
+      source,
+      'the adopted worker must keep the home it runs with',
+    ).toMatch(
+      /if \(!harnessOnly && !frozenControlPlane && !durableLocalProcess\) \{[\s\S]{0,300}?rmSync\(runtimeHome/,
+    );
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the
@@ -3154,6 +3166,8 @@ describe('managed-agent-server e2e runner', () => {
       [
         `${QWEN_SERVER_TOKEN_ENV}="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \\`,
         `${HOSTED_HARNESS_CAPABILITY_DIGEST_ENV}="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \\`,
+        `QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \\`,
+        `QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \\`,
         command,
       ].join('\n') + '\n',
     );
@@ -3218,10 +3232,6 @@ describe('managed-agent-server e2e runner', () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const slice = readme.slice(start, end);
-    // The export must point at the port the documented launch binds, not at
-    // a second copy of the number: a launch-block port bump mirrored into
-    // the launch pin above would otherwise leave this assertion green while
-    // Spring keeps calling the old port and every Managed Turn fails.
     const launchBlocks = fencedShellBlocks(readme).filter((fenced) =>
       fenced.includes('qwen serve --profile hosted-harness'),
     );
@@ -3229,19 +3239,18 @@ describe('managed-agent-server e2e runner', () => {
       launchBlocks,
       'the README must fence exactly one hosted-harness launch block',
     ).toHaveLength(1);
-    const port = /--port\s+(\d+)/.exec(launchBlocks[0])[1];
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must configure Pull work-poll wiring',
+    ).toContain("QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness'");
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must point the work poll at Spring',
+    ).toContain("QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080'");
     expect(
       slice,
-      'the Spring base URL must point at the port the launch block binds',
-    ).toContain(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    // The caveat sentence is hard-wrapped in the README, so match across the
-    // line break; the fallback is the restart clause, not the bare word
-    // `restart` that any unrelated sentence in the slice could supply.
-    expect(slice.replace(/\s+/g, ' ')).toMatch(
-      /read once at JVM startup|restart it with the override/i,
-    );
+      'the README must no longer ask for a removed Spring Harness base URL',
+    ).not.toContain('QWEN_MANAGED_AGENT_HARNESS_BASE_URL');
     // The by-hand recipe re-anchors Spring to the Prerequisites environment.
     // Without a store descriptor the Harness answers every attach with
     // 400 invalid_managed_session_store, so the store must come on with the
@@ -3263,23 +3272,6 @@ describe('managed-agent-server e2e runner', () => {
       prerequisites,
       'Prerequisites must export the workspace ID that scopes the store',
     ).toMatch(/^export QWEN_MANAGED_AGENT_WORKSPACE_ID='[^']+'$/m);
-    // The base URL is read once at JVM startup: exported below the restart
-    // cue it never reaches the reader's JVM, and every Turn fails while the
-    // recipe reads complete. The cue is hard-wrapped, so compare on the
-    // collapsed slice, and require both positions so neither can pass as -1.
-    const flat = slice.replace(/\s+/g, ' ');
-    const cue = flat.indexOf('restart it with the override');
-    const baseUrlExport = flat.indexOf(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    expect(cue, 'the slice must keep the Spring restart cue').toBeGreaterThan(
-      -1,
-    );
-    expect(baseUrlExport).toBeGreaterThan(-1);
-    expect(
-      baseUrlExport,
-      'the Harness base-url export must precede the Spring restart cue',
-    ).toBeLessThan(cue);
   });
 
   it('keeps the review-corrections merge gates behind the CI-gated Hosted proofs', () => {
@@ -3609,6 +3601,67 @@ describe('managed-agent-server e2e runner', () => {
     await expect(crashProcess(child, 'probe')).resolves.toBeUndefined();
     expect(Date.now() - started).toBeLessThan(2_000);
   });
+
+  // The failover crash must leave the Runtime worker alive: the Broker spawned
+  // it as a separate process and the replacement adopts it. A group kill would
+  // take the worker down with the JVM while the call-site pin stayed green, so
+  // pin the kill's scope on a real process group.
+  it.skipIf(process.platform === 'win32')(
+    'crashProcess kills only its target, not the target group',
+    async () => {
+      const { crashProcess, childExited } = load(
+        ['crashProcess', 'childExited'],
+        'crashProcess, childExited',
+        'process',
+      )(process);
+      // Detach the target so it leads its own process group; the worker
+      // inherits that group, exactly like the Runtime worker under the Broker.
+      const target = spawn(
+        process.execPath,
+        [
+          '-e',
+          'const { spawn } = require("node:child_process");' +
+            'const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });' +
+            'console.log(worker.pid);' +
+            'setInterval(() => {}, 1000);',
+        ],
+        { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      let workerPid;
+      try {
+        workerPid = await new Promise((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('the probe never reported its worker')),
+            10_000,
+          );
+          let buffered = '';
+          target.stdout.on('data', (chunk) => {
+            buffered += chunk;
+            const [line] = buffered.split('\n');
+            if (!line) return;
+            clearTimeout(timer);
+            resolve(Number(line));
+          });
+          target.once('error', (error) => {
+            clearTimeout(timer);
+            reject(error);
+          });
+        });
+        await expect(crashProcess(target, 'probe')).resolves.toBeUndefined();
+        expect(childExited(target)).toBe(true);
+        expect(() => process.kill(workerPid, 0)).not.toThrow();
+      } finally {
+        if (!childExited(target)) target.kill('SIGKILL');
+        if (workerPid !== undefined) {
+          try {
+            process.kill(workerPid, 'SIGKILL');
+          } catch {
+            // A group-scoped kill already took the worker down.
+          }
+        }
+      }
+    },
+  );
 
   // The success document must not reach stdout for a run the operator
   // stopped: every payload is assembled inside the try and printed only

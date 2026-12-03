@@ -414,25 +414,11 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('gates every pool-capable Java job and calibrates its floor', () => {
     const jobs = parse(workflow).jobs;
-    // Fail closed: only these two jobs are hosted by construction, so every
-    // other job — including one routed through a runs-on expression or a job
-    // output — must carry the gate. The allowlist is the thing a reviewer
-    // sees; rewording an expression can no longer walk a lane out of the
-    // corpus while the suite stays green.
-    const hostedOnly = new Set(['hosted-harness-mysql', 'hosted-failover-e2e']);
-    const gated = new Set();
-
     for (const [name, definition] of Object.entries(jobs)) {
       const steps = definition.steps ?? [];
       const gateIndex = steps.findIndex(
         (candidate) => candidate.name === 'Disk floor gate (self-hosted)',
       );
-      if (hostedOnly.has(name)) {
-        // runner.environment is github-hosted there, so the step's `if:` is
-        // permanently false and a gate reads as protection without being any.
-        expect(gateIndex, name).toBe(-1);
-        continue;
-      }
       expect(gateIndex, name).toBeGreaterThan(-1);
       expect(steps[gateIndex - 1]?.uses, name).toMatch(/^actions\/checkout@/);
       expect(steps[gateIndex].if, name).toBe(
@@ -444,11 +430,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       // continue-on-error would neuter the gate while every other assertion
       // stays true; the job must actually stop on a saturated host.
       expect(steps[gateIndex]['continue-on-error'], name).toBeUndefined();
-      gated.add(name);
     }
-
-    // A job that matches neither list fails here instead of shipping ungated.
-    expect(gated.size + hostedOnly.size).toBe(Object.keys(jobs).length);
 
     // The shared 2 GiB default is a light-lane floor. These lanes install,
     // build and fork JUnit, so they need the repo's build-sized figure; the
@@ -457,6 +439,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     const heavyFloors = {
       test: 8388608,
       'mysql-integration': 8388608,
+      'hosted-harness-mysql': 8388608,
+      'hosted-failover-e2e': 8388608,
       'event-transport-broker': 8388608,
       'event-transport-multi-node': 8388608,
       'daemon-e2e': 8388608,
@@ -736,13 +720,15 @@ describe('SDK Java self-hosted workflow guards', () => {
   });
 
   it('keeps every seed de-alias and write-back exclusion list in step', () => {
-    // Four SDK callers share this seed implementation. Validate its list
-    // directly, while still checking that each write-back excludes the same
-    // mutable resolver and transfer state.
+    // Six SDK callers share this seed implementation, the Hosted seeds
+    // included; the two Hosted lanes share one anchored step, so the file
+    // spells the source five times. Validate its list directly, while still
+    // checking that each write-back excludes the same mutable resolver and
+    // transfer state.
     const names = (text, pattern) =>
       [...text.matchAll(pattern)].map((match) => match[1]).sort();
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      5,
     );
     const helper = readFileSync(
       '.github/scripts/maven-cache-seed.sh',
@@ -877,6 +863,8 @@ describe('SDK Java self-hosted workflow guards', () => {
       expect(seeds.map(([name]) => name).sort()).toEqual([
         'event-transport-broker',
         'event-transport-multi-node',
+        'hosted-failover-e2e',
+        'hosted-harness-mysql',
         'mysql-integration',
         'test',
       ]);
@@ -887,8 +875,11 @@ describe('SDK Java self-hosted workflow guards', () => {
         );
         const end = expandedRun.indexOf('\nmvn --batch-mode', start);
         expect(start, name).toBeGreaterThan(-1);
-        expect(end, name).toBeGreaterThan(start);
-        const seed = expandedRun.slice(start, end);
+        if (!name.startsWith('hosted-')) {
+          expect(end, name).toBeGreaterThan(start);
+        }
+        const seed =
+          end < 0 ? expandedRun.slice(start) : expandedRun.slice(start, end);
         expect(seed, name).toContain(
           'find -P "${RUNNER_TEMP}/m2-repo" -xdev -depth',
         );
@@ -1485,9 +1476,11 @@ describe('SDK Java self-hosted workflow guards', () => {
     'seeds the in-house coordinates without hardlinked metadata',
     () => {
       // Maven's resolver rewrites its bookkeeping in place, so a hardlinked
-      // seed would mutate the host cache above the lock. Every seed (four in
-      // `sdk-java.yml` and the release lane's) must drop those names across
-      // the job-local copy and leave Maven to create them fresh.
+      // seed would mutate the host cache above the lock. Each inline seed
+      // and its Maven command are in one step; standalone Hosted seeds
+      // use the same helper and have their step order checked separately.
+      // Each seed must drop those names across the job-local copy and
+      // leave Maven to create them fresh.
       const reference = parse(
         readFileSync(
           '.github/workflows/release-managed-agent-reference.yml',
@@ -1496,11 +1489,13 @@ describe('SDK Java self-hosted workflow guards', () => {
       );
       const sdkJavaSeeds = Object.values(parse(workflow).jobs)
         .flatMap((entry) => entry.steps ?? [])
-        .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
+        .filter((candidate) =>
+          candidate.run?.includes('source "${seed_helper}"'),
+        );
       const referenceSeeds = Object.values(reference.jobs)
         .flatMap((entry) => entry.steps ?? [])
         .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
-      expect(sdkJavaSeeds).toHaveLength(4);
+      expect(sdkJavaSeeds).toHaveLength(6);
       expect(referenceSeeds).toHaveLength(1);
       // The release lane has no write-back and takes no lock; its isolation
       // is the any-depth removal of every in-house tree, so pin it explicitly.
@@ -1553,11 +1548,16 @@ describe('SDK Java self-hosted workflow guards', () => {
         const mvn = lines.findIndex(
           (line, index) => index > mvnAfter && /^\s*mvn /.test(line),
         );
-        expect(mvn, candidate.name).toBeGreaterThan(mvnAfter);
-        const seedLines = lines.slice(seedAt, mvn);
+        // The standalone Hosted seeds stage the job-local repository for a
+        // later step, so they have no Maven run of their own to precede.
+        const seedOnly = mvn === -1;
+        if (!seedOnly) {
+          expect(mvn, candidate.name).toBeGreaterThan(mvnAfter);
+        }
+        const seedLines = lines.slice(seedAt, seedOnly ? undefined : mvn);
         // The release lane's seed sits inside an `if` whose closing `fi`
         // precedes its first Maven run; the slice runs the body alone.
-        if (seedLines.at(-1)?.trim() === 'fi') seedLines.pop();
+        if (!seedOnly && seedLines.at(-1)?.trim() === 'fi') seedLines.pop();
         const seed = seedLines.join('\n');
         const dir = mkdtempSync(join(tmpdir(), 'sdk-java-seed-'));
         const home = join(dir, 'home');
@@ -1958,7 +1958,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
     expect(seedStarts.size).toBe(1);
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      5,
     );
     // Maven rewrites resolver tracking files and version metadata in place,
     // and a half-written transfer leaves *.tmp fragments, so every seed
@@ -2054,7 +2054,12 @@ describe('SDK Java self-hosted workflow guards', () => {
     const seedRuns = steps.filter((candidate) =>
       candidate.run?.includes('seed_helper'),
     );
-    expect(seedRuns).toHaveLength(4);
+    // Every seed in the file takes the same guarded form, the Hosted lanes'
+    // included: an unguarded source fails on the immutable release refs that
+    // predate the helper.
+    // Six seeds in `sdk-java.yml`: the four inline ones plus the two
+    // standalone Hosted seeds, which take the same guarded form.
+    expect(seedRuns).toHaveLength(6);
     for (const { run } of seedRuns) {
       const start = run.indexOf('repo="${RUNNER_TEMP}/m2-repo"');
       expect(start).toBeGreaterThanOrEqual(0);
@@ -2111,7 +2116,7 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('pins cleanup to the downloaded helper only', () => {
     const seedSteps = readSeedHelperSteps();
-    expect(seedSteps).toHaveLength(4);
+    expect(seedSteps).toHaveLength(6);
     const traps = seedSteps.map(({ run }) => {
       const codeLines = readBashCodeLines(run);
       const stepTraps = readStepTraps(run);
@@ -2553,7 +2558,7 @@ cp "\${HELPER_DOWNLOAD_SOURCE}" "$output"
       const traps = readSeedHelperSteps().flatMap(({ run }) =>
         readStepTraps(run),
       );
-      expect(traps).toHaveLength(4);
+      expect(traps).toHaveLength(6);
       expect(new Set(traps.map((entry) => entry.trim())).size).toBe(1);
       const [trap] = traps;
       for (const expected of [0, 37]) {
@@ -6117,6 +6122,8 @@ exec /usr/bin/find "$@"
   it.each([
     'test',
     'mysql-integration',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
     'daemon-e2e',
     'event-transport-broker',
     'event-transport-multi-node',
@@ -6125,13 +6132,30 @@ exec /usr/bin/find "$@"
     expect(block).toContain(
       "settings-path: '${{ runner.temp }}/setup-java-m2'",
     );
+    if (name.startsWith('hosted-')) {
+      const { steps } = parse(workflow).jobs[name];
+      const seed = steps.find((step) =>
+        step.run?.includes('maven-cache-seed.sh'),
+      );
+      expect(seed.if).toBe("${{ runner.environment == 'self-hosted' }}");
+      expect(seed.run).toContain('source "${seed_helper}"');
+      const mavenSteps = steps.filter((step) => step.run?.includes('mvn '));
+      expect(mavenSteps).toHaveLength(name === 'hosted-harness-mysql' ? 5 : 2);
+      expect(steps.indexOf(seed)).toBeLessThan(steps.indexOf(mavenSteps[0]));
+      for (const step of mavenSteps) {
+        expect(step.env.MAVEN_ARGS).toBe(
+          "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}",
+        );
+      }
+      return;
+    }
     // Two tail-anchored forms, no prefix match: mysql-integration appends
     // a job-local -Dmaven.repo.local to both Maven-bearing steps
     // (pinned by the 'installs and verifies against one job-local Maven
     // repository' test), the EventTransport lanes to both of theirs, and
-    // the test job to its self-hosted suite; the other jobs must carry no
-    // suffix at all — an appended -DskipTests would be word-split live by
-    // the mvn launcher.
+    // the test job to its self-hosted suite;
+    // the other jobs must carry no suffix at all — an appended -DskipTests
+    // would be word-split live by the mvn launcher.
     const exact = block.match(
       /MAVEN_ARGS: '--settings \$\{\{ runner\.temp \}\}\/setup-java-m2\/settings\.xml --toolchains \$\{\{ runner\.temp \}\}\/setup-java-m2\/toolchains\.xml'/g,
     );
@@ -6185,6 +6209,8 @@ exec /usr/bin/find "$@"
       ...[
         'test',
         'mysql-integration',
+        'hosted-harness-mysql',
+        'hosted-failover-e2e',
         'daemon-e2e',
         'event-transport-broker',
         'event-transport-multi-node',
@@ -6569,7 +6595,26 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
       .match(/^\s*mvn .*-Pmysql-integration.*$/m)[0];
     expect(command).toContain('clean verify checkstyle:check');
     expect(command).not.toMatch(
-      /-D(?:skipTests|skipITs|test|it\.test)(?:=|\s)/,
+      /-D(?:skipTests|skipITs|test|it\.test|failsafe\.excludes(?:File)?)(?:=|\s)/,
+    );
+    expect(command).toContain('-Dqwen.ci.deduplicate-broker-tests=true');
+    const brokerProfile = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    ).match(
+      /<profile>\s*<id>ci-deduplicate-broker-tests<\/id>[\s\S]*?<\/profile>/,
+    )?.[0];
+    expect(brokerProfile).toContain(
+      '<name>qwen.ci.deduplicate-broker-tests</name>',
+    );
+    expect(brokerProfile).toContain(
+      '<exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>',
+    );
+    expect(brokerProfile).toContain(
+      '<include>**/HttpRuntimeTransportTest.java</include>',
+    );
+    expect(brokerProfile).toContain(
+      '<include>**/ExternalWorkspaceBootContractTest.java</include>',
     );
     const cleanup = mysql.steps.at(-1);
     expect(start.shell).toBe('bash');
@@ -6740,6 +6785,9 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
             'MAVEN<-Dmysql.url=jdbc:mysql://127.0.0.1:43219/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false>',
           );
           expect(result.stdout).toContain('MAVEN<-Dmysql.integration.forks=2>');
+          expect(result.stdout).toContain(
+            'MAVEN<-Dqwen.ci.deduplicate-broker-tests=true>',
+          );
           expect(result.stdout).toContain(
             'MAVEN<-Dqwen.o4.mysql.url=jdbc:mysql://127.0.0.1:43219/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false>',
           );
@@ -7109,6 +7157,8 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
     ['sdk-java.yml', 'test'],
     ['sdk-java.yml', 'flyway-migrations'],
     ['sdk-java.yml', 'mysql-integration'],
+    ['sdk-java.yml', 'hosted-harness-mysql'],
+    ['sdk-java.yml', 'hosted-failover-e2e'],
     ['sdk-java.yml', 'event-transport-broker'],
     ['sdk-java.yml', 'event-transport-multi-node'],
     ['sdk-java.yml', 'daemon-e2e'],
@@ -7264,7 +7314,7 @@ describe('setup-java Maven cache stays on hosted runners', () => {
     String(runsOn ?? '').includes('self-hosted'),
   );
   it('finds every pool-capable setup-java step', () => {
-    expect(poolCapable.length).toBe(6);
+    expect(poolCapable.length).toBe(8);
   });
   it.each(poolCapable)('%s caches Maven only on hosted runners', (_, step) => {
     expect(step.with?.cache).toBe(hostedOnly);

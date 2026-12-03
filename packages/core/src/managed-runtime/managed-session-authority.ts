@@ -73,6 +73,7 @@ import {
   assertManagedSessionStableId,
   assertManagedSessionTransaction,
   boundedString,
+  createManagedSessionEventInterner,
   managedSessionDomainCarriesRecord,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
@@ -87,6 +88,7 @@ import {
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
+  type ManagedSessionEventInterner,
   type ManagedSessionJsonValue,
   type ManagedSessionEventKind,
   type ManagedSessionHeader,
@@ -134,6 +136,7 @@ import {
 } from './managed-team-record.js';
 import {
   ManagedSessionCommitRejectedError,
+  ManagedSessionIdempotencyConflictError,
   managedSessionActivationStateFrom,
   managedSessionCommandKey,
   type ManagedSessionActivationState,
@@ -457,10 +460,114 @@ export interface OpenManagedSessionAuthorityOptions {
    * released once the log is open.
    */
   readonly retainVerifiedResources?: boolean;
+  /**
+   * Optional bounded cache for recently settled `message.delta` events.
+   * Defaults to the process-shared 32 MiB cache when the journal supports
+   * on-demand event reads.
+   */
+  readonly recentDeltaCache?: ManagedRecentDeltaCache;
+  /**
+   * Optional cap on ordinary transaction receipts retained in memory when the
+   * journal supports `lookupTransaction`. Defaults to 64.
+   */
+  readonly maxOrdinaryTransactions?: number;
 }
 
 /** How long resume waits for a settle answer before its one extra read. */
 const UNSETTLED_RESUME_BUDGET_MS = 30_000;
+
+const DEFAULT_RECENT_DELTA_CACHE_BYTES = 32 * 1024 * 1024;
+const RECENT_DELTA_ENTRY_OVERHEAD_BYTES = 256;
+const DEFAULT_MAX_ORDINARY_TRANSACTIONS = 64;
+
+interface AuthorityRecentDeltas {
+  readonly entries: Map<
+    number,
+    { readonly event: ManagedSessionEvent; readonly bytes: number }
+  >;
+  bytes: number;
+}
+
+/**
+ * Process-shared bounded cache of recently settled `message.delta` events.
+ * Live `events/push` and SSE readers draining just behind `turn.settled` hit
+ * this cache without querying the Store, while total settled-delta heap across
+ * all resident sessions stays hard-capped.
+ */
+export class ManagedRecentDeltaCache {
+  private readonly owners = new WeakMap<object, AuthorityRecentDeltas>();
+  private readonly order = new Set<AuthorityRecentDeltas>();
+  private readonly collected = new FinalizationRegistry<AuthorityRecentDeltas>(
+    (bucket) => this.release(bucket),
+  );
+  private size = 0;
+
+  constructor(private readonly limitBytes: number) {}
+
+  get bytes(): number {
+    return this.size;
+  }
+
+  put(owner: object, events: readonly ManagedSessionEvent[]): void {
+    if (events.length === 0 || this.limitBytes <= 0) return;
+    let bucket = this.owners.get(owner);
+    if (bucket === undefined) {
+      bucket = { entries: new Map(), bytes: 0 };
+      this.owners.set(owner, bucket);
+      this.collected.register(owner, bucket);
+    }
+    for (const event of events) {
+      if (bucket.entries.has(event.sequence)) continue;
+      const text = event.payload['text'];
+      const cost =
+        RECENT_DELTA_ENTRY_OVERHEAD_BYTES +
+        (typeof text === 'string' ? text.length * 2 : 0);
+      if (cost > this.limitBytes) continue;
+      bucket.entries.set(event.sequence, { event, bytes: cost });
+      bucket.bytes += cost;
+      this.size += cost;
+    }
+    if (bucket.entries.size > 0) {
+      this.order.delete(bucket);
+      this.order.add(bucket);
+      this.evict();
+    }
+  }
+
+  get(owner: object, sequence: number): ManagedSessionEvent | undefined {
+    const bucket = this.owners.get(owner);
+    if (bucket === undefined) return undefined;
+    const entry = bucket.entries.get(sequence);
+    if (entry === undefined) return undefined;
+    this.order.delete(bucket);
+    this.order.add(bucket);
+    return entry.event;
+  }
+
+  private evict(): void {
+    for (const bucket of this.order) {
+      if (this.size <= this.limitBytes) return;
+      for (const [sequence, entry] of bucket.entries) {
+        if (this.size <= this.limitBytes) break;
+        bucket.entries.delete(sequence);
+        bucket.bytes -= entry.bytes;
+        this.size -= entry.bytes;
+      }
+      if (bucket.entries.size === 0) this.order.delete(bucket);
+    }
+  }
+
+  private release(bucket: AuthorityRecentDeltas): void {
+    this.order.delete(bucket);
+    this.size -= bucket.bytes;
+    bucket.entries.clear();
+    bucket.bytes = 0;
+  }
+}
+
+const sharedRecentDeltas = new ManagedRecentDeltaCache(
+  DEFAULT_RECENT_DELTA_CACHE_BYTES,
+);
 
 /**
  * The semantic authority for one Managed Session. It validates complete
@@ -469,6 +576,27 @@ const UNSETTLED_RESUME_BUDGET_MS = 30_000;
  */
 export class LocalManagedSessionAuthority {
   private readonly checkpointHistory: ManagedCheckpointHistory | undefined;
+  private readonly eventInterner: ManagedSessionEventInterner;
+  private readonly canEvictDeltas: boolean;
+  private readonly canEvictOrdinaryTransactions: boolean;
+  private readonly maxOrdinaryTransactions: number;
+  private readonly recentDeltas: ManagedRecentDeltaCache;
+  private hasEvictedDeltas = false;
+  private hasEvictedTransactions = false;
+  private readonly streamedDeltaFirstSequence = new Map<string, number>();
+  private readonly unsettledDeltasByTurn = new Map<
+    string,
+    Array<{
+      readonly event: ManagedSessionEvent;
+      readonly commandKey?: string;
+    }>
+  >();
+  private readonly extensionTransactions = new Map<
+    string,
+    ManagedSessionCommittedTransaction
+  >();
+  private readonly extensionCommandIdToOperation = new Map<string, string>();
+  private readonly installedActivations = new Set<string>();
   private constructor(
     private readonly journal: ManagedSessionJournalHandle,
     private readonly sessionKey: ManagedSessionKey,
@@ -486,9 +614,16 @@ export class LocalManagedSessionAuthority {
     private lastRecordUuid: string | null,
     private activation: ManagedSessionActivationState | undefined,
     private readonly resources: ManagedSessionResourceStore | undefined,
+    recentDeltaCache: ManagedRecentDeltaCache = sharedRecentDeltas,
+    maxOrdinaryTransactions: number = DEFAULT_MAX_ORDINARY_TRANSACTIONS,
   ) {
     this.checkpointHistory =
       resources && new ManagedCheckpointHistory(resources);
+    this.eventInterner = createManagedSessionEventInterner(sessionKey);
+    this.canEvictDeltas = journal.readCommittedEvents !== undefined;
+    this.canEvictOrdinaryTransactions = journal.lookupTransaction !== undefined;
+    this.maxOrdinaryTransactions = Math.max(0, maxOrdinaryTransactions);
+    this.recentDeltas = recentDeltaCache;
   }
 
   private writeFailure: Error | undefined;
@@ -654,6 +789,7 @@ export class LocalManagedSessionAuthority {
   get hasSessionContent(): boolean {
     return (
       this.compactedThrough > 0 ||
+      this.hasEvictedDeltas ||
       this.events.some((event) => event.kind !== 'activation.changed')
     );
   }
@@ -762,6 +898,139 @@ export class LocalManagedSessionAuthority {
       await journal.appendTransaction(records);
       lastRecordUuid = uuid;
     }
+    const canEvictDeltas = journal.readCommittedEvents !== undefined;
+    const canEvictOrdinaryTransactions =
+      journal.lookupTransaction !== undefined;
+    const maxOrdinaryTransactions = Math.max(
+      0,
+      options.maxOrdinaryTransactions ?? DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+    );
+    let initialEvents = scan.events;
+    const evictedDeltaSequences = new Set<number>();
+    const unsettledDeltaEvents: ManagedSessionEvent[] = [];
+    const evictedDeltaLatest: ManagedSessionEvent[] = [];
+    const streamedDeltaFirstSequence = new Map<string, number>();
+
+    if (canEvictDeltas) {
+      const settledTurns = new Set<string>();
+      for (const event of scan.events) {
+        if (event.kind === 'turn.settled') {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string') settledTurns.add(turnId);
+        }
+      }
+      const retainedEvents: ManagedSessionEvent[] = [];
+      for (const event of scan.events) {
+        if (event.kind === 'message.delta') {
+          const messageId = event.payload['messageId'];
+          if (
+            typeof messageId === 'string' &&
+            !streamedDeltaFirstSequence.has(messageId)
+          ) {
+            streamedDeltaFirstSequence.set(messageId, event.sequence);
+          }
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string' && settledTurns.has(turnId)) {
+            evictedDeltaSequences.add(event.sequence);
+            evictedDeltaLatest[0] = event;
+            continue;
+          }
+          unsettledDeltaEvents.push(event);
+        }
+        retainedEvents.push(event);
+      }
+      initialEvents = retainedEvents;
+    }
+
+    const domainOrExtensionEventSequences = new Set<number>();
+    const stageHOrReplayedEventSequences = new Set<number>();
+    for (const event of initialEvents) {
+      if (event.kind === 'operation.replayed') {
+        domainOrExtensionEventSequences.add(event.sequence);
+        stageHOrReplayedEventSequences.add(event.sequence);
+      } else if (event.kind === 'domain.committed') {
+        domainOrExtensionEventSequences.add(event.sequence);
+        if (
+          MANAGED_EXTENSION_RECORD_BODIES[
+            event.payload['domain'] as ManagedSessionDomain
+          ] !== undefined
+        ) {
+          stageHOrReplayedEventSequences.add(event.sequence);
+        }
+      }
+    }
+    const extensionTransactions = new Map<
+      string,
+      ManagedSessionCommittedTransaction
+    >();
+    const extensionCommandIdToOperation = new Map<string, string>();
+    const installedActivations = new Set<string>();
+    const ordinaryTransactions = new Map<
+      string,
+      ManagedSessionCommittedTransaction
+    >();
+    let evictedAnyTransaction = false;
+
+    for (const [key, tx] of scan.transactions) {
+      if (
+        tx.receipt.operation === 'installActivation' &&
+        tx.receipt.commandId.endsWith(':active')
+      ) {
+        installedActivations.add(
+          tx.receipt.commandId.slice(0, -':active'.length),
+        );
+      }
+      if (
+        canEvictDeltas &&
+        tx.receipt.firstSequence === tx.receipt.lastSequence &&
+        evictedDeltaSequences.has(tx.receipt.firstSequence)
+      ) {
+        evictedAnyTransaction = true;
+        continue;
+      }
+      let isExtensionTx = false;
+      let isStageHOrReplayedTx = false;
+      for (
+        let seq = tx.receipt.firstSequence;
+        seq <= tx.receipt.lastSequence;
+        seq++
+      ) {
+        if (domainOrExtensionEventSequences.has(seq)) {
+          isExtensionTx = true;
+        }
+        if (stageHOrReplayedEventSequences.has(seq)) {
+          isStageHOrReplayedTx = true;
+        }
+      }
+      if (isExtensionTx) {
+        extensionTransactions.set(key, tx);
+        if (
+          isStageHOrReplayedTx &&
+          !extensionCommandIdToOperation.has(tx.receipt.commandId)
+        ) {
+          extensionCommandIdToOperation.set(
+            tx.receipt.commandId,
+            tx.receipt.operation,
+          );
+        }
+      } else {
+        ordinaryTransactions.set(key, tx);
+      }
+    }
+
+    if (
+      canEvictOrdinaryTransactions &&
+      ordinaryTransactions.size > maxOrdinaryTransactions
+    ) {
+      let toDrop = ordinaryTransactions.size - maxOrdinaryTransactions;
+      for (const key of ordinaryTransactions.keys()) {
+        if (toDrop <= 0) break;
+        ordinaryTransactions.delete(key);
+        toDrop--;
+        evictedAnyTransaction = true;
+      }
+    }
+
     const authority = new LocalManagedSessionAuthority(
       journal,
       options.sessionKey,
@@ -769,16 +1038,58 @@ export class LocalManagedSessionAuthority {
       options.version,
       now,
       header,
-      scan.events,
-      scan.transactions,
+      initialEvents,
+      ordinaryTransactions,
       scan.committed,
       scan.lastMarkerDigest,
       lastRecordUuid,
       scan.activation,
       options.resources,
+      options.recentDeltaCache,
+      maxOrdinaryTransactions,
     );
-    const branches = await authority.validateRecoveryFacts(scan.events);
-    for (const event of scan.events) {
+    for (const [key, tx] of extensionTransactions) {
+      authority.extensionTransactions.set(key, tx);
+    }
+    for (const [cmdId, op] of extensionCommandIdToOperation) {
+      authority.extensionCommandIdToOperation.set(cmdId, op);
+    }
+    for (const activationId of installedActivations) {
+      authority.installedActivations.add(activationId);
+    }
+    authority.hasEvictedTransactions = evictedAnyTransaction;
+    if (canEvictDeltas) {
+      authority.hasEvictedDeltas = evictedDeltaSequences.size > 0;
+      for (const [messageId, seq] of streamedDeltaFirstSequence) {
+        authority.streamedDeltaFirstSequence.set(messageId, seq);
+      }
+      if (evictedDeltaLatest[0] !== undefined) {
+        authority.latestByKind.set('message.delta', evictedDeltaLatest[0]);
+      }
+      if (unsettledDeltaEvents.length > 0) {
+        const singleEventKeyBySeq = new Map<number, string>();
+        for (const [key, tx] of ordinaryTransactions) {
+          if (tx.receipt.firstSequence === tx.receipt.lastSequence) {
+            singleEventKeyBySeq.set(tx.receipt.firstSequence, key);
+          }
+        }
+        for (const event of unsettledDeltaEvents) {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId !== 'string') continue;
+          let list = authority.unsettledDeltasByTurn.get(turnId);
+          if (list === undefined) {
+            list = [];
+            authority.unsettledDeltasByTurn.set(turnId, list);
+          }
+          const commandKey = singleEventKeyBySeq.get(event.sequence);
+          list.push(
+            commandKey === undefined ? { event } : { event, commandKey },
+          );
+        }
+      }
+    }
+    const branches = await authority.validateRecoveryFacts(initialEvents);
+    for (const event of initialEvents) {
       authority.eventIds.set(event.eventId, event);
       if (event.kind === 'domain.committed') {
         authority.recordDomainEvent(event);
@@ -889,7 +1200,20 @@ export class LocalManagedSessionAuthority {
   }
 
   private indexCommittedEvent(event: ManagedSessionEvent): void {
-    this.latestByKind.set(event.kind, event);
+    const previous = this.latestByKind.get(event.kind);
+    if (previous === undefined || event.sequence >= previous.sequence) {
+      this.latestByKind.set(event.kind, event);
+    }
+    if (event.kind === 'message.delta') {
+      const messageId = event.payload['messageId'];
+      if (
+        typeof messageId === 'string' &&
+        !this.streamedDeltaFirstSequence.has(messageId)
+      ) {
+        this.streamedDeltaFirstSequence.set(messageId, event.sequence);
+      }
+      return;
+    }
     if (event.kind !== 'tool.receipt') return;
     const executionCallId = event.payload['executionCallId'];
     if (
@@ -902,26 +1226,70 @@ export class LocalManagedSessionAuthority {
   }
 
   /**
-   * Every committed event in an inclusive sequence range.
+   * Message IDs that emitted at least one committed `message.delta` event at
+   * or before `throughSequence`. Stays accurate after settled deltas are
+   * evicted from memory and avoids rescanning the log on every read.
+   */
+  streamedDeltaMessageIds(throughSequence: number): Set<string> {
+    const ids = new Set<string>();
+    for (const [messageId, firstSequence] of this.streamedDeltaFirstSequence) {
+      if (firstSequence <= throughSequence) ids.add(messageId);
+    }
+    return ids;
+  }
+
+  private lowerBoundSequence(targetSequence: number): number {
+    let lo = 0;
+    let hi = this.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.events[mid]!.sequence < targetSequence) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private eventAtSequence(sequence: number): ManagedSessionEvent | undefined {
+    if (sequence < 1 || sequence > this.committed) return undefined;
+    if (!this.hasEvictedDeltas) {
+      return this.events[sequence - 1];
+    }
+    const index = this.lowerBoundSequence(sequence);
+    const event = this.events[index];
+    return event?.sequence === sequence ? event : undefined;
+  }
+
+  /**
+   * Every retained committed event in an inclusive sequence range.
    *
    * Same reason as {@link lastEventOfKind} for not going through the paged
    * read: a caller describing a range has to see all of it, and a page would
-   * silently truncate the description.
+   * silently truncate the description. When the journal supports on-demand
+   * event reads, settled turns' `message.delta` events may be evicted from
+   * memory; all non-delta semantic events and unsettled turns' deltas remain.
    */
   eventsInSequenceRange(
     fromSequence: number,
     toSequence: number,
   ): readonly ManagedSessionEvent[] {
     if (!(fromSequence <= toSequence)) return [];
-    // Journal validation keeps every sequence from 1; no prefix is evicted.
-    return this.events.slice(
-      Math.max(0, Math.ceil(fromSequence) - 1),
-      Math.max(0, Math.floor(toSequence)),
-    );
+    const startSeq = Math.max(1, Math.ceil(fromSequence));
+    const endSeq = Math.floor(toSequence);
+    if (startSeq > endSeq) return [];
+    if (!this.hasEvictedDeltas) {
+      return this.events.slice(startSeq - 1, endSeq);
+    }
+    const lo = this.lowerBoundSequence(startSeq);
+    const hi = this.lowerBoundSequence(endSeq + 1);
+    return this.events.slice(lo, hi);
   }
 
   /**
-   * Bounded read of the committed prefix. It never needs a live Harness.
+   * Bounded read of the retained committed prefix. It never needs a live
+   * Harness.
    */
   readEvents(
     options: { afterSequence?: number; limit?: number } = {},
@@ -934,13 +1302,83 @@ export class LocalManagedSessionAuthority {
     if (limit < 1) {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
+    const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
+    const start = !this.hasEvictedDeltas
+      ? startSeq - 1
+      : this.lowerBoundSequence(startSeq);
     const out: ManagedSessionEvent[] = [];
-    const start = Math.max(0, Math.floor(after) || 0);
     for (let index = start; index < this.events.length; index++) {
-      out.push(this.events[index]);
+      out.push(this.events[index]!);
       if (out.length === limit) break;
     }
     return out;
+  }
+
+  /**
+   * Bounded contiguous read of the committed prefix, transparently filling any
+   * evicted `message.delta` gaps from the recent-delta cache or the durable
+   * journal store.
+   */
+  async readCommittedEvents(
+    options: { afterSequence?: number; limit?: number } = {},
+  ): Promise<readonly ManagedSessionEvent[]> {
+    const after = options.afterSequence ?? 0;
+    const limit = Math.min(
+      options.limit ?? MANAGED_SESSION_LIMITS.defaultReadEvents,
+      MANAGED_SESSION_LIMITS.maxReadEvents,
+    );
+    if (limit < 1) {
+      throw new ManagedSessionRecordError('readEvents limit must be positive.');
+    }
+    const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
+    const endSeq = Math.min(this.committed, startSeq + limit - 1);
+    if (startSeq > endSeq) return [];
+    if (!this.hasEvictedDeltas) {
+      return this.events.slice(startSeq - 1, endSeq);
+    }
+    const expectedCount = endSeq - startSeq + 1;
+    const lo = this.lowerBoundSequence(startSeq);
+    const hi = this.lowerBoundSequence(endSeq + 1);
+    const inMemory = this.events.slice(lo, hi);
+    if (inMemory.length === expectedCount) return inMemory;
+    const merged: ManagedSessionEvent[] = [];
+    let memIdx = 0;
+    let missing = false;
+    for (let seq = startSeq; seq <= endSeq; seq++) {
+      const memEvent = inMemory[memIdx];
+      if (memEvent !== undefined && memEvent.sequence === seq) {
+        merged.push(memEvent);
+        memIdx++;
+        continue;
+      }
+      const cached = this.recentDeltas.get(this, seq);
+      if (cached !== undefined) {
+        merged.push(cached);
+        continue;
+      }
+      missing = true;
+      break;
+    }
+    if (!missing) return merged;
+    if (this.journal.readCommittedEvents === undefined) {
+      throw new ManagedSessionRecordError(
+        'evicted session events require a store-backed event reader.',
+      );
+    }
+    const fetched = await this.journal.readCommittedEvents({
+      afterSequence: startSeq - 1,
+      limit: expectedCount,
+    });
+    if (
+      fetched.length !== expectedCount ||
+      fetched[0]?.sequence !== startSeq ||
+      fetched.at(-1)?.sequence !== endSeq
+    ) {
+      throw new ManagedSessionRecordError(
+        `store returned incomplete committed events for sequences ${startSeq}..${endSeq}.`,
+      );
+    }
+    return fetched;
   }
 
   /**
@@ -1820,6 +2258,11 @@ export class LocalManagedSessionAuthority {
         ],
         request.configBinding ? [actor, actor] : [actor],
       );
+      if (receipt.replayed) {
+        throw new ManagedSessionConflictError(
+          `command ${command.commandId} was committed without a domain record.`,
+        );
+      }
       return { receipt, recordRef, revision };
     });
   }
@@ -2163,7 +2606,7 @@ export class LocalManagedSessionAuthority {
     operation: string,
     commandId: string,
   ): CommittedExtensionOperation | undefined {
-    const previous = this.transactions.get(
+    const previous = this.extensionTransactions.get(
       managedSessionCommandKey(operation, commandId),
     );
     if (previous === undefined) {
@@ -2185,19 +2628,18 @@ export class LocalManagedSessionAuthority {
         readonly result: CommittedExtensionOperation;
       }
     | undefined {
-    for (const [key, previous] of this.transactions) {
-      if (!key.endsWith(`\u0000${commandId}`)) {
-        continue;
-      }
-      const result = this.operationFromTransaction(previous);
-      if (result !== undefined) {
-        return {
-          operation: key.slice(0, key.length - commandId.length - 1),
-          result,
-        };
-      }
+    const operation = this.extensionCommandIdToOperation.get(commandId);
+    if (operation === undefined) {
+      return undefined;
     }
-    return undefined;
+    const previous = this.extensionTransactions.get(
+      managedSessionCommandKey(operation, commandId),
+    );
+    if (previous === undefined) {
+      return undefined;
+    }
+    const result = this.operationFromTransaction(previous);
+    return result === undefined ? undefined : { operation, result };
   }
 
   private operationFromTransaction(
@@ -2222,7 +2664,7 @@ export class LocalManagedSessionAuthority {
           },
         };
       }
-      const event = this.events[sequence - 1];
+      const event = this.eventAtSequence(sequence);
       if (event?.kind === 'operation.replayed') {
         return {
           kind: 'replayed',
@@ -2398,6 +2840,12 @@ export class LocalManagedSessionAuthority {
     });
   }
 
+  private findInMemoryTransaction(
+    key: string,
+  ): ManagedSessionCommittedTransaction | undefined {
+    return this.extensionTransactions.get(key) ?? this.transactions.get(key);
+  }
+
   /**
    * A retried command returns what it committed, before anything is
    * published again.
@@ -2406,7 +2854,7 @@ export class LocalManagedSessionAuthority {
     command: ManagedSessionCommand,
     domain: ManagedSessionDomain,
   ): ManagedSessionDomainReceipt | undefined {
-    const previous = this.transactions.get(
+    const previous = this.findInMemoryTransaction(
       managedSessionCommandKey(command.operation, command.commandId),
     );
     if (
@@ -2452,7 +2900,7 @@ export class LocalManagedSessionAuthority {
   private replayedExtension(
     command: ManagedSessionCommand,
   ): ManagedSessionExtensionReceipt | undefined {
-    const previous = this.transactions.get(
+    const previous = this.findInMemoryTransaction(
       managedSessionCommandKey(command.operation, command.commandId),
     );
     if (
@@ -3463,6 +3911,34 @@ export class LocalManagedSessionAuthority {
     }
   }
 
+  private replayOrConflict(
+    command: ManagedSessionCommand,
+    previous: ManagedSessionCommittedTransaction,
+  ): ManagedSessionCommitReceipt {
+    if (previous.contentDigest !== command.contentDigest) {
+      throw new ManagedSessionConflictError(
+        `command ${command.commandId} was already committed with different content.`,
+      );
+    }
+    return {
+      ...previous.receipt,
+      committedSequence: this.committed,
+      replayed: true,
+    };
+  }
+
+  private async lookupEvictedTransaction(
+    command: ManagedSessionCommand,
+  ): Promise<ManagedSessionCommittedTransaction | undefined> {
+    if (
+      !this.hasEvictedTransactions ||
+      this.journal.lookupTransaction === undefined
+    ) {
+      return undefined;
+    }
+    return this.journal.lookupTransaction(command.operation, command.commandId);
+  }
+
   /**
    * `extension` names the one Stage H record event the caller prepared and
    * applies its revision once the transaction commits; any other event of a
@@ -3478,23 +3954,39 @@ export class LocalManagedSessionAuthority {
   ): Promise<ManagedSessionCommitReceipt> {
     this.assertCommandWritable(command);
     const key = managedSessionCommandKey(command.operation, command.commandId);
-    const previous = this.transactions.get(key);
+    const previous = this.findInMemoryTransaction(key);
     if (previous !== undefined) {
-      if (previous.contentDigest !== command.contentDigest) {
-        throw new ManagedSessionConflictError(
-          `command ${command.commandId} was already committed with different content.`,
-        );
+      return this.replayOrConflict(command, previous);
+    }
+    if (
+      command.expectedSequence !== undefined &&
+      command.expectedSequence !== this.committed
+    ) {
+      const lookedUp = await this.lookupEvictedTransaction(command);
+      if (lookedUp !== undefined) {
+        return this.replayOrConflict(command, lookedUp);
       }
-      return {
-        ...previous.receipt,
-        committedSequence: this.committed,
-        replayed: true,
-      };
     }
     this.assertExpectedSequence(command);
 
-    const events = values.map((value, index) => {
-      const event = parseManagedSessionEvent(value);
+    const parsedEvents = values.map((value) =>
+      parseManagedSessionEvent(value, this.eventInterner),
+    );
+    if (
+      this.hasEvictedTransactions &&
+      this.journal.lookupTransaction !== undefined &&
+      parsedEvents.some((event) => this.eventIds.has(event.eventId))
+    ) {
+      const lookedUp = await this.journal.lookupTransaction(
+        command.operation,
+        command.commandId,
+      );
+      if (lookedUp !== undefined) {
+        return this.replayOrConflict(command, lookedUp);
+      }
+    }
+
+    const events = parsedEvents.map((event, index) => {
       const maintenance = this.activeHistoryMaintenance;
       if (maintenance) {
         const source = event.payload['source'];
@@ -3618,6 +4110,21 @@ export class LocalManagedSessionAuthority {
       await this.journal.appendTransaction(records);
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
+      if (
+        cause instanceof ManagedSessionIdempotencyConflictError &&
+        this.journal.lookupTransaction !== undefined
+      ) {
+        const lookedUp = await this.journal.lookupTransaction(
+          command.operation,
+          command.commandId,
+        );
+        if (lookedUp !== undefined) {
+          return this.replayOrConflict(command, lookedUp);
+        }
+        throw new ManagedSessionConflictError(
+          `command ${command.commandId} was already committed with different content.`,
+        );
+      }
       if (cause instanceof ManagedSessionCommitRejectedError) throw cause;
       if (
         cause instanceof ManagedSessionAppendUnsettledError &&
@@ -3695,12 +4202,114 @@ export class LocalManagedSessionAuthority {
       committedSequence: this.committed,
       replayed: false,
     };
-    this.transactions.set(key, {
+    const txEntry: ManagedSessionCommittedTransaction = {
       receipt,
       contentDigest: marker.contentDigest,
-    });
+    };
+    if (
+      marker.operation === 'installActivation' &&
+      marker.commandId.endsWith(':active')
+    ) {
+      this.installedActivations.add(
+        marker.commandId.slice(0, -':active'.length),
+      );
+    }
+    const isExtensionTx = events.some(
+      (event) =>
+        event.kind === 'domain.committed' ||
+        event.kind === 'operation.replayed',
+    );
+    const isStageHOrReplayedTx = events.some(
+      (event) =>
+        event.kind === 'operation.replayed' ||
+        (event.kind === 'domain.committed' &&
+          MANAGED_EXTENSION_RECORD_BODIES[
+            event.payload['domain'] as ManagedSessionDomain
+          ] !== undefined),
+    );
+    if (isExtensionTx) {
+      this.extensionTransactions.set(key, txEntry);
+      if (
+        isStageHOrReplayedTx &&
+        !this.extensionCommandIdToOperation.has(marker.commandId)
+      ) {
+        this.extensionCommandIdToOperation.set(
+          marker.commandId,
+          marker.operation,
+        );
+      }
+    } else {
+      this.transactions.set(key, txEntry);
+    }
+    if (this.canEvictDeltas) {
+      const singleEventCommandKey =
+        !isExtensionTx && events.length === 1 ? key : undefined;
+      for (const event of events) {
+        if (event.kind === 'message.delta') {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string') {
+            let list = this.unsettledDeltasByTurn.get(turnId);
+            if (list === undefined) {
+              list = [];
+              this.unsettledDeltasByTurn.set(turnId, list);
+            }
+            list.push(
+              singleEventCommandKey === undefined
+                ? { event }
+                : { event, commandKey: singleEventCommandKey },
+            );
+          }
+        } else if (event.kind === 'turn.settled') {
+          const turnId = event.payload['turnId'];
+          if (typeof turnId === 'string') {
+            this.evictSettledTurnDeltas(turnId);
+          }
+        }
+      }
+    }
+    if (
+      !isExtensionTx &&
+      this.canEvictOrdinaryTransactions &&
+      this.transactions.size > this.maxOrdinaryTransactions
+    ) {
+      let toDrop = this.transactions.size - this.maxOrdinaryTransactions;
+      for (const oldestKey of this.transactions.keys()) {
+        if (toDrop <= 0) break;
+        this.transactions.delete(oldestKey);
+        toDrop--;
+        this.hasEvictedTransactions = true;
+      }
+    }
     extension?.apply();
     return receipt;
+  }
+
+  private evictSettledTurnDeltas(turnId: string): void {
+    const settled = this.unsettledDeltasByTurn.get(turnId);
+    if (settled === undefined || settled.length === 0) return;
+    this.unsettledDeltasByTurn.delete(turnId);
+    const evictedSequences = new Set<number>();
+    const evictedEvents: ManagedSessionEvent[] = [];
+    for (const entry of settled) {
+      evictedSequences.add(entry.event.sequence);
+      evictedEvents.push(entry.event);
+      this.eventIds.delete(entry.event.eventId);
+      if (entry.commandKey !== undefined) {
+        if (this.transactions.delete(entry.commandKey)) {
+          this.hasEvictedTransactions = true;
+        }
+      }
+    }
+    this.recentDeltas.put(this, evictedEvents);
+    let write = this.lowerBoundSequence(evictedEvents[0]!.sequence);
+    for (let read = write; read < this.events.length; read++) {
+      const candidate = this.events[read]!;
+      if (!evictedSequences.has(candidate.sequence)) {
+        this.events[write++] = candidate;
+      }
+    }
+    this.events.length = write;
+    this.hasEvictedDeltas = true;
   }
 
   /**
@@ -3852,9 +4461,7 @@ export class LocalManagedSessionAuthority {
 
   /** Whether the log already holds an install of this activation ID. */
   hasInstalledActivation(activationId: string): boolean {
-    return this.transactions.has(
-      managedSessionCommandKey('installActivation', `${activationId}:active`),
-    );
+    return this.installedActivations.has(activationId);
   }
 
   /**

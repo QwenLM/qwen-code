@@ -1,0 +1,61 @@
+name: 'Harness CI'
+
+# Lite CI for packages/qwen and the Harness packages it builds on. A PR
+# confined to them classifies as ci.yml's harness_only profile, which skips
+# the TypeScript build, unit and browser lanes; this workflow builds and
+# tests only these four packages instead, including the qwen headless e2e
+# suite against the built CLI. Harness unit tests stay with the upstream
+# Harness repository (they are named test:harness:ci, so no lane here runs
+# them).
+on:
+  pull_request:
+    branches:
+      - 'main'
+      - 'release/**'
+    paths:
+      - 'packages/harness/**'
+      - 'packages/qwen/**'
+      - '.github/workflows/harness-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  cancel-in-progress: true
+
+permissions:
+  contents: 'read'
+
+jobs:
+  build-and-test:
+    name: 'Build, typecheck and test'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 20
+    env:
+      QWEN_SKIP_PREPARE: '1'
+      QWEN_SKIP_NOTICE_GENERATION: '1'
+    steps:
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+
+      - name: 'Set up Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+
+      - name: 'Install dependencies'
+        run: 'corepack pnpm install --frozen-lockfile'
+
+      - name: 'Build'
+        run: 'corepack pnpm -r --filter @qwen-code/qwen-code-next... run build'
+
+      - name: 'Typecheck'
+        run: 'corepack pnpm -r --filter @qwen-code/qwen-code-next... run typecheck'
+
+      - name: 'Unit tests'
+        run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:ci'
+
+      # Runs the built CLI against a local fake model behind a black-hole
+      # proxy; needs no network or API keys.
+      - name: 'Headless e2e'
+        run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:e2e'

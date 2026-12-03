@@ -36,7 +36,10 @@ import {
   performVariableReplacement,
   replacePluginRootInMarkdown,
 } from './variables.js';
-import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
+import {
+  resolveEnvVarsInObject,
+  resolveEnvVarsInObjectWithHooks,
+} from '../utils/envVarResolver.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
 import {
   checkForExtensionUpdate,
@@ -864,7 +867,10 @@ export class ExtensionManager {
     }
     this.turnReaders++;
     try {
-      const release = await this.extensionStore.acquireTurnReader(generation);
+      const release = await this.extensionStore.acquireTurnReader(
+        generation,
+        this.workspaceDir,
+      );
       let held = true;
       return async () => {
         if (!held) return;
@@ -1960,7 +1966,7 @@ export class ExtensionManager {
     });
     let config = loadedManifest.config;
     if (loadedManifest.format === 'qwen') {
-      config = resolveEnvVarsInObject(config);
+      config = resolveEnvVarsInObjectWithHooks(config);
     }
     const extensionId = getExtensionId(config, installMetadata);
     if (loadedManifest.format === 'agent-plugins-v1') {

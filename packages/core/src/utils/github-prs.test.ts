@@ -1918,6 +1918,30 @@ describe('fetchPullRequestByReference', () => {
     });
     expect(mockExecFile.mock.calls[0]?.[2]).toMatchObject({ cwd: tmp.dir });
   });
+
+  it('forwards custom workspace env credentials to gh', async () => {
+    mockGhSuccess({
+      number: 77,
+      url: 'https://github.com/o/r/pull/77',
+      state: 'OPEN',
+    });
+    expect(
+      await fetchPullRequestByReference(tmp.repo(), '77', {
+        PATH: process.env['PATH'],
+        GH_TOKEN: 'workspace-token',
+        GH_CONFIG_DIR: '/custom/gh',
+      }),
+    ).toEqual({
+      status: 'pr',
+      number: 77,
+      url: 'https://github.com/o/r/pull/77',
+      state: 'open',
+    });
+    expect(mockExecFile.mock.calls[0]?.[2]?.env).toMatchObject({
+      GH_TOKEN: 'workspace-token',
+      GH_CONFIG_DIR: '/custom/gh',
+    });
+  });
 });
 
 describe('fetchCurrentBranchName', () => {

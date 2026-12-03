@@ -1656,8 +1656,10 @@ describe('OpenTuiEffortDialog', () => {
       workspaceOwnsProviders?: boolean;
       modelGenerationConfig?: Record<string, unknown>;
       modelPreferenceKey?: string;
+      subscription?: boolean;
     } = {},
   ) {
+    const subscription = options.subscription ?? false;
     const setValue = vi.fn();
     const notify = vi.fn();
     const setModelPreferences = vi.fn();
@@ -1680,7 +1682,7 @@ describe('OpenTuiEffortDialog', () => {
     };
     const generation = {
       ...makeStatic(),
-      authType: 'openai',
+      authType: subscription ? 'qwen-subscription' : 'openai',
     } as {
       extra_body?: Record<string, unknown>;
       samplingParams?: Record<string, unknown>;
@@ -1712,13 +1714,21 @@ describe('OpenTuiEffortDialog', () => {
     };
     const config = {
       getModel: () => 'deepseek-v4-pro',
-      getAuthType: () => 'openai',
+      getAuthType: () => (subscription ? 'qwen-subscription' : 'openai'),
       getModelPreferenceKey: () => options.modelPreferenceKey,
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getContentGeneratorConfig: () => generation,
       getResolvedModelConfig: () => ({
         capabilities: { reasoning: capability },
+        ...(subscription
+          ? {
+              thinkingStrength: [
+                { level: 'high', budget_tokens: 16384 },
+                { level: 'max', budget_tokens: 32768 },
+              ],
+            }
+          : {}),
       }),
       setModelPreferences,
     } as unknown as Config;
@@ -1769,6 +1779,16 @@ describe('OpenTuiEffortDialog', () => {
         'No effort configured — using the model/provider default.',
       ),
     ).not.toBeNull();
+  });
+
+  it('displays account budgets without applying them as request configuration', () => {
+    const harness = renderEffortDialog(undefined, undefined, false, undefined, {
+      subscription: true,
+    });
+    expect(queryRow('high — ')).toContain('16,384 tokens');
+    expect(queryRow('max — ')).toContain('32,768 tokens');
+    expect(harness.setReasoningEffort).not.toHaveBeenCalled();
+    expect(harness.setValue).not.toHaveBeenCalled();
   });
 
   it('reports a configured tier the resolved model does not expose', () => {

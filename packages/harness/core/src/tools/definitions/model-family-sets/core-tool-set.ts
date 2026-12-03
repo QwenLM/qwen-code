@@ -64,6 +64,7 @@ import {
   ASK_USER_PARAM_QUESTIONS,
   ASK_USER_PARAM_ANSWERS,
   ASK_USER_PARAM_ANNOTATIONS,
+  ASK_USER_PARAM_METADATA,
   ASK_USER_QUESTION_PARAM_QUESTION,
   ASK_USER_QUESTION_PARAM_HEADER,
   ASK_USER_QUESTION_PARAM_OPTIONS,
@@ -525,6 +526,18 @@ The agent did not use the todo list because this task could be completed by a ti
                 description:
                   'Free-text notes the user added to their selection.',
               },
+            },
+          },
+        },
+        [ASK_USER_PARAM_METADATA]: {
+          type: 'object',
+          description:
+            'Optional metadata for tracking and analytics purposes. Not displayed to user.',
+          properties: {
+            source: {
+              type: 'string',
+              description:
+                'Optional identifier for the source of this question (e.g., "remember" for /remember command). Used for analytics tracking.',
             },
           },
         },

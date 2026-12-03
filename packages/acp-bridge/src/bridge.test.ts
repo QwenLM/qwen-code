@@ -3189,6 +3189,8 @@ describe('createAcpSessionBridge', () => {
           expect(params).toMatchObject({
             purpose: 'text',
             prompt: 'say hello',
+            modelPolicy: 'fast-only',
+            reasoningEffort: 'none',
           });
           return await completion.promise;
         }
@@ -3203,6 +3205,7 @@ describe('createAcpSessionBridge', () => {
       'say hello',
       new AbortController().signal,
       undefined,
+      { modelPolicy: 'fast-only', reasoningEffort: 'none' },
     );
     const first = stream[Symbol.asyncIterator]().next();
 
@@ -20360,6 +20363,9 @@ describe('createAcpSessionBridge', () => {
       try {
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const sessionDir = `session-${encodeURIComponent(session.sessionId)}`;
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(false);
         await fsp.mkdir(path.join(fallbackRoot, sessionDir), {
           recursive: true,
         });
@@ -20375,6 +20381,13 @@ describe('createAcpSessionBridge', () => {
         );
         expect(read?.data.toString()).toBe('legacy attachment');
         expect(read?.mimeType).toBe('text/plain');
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
+        await bridge.closeSession(session.sessionId);
+        await expect(
+          bridge.hasSessionAttachments(session.sessionId),
+        ).resolves.toBe(true);
       } finally {
         await bridge.shutdown();
         await fsp.rm(mainRoot, { recursive: true, force: true });
@@ -20468,6 +20481,8 @@ describe('createAcpSessionBridge', () => {
           _meta: {
             'qwen.daemon.attachmentContext':
               expect.stringContaining('"absolutePath":'),
+            'qwen.daemon.attachmentPath':
+              expect.stringMatching(/[/\\]notes\.txt$/),
           },
           resource: {
             uri: 'attachment:///notes.txt',
@@ -32960,6 +32975,54 @@ describe('createAcpSessionBridge', () => {
       expect(() =>
         bridge.captureSessionApprovalModeGuard(sessionId),
       ).not.toThrow();
+    });
+
+    it('preserves delegation while reloading only Generated UI', async () => {
+      let markReloadStarted!: () => void;
+      let finishReload!: () => void;
+      const started = new Promise<void>(
+        (resolve) => (markReloadStarted = resolve),
+      );
+      const pending = new Promise<void>((resolve) => (finishReload = resolve));
+      const { channel, agent } = makeChannel({
+        extMethodImpl: async (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+            markReloadStarted();
+            await pending;
+          }
+          return {};
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => channel });
+      onTestFinished(() => bridge.shutdown());
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const guard = bridge.captureSessionApprovalModeGuard(sessionId);
+      const reload = bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: WS_A, generatedUiOnly: true },
+      );
+      try {
+        await started;
+        expect(guard).not.toThrow();
+        expect(() =>
+          bridge.captureSessionApprovalModeGuard(sessionId),
+        ).not.toThrow();
+      } finally {
+        finishReload();
+        await reload;
+      }
+      await expect(
+        bridge.sendPrompt(
+          sessionId,
+          { sessionId, prompt: [{ type: 'text', text: 'hello' }] },
+          undefined,
+          { assertCanDispatch: guard },
+        ),
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
+      expect(agent.promptCalls).toHaveLength(1);
     });
 
     it('serializes concurrent approval-mode changes through the per-session queue (A3)', async () => {

@@ -13,12 +13,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.async.DeferredResult;
 
 /**
- * The Hosted Harness work poll and its request replies. Internal surface only: the
+ * The Hosted Harness work poll, its request replies and refused claims. Internal surface only: the
  * routing filter keeps them on the internal listener, and the Harness bearer token
  * is their admission.
  */
 @RestController
-@ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "qwen.managed-agent.session-store", name = "enabled", havingValue = "true")
 @RequestMapping("/internal/managed-harness-work/v1")
 public class HarnessWorkController {
     private static final String BEARER = "Bearer ";
@@ -51,6 +51,14 @@ public class HarnessWorkController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable String requestId, @RequestBody HarnessWorkPoll.RequestReply reply) {
         work.reply(token(authorization), requestId, reply);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping(value = "/claims:abandon", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Void> abandon(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody HarnessWorkPoll.ClaimRefusal refusal) {
+        work.abandon(token(authorization), refusal);
         return ResponseEntity.noContent().build();
     }
 

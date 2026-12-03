@@ -76,6 +76,86 @@ class WorkspaceProfileLifecycleTest {
         assertThat(f.jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CLOSE", "DELETE"})
+    void preWarmedDedicatedBindingWithoutRuntimeActivitySettlesNeverInitializedAndRequiresStopProof(String kindName) {
+        var f = fixture();
+        var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(scope, f.session, "external-workspace", "workspace"));
+        var now = java.time.Instant.now();
+        var claimed = f.bindings.claimOperation(original.getBindingId(), "host", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeLease(seed.getProvisionalRuntimeId(),
+                        java.net.URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()),
+                new com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle("external-workspace", 1, Map.of("worker", original.getBindingId())),
+                now, now));
+        OperationKind kind = OperationKind.valueOf(kindName);
+        var op = admit(f, WorkspaceToolProfiles.SHELL, kind);
+        assertThat(op.lifecycleProtocolVersion()).isEqualTo(2);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThat(receipt.path("protocolVersion").asInt()).isEqualTo(2);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        var draining = f.bindings.compareAndSet(ready, ready.withDrainRequested(true, now));
+        var proof = new com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt(draining.getBindingId(),
+                draining.getGeneration(), seed.getProvisionRequestId(), draining.getResourceHandle(), now,
+                "developer-process-group", "process_group");
+        f.bindings.compareAndSet(draining, draining.withDrainReceipt(proof)
+                .withState(com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord.State.RELEASED, draining.getLease(), now));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
+        assertThat(f.store.requireSession("tenant", f.session).status())
+                .isEqualTo(kind == OperationKind.DELETE ? "DELETED" : "CLOSED");
+    }
+
+    @Test
+    void failedPreWarmedDedicatedBindingSynthesizesNeverInitializedButStillFailsClosedWithoutStopProof() {
+        var f = fixture();
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        f.jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'FAILED' WHERE binding_id = ?", original.getBindingId());
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETING");
+    }
+
+    @Test
+    void dedicatedRuntimeSessionStillRefusesNeverInitializedOnV2() {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var sessions = new com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository(f.jdbc.getDataSource());
+        sessions.findOrCreate(new com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeSession(f.session, "runtime-1", "bootstrap", f.scope()),
+                binding.getBindingId(), binding.getGeneration(),
+                com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord.State.ACQUIRING, 0, java.time.Instant.now()));
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(f.transactions.<com.fasterxml.jackson.databind.JsonNode>execute(ignored -> f.lifecycle.recoverEffects(op))).isNull();
+    }
+
+    @Test
+    void dedicatedSettledToolExecutionStillRefusesNeverInitializedOnV2() {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        var prepared = ledger.findOrCreate(ToolExecutionRecord.prepared("call-settled", "call-settled",
+                binding.getBindingId(), binding.getGeneration(), f.session, "runtime-1", "turn-1", "tool-1",
+                "a".repeat(64), Map.of("sessionId", "runtime-1", "promptId", "turn-1", "callId", "tool-1",
+                        "argsDigest", "a".repeat(64))));
+        ledger.settlePrepared(prepared, Map.of("executionStatus", "success", "responseParts", List.of()), java.time.Instant.now());
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(f.transactions.<com.fasterxml.jackson.databind.JsonNode>execute(ignored -> f.lifecycle.recoverEffects(op))).isNull();
+    }
+
     @Test
     void drainingTakeoverAllowsOnlyTheCurrentCleanupWriterAndBrokerClaim() {
         var f = fixture();

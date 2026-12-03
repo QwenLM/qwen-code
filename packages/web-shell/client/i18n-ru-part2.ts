@@ -221,6 +221,9 @@ export const RU_PART2: Record<
   'at.category.extensions.description': 'Ссылаться на активные расширения',
   'at.category.files': 'Файлы',
   'at.category.files.description': 'Ссылаться на файлы рабочей области',
+  'at.category.sessions': 'Сеансы',
+  'at.category.sessions.description':
+    'Ссылаться на прошлые сеансы рабочей области',
   'at.files.upload': 'Загрузить файл',
   'at.files.upload.description': 'Загрузить файл в эту папку',
   'composer.upload.pending': 'Ожидание',
@@ -250,6 +253,10 @@ export const RU_PART2: Record<
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
+  'composerMobile.collapseComposer': 'Скрыть поле ввода',
+  'composerMobile.expandComposer': 'Показать поле ввода',
+  'composerMobile.expandComposerWithDraft':
+    'Показать поле ввода (есть неотправленный черновик)',
   'composerMobile.done': 'Готово',
   'composerMobile.photos': 'Фото',
   'composerMobile.camera': 'Сделать фото',
