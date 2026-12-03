@@ -14,6 +14,7 @@ import {
   type UserPromptSubmitDecision,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
+import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   useState,
   useRef,
@@ -8073,25 +8074,18 @@ export const useLlmStream = (
               toolCallWithSnapshotFileName,
             );
 
-            await fs.writeFile(
-              toolCallWithSnapshotFilePath,
-              JSON.stringify(
-                {
-                  history,
-                  clientHistory,
-                  ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-                  toolCall: {
-                    callId: toolCall.request.callId,
-                    name: toolCall.request.name,
-                    args: toolCall.request.args,
-                  },
-                  promptId,
-                  filePath,
-                },
-                null,
-                2,
-              ),
-            );
+            await atomicWriteJSON(toolCallWithSnapshotFilePath, {
+              history,
+              clientHistory,
+              ...(promptIds?.some(Boolean) ? { promptIds } : {}),
+              toolCall: {
+                callId: toolCall.request.callId,
+                name: toolCall.request.name,
+                args: toolCall.request.args,
+              },
+              promptId,
+              filePath,
+            });
           } catch (error) {
             onDebugMessage(
               `Failed to create checkpoint for ${filePath}: ${getErrorMessage(
