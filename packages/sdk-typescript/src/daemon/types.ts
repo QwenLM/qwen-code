@@ -1263,7 +1263,8 @@ export interface DaemonStatusReport {
       /**
        * Listener-slot occupancy across every long-lived stream surface
        * (issue #17554), by surface (`restEvents`, `agentEvents`,
-       * `generation`, `artifactLibrary`, `hostedEvents`, `acpSse`, `acpWs`)
+       * `generation`, `artifactLibrary`, `hostedEvents`, `acpSse`, `acpWs`,
+       * `daemonLink`)
        * and by listener (`primary`, `local-control`, `remote-access`).
        * Includes ACP WebSocket connections: the gauge measures slots, not
        * frames. Keys are widened to string per the SDK convention.

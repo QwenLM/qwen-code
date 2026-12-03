@@ -1512,6 +1512,7 @@ export const ZH: Messages = {
   'chat.promptNotConfirmed': '提示词未确认',
   'chat.promptNotAdmitted': '提示词未被接受',
   'chat.failedToSend': '发送消息失败',
+  'chat.followupSuggestions': '你还可以继续问',
   'chat.approvalNotAccepted': '审批未被接受',
   'chat.acknowledgeUnknown': '我已检查会话',
   'chat.stopNotConfirmed': '停止请求未确认',

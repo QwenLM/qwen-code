@@ -1185,6 +1185,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'chat.approvalNotAccepted': 'لم يتم قبول الموافقة',
   'chat.acknowledgeUnknown': 'لقد تحققت من الجلسة',
   'chat.stopNotConfirmed': 'لم يتم تأكيد طلب الإيقاف',
+  'chat.followupSuggestions': 'قد ترغب أيضًا في السؤال',
   'askUser.shortcuts.previous': '→ السابق',
   'askUser.shortcuts.optionsSingle': '↑↓ للاختيار · Enter للإرسال',
   'askUser.shortcuts.optionsNext': '↑↓ للاختيار · Enter للتالي',

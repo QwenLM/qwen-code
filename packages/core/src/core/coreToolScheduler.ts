@@ -15,6 +15,7 @@ import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
   getToolOutputProvenance,
+  isToolOutputTruncated,
   measureToolOutput,
   type ToolOutputBudgetSource,
 } from '../tools/tool-output-size.js';
@@ -2214,6 +2215,9 @@ export class CoreToolScheduler {
                 project,
               ),
               ...(content ? { content } : {}),
+              ...(isToolOutputTruncated(call.response.responseParts) && {
+                truncated: true,
+              }),
             });
           } else {
             resolver.reject(
@@ -6839,6 +6843,7 @@ export class CoreToolScheduler {
         ? undefined
         : Math.round(performance.now() - executionStartedAt);
     let producerToolResult: ToolResult | null | undefined;
+    let normalizedEmptyChars: number | undefined;
     let appliedOutputBudget:
       | { value: number; source: ToolOutputBudgetSource }
       | undefined;
@@ -7166,7 +7171,8 @@ export class CoreToolScheduler {
                   ? true
                   : rawSize === undefined
                     ? undefined
-                    : processedChars < rawSize.chars,
+                    : Math.max(processedChars, normalizedEmptyChars ?? 0) <
+                      rawSize.chars,
             budget: budgetReduced ? appliedOutputBudget?.value : undefined,
             budgetSource: budgetReduced
               ? appliedOutputBudget?.source
@@ -7720,12 +7726,19 @@ export class CoreToolScheduler {
             promptIdForTruncation,
             scheduledCall.request.callId,
           );
-          recordBudgetReduction(
-            contentBeforeTruncation,
-            truncated.content,
-            perToolMax ?? this.config.getTruncateToolOutputThreshold(),
-            staticBudgetSource,
-          );
+          if (truncated.normalizedEmpty) {
+            normalizedEmptyChars = measureToolOutput(
+              contentBeforeTruncation,
+              this.config,
+            ).chars;
+          } else {
+            recordBudgetReduction(
+              contentBeforeTruncation,
+              truncated.content,
+              perToolMax ?? this.config.getTruncateToolOutputThreshold(),
+              staticBudgetSource,
+            );
+          }
           content = truncated.content;
           mergePersistedOutputFiles(
             persistedOutputFilesForTruncation(

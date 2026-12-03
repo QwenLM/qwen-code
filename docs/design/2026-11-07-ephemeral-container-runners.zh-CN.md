@@ -91,7 +91,8 @@ JIT 提供正常协议下的单任务注册语义；宿主机管理程序负责�
 保持可用，接单较晚的任务不会因容器年龄而被中断。超过该阈值后，每五分钟核对
 记录中的 GitHub runner ID、名称和在线状态；注册缺失、离线、异常或查询不可用
 时记录 `WATCHDOG ALERT`，保留容器。正常执行由 GitHub workflow 的 job 超时
-约束，当前导流任务为 45～90 分钟。
+按泳道分别约束：Web-shell Visuals 捕获在自托管 runner 上的上限为 120
+分钟，Managed Host 仍保留其独立的 90 分钟池上限。
 
 `docker wait` 连接失败也不能证明容器退出；管理程序检查 Docker 状态并重试
 观察。等待客户端不再受容器年龄超时限制，结束观察时主动取消。真正挂死且不能
@@ -318,8 +319,7 @@ ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需�
 
 - 上限**不**按信任拆分，这点与 managed-host 不同。只有池镜像烘焙了 Chromium 并
   设置 `PLAYWRIGHT_BROWSERS_PATH`，因此机群渲染可能要在同样的两遍渲染之外，额外
-  付池所跳过的浏览器下载。两条自托管分支都保持 90、托管保持 45；首轮机群运行
-  印证了这个定价（实测见下）。
+  付池所跳过的浏览器下载。当时的两条自托管分支使用 90、托管保持 45。后续捕获预算调整仅将自托管提高到 120，托管仍为 45。首轮机群运行的数据按当时的 90 分钟口径衡量（实测见下）。
 - capture 继承机群的工作区复用，因此采用标准的 checkout 前两步并登记进
   checkout 矩阵。新增该行暴露了共享守卫的一个缺口：它只钉住 heal 步骤的
   **名字**、没钉它的 `if`，因此一个门控在 `github-hosted` 上的 heal——在它为之
@@ -355,8 +355,60 @@ ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需�
 runner——而不是每次机群 capture 都要付。head 安装 17m34s、after
 渲染 13m34s、base 安装 15m20s、base 渲染 12m28s：整个任务以 `success` 结束，耗时
 61m31s（13:19:26Z–14:20:57Z），是这条泳道自 2026-11-24 以来第一次完整 capture。
-这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；90 在两条分支
-上都保留，按实测形态还有 28m29s 余量。
+这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；当时的 90 分钟上限在这个实测形态下还留有 28m29s
+余量；这是历史测量，并不表示后来仍将捕获上限固定为 90。
+
+## 捕获时限更新（2026-12-01）
+
+本次将视觉捕获的两条自托管分支的时限从 90 提升到 120 分钟。上游仓库
+（`QwenLM/qwen-code`）的 maintainer kill-switch 托管回退仍为 45 分钟。
+Managed Host 的独立上限、runner 选择、凭据和失败判定均不变。此前的数值
+——原 90 分钟策略和首轮 61m31s 机群运行——是历史实测，不是被重写成的
+当前预算。
+
+#18703 的两次 [run 46587695887](https://github.com/QwenLM/qwen-code/actions/runs/46587695887)
+尝试都完成了 head 捕获和 base 安装，随后在 base 捕获中撞上旧的 90 分钟
+上限而被取消。提高且仍有界的时限，是让真实的两阶段测量能完成，而不是
+重复同一个取消；验收仍包括对比与发布，不能把真实捕获失败隐藏掉。这也
+不能保证未来所有负载都必然在 120 分钟内完成。CI 预算命令把表达式形式
+的时限计为无固定上限，因此 `PR-stage CI budget holds` 并不能验证这里的
+具体数值；路由回归测试和真实 workflow 运行才提供相关证据。
+
+上述 45 分钟回退，特指上游仓库的 maintainer kill-switch 路径，并不是
+外部副本通用的 hosted 回退。捕获 job 以
+`if: github.repository == 'QwenLM/qwen-code'` 为边界，因此其他仓库直接运行
+该 workflow 副本时会跳过该 job，而不是选择 `ubuntu-latest` 并获得 120
+分钟。这个 job 级仓库 guard，而不是一种实际运行中的 fork 变量不对称，才是
+这里需要保留的兼容边界。时限表达式自身没有仓库判断，因此该 guard 承担
+了阻止其他仓库选择宽松上限的作用；本次不改变它。未来若放宽仓库准入，必须
+重新核对 runner 和时限的配对，不能沿用先前的说法。上游两条自托管分支均为
+120 分钟，只有上游 maintainer kill-switch 路径落到 hosted 45 分钟。
+
+另有一个已有会话列表场景沿用了过时的历史契约：当前 base 已渲染触控
+Action Sheet 和非 inline Pin 的布局，不再是旧的 inline/menu 断言。
+staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 recipe、
+其元测试和配套 runner 设计说明、README 之外没有生产或
+运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
+否则仍保留原始 before
+场景。联动 e2e 输入在任何注入之前校验：除移动场景的单点修正（可随新增 exec 场景一同出现）外，其余多文件变化只能新增受支持场景/helper 路径下的文件。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
+这是经过 80 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
+不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
+capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
+独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入（含 `sessionListDensityFixture.ts` 已存在时同时新增 `mobile-session-list.spec.ts` 与 `exec-tool-code-view.spec.ts` 的双新增组合）和临时文件清理。额外场景覆盖等价紧凑 CSS（含同一单行 coarse 块内的多条规则及无前导空白的 `}@media`）、历史过渡基线的 `@media (hover: none) and (pointer: coarse)`（两种特征顺序）及裸 `@media (hover: none)` 拒收、coarse 内非 85% 覆盖与 coarse 后根级覆盖、指向 `.sidebar` 的单行/多行分组选择器、侧栏规则内嵌 `@media`、严格的 inline-action 精确数组字面量与唯一匹配校验、未知布局的显式安全跳过（涵盖保留基线与新增注入两种形态）、悬空软链目标拒绝、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
+目录或悬空软链等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；既有目录内容与悬空软链本身不被删除或覆盖，本轮新增文件与暂存文件均会清理。
+
+before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度证据只来自识别到的 `.sidebar` 或 `.sidebar.mobileOpen` 的直接 `width`/`min-width` 声明，并在单遍源码顺序扫描中统一判定（`!important` 与逻辑属性 `inline-size`/`min-inline-size` 一律 fail-closed 为 `unknown`）。条件式当前宽度仅取自根层级纯 `@media(pointer:coarse)` 块或历史过渡期根层级 `@media(hover:none)and(pointer:coarse)`（两种特征顺序均可），合法的单行或多行形式都可识别，同一紧凑行内的多条规则也会分别解析；裸 `@media(hover:none)` 仍保持 `unknown`。已识别 coarse 块中若声明非 85% 宽度，或在 coarse 85% 块之后出现根级侧栏宽度声明，均 fail-closed 为 `unknown`；其他 selector 或属性中的相同数值不会单独充当布局证据。根级选择器上确认的 70% 或 85% 宽度不会因为样式表其它位置存在无关 media 规则而被隐藏，而根级同时出现 70% 与 85% 仍保持 `unknown`。主选择器指向 `.sidebar` 的单行/多行选择器列表或其他未支持选择器形态、目标选择器处在未知嵌套查询或条件中，以及侧栏规则内嵌 `@media` 块，均使布局保持 unknown；指向 `.sidebar` 后代子元素的规则既不提供也不伪造侧栏宽度。额外的视口或媒体约束、`@supports`、`@container`、`@layer`、pointer 嵌套，以及无法明确的宽度和 inline action 组合（含缺失或重复的 `DEFAULT_INLINE_ACTION_ITEMS:` 匹配、缺少 `=` 或非数组字面量初始化），同样保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。桌面会话标题宽度断言在 current 和 after 布局上仍保持 `>120`，仅在确认的 `LEGACY_BASE_LAYOUT` 捕获上采用显式的 `>100` 兼容下限（对应带 inline Pin 的历史基线 `39f15664e3a`，其实测桌面标题宽度为 108px）。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
+
+before 命令仅在 `baseIncludeSessionList=1` 时选择移动会话场景：布局必须明确为 `0` 或 `1`，对应场景也必须是已暂存的普通文件。当前布局下，最终暂存的 spec 必须确实声明支持 base 布局能力协议；仅把不支持该协议的版本复制过来并不足够。若降级保留了不支持该协议的旧 spec，仅跳过该场景的 before 捕获，而不运行它不兼容的断言。unknown 或缺少输出只排除这一个 before 场景，包括 base 已带旧 spec 的情况；其它 before 场景和全部 after 捕获继续。选择在 staging 完成后计算，兼容的新增场景能被选中，缺失或已回滚的场景则不会执行。这样即使 base 仍是旧 spec，也不依赖新 spec 内部的跳过守卫先运行。
+
+新增场景/helper 先复制到同级临时文件，再开始改名。任一必需复制、改名失败或目标形态异常时，该组只回滚本轮新增文件并清理临时文件，不删除既有 base 文件或目录内容；此后不尝试 compatible backport，避免形成新的不完整文件集合。仍可兼容的单场景回填独立保留原子的同级替换。目录目标给出一项告警，不重复尝试这次已知失败的替换。fetch、比较或复制失败均保留 warning，staging 按 best-effort 继续，已生成的 after 预览不被丢弃。
+
+staging helper 从 head 检出执行，而不是从旧 base 检出执行，因此历史
+base 无需包含该 helper。
+
+base 是独立的浅检出，不与 head 共享对象库。因此比较前会在 base 本地获取
+PR head 的对象，不能把对象缺失误认为没有产品差异。在注入或覆盖移动场景之前还要验证整体 runtime 是否兼容；存在真实生产/runtime 差异时，缺失的场景必须继续缺失，不能先注入再选择。回归夹具同样使用完整的
+head 仓库和从其创建的独立浅克隆 base，而不是依赖共享对象的 worktree。
 
 ## 依据
 
