@@ -14,6 +14,19 @@ import { resolveHostedHarnessWorkUrl } from './hosted-harness-work-poll.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 const HOSTED_HARNESS_MAX_SESSIONS_ENV = 'QWEN_HOSTED_HARNESS_MAX_SESSIONS';
+export const HOSTED_HARNESS_DRAIN_TIMEOUT_MS_ENV =
+  'QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS';
+export const DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS = 45_000;
+
+export function isHostedHarnessPullMode(
+  opts: Pick<ServeOptions, 'profile'>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    opts.profile === 'hosted-harness' &&
+    env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined
+  );
+}
 
 export function hostedHarnessMaxSessions(): number | undefined {
   const value = process.env[HOSTED_HARNESS_MAX_SESSIONS_ENV];
@@ -21,6 +34,18 @@ export function hostedHarnessMaxSessions(): number | undefined {
   if (!/^[1-9][0-9]{0,8}$/u.test(value))
     throw new Error(
       `${HOSTED_HARNESS_MAX_SESSIONS_ENV} must be a positive integer.`,
+    );
+  return Number(value);
+}
+
+export function hostedHarnessDrainTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const value = env[HOSTED_HARNESS_DRAIN_TIMEOUT_MS_ENV];
+  if (value === undefined) return DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS;
+  if (!/^[1-9][0-9]{0,8}$/u.test(value))
+    throw new Error(
+      `${HOSTED_HARNESS_DRAIN_TIMEOUT_MS_ENV} must be a positive integer.`,
     );
   return Number(value);
 }
@@ -49,7 +74,8 @@ export function validateHostedHarnessProfile(
     }
     throw new Error('Hosted Harness options require --profile hosted-harness.');
   }
-  if (!isLoopbackBind(opts.hostname)) {
+  const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
+  if (workUrl === undefined && !isLoopbackBind(opts.hostname)) {
     throw new Error('--profile hosted-harness requires a loopback --hostname.');
   }
   if (opts.mode !== 'http-bridge') {
@@ -101,17 +127,17 @@ export function validateHostedHarnessProfile(
       '--profile hosted-harness requires a sha256 capability digest.',
     );
   }
-  const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
   if (workUrl !== undefined) {
     resolveHostedHarnessWorkUrl(workUrl);
-    // Only a pool member may claim, and claims are loaded through this
-    // process's own plain loopback listener.
     if (process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] === undefined)
       throw new Error(
         `${HOSTED_HARNESS_WORK_URL_ENV} requires QWEN_HOSTED_HARNESS_INSTANCE_ID.`,
       );
-    if (opts.tlsCert !== undefined)
-      throw new Error(`${HOSTED_HARNESS_WORK_URL_ENV} does not support TLS.`);
+    if (opts.tlsCert !== undefined || opts.tlsKey !== undefined)
+      throw new Error(
+        `${HOSTED_HARNESS_WORK_URL_ENV} runs without a local HTTP listener and does not support TLS.`,
+      );
   }
   hostedHarnessMaxSessions();
+  hostedHarnessDrainTimeoutMs();
 }

@@ -165,11 +165,13 @@ Broker 客户端在非回环地址上要求 HTTPS）。
   `UP` 之前发送首次 work-poll 并协商共享 SQL Hosted Harness 契约。
 - 服务端 Pod 监听 `0.0.0.0:8081`，配置
   `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=https://<release>-internal:8081`。
-- Harness Pod 运行在独立的 `<release>-harness` Deployment 中，私下监听
-  `127.0.0.1:4170`，通过 Downward API 将自身 Kubernetes Pod 名（`metadata.name`）作为
-  `QWEN_HOSTED_HARNESS_INSTANCE_ID`，并轮询
-  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`。当
-  `runtime.enabled` 为 true 时，Harness Pod 额外获得
+- Harness Pod 运行在独立的 `<release>-harness` Deployment 中，不开启任何本地
+  HTTP 监听端口，通过 Downward API 将自身 Kubernetes Pod 名（`metadata.name`）作为
+  `QWEN_HOSTED_HARNESS_INSTANCE_ID`，轮询
+  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`，经由
+  `$QWEN_RUNTIME_DIR/hosted-harness-health.json` 上报 startup/liveness/readiness
+  健康状态，并在收到 `SIGTERM` 时优雅排空已持有的会话。当 `runtime.enabled` 为 true
+  时，Harness Pod 额外获得
   `QWEN_MANAGED_RUNTIME_BROKER_URL=https://<release>-internal:8081` 和
   `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`；为 false 时均不注入，保持纯文本模式。
 
