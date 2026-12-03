@@ -52,6 +52,9 @@ credentials:
   existingSecret: ''
 
 internalTls:
+  # Enable native server-authenticated HTTPS on the internal listener (<release>-internal:8081).
+  # Set to false only on a trusted cluster network or service mesh (requires runtime.enabled=false).
+  enabled: true
   # Existing Secret with ca.crt, tls.crt and tls.key (for example, cert-manager).
   # Empty means generate and retain a self-signed internal CA and server cert Secret.
   existingSecret: ''

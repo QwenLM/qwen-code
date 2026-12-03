@@ -1016,8 +1016,8 @@ function mergeLiveSessionSummary(
   // fresher volatile data onto it. Positional concatenation (persisted-only
   // before live) breaks that order whenever a persisted-only binding is
   // NEWER than a live one — exactly what a shell-hook write lands after a
-  // GitDialog bind. For `state` the sidecar wins: the refresh timer rewrites
-  // it there, while the live entry is frozen at bind-time.
+  // GitDialog bind. For `state` and `activity` the sidecar wins: the refresh
+  // timer rewrites both there, while the live entry is frozen at bind-time.
   if (existing.prs || live.prs) {
     merged.prs = mergeSummaryPrs(existing.prs, live.prs);
   }
@@ -1044,8 +1044,8 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * merged order; the live entry overlays fresher volatile data onto it.
  * Positional concatenation (persisted-only before live) breaks that order
  * whenever a persisted-only binding is NEWER than a live one — exactly what
- * a shell-hook write lands after a GitDialog bind. For `state` and `issues`
- * the persisted sidecar wins: the refresh timer rewrites them there, while
+ * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
+ * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
  * the live entry is frozen at bind-time — and only for the same PR (same
  * canonical url), whose live spelling (a query, a trailing slash) is kept.
  * A same-numbered entry at a DIFFERENT canonical url is another PR: the
@@ -1093,6 +1093,7 @@ function mergeSummaryPrs(
         ? {
             ...liveEntry,
             ...(p.state ? { state: p.state } : {}),
+            ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
           }
         : p,

@@ -1012,6 +1012,73 @@ describe('merged session catalog pagination', () => {
         expect(result.sessions[0]?.prs).toBeUndefined();
       },
     );
+
+    it('lets persisted sidecar activity win over a live entry carrying stale PR activity (R3-8)', async () => {
+      const live = summary(0);
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              createdAt: live.createdAt,
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-01T10:05:00Z',
+                headSha: 'b'.repeat(40),
+                mergeable: 'conflicting',
+                checks: 'failing',
+                failingChecks: ['CI / unit'],
+                failingChecksTotal: 3,
+                reviewDecision: 'changes_requested',
+              },
+            },
+          ],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        {
+          ...live,
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-01T10:00:00Z',
+                headSha: 'a'.repeat(40),
+                checks: 'passing',
+              },
+            },
+          ],
+        },
+      ]);
+
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+
+      expect(result.sessions[0]?.prs).toEqual([
+        expect.objectContaining({
+          number: 42,
+          state: 'open',
+          activity: expect.objectContaining({
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'b'.repeat(40),
+            mergeable: 'conflicting',
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            failingChecksTotal: 3,
+            reviewDecision: 'changes_requested',
+          }),
+        }),
+      ]);
+    });
   });
 
   describe('artifact summary sidecar enrichment', () => {
