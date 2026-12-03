@@ -3202,6 +3202,47 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @Test
+    void pullHeldPushUsesUnattachedPushOnColdOrVanishedAttachmentWithoutLoading() {
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(client.capabilities()).thenReturn(capabilities);
+        HarnessSessionRef ref = mock(HarnessSessionRef.class);
+        when(ref.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(client.loadSession(any(LoadHarnessSession.class))).thenReturn(ref);
+        QwenHostedHarnessConnector connector = connector(client);
+        connector.configureHolder("pod-a", client, null);
+        var placement = new com.alibaba.qwen.code.daemon.HostedHarnessPlacement("pod-a", BOOT_ID, 3);
+        var call = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION_ID, placement, "w".repeat(32));
+
+        // Cold replica cache under a pull-held placement calls pushUnattachedEvents without loadSession.
+        connector.withPlacement(call, () -> {
+            connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+            return null;
+        });
+        verify(client).pushUnattachedEvents(SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client, never()).loadSession(any());
+        verify(client, never()).pushEvents(any(), any(), any(), any(), anyLong());
+
+        // Stale cached ref answering 404 hosted_session_not_found is evicted and retried unattached.
+        clearInvocations(client);
+        connector.withPlacement(call, () -> connector.createOrLoad("tenant-a", SESSION_ID, true));
+        clearInvocations(client);
+        DaemonHttpException vanished = mock(DaemonHttpException.class);
+        when(vanished.getStatusCode()).thenReturn(404);
+        when(vanished.getErrorCode()).thenReturn("hosted_session_not_found");
+        doThrow(vanished).when(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+
+        connector.withPlacement(call, () -> {
+            connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+            return null;
+        });
+        verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client).pushUnattachedEvents(SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        assertThat(connector.snapshotCachedAttachments()).isEmpty();
+    }
+
+    @Test
     void readOnlyObservationKeepsItsOriginalClientAndAttachment() {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
