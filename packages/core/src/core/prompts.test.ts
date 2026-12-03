@@ -1701,8 +1701,8 @@ describe('CodeModeOnly tool guidance', () => {
       codeModePrompt(),
       [
         'as `tools.<jsName>(args)`',
-        "use the top-level 'tool_search' when available",
-        'Read its returned schema and JavaScript name',
+        'filter `ALL_TOOLS`',
+        'matching signature with `text()`',
         'To read files use `tools.read_file`',
       ],
       ["To read files use 'read_file'"],

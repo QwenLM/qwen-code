@@ -14484,10 +14484,12 @@ export class Config {
       const { ToolCallTool } = await import('../tools/tool-call.js');
       return new ToolCallTool(registry);
     });
-    await registerLazy(ToolNames.TOOL_SEARCH, async () => {
-      const { ToolSearchTool } = await import('../tools/tool-search.js');
-      return new ToolSearchTool(this);
-    });
+    if (this.getToolMode() === ToolMode.Direct) {
+      await registerLazy(ToolNames.TOOL_SEARCH, async () => {
+        const { ToolSearchTool } = await import('../tools/tool-search.js');
+        return new ToolSearchTool(this);
+      });
+    }
     await registerLazy(ToolNames.READ_MCP_RESOURCE, async () => {
       const { ReadMcpResourceTool } = await import(
         '../tools/read-mcp-resource.js'
