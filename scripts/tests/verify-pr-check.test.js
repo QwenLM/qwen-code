@@ -10191,7 +10191,7 @@ describe('bilingual pairing shape cross-product', () => {
       '<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n' +
       '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>';
     const found = extractBlockingFindings(body);
-    expect(found.length).toBeGreaterThanOrEqual(3);
+    expect(found).toHaveLength(4);
     expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
   });
 });
@@ -12110,31 +12110,45 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
 
   it('R4-6: a bold 未覆盖 header is recognised like the ATX form', () => {
     const rev = emptyReview({ issueCommentCount: 104 });
-    for (const header of ['## 未覆盖', '**未覆盖**', '**Not covered**']) {
-      expect(
-        checkArtifacts({
-          files: passingFiles({
-            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'none',
-              notCovered: [
-                { kind: 'issueComments', detail: '104 comments; latest 100' },
-              ],
-            }),
+    const runWithHeader = (headerBlock) =>
+      checkArtifacts({
+        files: passingFiles({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${headerBlock}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+            notCovered: [
+              { kind: 'issueComments', detail: '104 comments; latest 100' },
+            ],
           }),
-          evidence: ['01-ab.png'],
-          publishLane: true,
-          hasHostContext: true,
-          expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
-          fidelityTriggerPaths: [],
-          reviewThreadsText: rev,
-        }).errors,
-        header,
-      ).toEqual([]);
+        }),
+        evidence: ['01-ab.png'],
+        publishLane: true,
+        hasHostContext: true,
+        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
+        fidelityTriggerPaths: [],
+        reviewThreadsText: rev,
+      });
+    for (const header of ['## 未覆盖', '**未覆盖**', '**Not covered**']) {
+      const res = runWithHeader(
+        `${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).`,
+      );
+      expect(res.errors, header).toEqual([]);
+      expect(res.warnings.join('\n'), header).not.toMatch(
+        /does not name the issueComments window/,
+      );
     }
+    // Negative control: without a recognised Not covered / 未覆盖 header, the
+    // advisory prose-disclosure warning fires so header recognition is pinned.
+    const missingHeader = runWithHeader(
+      'Only the latest 100 top-level comments were snapshotted (104 total).',
+    );
+    expect(missingHeader.errors).toEqual([]);
+    expect(missingHeader.warnings.join('\n')).toMatch(
+      /does not name the issueComments window/,
+    );
   });
 
   it('R3-10: commit <8-digit date> is not a resolving commit', () => {
@@ -15169,6 +15183,8 @@ describe('review 6111651489 (round 5) witnesses', () => {
         symlinkSync('regular.txt', join(dir, 'sym.txt'));
         if (process.platform !== 'win32') {
           execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
+        }
+        if (process.platform === 'linux') {
           execFileSync('python3', [
             '-c',
             `import os; os.setxattr(${JSON.stringify(join(dir, 'regular.txt'))}, 'user.source_revision', b'build-42')`,
@@ -15189,6 +15205,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
       };
       makeCorpus(srcDir);
       makeCorpus(dstDir);
+      const isLinux = process.platform === 'linux';
+      const isNonRootLinux =
+        isLinux &&
+        typeof process.getuid === 'function' &&
+        process.getuid() !== 0;
       const realProbe = measureFidelityTrees({
         sourceDir: srcDir,
         targetDir: dstDir,
@@ -15197,26 +15218,59 @@ describe('review 6111651489 (round 5) witnesses', () => {
       const realAxes = buildAssertionsFidelityAxes(realProbe);
       const realTransformRecord = buildAssertionsTransformRecord(realProbe);
       const realProbeReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack (probe \`${realProbe.manifestSha256.slice(0, 12)}\`).\n`;
-      expect(realProbe.axes['sparse-layout'].passed).toBe(true);
-      expect(realProbe.axes.metadata.passed).toBe(true);
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(realProbe),
-          files: files({
-            report: realProbeReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              transformRecord: realTransformRecord,
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors,
-      ).toEqual([]);
+      if (!isLinux) {
+        // R12-2: off Linux, xattr probing is unsupported and fails closed with
+        // an explicit platform diagnostic rather than silently passing.
+        expect(realProbe.axes.metadata.passed).toBe(false);
+        expect(realProbe.axes.metadata.xattrsSupported).toBe(false);
+        expect(realProbe.axes.metadata.xattrsUnsupportedPlatform).toBe(
+          process.platform,
+        );
+      } else {
+        expect(realProbe.axes['sparse-layout'].passed).toBe(true);
+        expect(realProbe.axes.metadata.passed).toBe(true);
+        if (isNonRootLinux) {
+          expect(
+            checkArtifacts({
+              ...CLEAN_R9,
+              fidelityProbeText: JSON.stringify(realProbe),
+              files: files({
+                report: realProbeReport,
+                assertions: JSON.stringify({
+                  pass: 4,
+                  fail: 0,
+                  total: 4,
+                  transform: 'extract-repack',
+                  transformRecord: realTransformRecord,
+                  fidelityAxes: realAxes,
+                }),
+              }),
+              evidence: ['01.png'],
+            }).errors,
+          ).toEqual([]);
+        } else {
+          // R12-1: on a uid-0 (root) Linux unit lane, the un-tampered uid-0
+          // probe MUST still be refused on the metadata axis by checkArtifacts.
+          expect(
+            checkArtifacts({
+              ...CLEAN_R9,
+              fidelityProbeText: JSON.stringify(realProbe),
+              files: files({
+                report: realProbeReport,
+                assertions: JSON.stringify({
+                  pass: 4,
+                  fail: 0,
+                  total: 4,
+                  transform: 'extract-repack',
+                  transformRecord: realTransformRecord,
+                  fidelityAxes: realAxes,
+                }),
+              }),
+              evidence: ['01.png'],
+            }).errors.join('\n'),
+          ).toMatch(/probe ran as uid=0 \(root\)/);
+        }
+      }
 
       // R8-1 / Verify F3 (M6): omitting transformRecord on a transform round
       // MUST fail closed even when --fidelity-probe and fidelityAxes are valid.
@@ -15402,19 +15456,21 @@ describe('review 6111651489 (round 5) witnesses', () => {
 
       // R10-1..4: xattr loss, symlink-only (no FIFO), fully sparse truncate
       // materialized, and bidirectional hardlink merge all fail.
-      const xattrLossDst = join(probeTmp, 'xattr-loss-dst');
-      makeCorpus(xattrLossDst);
-      execFileSync('python3', [
-        '-c',
-        `import os; os.removexattr(${JSON.stringify(join(xattrLossDst, 'regular.txt'))}, 'user.source_revision')`,
-      ]);
-      expect(
-        measureFidelityTrees({
-          sourceDir: srcDir,
-          targetDir: xattrLossDst,
-          headRefOid: HEAD_R9,
-        }).axes.metadata.passed,
-      ).toBe(false);
+      if (isLinux) {
+        const xattrLossDst = join(probeTmp, 'xattr-loss-dst');
+        makeCorpus(xattrLossDst);
+        execFileSync('python3', [
+          '-c',
+          `import os; os.removexattr(${JSON.stringify(join(xattrLossDst, 'regular.txt'))}, 'user.source_revision')`,
+        ]);
+        expect(
+          measureFidelityTrees({
+            sourceDir: srcDir,
+            targetDir: xattrLossDst,
+            headRefOid: HEAD_R9,
+          }).axes.metadata.passed,
+        ).toBe(false);
+      }
 
       const symOnlySrc = join(probeTmp, 'sym-only-src');
       const symOnlyDst = join(probeTmp, 'sym-only-dst');
@@ -15471,7 +15527,7 @@ describe('review 6111651489 (round 5) witnesses', () => {
       ).toBe(false);
 
       // Tampering manifestSha256 or boundary-gate uid mismatch (including uid:null) fails closed.
-      const tampered = { ...realProbe, uid: 0 };
+      const tampered = { ...realProbe, uid: realProbe.uid === 0 ? 1 : 0 };
       expect(
         checkArtifacts({
           ...CLEAN_R9,
@@ -15524,171 +15580,177 @@ describe('review 6111651489 (round 5) witnesses', () => {
       // probe + digest, verify-pr-check.mjs accepts --fidelity-probe +
       // --fidelity-probe-sha256, refuses planted fidelity-probe.json, and
       // exits 2 when --fidelity-probe is followed by another flag.
-      const hostProbeDir = mkdtempSync(join(tmpdir(), 'verify-host-probe-'));
-      const cliRoundDir = mkdtempSync(join(tmpdir(), 'verify-cli-round-'));
-      try {
-        const hostProbePath = join(hostProbeDir, 'fidelity-probe.json');
-        const probeCliRes = spawnSync(
-          process.execPath,
-          [
-            join(
-              dirname(fileURLToPath(import.meta.url)),
-              '../verify-pr-fidelity-probe.mjs',
-            ),
-            '--source',
-            srcDir,
-            '--target',
-            dstDir,
-            '--head',
-            HEAD_R9,
-            '--out',
-            hostProbePath,
-          ],
-          { encoding: 'utf8' },
-        );
-        expect(probeCliRes.status, probeCliRes.stderr).toBe(0);
-        const probeShaMatch = probeCliRes.stdout.match(
-          /probe-sha256\s+([0-9a-f]{64})/,
-        );
-        expect(probeShaMatch).not.toBeNull();
-        const probeSha = probeShaMatch[1];
+      // Gated on non-root Linux (R12-1/R12-2) because xattr probing requires
+      // Linux and uid-0 probes are rightfully refused on the metadata axis.
+      if (isNonRootLinux) {
+        const hostProbeDir = mkdtempSync(join(tmpdir(), 'verify-host-probe-'));
+        const cliRoundDir = mkdtempSync(join(tmpdir(), 'verify-cli-round-'));
+        try {
+          const hostProbePath = join(hostProbeDir, 'fidelity-probe.json');
+          const probeCliRes = spawnSync(
+            process.execPath,
+            [
+              join(
+                dirname(fileURLToPath(import.meta.url)),
+                '../verify-pr-fidelity-probe.mjs',
+              ),
+              '--source',
+              srcDir,
+              '--target',
+              dstDir,
+              '--head',
+              HEAD_R9,
+              '--out',
+              hostProbePath,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(probeCliRes.status, probeCliRes.stderr).toBe(0);
+          const probeShaMatch = probeCliRes.stdout.match(
+            /probe-sha256\s+([0-9a-f]{64})/,
+          );
+          expect(probeShaMatch).not.toBeNull();
+          const probeSha = probeShaMatch[1];
 
-        const hostCtxPath = join(hostProbeDir, 'pr-ctx.json');
-        const hostRevPath = join(hostProbeDir, 'review-threads.json');
-        writeFileSync(hostRevPath, CLEAN_REV);
-        const hostRevSha = createHash('sha256').update(CLEAN_REV).digest('hex');
-        writeFileSync(
-          hostCtxPath,
-          JSON.stringify({
-            repo: 'QwenLM/qwen-code',
-            pr: 18609,
-            headRefOid: HEAD_R9,
-            baseRefOid: BASE_R9,
-            reviewSha256: hostRevSha,
-            fidelityTriggerPaths: [],
-            commits: [{ oid: HEAD_R9 }],
-          }),
-        );
-        mkdirSync(join(cliRoundDir, 'evidence'), { recursive: true });
-        writeFileSync(join(cliRoundDir, 'report.md'), realProbeReport);
-        writeFileSync(join(cliRoundDir, 'verdict.txt'), 'merge-ready\n');
-        writeFileSync(
-          join(cliRoundDir, 'boundary.json'),
-          JSON.stringify({ mode: 'container', detail: 'c' }),
-        );
-        writeFileSync(
-          join(cliRoundDir, 'boundary-gate.json'),
-          JSON.stringify({ gate: 'ci-lane', passed: true }),
-        );
-        writeFileSync(
-          join(cliRoundDir, 'assertions.json'),
-          JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: realTransformRecord,
-            fidelityAxes: realAxes,
-          }),
-        );
-        writeFileSync(
-          join(cliRoundDir, 'evidence', '01-fidelity.png'),
-          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        );
-        const checkBin = join(
-          dirname(fileURLToPath(import.meta.url)),
-          '../verify-pr-check.mjs',
-        );
-        const okCli = spawnSync(
-          process.execPath,
-          [
-            checkBin,
-            '--publish-lane',
-            '--context',
+          const hostCtxPath = join(hostProbeDir, 'pr-ctx.json');
+          const hostRevPath = join(hostProbeDir, 'review-threads.json');
+          writeFileSync(hostRevPath, CLEAN_REV);
+          const hostRevSha = createHash('sha256')
+            .update(CLEAN_REV)
+            .digest('hex');
+          writeFileSync(
             hostCtxPath,
-            '--review-threads',
-            hostRevPath,
-            '--review-threads-sha256',
-            hostRevSha,
-            '--fidelity-probe',
-            hostProbePath,
-            '--fidelity-probe-sha256',
-            probeSha,
-            cliRoundDir,
-          ],
-          { encoding: 'utf8' },
-        );
-        expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
+            JSON.stringify({
+              repo: 'QwenLM/qwen-code',
+              pr: 18609,
+              headRefOid: HEAD_R9,
+              baseRefOid: BASE_R9,
+              reviewSha256: hostRevSha,
+              fidelityTriggerPaths: [],
+              commits: [{ oid: HEAD_R9 }],
+            }),
+          );
+          mkdirSync(join(cliRoundDir, 'evidence'), { recursive: true });
+          writeFileSync(join(cliRoundDir, 'report.md'), realProbeReport);
+          writeFileSync(join(cliRoundDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(
+            join(cliRoundDir, 'boundary.json'),
+            JSON.stringify({ mode: 'container', detail: 'c' }),
+          );
+          writeFileSync(
+            join(cliRoundDir, 'boundary-gate.json'),
+            JSON.stringify({ gate: 'ci-lane', passed: true }),
+          );
+          writeFileSync(
+            join(cliRoundDir, 'assertions.json'),
+            JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              transformRecord: realTransformRecord,
+              fidelityAxes: realAxes,
+            }),
+          );
+          writeFileSync(
+            join(cliRoundDir, 'evidence', '01-fidelity.png'),
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          );
+          const checkBin = join(
+            dirname(fileURLToPath(import.meta.url)),
+            '../verify-pr-check.mjs',
+          );
+          const okCli = spawnSync(
+            process.execPath,
+            [
+              checkBin,
+              '--publish-lane',
+              '--context',
+              hostCtxPath,
+              '--review-threads',
+              hostRevPath,
+              '--review-threads-sha256',
+              hostRevSha,
+              '--fidelity-probe',
+              hostProbePath,
+              '--fidelity-probe-sha256',
+              probeSha,
+              cliRoundDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
 
-        // Planting fidelity-probe.json inside cliRoundDir fails closed EVEN
-        // when --fidelity-probe is NOT passed on the CLI (R8-1 / Verify F2).
-        writeFileSync(
-          join(cliRoundDir, 'fidelity-probe.json'),
-          readFileSync(hostProbePath, 'utf8'),
-        );
-        const plantedNoFlagCli = spawnSync(
-          process.execPath,
-          [
-            checkBin,
-            '--publish-lane',
-            '--context',
-            hostCtxPath,
-            '--review-threads',
-            hostRevPath,
-            '--review-threads-sha256',
-            hostRevSha,
-            cliRoundDir,
-          ],
-          { encoding: 'utf8' },
-        );
-        expect(plantedNoFlagCli.status).toBe(1);
-        expect(plantedNoFlagCli.stdout + plantedNoFlagCli.stderr).toMatch(
-          /must not reside inside the PR-writable artifact directory/,
-        );
+          // Planting fidelity-probe.json inside cliRoundDir fails closed EVEN
+          // when --fidelity-probe is NOT passed on the CLI (R8-1 / Verify F2).
+          writeFileSync(
+            join(cliRoundDir, 'fidelity-probe.json'),
+            readFileSync(hostProbePath, 'utf8'),
+          );
+          const plantedNoFlagCli = spawnSync(
+            process.execPath,
+            [
+              checkBin,
+              '--publish-lane',
+              '--context',
+              hostCtxPath,
+              '--review-threads',
+              hostRevPath,
+              '--review-threads-sha256',
+              hostRevSha,
+              cliRoundDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(plantedNoFlagCli.status).toBe(1);
+          expect(plantedNoFlagCli.stdout + plantedNoFlagCli.stderr).toMatch(
+            /must not reside inside the PR-writable artifact directory/,
+          );
 
-        // --help lists --fidelity-probe and --fidelity-probe-sha256 (deferred 555).
-        const helpCli = spawnSync(process.execPath, [checkBin, '--help'], {
-          encoding: 'utf8',
-        });
-        expect(helpCli.status).toBe(0);
-        expect(helpCli.stdout).toContain('--fidelity-probe');
-        expect(helpCli.stdout).toContain('--fidelity-probe-sha256');
+          // --help lists --fidelity-probe and --fidelity-probe-sha256 (deferred 555).
+          const helpCli = spawnSync(process.execPath, [checkBin, '--help'], {
+            encoding: 'utf8',
+          });
+          expect(helpCli.status).toBe(0);
+          expect(helpCli.stdout).toContain('--fidelity-probe');
+          expect(helpCli.stdout).toContain('--fidelity-probe-sha256');
 
-        // Deferred 9151: no spurious "no --review-threads-sha256 binding" warning
-        // when host --context already binds reviewSha256.
-        unlinkSync(join(cliRoundDir, 'fidelity-probe.json'));
-        const boundViaCtxCli = spawnSync(
-          process.execPath,
-          [
-            checkBin,
-            '--publish-lane',
-            '--context',
-            hostCtxPath,
-            '--review-threads',
-            hostRevPath,
-            '--fidelity-probe',
-            hostProbePath,
-            '--fidelity-probe-sha256',
-            probeSha,
-            cliRoundDir,
-          ],
-          { encoding: 'utf8' },
-        );
-        expect(boundViaCtxCli.status, boundViaCtxCli.stdout).toBe(0);
-        expect(boundViaCtxCli.stdout + boundViaCtxCli.stderr).not.toContain(
-          'has no --review-threads-sha256 binding',
-        );
+          // Deferred 9151: no spurious "no --review-threads-sha256 binding" warning
+          // when host --context already binds reviewSha256.
+          unlinkSync(join(cliRoundDir, 'fidelity-probe.json'));
+          const boundViaCtxCli = spawnSync(
+            process.execPath,
+            [
+              checkBin,
+              '--publish-lane',
+              '--context',
+              hostCtxPath,
+              '--review-threads',
+              hostRevPath,
+              '--fidelity-probe',
+              hostProbePath,
+              '--fidelity-probe-sha256',
+              probeSha,
+              cliRoundDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(boundViaCtxCli.status, boundViaCtxCli.stdout).toBe(0);
+          expect(boundViaCtxCli.stdout + boundViaCtxCli.stderr).not.toContain(
+            'has no --review-threads-sha256 binding',
+          );
 
-        // Flag-swallow refusal (`--fidelity-probe --publish-lane` -> exit 2).
-        const flagCli = spawnSync(
-          process.execPath,
-          [checkBin, '--fidelity-probe', '--publish-lane', cliRoundDir],
-          { encoding: 'utf8' },
-        );
-        expect(flagCli.status).toBe(2);
-      } finally {
-        rmSync(hostProbeDir, { recursive: true, force: true });
-        rmSync(cliRoundDir, { recursive: true, force: true });
+          // Flag-swallow refusal (`--fidelity-probe --publish-lane` -> exit 2).
+          const flagCli = spawnSync(
+            process.execPath,
+            [checkBin, '--fidelity-probe', '--publish-lane', cliRoundDir],
+            { encoding: 'utf8' },
+          );
+          expect(flagCli.status).toBe(2);
+        } finally {
+          rmSync(hostProbeDir, { recursive: true, force: true });
+          rmSync(cliRoundDir, { recursive: true, force: true });
+        }
       }
     } finally {
       rmSync(probeTmp, { recursive: true, force: true });
@@ -15915,53 +15977,100 @@ describe('review 6111651489 (round 5) witnesses', () => {
     for (const r11BadCite of [
       `${A} isn't actually verified.`,
       `Confirmed setup, though ${A} isn't actually verified.`,
+      `We haven't actually verified ${A}.`,
       `We will not actually verify ${A}.`,
       `${A} wasn't really checked.`,
+      `${A} is not-verified.`,
+      `${A} is not-yet-verified.`,
+      `not-verified ${A}`,
       `The team did not verify ${A}.`,
       `CI did not run ${A}.`,
       `The external nightly suite did not run ${A}.`,
       `The external nightly suite confirmed setup but did not run ${A}.`,
       `QA never checked ${A}.`,
       `Nobody has verified ${A}.`,
+      `Nobody was able to verify ${A}.`,
+      `Nobody has had time to verify ${A}.`,
+      `No reviewer verified ${A}.`,
       `No one checked the edge case in ${A}.`,
       `None of us actually tested ${A}.`,
       `I have not been able to verify ${A}.`,
+      `I haven't managed to verify ${A}.`,
       `Confirmed setup, though we haven't been able to check ${A}.`,
     ]) {
       expect(reportMentionsReviewFinding(r11BadCite, A, 1, 1), r11BadCite).toBe(
         false,
       );
+      expect(
+        reportMentionsReviewFinding(r11BadCite, A, 1, 1, {
+          requireAffirmative: true,
+        }),
+        `reqAff: ${r11BadCite}`,
+      ).toBe(false);
     }
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}: our fix did not change this behavior.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Confirmed ${A}: the parser did not accept the review payload.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Nobody found any defect in ${A}; verified ${A}.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    // 6. R1-5 acceptance: bilingual pair sharing ONLY a bare file path remains 2 findings
+    for (const r12GoodCite of [
+      `Verified ${A}: our fix did not change this behavior.`,
+      `Confirmed ${A}: the parser did not accept the review payload.`,
+      `Nobody found any defect in ${A}; verified ${A}.`,
+      // Verify-13 Finding 4: single-clause observable witness pinning `found`
+      // inside NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE.
+      `We confirmed nobody found any bug in ${A}.`,
+      // Verify-13 F2a: affirmative "all findings closed" sentence stays cited.
+      `None of the findings in ${A} remain open; verified clean.`,
+      `Verified ${A}. We did not test it on Windows.`,
+    ]) {
+      expect(
+        reportMentionsReviewFinding(r12GoodCite, A, 1, 1, {
+          requireAffirmative: true,
+        }),
+        r12GoodCite,
+      ).toBe(true);
+    }
+    // 6. R1-5 acceptance: bilingual pair sharing ONLY a bare file path or bare
+    //    prose compound (`Retry-After`) remains 2 findings; table row whose
+    //    description opens with `Critical:` reads severity from its `P1` cell -> 1.
     expect(
       extractBlockingFindings(
         '**[P1]** `src/auth.ts` bypasses validation.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `src/auth.ts` 令牌泄漏。\n\n</details>',
       ),
     ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '**[Critical]** codec.ts ignores Retry-After on export retries.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** codec.ts 重试导入会重复创建订单（Retry-After 未处理）。\n\n</details>',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '| Finding | Severity |\n| --- | --- |\n| Critical: `exportNotes` drops notes. | P1 |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现 | 严重度 |\n| --- | --- |\n| `exportNotes` 丢失备注。 | P1 |\n\n</details>',
+      ),
+    ).toHaveLength(1);
+    // 6b. Round-12 R1-1 acceptance:
+    //     - qualified/partial fixed status cell -> 1 (benign `（上一轮）` -> 0)
+    //     - nested blockquote fence closes when quote depth drops -> 1
+    //     - hyphenated identifier `- p1-compat: shim removed.` -> 0
+    expect(
+      extractBlockingFindings(
+        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Auth check | P1 | fixed (partial: Windows still crashes) |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Auth check | P1 | fixed（上一轮） |',
+      ),
+    ).toHaveLength(0);
+    expect(
+      extractBlockingFindings(
+        '> > ```\n> > code\n>\n> - [P1] blocker after nested quote fence',
+      ),
+    ).toHaveLength(1);
+    expect(extractBlockingFindings('- p1-compat: shim removed.')).toHaveLength(
+      0,
+    );
+    expect(
+      extractBlockingFindings(
+        'Enabled p1-compat flag for legacy callers, LGTM.',
+      ),
+    ).toHaveLength(0);
     // 7. Pass-1 audit: reviewSha256=null + fidelityTriggerPaths=null preserves
     //    single-error reviewSha256=null classification for qwen-triage.yml awk.
     const outageErrors = checkArtifacts({

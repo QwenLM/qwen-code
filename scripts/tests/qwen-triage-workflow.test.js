@@ -16523,7 +16523,7 @@ describe('qwen-triage workflow-command containment', () => {
               pullRequest: {
                 latestOpinionatedReviews: { nodes: [] },
                 reviews: {
-                  totalCount: 3,
+                  totalCount: 4,
                   nodes: [
                     {
                       state: 'COMMENTED',
@@ -16550,6 +16550,17 @@ describe('qwen-triage workflow-command containment', () => {
                       submittedAt: '2026-12-01T00:02:00Z',
                       url: 'https://github.com/o/r/pull/1#pullrequestreview-3',
                       body: '\u0085',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // R11-2 (round 12): single ASCII whitespace review body must
+                    // be dropped identically by BOTH raw jq AND reviewState().
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:03:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-4',
+                      body: ' ',
                       author: { login: 'm' },
                       authorAssociation: 'MEMBER',
                       commit: { oid: 'c'.repeat(40) },
@@ -16601,6 +16612,32 @@ describe('qwen-triage workflow-command containment', () => {
       expect(readFileSync(join(ctxDir, 'review-threads.json'), 'utf8')).toBe(
         expectedJson,
       );
+      // Also verify raw jq alone (before Node canonicalization) drops ASCII
+      // whitespace (" ") while preserving U+0085 (NEL), matching reviewState().
+      const jqProg = snippet.match(/jq '([\s\S]*?)'\s*\\/)?.[1];
+      expect(jqProg).toBeTruthy();
+      const asciiPages = [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                ...pages[0].data.repository.pullRequest,
+                reviews: {
+                  totalCount: 3,
+                  nodes:
+                    pages[0].data.repository.pullRequest.reviews.nodes.slice(1),
+                },
+              },
+            },
+          },
+        },
+      ];
+      const rawJqRes = spawnSync('jq', [jqProg], {
+        input: JSON.stringify(asciiPages),
+        encoding: 'utf8',
+      });
+      expect(rawJqRes.status, rawJqRes.stderr).toBe(0);
+      expect(JSON.parse(rawJqRes.stdout)).toEqual(reviewState(asciiPages));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

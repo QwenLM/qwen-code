@@ -3508,7 +3508,7 @@ jobs:
                   | who + {submittedAt, commit: .commit.oid, url, body}],
                  reviewCount: $p[0].reviews.totalCount,
                  reviewBodies: [$p[0].reviews.nodes[]
-                  | select(isMaintainer and (.body | type) == "string" and (.body | length) > 0)
+                  | select(isMaintainer and (.body | type) == "string" and ((.body | gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) | length) > 0)
                   | who + {state, submittedAt, commit: .commit.oid, url, body}],
                  issueCommentCount: $p[0].comments.totalCount,
                  issueComments: [$p[0].comments.nodes[]

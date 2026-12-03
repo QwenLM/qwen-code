@@ -55,6 +55,8 @@ else
 fi
 ```
 
+For transform rounds declaring `transform: "extract-repack"` or `transform: "full-differential-oracle"` (required when the PR touches extract-repack paths), also run the host-held fidelity probe outside the PR-writable directory via `<trusted-clone>/scripts/verify-pr-fidelity-probe.mjs` and append `--fidelity-probe <host-probe-json> --fidelity-probe-sha256 <host-probe-sha>` to the checker invocation above.
+
 It applies the
 consistency rules the publisher enforces in CI. After a published comment,
 when this round registered (watch rounds and comment-backed rounds), complete

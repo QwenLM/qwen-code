@@ -116,7 +116,16 @@ const PYTHON_READ_XATTRS_SCRIPT = [
 
 function readTreeXattrs(rootDir, entries) {
   const rels = [...entries.keys()].sort();
-  if (rels.length === 0) return { supported: true, byRel: {} };
+  if (process.platform !== 'linux') {
+    return {
+      supported: false,
+      unsupportedPlatform: process.platform,
+      byRel: {},
+    };
+  }
+  if (rels.length === 0) {
+    return { supported: true, unsupportedPlatform: null, byRel: {} };
+  }
   for (const py of ['python3', 'python']) {
     const res = spawnSync(py, ['-c', PYTHON_READ_XATTRS_SCRIPT], {
       input: JSON.stringify({ root: rootDir, rels }),
@@ -132,13 +141,13 @@ function readTreeXattrs(rootDir, entries) {
         parsed.byRel &&
         typeof parsed.byRel === 'object'
       ) {
-        return parsed;
+        return { ...parsed, unsupportedPlatform: null };
       }
     } catch {
       // Fall through to unsupported.
     }
   }
-  return { supported: false, byRel: {} };
+  return { supported: false, unsupportedPlatform: null, byRel: {} };
 }
 
 function probeFifoCapability() {
@@ -353,9 +362,16 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   };
 
   // 3. metadata axis (mode/uid/gid + extended attributes)
+  const xattrsUnsupportedPlatform =
+    srcXattrs.unsupportedPlatform ?? dstXattrs.unsupportedPlatform ?? null;
   const xattrsSupported = srcXattrs.supported && dstXattrs.supported;
   let xattrsObservedCount = 0;
   const metadataMismatches = [];
+  if (xattrsUnsupportedPlatform !== null) {
+    metadataMismatches.push(
+      `xattrs-unsupported-platform:${xattrsUnsupportedPlatform} (extended-attribute probing requires Linux)`,
+    );
+  }
   for (const [rel, s] of srcEntries) {
     const d = dstEntries.get(rel);
     if (!d) {
@@ -398,6 +414,9 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     logicalBytes: axisLogicalBytes,
     entriesChecked: srcEntries.size,
     xattrsSupported,
+    ...(xattrsUnsupportedPlatform !== null
+      ? { xattrsUnsupportedPlatform }
+      : {}),
     xattrsObservedCount,
     mismatches: metadataMismatches.length,
     mismatchDetails: metadataMismatches.slice(0, 20),
@@ -576,8 +595,12 @@ function main(argv) {
     const failedAxes = Object.entries(probe.axes)
       .filter(([, v]) => !v.passed)
       .map(([k]) => k);
+    const platformNote = probe.axes.metadata.xattrsUnsupportedPlatform
+      ? `  platform-note   metadata axis extended-attribute probing requires Linux (current platform: ${probe.axes.metadata.xattrsUnsupportedPlatform})\n`
+      : '';
     process.stdout.write(
       `fidelity-probe: ${failedAxes.length === 0 ? 'ok' : `failed (${failedAxes.join(', ')})`}\n` +
+        platformNote +
         `  out             ${resolve(outPath)}\n` +
         `  probe-sha256    ${sha256}\n` +
         `  manifest-sha256 ${probe.manifestSha256}\n`,

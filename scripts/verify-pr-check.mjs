@@ -403,7 +403,7 @@ const LIST_P0_P1_TAG_RE = new RegExp(
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文摘要|中文译文|中文|Chinese(?:\s+(?:summary|translation))?)(?:\s*(?:[—–\-:：].*|[（(][^）)]*[）)]))?\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（))|${EMPHASIS_OPEN_SOURCE}(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?:\\*\\*|__|${'`'}|\\*)?\\s*[:：—–-])`,
+  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–]|$|\\(|（)|\\s+-|-(?=\\s|$)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–]|$|\\(|（)|\\s+-|-(?=\\s|$))|${EMPHASIS_OPEN_SOURCE}(?:阻塞(?:项|问题|缺陷)?|严重(?:缺陷|漏洞)|关键(?:缺陷|漏洞))(?:\\*\\*|__|${'`'}|\\*)?\\s*[:：—–-])`,
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
@@ -501,18 +501,21 @@ const THEMATIC_BREAK_LINE_RE =
 const CITATION_TARGET_SOURCE = String.raw`(?:https?:\/\/[^\s,，.;。；)\]）】]+|\[[^\]]*\]\([^)]*\)|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![\w/])#r\d{6,}(?!\d)|(?:the\s+following\s+)?(?:review|reviews|comment|comments|thread|threads|finding|findings|item|items|issue|issues|point|points)\b|\bthe\s+following\b|第\s*\d+|发现|问题|评论|评审|阻塞项|\b(?:it|them)\b|\b(?:this|that|these|those)\b(?![ \t]+[a-z]))`;
 const NEGATED_CITATION_VERB_SOURCE = String.raw`(?:restate|cite|mention|reference|cover|address|verify|check|test|run|execute|exercise|probe|evaluate|review|validate|confirm|measure|open|read|examine|touch|investigate|look\s+at|include|quote|report|discuss|list|audit|inspect)`;
 const NEGATED_CITATION_OMIT_VERB_SOURCE = String.raw`(?:omits?|omitted|skips?|skipped|ignores?|ignored|excludes?|excluded|leaves?\s+out|left\s+out)`;
-const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|(?:find|found)\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|(?:see|saw)\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
+const NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE = String.raw`(?:reproduc\w*|observ\w*|encounter\w*|trigger\w*|hit|chang\w*|modif\w*|edit\w*|break\w*|broke|alter\w*|patch\w*|regress\w*|introduc\w*|affect\w*|need\w*|mock\w*|stub\w*|skip\w*|omit\w*|ignor\w*|bypass\w*|suppress\w*|find\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?|see\s+(?:any\s+|a\s+|the\s+)?(?:bug|defect|failure|issue|error|regression|problem|bypass|leak|crash)s?)\b`;
 const NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE = String.raw`(?:(?:at|into|on|over|through|up|to)\s+)?(?:(?:the|this|that|these|those|any|all|every|referenced|linked|cited|above|below|prior|previous|earlier|open|resolved|blocking|maintainer|other|remaining|inline|top-level)\s+){0,4}`;
+const NEGATED_CITATION_NEG_QUANT_SUBJECT_SOURCE = String.raw`(?:nobody|no\s+one|none\s+of\s+(?:us|them|the\s+[a-z]+)|no\s+(?:reviewer|verifier|maintainer|author|engineer|developer|member|person|team|agent|bot|runner|harness|job|check|test|suite|ci))`;
+const NEGATED_CITATION_FILLER_SOURCE = String.raw`(?:(?:(?:have|has|had)\s+(?:the\s+)?(?:time|capacity|chance)\s+to|(?:(?:be|been)\s+)?able\s+to|manage[ds]?\s+to|tried\s+to|attempted\s+to|got\s+around\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?`;
+const NEGATED_CITATION_NON_VERB_GUARD_SOURCE = String.raw`(?:in|on|of|from|for|at|with|about|under|within|by|to|against|regarding|remain\w*|stay\w*|are|is|were|was)\b`;
 const NEGATED_CITATION_ACTIVE_RE = new RegExp(
-  String.raw`(?:(?:\b(?:we|i|ci|nobody|no\s+one|(?:this|the|our)\s+(?:report|round|pr|patch|run|check|verifier|agent|team|author|reviewer|runner|harness|pipeline|bot|job|workflow|suite))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|(?:be|been)\s+able\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:nobody|no\s+one|none\s+of\s+(?:us|them|the\s+[a-z]+))\s+(?:(?:has|have|had|will|would|could|can)\s+)?(?:(?:ever|actually|really|yet|fully|directly|truly)\s+){0,2}(?:(?:manage[ds]?\s+to|tried\s+to|attempted\s+to|(?:be|been)\s+able\s+to|got\s+around\s+to)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}(?:(?:have\s+(?:the\s+)?(?:time|capacity|chance)\s+to|(?:be|been)\s+able\s+to|manage\s+to|get\s+(?:a\s+chance\s+)?to)\s+)?(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b(?:nobody|no\s+one|none\s+of\s+(?:us|them|the\s+[a-z]+))\s+(?:(?:has|have|had|will|would|could|can)\s+)?(?:(?:ever|actually|really|yet|fully|directly|truly)\s+){0,2}(?:(?:re-?)?verif(?:y|ied|ies|ying)|(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:ed|d|s|ing)?)\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)(?:\s*[:：—–-]|\b))[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
+  String.raw`(?:(?:\b(?:we|i|ci|nobody|no\s+one|(?:this|the|our)\s+(?:report|round|pr|patch|run|check|verifier|agent|team|author|reviewer|runner|harness|pipeline|bot|job|workflow|suite))\s+(?:(?:did|do|does|have|has|will|would|could|can)\s+not|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|haven['\u2019]t|hasn['\u2019]t|won['\u2019]t|wouldn['\u2019]t|couldn['\u2019]t|can['\u2019]t|cannot|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}${NEGATED_CITATION_FILLER_SOURCE}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b${NEGATED_CITATION_NEG_QUANT_SUBJECT_SOURCE}\s+(?:(?:has|have|had|was|were|will|would|could|can)\s+)?(?:(?:ever|actually|really|yet|fully|directly|truly)\s+){0,2}${NEGATED_CITATION_FILLER_SOURCE}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE}|${NEGATED_CITATION_NON_VERB_GUARD_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:\b(?:unable|not\s+able|failed|fails|failing|refused|declined|forgot|neglected|chose\s+not|decided\s+not|opted\s+not)\s+to\s+(?:(?:actually|really|fully|directly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?\s+${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE})|(?:(?:^\s*|\b(?:but|and|yet|while|though)\s+|[,;—–(（]\s*)not\s+|\b(?:except(?:\s+for)?|excluding|other\s+than)\s+)${NEGATED_CITATION_DIRECT_MODIFIERS_SOURCE}${CITATION_TARGET_SOURCE}|(?:\b(?:does\s+not|doesn['\u2019]t|did\s+not|didn['\u2019]t|do\s+not|don['\u2019]t|have\s+not|haven['\u2019]t|has\s+not|hasn['\u2019]t|will\s+not|won['\u2019]t|would\s+not|wouldn['\u2019]t|could\s+not|couldn['\u2019]t|cannot|can['\u2019]t|never)\s+(?:(?:actually|really|fully|directly|even|ever|yet|truly)\s+){0,2}${NEGATED_CITATION_FILLER_SOURCE}(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:\s+(?:or|and)\s+(?:re-?)?${NEGATED_CITATION_VERB_SOURCE})?\b|\b${NEGATED_CITATION_NEG_QUANT_SUBJECT_SOURCE}\s+(?:(?:has|have|had|was|were|will|would|could|can)\s+)?(?:(?:ever|actually|really|yet|fully|directly|truly)\s+){0,2}${NEGATED_CITATION_FILLER_SOURCE}(?:(?:re-?)?verif(?:y|ied|ies|ying)|(?:re-?)?${NEGATED_CITATION_VERB_SOURCE}(?:ed|d|s|ing)?)\b|\b(?:without\s+(?:restating|citing|mentioning|referencing|covering|addressing|verifying|checking|re-?checking|testing|including|reviewing|opening|reading|looking\s+at)|(?:(?:this\s+(?:report|round)|the\s+(?:report|round)|we|i)\s+(?:intentionally\s+|explicitly\s+)?|intentionally\s+|explicitly\s+)?(?<!\b(?:not|never)\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)(?<!n['\u2019]t\s+(?:(?:actually|really|intentionally|explicitly)\s+)?)${NEGATED_CITATION_OMIT_VERB_SOURCE})\b|\b(?:deferred|postponed|pending(?:\s+(?:verification|review|check|audit)\s+of)?)\b|\b(?:not[\s-]+(?:(?:yet|actually|really|fully)[\s-]+)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated|measured|executed|run)|unverified|untested|unchecked|unreviewed|uninspected|unaddressed|uncited|unmentioned|omitted|skipped|ignored|out\s+of\s+scope)(?:\s*[:：—–-]|\b))[^.;\n]{0,60}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们|我)\s*(?:未|没有|并未|从未|无法|未能|暂未|不)\s*(?!再?复现|发现(?:任何)?(?:缺陷|问题|漏洞|错误)|触发|遇到|重现|修改|改动|更改|跳过|忽略|略过|绕过|屏蔽)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:未|没有|并未|暂未|无法|未能|不)(?:复述|引用|提及|涵盖|覆盖|回应|处理|验证|核验|核实|复核|包含|列出|检查|审阅|查看|打开|实测)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:待验证|待核验|待复核|超出范围)[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|(?:本轮|本报告|报告|我们)\s*(?:跳过|忽略|略过)(?:(?:并|和|与|及)(?:跳过|忽略|略过))?[^。；;\n]{0,30}${CITATION_TARGET_SOURCE}|^\s*(?:本轮|本报告|报告|我们)\s*(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|覆盖|处理|复核)\s*[。.]?\s*$)`,
   'i',
 );
 const NEGATED_CITATION_PASSIVE_RE = new RegExp(
-  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:(?:has|have|had)\s+not|hasn['\u2019]t|haven['\u2019]t|hadn['\u2019]t)\s+(?:(?:yet|actually|really|fully|ever)\s+){0,2}been\s+(?:(?:actually|really|fully|directly|truly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:(?:is|was|were|are|remains?|will\s+not\s+be|won['\u2019]t\s+be|cannot\s+be|can['\u2019]t\s+be|could\s+not\s+be|couldn['\u2019]t\s+be)\s+(?:not\s+)?|(?:isn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|aren['\u2019]t)\s+)(?:(?:yet|actually|really|fully|directly|truly|even|ever)\s+){0,2}(?:(?<=(?:\b(?:not|cannot)|n['\u2019]t)\s+(?:(?:be|yet|actually|really|fully|directly|truly|even|ever)\s+){0,3})(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not\s+(?:(?:yet|actually|really|fully)\s+)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed)|(?:unable|not\s+able|failed|fails|failing)\s+to\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:could|did|do|does|would|will|can)\s+not\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:couldn['\u2019]t|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|won['\u2019]t|can['\u2019]t|cannot)\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
+  String.raw`${CITATION_TARGET_SOURCE}[^.;,，\n]{0,40}(?:\b(?:(?:(?:has|have|had)\s+not|hasn['\u2019]t|haven['\u2019]t|hadn['\u2019]t)\s+(?:(?:yet|actually|really|fully|ever)\s+){0,2}been\s+(?:(?:actually|really|fully|directly|truly)\s+)?(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:(?:is|was|were|are|remains?|will\s+not\s+be|won['\u2019]t\s+be|cannot\s+be|can['\u2019]t\s+be|could\s+not\s+be|couldn['\u2019]t\s+be)\s+(?:not\s+)?|(?:isn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|aren['\u2019]t)\s+)(?:(?:yet|actually|really|fully|directly|truly|even|ever)\s+){0,2}(?:(?<=(?:\b(?:not|cannot)|n['\u2019]t)\s+(?:(?:be|yet|actually|really|fully|directly|truly|even|ever)\s+){0,3})(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|not-(?:(?:yet|actually|really|fully)-)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated|measured|executed|run)|unmentioned|uncited|unaddressed|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|left\s+out|out\s+of\s+scope))\b|[:：—–-]\s*(?:not[\s-]+(?:(?:yet|actually|really|fully)[\s-]+)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|inspected|reviewed|measured|executed|run)|(?:unable|not\s+able|failed|fails|failing)\s+to\s+(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:could|did|do|does|would|will|can)\s+not\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|(?:couldn['\u2019]t|didn['\u2019]t|don['\u2019]t|doesn['\u2019]t|won['\u2019]t|can['\u2019]t|cannot)\s+(?:(?:actually|really|fully|be)\s+){0,2}(?!${NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE})[a-z]+(?:-[a-z]+)?|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|out\s+of\s+scope)\b|(?:未|没有|并未|暂未|无法|未能)(?:验证|核验|核实|复核|覆盖|处理|提及|复述|引用|检查|审阅|实测)|(?:已|被)(?:跳过|忽略|略过))`,
   'i',
 );
 const NEGATED_CITATION_TABLE_STATUS_CELL_RE =
-  /^(?:not\s+(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|inspected|examined|evaluated)|unable\s+to\s+(?:verify|check|test|review)|failed\s+to\s+(?:verify|check|test|review)|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|todo|tbd|out\s+of\s+scope|left\s+out|未验证|未核验|未核实|未复核|未覆盖|未处理|待验证|暂未验证|无法验证|未能验证|跳过|已跳过|被忽略|忽略)$/i;
+  /^(?:not[\s-]+(?:(?:yet|actually|really|fully)[\s-]+)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|inspected|examined|evaluated|measured|executed|run)|unable\s+to\s+(?:verify|check|test|review)|failed\s+to\s+(?:verify|check|test|review)|unverified|untested|unchecked|unreviewed|uninspected|omitted|skipped|ignored|excluded|deferred|pending|todo|tbd|out\s+of\s+scope|left\s+out|未验证|未核验|未核实|未复核|未覆盖|未处理|待验证|暂未验证|无法验证|未能验证|跳过|已跳过|被忽略|忽略)$/i;
 const PASTED_CHECKER_ERROR_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
 // Project-wide test/build/lint commands without a specific file target: kept in
@@ -1804,6 +1807,46 @@ function leadShapeWarnings(text, verdict, label) {
   ];
 }
 
+function normalizeMethodologyHeading(line) {
+  return line
+    .trim()
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:[-*•]\s+|\d+[.)]\s+)+/, '')
+    .replace(/^(\*{1,2}|_{1,2})/, '')
+    .replace(/(\*{1,2}|_{1,2})$/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .trim();
+}
+
+function isMethodologyOpeningLine(
+  line,
+  nextNonBlankLine,
+  { requireBoundaryAfterBareList = false } = {},
+) {
+  if (!/^Methodology\b/i.test(normalizeMethodologyHeading(line))) return false;
+  const trimmed = line.trim();
+  const isList = /^(?:[-*•]\s+|\d+[.)]\s+)/.test(trimmed);
+  if (
+    !isList ||
+    /\*\*Methodology/i.test(trimmed) ||
+    trimmed.includes('**Boundary.**')
+  ) {
+    return (
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^(?:>\s*)+/.test(trimmed) ||
+      /\*\*Methodology/i.test(trimmed) ||
+      /^\d+[.)]\s+/.test(trimmed) ||
+      /^[-*•]\s+Methodology\b/i.test(trimmed)
+    );
+  }
+  if (!requireBoundaryAfterBareList) return true;
+  return (
+    typeof nextNonBlankLine === 'string' &&
+    nextNonBlankLine.trim().startsWith('**Boundary.**')
+  );
+}
+
 /**
  * The Methodology must OPEN with the Boundary line, not merely mention the
  * rule somewhere: a bare token search passes a report that discusses the
@@ -1838,39 +1881,11 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     }
     if (fence === null) prose.push(line);
   }
-  // Locate the Methodology label by its first word after stripping the
-  // shapes a report may wrap it in — blockquote, list marker, ATX hashes,
-  // bold/italic wrapping — so a bold-only "**Methodology**" or a Setext
-  // heading is found, not just the hand-listed ATX/numbered forms.
-  // Strip the outer heading marker before the list marker so an ATX heading
-  // that itself carries a number ("## 8. Methodology") normalises fully
-  // (R12 deferred); a single fixed order missed the nested shape.
-  const normalize = (line) =>
-    line
-      .trim()
-      .replace(/^(?:>\s*)+/, '')
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^(?:[-*]\s+|\d+\.\s+)+/, '')
-      .replace(/^(\*{1,2}|_{1,2})/, '')
-      .replace(/(\*{1,2}|_{1,2})$/, '')
-      .trim();
   const isMethodology = (line, i) => {
-    if (!/^Methodology\b/i.test(normalize(line))) return false;
-    const trimmed = line.trim();
-    const isList = /^(?:[-*]\s+|\d+\.\s+)/.test(trimmed);
-    // Headings (ATX/Setext) and the bold numbered label are always sections.
-    if (
-      !isList ||
-      /\*\*Methodology/i.test(trimmed) ||
-      trimmed.includes(token)
-    ) {
-      return true;
-    }
-    // A bare list bullet ("− Methodology", "1. Methodology") is a section
-    // only when the Boundary line follows it; otherwise it is a table-of-
-    // contents entry and must not claim the section (R11 deferred).
-    const next = prose.slice(i + 1).find((l) => l.trim() !== '');
-    return !!next && next.trim().startsWith(token);
+    const next = prose.slice(i + 1).find((l) => l.trim() !== '') ?? null;
+    return isMethodologyOpeningLine(line, next, {
+      requireBoundaryAfterBareList: true,
+    });
   };
   let idx = prose.findIndex((line, i) => isMethodology(line, i));
   if (idx === -1) {
@@ -1979,25 +1994,9 @@ function extractMethodologyTransform(text) {
     return { present: false, raw: null, normalized: null, conflicting: false };
   }
   const { lines, fenced } = scanMarkdownVisibility(normalizeNewlines(text));
-  const normalizeHeading = (line) =>
-    line
-      .trim()
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^\d+[.)]\s+/, '')
-      .replace(/^[-*•]\s+/, '')
-      .replace(/^\*{1,2}|_{1,2}/g, '')
-      .replace(/^\d+[.)]\s+/, '')
-      .trim();
   const isMethodologyOpening = (line, i) => {
     if (fenced[i]) return false;
-    if (!/^Methodology\b/i.test(normalizeHeading(line))) return false;
-    const trimmed = line.trim();
-    return (
-      /^#{1,6}\s+/.test(trimmed) ||
-      /\*\*Methodology/i.test(trimmed) ||
-      /^\d+[.)]\s+/.test(trimmed) ||
-      /^[-*•]\s+Methodology\s*$/i.test(trimmed)
-    );
+    return isMethodologyOpeningLine(line, null);
   };
   const extractSection = (openIdx, level) => {
     const out = [lines[openIdx]];
@@ -2437,7 +2436,7 @@ function scanMarkdownVisibility(body) {
   const fenced = [];
   let fenceChar = null;
   let fenceLen = 0;
-  let fenceQuoted = false;
+  let fenceQuoteDepth = 0;
   let fenceListIndent = null;
   let inBlockComment = false;
   let inInlineComment = false;
@@ -2448,56 +2447,36 @@ function scanMarkdownVisibility(body) {
   let listItemIndent = null;
   let fenceListContentCol = null;
   let prevQuoted = false;
+  const lineQuoteDepth = (raw) =>
+    (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
 
   const hasNonFencedInlineCloser = (startLine, startCol) => {
     if (rawLines[startLine].indexOf('-->', startCol) !== -1) return true;
     const startQuoted = /^\s*>/.test(rawLines[startLine]);
-    let fChar = null;
-    let fLen = 0;
-    let fQuoted = false;
     for (let j = startLine + 1; j < rawLines.length; j++) {
       const l = rawLines[j];
       const unq = l.replace(/^\s*(?:>\s*)+/, '');
       // An INLINE comment cannot cross a CommonMark paragraph interruption:
       // blank line, ATX heading, thematic break, list item, blockquote start,
       // fenced code block, or GFM table separator all terminate the paragraph.
-      if (fChar === null) {
-        if (unq.trim() === '') return false;
-        if (!startQuoted && /^\s*>/.test(l)) return false;
-        if (
-          /^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|(?:[-*+]\s+|\d+[.)]\s+))/.test(
-            unq,
-          )
-        ) {
-          return false;
-        }
-        const cells = splitMarkdownTableRow(l);
-        if (cells && isMarkdownTableSeparator(l, cells.length)) return false;
+      if (unq.trim() === '') return false;
+      if (!startQuoted && /^\s*>/.test(l)) return false;
+      if (
+        /^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|(?:[-*+]\s+|\d+[.)]\s+))/.test(
+          unq,
+        )
+      ) {
+        return false;
       }
-      if (fChar !== null && fQuoted && !/^\s*>/.test(l)) {
-        fChar = null;
-        fLen = 0;
-        fQuoted = false;
-      }
+      const cells = splitMarkdownTableRow(l);
+      if (cells && isMarkdownTableSeparator(l, cells.length)) return false;
       const fm = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(l);
       if (fm) {
         const rest = l.slice(fm[0].length);
-        if (fChar === null) {
-          if (fm[2][0] !== '`' || !rest.includes('`')) {
-            return false;
-          }
-        } else if (
-          fm[2][0] === fChar &&
-          fm[2].length >= fLen &&
-          rest.trim() === ''
-        ) {
-          fChar = null;
-          fLen = 0;
-          fQuoted = false;
-          continue;
+        if (fm[2][0] !== '`' || !rest.includes('`')) {
+          return false;
         }
       }
-      if (fChar !== null) continue;
       if (l.includes('-->')) return true;
     }
     return false;
@@ -2517,10 +2496,15 @@ function scanMarkdownVisibility(body) {
       continue;
     }
 
-    if (fenceChar !== null && fenceQuoted && !/^\s*>/.test(line)) {
+    const curQuoteDepth = lineQuoteDepth(line);
+    if (
+      fenceChar !== null &&
+      fenceQuoteDepth > 0 &&
+      curQuoteDepth < fenceQuoteDepth
+    ) {
       fenceChar = null;
       fenceLen = 0;
-      fenceQuoted = false;
+      fenceQuoteDepth = 0;
       fenceListIndent = null;
       fenceListContentCol = null;
     }
@@ -2574,7 +2558,7 @@ function scanMarkdownVisibility(body) {
       if (siblingCloses || dedentCloses) {
         fenceChar = null;
         fenceLen = 0;
-        fenceQuoted = false;
+        fenceQuoteDepth = 0;
         fenceListIndent = null;
         fenceListContentCol = null;
         listContentCol = 0;
@@ -2622,7 +2606,7 @@ function scanMarkdownVisibility(body) {
             }
             fenceChar = marker[0];
             fenceLen = marker.length;
-            fenceQuoted = prefix.includes('>');
+            fenceQuoteDepth = (prefix.match(/>/g) ?? []).length;
             const insideListItem =
               isListFence ||
               (listContentCol > 0 && unquotedIndent >= listContentCol);
@@ -2646,7 +2630,7 @@ function scanMarkdownVisibility(body) {
           const wasListFence = fenceListIndent !== null;
           fenceChar = null;
           fenceLen = 0;
-          fenceQuoted = false;
+          fenceQuoteDepth = 0;
           fenceListIndent = null;
           fenceListContentCol = null;
           if (!wasListFence) {
@@ -3659,17 +3643,15 @@ function extractBlockingFindingsFromSection(
           !hasNonTerminalGeneralStatus &&
           atCommitTerminal &&
           (decidingAtCols.length > 0 || hasTerminalGeneralStatus);
-        // R1-1: a disposition row whose description cell still asserts an
-        // ongoing/contradictory defect (`replay still double-charges on main`,
-        // `remains open`, `unfixed`, `重放仍会重复扣款`) must NOT be exempted
-        // as resolved even if its Status cell says `fixed`, while historical
-        // bug titles (`Login fails on empty password | P1 | fixed`) stay exempt.
+        // R1-1: a disposition row whose description OR status cell still
+        // asserts an ongoing/contradictory/partial defect (`replay still
+        // double-charges on main`, `fixed (partial: Windows still crashes)`,
+        // `重放仍会重复扣款`) must NOT be exempted as resolved, while
+        // historical bug titles (`Login fails on empty password | P1 | fixed`)
+        // and benign status notes (`fixed（上一轮）`, `fixed (in abc1234)`)
+        // stay exempt.
         const hasActiveDefectInRow = cells.some((cell, idx) => {
-          if (
-            severityCellIndices.has(idx) ||
-            countCols.includes(idx) ||
-            statusCols.includes(idx)
-          ) {
+          if (severityCellIndices.has(idx) || countCols.includes(idx)) {
             return false;
           }
           const cleaned = normalizeFullwidthSeverity(
@@ -3678,6 +3660,11 @@ function extractBlockingFindingsFromSection(
             /\b(?:no\s+longer|(?:does|did|do|can|could)\s+not|(?:doesn['\u2019]t|didn['\u2019]t|don['\u2019]t|can['\u2019]t|cannot|never))\s+[a-z-]+(?:\s+[a-z-]+)?\b/gi,
             ' ',
           );
+          if (statusCols.includes(idx)) {
+            return /\b(?:partial(?:ly)?|incomplete|only\s+(?:on|for|partially)|except|caveat|wip|todo|tbd|pending|still\b(?!\s+(?:pass\w*|work\w*|green|clean|safe|ok|valid|enforced|guarded|fixed|resolved|holds?|good)\b)|reopen(?:ed|s|ing)?|unfixed|unresolved|unpatched|persists?|crash(?:es|ed|ing)?|fail(?:s|ed|ing)?|broken|not\s+(?:yet\s+)?(?:fixed|resolved|addressed|patched|remediated))\b|(?:部分|仅限|仍(?:然|在|会|可|旧)?(?!正常|通过|有效|成立|保持正常|安全|已修复)|依然(?!正常|通过|有效|安全)|尚未修复|未修复|未解决|未打补丁|漏洞仍在|待修|重开)/i.test(
+              cleaned,
+            );
+          }
           return /\b(?:still\b(?!\s+(?:pass\w*|work\w*|green|clean|safe|ok|valid|enforced|guarded|fixed|resolved|holds?|good)\b)|reopen(?:ed|s|ing)?\b|unfixed\b|unresolved\b|unpatched\b|remains?\s+(?:open|broken|unfixed|unresolved|unpatched|exploitable|failing|present|reproducible)\b|persists?\b|not\s+(?:yet\s+)?(?:fixed|resolved|addressed|patched|remediated)\b)|(?:仍(?:然|在|会|可|旧)?(?!正常|通过|有效|成立|保持正常|安全|已修复)|依然(?!正常|通过|有效|安全)|尚未修复|未修复|未解决|未打补丁|漏洞仍在|重开)/i.test(
             cleaned,
           );
@@ -3751,6 +3738,7 @@ function extractBlockingFindingsFromSection(
               genericIdCols,
               nonIdentityCols: rowNonIdentityCols,
               referenceCols,
+              severityCellIndices,
             },
           });
           if (isPureCountSummaryRow) {
@@ -4849,10 +4837,29 @@ function buildFindingRecord(
 ) {
   const firstLine = excerptLine ?? rawText.split('\n')[0] ?? rawText;
   const normalizedFirstLine = normalizeFullwidthSeverity(firstLine);
-  const severityMatch = /\b(P0|P1|Critical|Blocker)\b/i.exec(
-    normalizedFirstLine,
-  );
-  const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
+  // R1-5: when a Markdown table row has a dedicated severity cell (from a
+  // Severity header or standalone severity cell), read the row's severity from
+  // that cell first so a description starting with `Critical: ...` does not
+  // override the row's own `P1` cell and mint a duplicate against its mirror.
+  let severity = null;
+  if (tableMeta?.severityCellIndices && Array.isArray(tableMeta.cells)) {
+    for (const idx of tableMeta.severityCellIndices) {
+      const cell = normalizeFullwidthSeverity(
+        normalizeTableCellToken(tableMeta.cells[idx] ?? ''),
+      );
+      const cellMatch = /\b(P0|P1|Critical|Blocker)\b/i.exec(cell);
+      if (cellMatch) {
+        severity = cellMatch[1].toUpperCase();
+        break;
+      }
+    }
+  }
+  if (severity === null) {
+    const severityMatch = /\b(P0|P1|Critical|Blocker)\b/i.exec(
+      normalizedFirstLine,
+    );
+    severity = severityMatch ? severityMatch[1].toUpperCase() : null;
+  }
   const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
   const collected = collectFindingIdentity(rawText, tableMeta);
@@ -4890,12 +4897,15 @@ function buildFindingRecord(
     }
   }
   // Keep explicit path prefixes (`./package.json`, `././a.json`, `../a.ts`,
-  // `/a.ts`, `.github/workflows/ci.yml`) intact and block re-matching bare
-  // basenames inside a path (`./package.json` must not also emit `package.json`).
+  // `/a.ts`, `.github/workflows/ci.yml`) and code-shaped tokens (paths with
+  // `/`, dotted filenames/members, underscored identifiers, digits) intact,
+  // while skipping bare un-backticked pure-letter hyphenated prose compounds
+  // like `Retry-After` or `fail-open` so unrelated defects cannot merge on them.
   for (const m of withoutUrls.matchAll(
     /(?<![A-Za-z0-9_./\\-])(?:\.{1,2}\/|\/|\.[A-Za-z0-9_-]+\/)+(?:(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]|\.\.?)\/)*[A-Za-z0-9._-]*[A-Za-z0-9_-]|(?<![A-Za-z0-9_./\\-])[A-Za-z][A-Za-z0-9]*(?:(?:\/(?:\.\.?\/)*|[._/-])[A-Za-z0-9]+)+\b/g,
   )) {
     const tok = m[0].toLowerCase();
+    if (/^[a-z]+(?:-[a-z]+)+$/i.test(tok)) continue;
     if (isPairingToken(tok)) {
       tokens.add(tok);
       descriptionTokens.add(tok);
@@ -5472,7 +5482,6 @@ export function extractBlockingReviewItems(
 ) {
   const errors = [];
   const items = [];
-  const truncations = [];
   const hardTruncations = [];
   const windowTruncations = [];
   const knownUrls = new Set();
@@ -5480,7 +5489,6 @@ export function extractBlockingReviewItems(
     return {
       errors: ['--review-threads snapshot must be a JSON object'],
       items,
-      truncations,
       hardTruncations,
       windowTruncations,
       knownUrls: [],
@@ -5505,7 +5513,6 @@ export function extractBlockingReviewItems(
     return {
       errors,
       items,
-      truncations,
       hardTruncations,
       windowTruncations,
       knownUrls: [],
@@ -5517,7 +5524,6 @@ export function extractBlockingReviewItems(
     reviewData.issueCommentCount > GRAPHQL_WINDOW_LIMIT
   ) {
     const msg = `issueComments truncated (${reviewData.issueCommentCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`;
-    truncations.push(msg);
     windowTruncations.push({ kind: 'issueComments', message: msg });
   }
   if (
@@ -5528,7 +5534,6 @@ export function extractBlockingReviewItems(
       ? reviewData.reviewBodies.length
       : 0;
     const msg = `reviews truncated (${reviewData.reviewCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`;
-    truncations.push(msg);
     // Only hard-refuse when maintainer review bodies themselves fill the
     // 100-item GraphQL window; excess empty/bot reviews above 100 are disclosed
     // as a warning rather than permanently deadlocking merge-ready.
@@ -5675,7 +5680,6 @@ export function extractBlockingReviewItems(
           ? thread.comments[0].url
           : (thread.path ?? 'unknown thread');
       const msg = `review thread ${firstUrl} truncated (${thread.comments.length} of ${thread.commentCount} comments fetched)`;
-      truncations.push(msg);
       hardTruncations.push(msg);
     }
     // R8-2: structural reopen — a resolved thread with ANY later maintainer
@@ -5774,7 +5778,6 @@ export function extractBlockingReviewItems(
   return {
     errors,
     items,
-    truncations,
     hardTruncations,
     windowTruncations,
     knownUrls: [...knownUrls],
@@ -5792,7 +5795,6 @@ export function checkReviewThreads(
     return {
       errors: ['--review-threads is not valid JSON'],
       items: [],
-      truncations: [],
       hardTruncations: [],
       windowTruncations: [],
       knownUrls: [],
@@ -6500,17 +6502,17 @@ function scopedCitationBlockForLine(
 }
 
 const EVASIVE_CITATION_NEGATION_RE =
-  /\b(?:timed?\s*out|timeout|blocked\s+by|needs?\s+follow-?up|punt(?:ed|ing)?\s+on|held\s+off\s+on|left\b[^.;\n]{0,40}\bfor\s+later|no\s+time\s+to|ran\s+out\s+of\s+time|in\s+passing|untested|unverified|unchecked|unreviewed|unmeasured|out\s+of\s+scope|not\s+applicable|n\/a|todo|tbd|regarding|(?:will|going\s+to|plan(?:s|ning)?\s+to|intend(?:s|ing)?\s+to|should)\s+(?:re-?)?(?:check|verify|test|reproduce|fix|resolve|review|address|cover|audit|probe|inspect)|(?:assume(?:d|s|ing)?|probably|likely|looks?|seems?|appears?)\s+(?:to\s+be\s+)?(?:fixed|resolved|clean|ok|fine|pass(?:ed|ing)?|no\s+(?:defect|bug|issue)|not[- ]reproduc\w*))\b|超时|来不及|留待后续|暂缓|未实测|未测|稍后验证|待验证|不适用/i;
+  /\b(?:timed?\s*out|timeout|blocked\s+by|needs?\s+follow-?up|punt(?:ed|ing)?\s+on|held\s+off\s+on|left\b[^.;\n]{0,40}\bfor\s+later|no\s+time\s+to|ran\s+out\s+of\s+time|in\s+passing|not-(?:(?:yet|actually|really|fully)-)?(?:verified|checked|re-?checked|tested|covered|addressed|cited|mentioned|restated|reviewed|opened|read|inspected|examined|evaluated|measured|executed|run)|untested|unverified|unchecked|unreviewed|unmeasured|out\s+of\s+scope|not\s+applicable|n\/a|todo|tbd|regarding|(?:will|going\s+to|plan(?:s|ning)?\s+to|intend(?:s|ing)?\s+to|should)\s+(?:re-?)?(?:check|verify|test|reproduce|fix|resolve|review|address|cover|audit|probe|inspect)|(?:assume(?:d|s|ing)?|probably|likely|looks?|seems?|appears?)\s+(?:to\s+be\s+)?(?:fixed|resolved|clean|ok|fine|pass(?:ed|ing)?|no\s+(?:defect|bug|issue)|not[- ]reproduc\w*))\b|超时|来不及|留待后续|暂缓|未实测|未测|稍后验证|待验证|不适用/i;
 
 // R1-4 / F8 fail-closed affirmative cue: a citation's OWN sentence (or table
 // row / non-hedged parent bullet header) must carry explicit verification,
 // measurement, or resolution evidence — never satisfied by link labels like
-// `[verified](url)`, negated words (`not verified`), future promises (`will
-// check`), speculative guesses (`assumed fixed`), or an unrelated later
-// sentence (`The build ran clean.`).
+// `[verified](url)`, negated words (`not verified`, `not-verified`), future
+// promises (`will check`), speculative guesses (`assumed fixed`), or an
+// unrelated later sentence (`The build ran clean.`).
 const AFFIRMATIVE_CITATION_CUE_RE = new RegExp(
   [
-    String.raw`(?<!\b(?:not|never|will|should|probably|likely)\s+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)\s+){0,2})(?<!n['\u2019]t\s+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)\s+){0,2})\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
+    String.raw`(?<!\b(?:not|never|will|should|probably|likely)[\s-]+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)[\s-]+){0,2})(?<!n['\u2019]t\s+(?:(?:actually|really|fully|directly|yet|even|ever|truly|be|been|have)\s+){0,2})\b(?:verif(?:y|ied|ies|ying)|confirm(?:ed|s|ing)?|check(?:ed|s|ing)?|re-?check(?:ed|s|ing)?|test(?:ed|s|ing)?|re-?test(?:ed|s|ing)?|prob(?:e|ed|es|ing)|audit(?:ed|s|ing)?|measur(?:e|ed|es|ing)|validat(?:e|ed|es|ing)|exercis(?:e|ed|es|ing)|corroborat(?:e|ed|es|ing)|fix(?:ed|es)?|resolv(?:e|ed|es)|clos(?:e|ed)|address(?:ed|es)|cover(?:ed|s)|discharg(?:e|ed|es)|reproduc(?:e|ed|es)|not[- ]reproduc(?:e|ed)|did\s+not\s+reproduce|unable\s+to\s+reproduce|failed\s+to\s+reproduce|no\s+longer\s+reproduc\w*|pass(?:ed|es)?|ok|green|clean|clear|killed|holds|enforced|guarded|witness(?:ed)?|evidence|no\s+(?:defect|bug|regression|issue)|a\/b|re-?ran|ran|executed)\b`,
     String.raw`(?:已验证|验证|已核验|核验|已核实|核实|已确认|确认|已修复|修复|已解决|解决|已复核|复核|已实测|实测|已测试|测试|已覆盖|覆盖|已关闭|已处理|未复现|不再复现|没有再?复现|通过|正常|无缺陷|无回归|击杀|实证)`,
   ].join('|'),
   'i',
@@ -7554,13 +7556,18 @@ export function checkArtifacts({
             kind === 'issueComments'
               ? /(?:\b(?:issue\s*comments?|top[- ]level\s+comments?|comments?)\b|评论)/i
               : /(?:\b(?:formal\s+)?reviews?\b|\breview\s+bod(?:y|ies)\b|评审|复评)/i;
-          const boundRe = /(?:\b100\b|最新\s*100)/i;
-          // Co-occurrence of a subject word and `100` certifies nothing: the
-          // entry must also state the TRUNCATION the checker detected, in the
-          // same entry, so a bullet about a "100-line fixture" cannot stand in
-          // for "104 comments were truncated to the latest 100".
-          const truncationRe =
-            /(?:truncat\w*|snapshot\w*|only\s+the\s+latest|latest\s+100|not\s+(?:been\s+)?(?:read|fetched|reviewed)|仅|只|快照|截断|未(?:被)?(?:读取|抓取|复核))/i;
+          const boundRe = new RegExp(
+            `(?:\\b${GRAPHQL_WINDOW_LIMIT}\\b|最新\\s*${GRAPHQL_WINDOW_LIMIT})`,
+            'i',
+          );
+          // Co-occurrence of a subject word and `GRAPHQL_WINDOW_LIMIT` certifies
+          // nothing: the entry must also state the TRUNCATION the checker
+          // detected, in the same entry, so a bullet about a "100-line fixture"
+          // cannot stand in for "104 comments were truncated to the latest 100".
+          const truncationRe = new RegExp(
+            `(?:truncat\\w*|snapshot\\w*|only\\s+the\\s+latest|latest\\s+${GRAPHQL_WINDOW_LIMIT}|not\\s+(?:been\\s+)?(?:read|fetched|reviewed)|仅|只|快照|截断|未(?:被)?(?:读取|抓取|复核))`,
+            'i',
+          );
           return notCoveredSection
             .split(/\n\s*\n|\n(?=\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+))/)
             .some(
