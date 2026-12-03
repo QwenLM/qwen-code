@@ -990,20 +990,27 @@ export async function refreshWorkspaceSessionPrStates(
       // The list leg may already have named this sweep's repository: pass it
       // into the FIRST call, so a workspace that resolves nothing does not pay
       // a second doomed placeholder spawn every tick. A port-bearing selector
-      // cannot serve this leg at all (`gh api --hostname` rejects a port).
+      // cannot serve this leg at all (`gh api --hostname` rejects a port), and
+      // then the placeholder call is skipped too: the workspace resolves no
+      // repository, so `{owner}`/`{repo}` would fail the same way, and the
+      // recovery below cannot re-pick because the list leg already consumed
+      // this sweep's window slot. Retirement stays blocked by the port-kept
+      // guard, so nothing is converged from a query that never ran.
       const knownRepo = portlessSelector(fallbackRepo);
-      const knownNumbers =
-        knownRepo === undefined ? issueNumbers : scopeTo(knownRepo);
+      // No addressable repository means no scoped numbers: leaving the full
+      // list here would let the branch below fire with `repo: undefined` and
+      // report a failure against an undefined selector.
+      const knownNumbers = knownRepo === undefined ? [] : scopeTo(knownRepo);
       // Call shape stays three-argument when no repository is named, so a
       // healthy workspace's call is indistinguishable from the pre-fallback one.
       let issuesResult: FetchGitHubPullRequestIssuesResult | undefined;
-      if (knownRepo === undefined) {
+      if (knownRepo === undefined && fallbackRepo === undefined) {
         issuesResult = await fetchGitHubPullRequestIssues(
           runtime.workspaceCwd,
           runtime.env.effectiveEnv,
           issueNumbers,
         );
-      } else if (knownNumbers.length > 0) {
+      } else if (knownRepo !== undefined && knownNumbers.length > 0) {
         issuesResult = await fetchGitHubPullRequestIssues(
           runtime.workspaceCwd,
           runtime.env.effectiveEnv,

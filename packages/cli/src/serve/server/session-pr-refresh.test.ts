@@ -1665,8 +1665,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
         repo: 'ghe.corp.example:8443/o/r',
       },
     );
-    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
-    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]).toHaveLength(3);
+    // The placeholder call is skipped as well: this workspace resolves no
+    // repository, so `{owner}`/`{repo}` would fail exactly as the port-bearing
+    // selector does. Spending a spawn on it every tick buys nothing.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
     // A port-bearing window is not "unresolvable": the listing serves it.
     expect(result.repoUnresolved).toBeUndefined();
     expect(result.fallbackRepoConsumed).toBe(1);
@@ -1946,10 +1948,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
     const merged = entries.find((entry) => entry.number === 42);
     expect(merged?.state).toBe('merged');
     expect(merged?.issues).toBeUndefined();
-    // No issue lookup was addressed at all: every call stays three-argument.
-    for (const call of fetchGitHubPullRequestIssuesMock.mock.calls) {
-      expect(call).toHaveLength(3);
-    }
+    // Not even the placeholder call: this workspace resolves no repository, so
+    // `{owner}`/`{repo}` would fail exactly as the port-bearing selector does,
+    // and the recovery block cannot re-pick a slot the list leg consumed.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
   });
 
   it('reports an unresolvable workspace on the merged-only issue path', async () => {
