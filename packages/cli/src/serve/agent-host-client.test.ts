@@ -23,8 +23,10 @@ import {
   isAgentHostConnectionRunning,
   isCancellation,
   isRevocation,
+  markRemoteQwenTurn,
   MAX_CONCURRENT_HOST_TURNS,
   sessionSendServerFor,
+  settleRemoteQwenTurn,
   startAgentHostConnection,
   stopAgentHostConnection,
 } from './agent-host-client.js';
@@ -40,6 +42,8 @@ import {
   AGENT_HOST_ENROLLMENT_UNAVAILABLE,
   AGENT_HOST_REPLACEMENT_REQUIRED,
 } from '@qwen-code/qwen-code-core/agents/workspace-agents/types.js';
+import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 
 const { getAdapter, openRelay, hasRelay } = vi.hoisted(() => ({
   getAdapter: vi.fn<(...args: unknown[]) => AgentAdapter>(),
@@ -447,6 +451,36 @@ it('plans the qwen hidden session id when the coordinator has none', async () =>
     await vi.waitFor(() => expect(coordinator.results).toHaveLength(1));
     expect(nativeSessionId).toMatch(/^[0-9a-f-]{36}$/);
   });
+});
+
+it('writes remote Qwen turn bindings under the workspace runtime dir', async () => {
+  let dirDuringWrite: string | undefined;
+  const writeMock = vi.mocked(updateSessionAgents);
+  writeMock.mockImplementation(async () => {
+    dirDuringWrite = Storage.getRuntimeBaseDir();
+    return {} as Awaited<ReturnType<typeof updateSessionAgents>>;
+  });
+  try {
+    const sessionRuntimeBaseDir = path.join(os.tmpdir(), 'host-runtime-dir');
+    const hostTurn = assignment('run-1', { program: 'qwen' });
+    const workspaceCwd = path.join(os.tmpdir(), 'host-workspace');
+
+    await markRemoteQwenTurn(
+      workspaceCwd,
+      hostTurn,
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      sessionRuntimeBaseDir,
+    );
+    expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
+
+    dirDuringWrite = undefined;
+    await settleRemoteQwenTurn(workspaceCwd, hostTurn, sessionRuntimeBaseDir);
+    expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
+  } finally {
+    writeMock.mockImplementation(
+      async () => ({}) as Awaited<ReturnType<typeof updateSessionAgents>>,
+    );
+  }
 });
 
 it('keeps a qwen binding relay across its run and closes it with the connection', async () => {

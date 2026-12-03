@@ -441,6 +441,7 @@ export interface AgentHostRestoreRuntime {
   workspaceId?: string;
   workspaceGeneration?: string;
   generationGuard?: WorkspaceGenerationGuard;
+  sessionRuntimeBaseDir?: string;
 }
 
 export interface AgentHostRestoreOptions {
@@ -507,6 +508,7 @@ export async function restoreAgentHostConnections(
             ...record,
             bridge: runtime.bridge,
             workspaceCwd: runtime.workspaceCwd,
+            sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
             ...(runtime.workspaceId
               ? { localWorkspaceId: runtime.workspaceId }
               : {}),

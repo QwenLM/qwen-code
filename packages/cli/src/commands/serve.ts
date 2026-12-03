@@ -1434,6 +1434,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
             serverUrl: hostTarget.serverUrl,
             workspaceId: hostTarget.workspaceId,
             workspaceCwd: runtime.workspaceCwd,
+            sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
             allowHttp: argv['agent-host-allow-http'] === true,
             generationGuard: runtime.generationGuard,
             ...(hostTarget.token ? { enrollmentToken: hostTarget.token } : {}),

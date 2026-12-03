@@ -45,6 +45,7 @@ import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { sessionAgentNativeSessionId } from '../runtime/agent-session-source.js';
+import { runWithWorkspaceRuntimeStorage } from './workspace-runtime-storage.js';
 import {
   AGENT_HOST_ALREADY_ENROLLED,
   AGENT_HOST_CREDENTIAL_REJECTED,
@@ -122,6 +123,8 @@ export interface AgentHostConnectionOptions {
   allowHttp?: boolean;
   name?: string;
   generationGuard?: WorkspaceGenerationGuard;
+  /** Host workspace's runtime output root, so hidden-session bindings land where the read-only remote-session projection reads them. */
+  sessionRuntimeBaseDir?: string;
 }
 
 export function normalizeServerUrl(value: string, allowHttp = false): string {
@@ -1555,6 +1558,7 @@ async function connectAgentHost(
           options.workspaceCwd,
           assignment,
           nativeSessionId,
+          options.sessionRuntimeBaseDir,
         );
         remoteQwenBound = true;
       }
@@ -1644,11 +1648,14 @@ async function connectAgentHost(
       stop.signal.removeEventListener('abort', stopTurn);
       relay?.close();
       if (remoteQwenBound) {
-        await settleRemoteQwenTurn(options.workspaceCwd, assignment).catch(
-          (error: unknown) =>
-            writeStderrLine(
-              `qwen serve: could not settle remote agent binding for run ${assignment.runId}: ${extractErrorMessage(error)}`,
-            ),
+        await settleRemoteQwenTurn(
+          options.workspaceCwd,
+          assignment,
+          options.sessionRuntimeBaseDir,
+        ).catch((error: unknown) =>
+          writeStderrLine(
+            `qwen serve: could not settle remote agent binding for run ${assignment.runId}: ${extractErrorMessage(error)}`,
+          ),
         );
       }
       for (const waiter of turn.waiters.values()) {
@@ -1850,54 +1857,69 @@ async function connectAgentHost(
   return { recorded };
 }
 
+function withHostRuntimeStorage<T>(
+  sessionRuntimeBaseDir: string | undefined,
+  fn: () => T,
+): T {
+  return sessionRuntimeBaseDir === undefined
+    ? fn()
+    : runWithWorkspaceRuntimeStorage({ sessionRuntimeBaseDir }, fn);
+}
+
 /**
  * Bind a coordinator's `qwen` turn to this Host's hidden agent session (see
  * `SessionAgentBinding.remotePersona`). The run entry has no lease: from this
  * daemon's point of view the turn executes locally.
  */
-async function markRemoteQwenTurn(
+export async function markRemoteQwenTurn(
   workspaceCwd: string,
   assignment: HostTurnAssignment,
   nativeSessionId: string,
+  sessionRuntimeBaseDir?: string,
 ): Promise<void> {
   const agentId = assignment.agent.agentId;
-  await updateSessionAgents(workspaceCwd, assignment.sessionId, (file) => {
-    file.bindings[agentId] = {
-      ...file.bindings[agentId],
-      agentId,
-      nativeSessionId,
-      remotePersona: {
-        name: assignment.agent.name,
-        ...(assignment.agent.instructions
-          ? { instructions: assignment.agent.instructions }
-          : {}),
-        ...(assignment.agent.model ? { model: assignment.agent.model } : {}),
-      },
-    };
-    file.runs = file.runs.filter((run) => run.id !== assignment.runId);
-    file.runs.push({
-      id: assignment.runId,
-      agentId,
-      status: 'running',
-      triggerRecordIds: [],
-      chainDepth: 0,
-      createdAt: Date.now(),
-      startedAt: Date.now(),
-      attempts: assignment.attempt,
-    });
-  });
+  await withHostRuntimeStorage(sessionRuntimeBaseDir, () =>
+    updateSessionAgents(workspaceCwd, assignment.sessionId, (file) => {
+      file.bindings[agentId] = {
+        ...file.bindings[agentId],
+        agentId,
+        nativeSessionId,
+        remotePersona: {
+          name: assignment.agent.name,
+          ...(assignment.agent.instructions
+            ? { instructions: assignment.agent.instructions }
+            : {}),
+          ...(assignment.agent.model ? { model: assignment.agent.model } : {}),
+        },
+      };
+      file.runs = file.runs.filter((run) => run.id !== assignment.runId);
+      file.runs.push({
+        id: assignment.runId,
+        agentId,
+        status: 'running',
+        triggerRecordIds: [],
+        chainDepth: 0,
+        createdAt: Date.now(),
+        startedAt: Date.now(),
+        attempts: assignment.attempt,
+      });
+    }),
+  );
 }
 
-async function settleRemoteQwenTurn(
+export async function settleRemoteQwenTurn(
   workspaceCwd: string,
   assignment: HostTurnAssignment,
+  sessionRuntimeBaseDir?: string,
 ): Promise<void> {
-  await updateSessionAgents(workspaceCwd, assignment.sessionId, (file) => {
-    for (const run of file.runs) {
-      if (run.id === assignment.runId && run.status === 'running') {
-        run.status = 'completed';
-        run.endedAt = Date.now();
+  await withHostRuntimeStorage(sessionRuntimeBaseDir, () =>
+    updateSessionAgents(workspaceCwd, assignment.sessionId, (file) => {
+      for (const run of file.runs) {
+        if (run.id === assignment.runId && run.status === 'running') {
+          run.status = 'completed';
+          run.endedAt = Date.now();
+        }
       }
-    }
-  });
+    }),
+  );
 }
