@@ -104,12 +104,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // stay 713 / 1,713 (2,235,189 / 2,236,189).
 // Main at 0155cf6e (run 46684028451) and PR #18765's merged tree (run
 // 46689967545) both measure 2,186,081 injected JS bytes with 1,930,296 CSS
-// bytes. Merging origin/main (4e151380dc5) with sidebar multiselect bulk-delete
+// bytes. Merging origin/main (3604e0164e5) with sidebar multiselect bulk-delete
 // and select-all i18n keys (#18922, 8 keys; third-party input mix unchanged,
-// component CSS unchanged at 1,930,296 bytes, FORBIDDEN_DOCUMENT_INPUTS passes)
-// measures 2,188,040 injected JS bytes; retain the derived 713 / 1,713 byte
-// warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_188_040;
+// component CSS 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
+// 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
+// ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_651;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
