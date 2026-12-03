@@ -242,6 +242,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
+ 'scheduled_task_multi_delivery',
  'multi_workspace_sessions', 'multi_workspace_session_rewind',
  'multi_workspace_session_shell', 'persistent_workspace_registration',
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
@@ -1653,6 +1654,40 @@ levels may include additive `daemon.runId`, `daemon.logMode`, and
 `logDroppedBytes` for authenticated operators. Degraded file logging adds the
 path-free `daemon_log_degraded` warning to the normal status rollup.
 
+#### Scheduled-task delivery
+
+`scheduled_task_multi_delivery` advertises `deliveries` on the primary
+`/scheduled-tasks` routes and the qualified
+`/workspaces/:workspace/scheduled-tasks` routes. Every task view includes the
+`deliveries` array. An empty array (`deliveries: []`) means delivery is off.
+A task with exactly one destination also includes the legacy `delivery` object.
+Check the capability before sending `deliveries` because older daemons ignore
+the field.
+
+POST and PATCH accept `deliveries` as an array of zero to 16 `delivery`
+objects, with at most one destination per Channel instance in the task's
+workspace. Passing both fields or an invalid list returns HTTP 400 with
+`channel_delivery_invalid`. A non-empty list requires a persistent session.
+On PATCH, omitting both fields preserves the saved destinations and
+`deliveries: []` clears them. The legacy `delivery` object and PATCH
+`delivery: null` remain usable for tasks with at most one destination. A
+legacy delivery write to a task with multiple destinations returns HTTP 409
+with `scheduled_task_multi_delivery_required`.
+
+When cron runs a task with multiple destinations, the daemon authorizes
+the complete saved set once and attempts each send independently in the
+task's workspace. The daemon submits one worker request at a time per batch.
+Each request has its own 30-second IPC timeout. Once the last attempt
+settles, an authorized multi-destination run emits a
+`channel_delivery_result` event per destination with its own `deliveryId`
+and `channelName`, and the same `taskId` and `firedAt` across the events.
+If the final text is empty, each result is `skipped` and no worker is called.
+A failed send leaves the other attempts and the agent run result independent.
+Use `channelName` when present to associate a result with a Channel. Older
+daemons, single-destination deliveries, and run-level failures can omit it.
+When a batch fails authorization, the daemon warning omits the structured
+`taskId`, `firedAt`, and `channelName` fields.
+
 ### `GET /capabilities`
 
 ```json
@@ -2950,15 +2985,20 @@ optional and fall back to a flat list when they are absent.
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
-model's `create_sub_session`. Each is `{ kind: "session", id, sessionId,
+model's `create_sub_session`, and the model's `first-turn` launches. A
+`first-turn` record can stay `running` after the tool's five-minute wait,
+until the target's turn ends or the observation limit expires.
+Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
-permission request or question in the target. The daemon keeps at most 20
-records per caller in memory and refuses another send while all 20 slots are
-active. A restart forgets them. When one starts, settles, or starts or stops
+permission request or question in the target. The daemon keeps records in
+memory and refuses another reported send while 20 are active. `first-turn`
+records count apart and never refuse a launch: past 20 running, a
+`first-turn` launch runs unlisted. Settled records are dropped, oldest first,
+once a caller has more than 20. A restart forgets them. When one starts, settles, or starts or stops
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.
@@ -4373,8 +4413,13 @@ the quarantined record. A retry alone does not establish that the Store is
 consistent.
 
 Every participating local Store writer checks live readers under the artifact
-commit lock. An install, removal or activation change against a held Store
-fails with `extension_store_in_use` by default. On a global managed mutation
+commit lock. An install, removal, or Store-wide policy change against a held
+Store fails with `extension_store_in_use` by default. Setting or clearing the
+override for one installed extension through the workspace-qualified activation
+endpoint may proceed alongside readers from other workspaces. Readers in the
+target workspace and older readers without a workspace scope still block it.
+These activation edits still share the Store revision and persist under the
+same commit lock. On a global managed mutation
 such as `POST /extensions/:extensionId/update?waitForTurnDrainMs=30000`, the
 original operation waits for the turn and its dependent work to drain and
 rechecks before its first transaction. Poll its original operation ID.

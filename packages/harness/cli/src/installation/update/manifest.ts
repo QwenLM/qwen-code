@@ -89,7 +89,7 @@ const TLS_CERT_ERROR_CODES = new Set([
 ]);
 
 /**
- * Append URL / timeout context to bare fetch and socket errors so error
+ * Append URL / timeout context to bare fetch and socket errors so telemetry
  * messages are self-contained. Certificate errors also record which proxy or CA
  * env vars are set (names only, never values) — matched on the errno code as
  * well as the message, because OpenSSL's numeric form ("error:0A000086") and
@@ -331,8 +331,8 @@ export function hasBunOptimizedX64Cpu(): boolean {
 
 /**
  * Check if the CPU supports AVX2 instructions by reading /proc/cpuinfo.
- * Binary selection uses hasBunOptimizedX64Cpu() instead; this probe stays
- * available for install diagnostics.
+ * This remains a literal AVX2 probe for install telemetry; binary selection
+ * uses hasBunOptimizedX64Cpu() instead.
  */
 let _hasAVX2: boolean | null = null;
 export function hasAVX2(): boolean {
@@ -598,7 +598,7 @@ export function pickFileForPlatform(
     // Bun 1.4+ Windows x64 releases use the baseline-compatible runtime for
     // both standard and baseline targets. The legacy Node-SEA variant is only
     // needed on pre-1809 x64 Windows, where Bun's static ConPTY imports cannot
-    // be loaded. AVX2 is a diagnostic dimension, not a selector.
+    // be loaded. AVX2 remains an install telemetry dimension, not a selector.
     const legacyApplies = targetArch === 'x64';
     const needsLegacyForBuild =
       legacyApplies &&

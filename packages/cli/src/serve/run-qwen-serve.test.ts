@@ -118,7 +118,11 @@ import type {
 } from '../commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
-import { ChannelDeliveryError } from '../runtime/channel-delivery-ipc.js';
+import {
+  ChannelDeliveryError,
+  MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
+  type ChannelDeliveryRequest,
+} from '../runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -193,6 +197,18 @@ describe('createBoundChannelDeliveryHandler', () => {
     target: { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
     text: 'answer',
     promptId: 'prompt-1',
+  };
+  const scheduledBatch = {
+    sessionId: info.sessionId,
+    deliveryId: 'task-1:100',
+    source: 'scheduled' as const,
+    taskId: 'task-1',
+    firedAt: 100,
+    targets: [
+      info.target,
+      { channelName: 'feishu', type: 'chat' as const, id: 'group-1' },
+    ],
+    text: info.text,
   };
 
   it('routes only to the workspace captured by the bridge', async () => {
@@ -358,6 +374,67 @@ describe('createBoundChannelDeliveryHandler', () => {
     ).resolves.toEqual({ status: 'delivered' });
   });
 
+  it('correlates an authorized single-target scheduled delivery failure', async () => {
+    const scheduledInfo = {
+      sessionId: info.sessionId,
+      deliveryId: 'task-1:100',
+      source: 'scheduled' as const,
+      target: info.target,
+      text: info.text,
+      taskId: 'task-1',
+      firedAt: 100,
+    };
+    const deliverChannelMessage = vi
+      .fn()
+      .mockRejectedValue(
+        new ChannelDeliveryError(
+          'channel_delivery_timeout',
+          'Send to user-1 timed out.',
+        ),
+      );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledInfo.sessionId,
+      taskId: scheduledInfo.taskId,
+      targets: [scheduledInfo.target],
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const logFields = {
+      sessionId: scheduledInfo.sessionId,
+      deliveryId: scheduledInfo.deliveryId,
+      source: scheduledInfo.source,
+      channelName: scheduledInfo.target.channelName,
+    };
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_timeout',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      taskId: 'task-1',
+      firedAt: 100,
+      code: 'channel_delivery_timeout',
+      diagnostic: 'Send to <redacted> timed out.',
+    });
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('consumes one-shot scheduled authorization before skipping an empty final', async () => {
     const getManager = vi.fn(() => undefined);
     const authorizations = new ChannelDeliveryAuthorizationStore();
@@ -397,6 +474,183 @@ describe('createBoundChannelDeliveryHandler', () => {
       status: 'failed',
       code: 'channel_delivery_invalid',
     });
+  });
+
+  it('delivers an authorized scheduled batch with independent results and no replay', async () => {
+    const deliverChannelMessage = vi.fn(
+      async (_workspace: string, request: ChannelDeliveryRequest) => {
+        if (request.channelName === 'dingtalk') {
+          throw new ChannelDeliveryError(
+            'channel_delivery_timeout',
+            'Send to user-1 timed out.',
+          );
+        }
+        return { delivered: true as const };
+      },
+    );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const [result, replay] = await Promise.all([
+      handler(scheduledBatch),
+      handler(scheduledBatch),
+    ]);
+    expect(result).toEqual({
+      status: 'batch',
+      results: [
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          status: 'failed',
+          code: 'channel_delivery_timeout',
+          error: 'Channel delivery timed out.',
+        },
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          status: 'delivered',
+        },
+      ],
+    });
+    expect(deliverChannelMessage.mock.calls).toEqual([
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          target: { type: 'user', id: 'user-1' },
+          text: info.text,
+        },
+      ],
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          target: { type: 'chat', id: 'group-1' },
+          text: info.text,
+        },
+      ],
+    ]);
+    const ids = deliverChannelMessage.mock.calls.map(
+      ([, request]) => request.deliveryId,
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(result).toMatchObject({
+      results: ids.map((deliveryId) => ({ deliveryId })),
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'channel delivery failed',
+      expect.objectContaining({
+        sessionId: scheduledBatch.sessionId,
+        deliveryId: ids[0],
+        source: 'scheduled',
+        channelName: 'dingtalk',
+        taskId: 'task-1',
+        firedAt: 100,
+        code: 'channel_delivery_timeout',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith('channel delivery failed', {
+      sessionId: scheduledBatch.sessionId,
+      deliveryId: scheduledBatch.deliveryId,
+      source: 'scheduled',
+      code: 'channel_delivery_invalid',
+    });
+    expect(JSON.stringify({ result, logs: warn.mock.calls })).not.toMatch(
+      /user-1|group-1/u,
+    );
+    expect(replay).toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers both scheduled targets with one worker slot available', async () => {
+    let inFlight = MAX_CHANNEL_DELIVERIES_IN_FLIGHT - 1;
+    const deliverChannelMessage = vi.fn(async () => {
+      if (inFlight >= MAX_CHANNEL_DELIVERIES_IN_FLIGHT) {
+        throw new ChannelDeliveryError(
+          'channel_delivery_queue_full',
+          'Channel delivery queue is full.',
+        );
+      }
+      inFlight++;
+      await Promise.resolve();
+      inFlight--;
+      return { delivered: true as const };
+    });
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+    );
+
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'delivered' },
+        { channelName: 'feishu', status: 'delivered' },
+      ],
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an edited batch before any send and consumes the exact empty batch', async () => {
+    const getManager = vi.fn(() => undefined);
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: false,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      getManager,
+      authorizations,
+    );
+
+    await expect(
+      handler({ ...scheduledBatch, targets: [info.target] }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    await expect(
+      handler({ ...scheduledBatch, text: '  \n' }),
+    ).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'skipped' },
+        { channelName: 'feishu', status: 'skipped' },
+      ],
+    });
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(getManager).not.toHaveBeenCalled();
   });
 
   it('logs a sanitized diagnostic for unexpected delivery failures', async () => {
@@ -1612,6 +1866,64 @@ describe('workspace skill settings persistence', () => {
     ).rejects.toThrow('generation closed');
     expect(fs.readFileSync(path.join(qwenHome, 'settings.json'), 'utf8')).toBe(
       before,
+    );
+  });
+
+  it('persists and publishes a case-only change to an existing workspace Skill opt-in', async () => {
+    writeSkillSettings([]);
+    const file = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ skills: { enabled: ['Review'] } }));
+    const bridge = makeRuntimeBridge();
+    bridge.queryWorkspaceStatus = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: workspace,
+      initialized: true,
+      skills: [],
+    });
+    vi.mocked(bridge.isChannelLive).mockReturnValue(false);
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      { bridge, trustedWorkspace: true, preheatBridge: false },
+    );
+    await handle.runtimeReady;
+
+    const response = await fetch(
+      `${handle.url}/workspace/skills/review/enable`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      skillName: 'review',
+      changed: true,
+      activation: 'deferred',
+      sessionsRefreshed: 0,
+      sessionsFailed: 0,
+    });
+    expect(bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills).toEqual({
+      enabled: ['review'],
+    });
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'settings_changed',
+        data: expect.objectContaining({
+          scope: 'workspace',
+          key: 'skills.enabled',
+          value: ['review'],
+        }),
+      }),
     );
   });
 
@@ -7933,6 +8245,18 @@ describe('runQwenServe deployment profiles', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-cohost-b-')),
     );
     vi.stubEnv(QWEN_CODE_MANAGED_RUNTIME_ENV, undefined);
+    // Clear ambient proxy env before loadCliConfig below: Config installs a
+    // process-global undici EnvHttpProxyAgent when any proxy resolves, which
+    // persists across later tests in the same worker and routes non-NO_PROXY
+    // hosts (such as 0.0.0.0) to the runner's egress proxy.
+    for (const key of [
+      'HTTPS_PROXY',
+      'https_proxy',
+      'HTTP_PROXY',
+      'http_proxy',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
     let a: RunHandle | undefined;
     let b: RunHandle | undefined;
     try {
@@ -7977,6 +8301,7 @@ describe('runQwenServe deployment profiles', () => {
         sessionIdGenerated: true,
       } as CliArgs);
       expect(turnConfig.getChannel()).toBe('managed');
+      expect(turnConfig.getProxy()).toBeUndefined();
       await b.close();
       b = undefined;
       await a.close();
@@ -13469,6 +13794,32 @@ describe('runQwenServe runtime startup failures', () => {
       serveOptions: { hostname: '0.0.0.0' },
     });
     try {
+      // Dial 127.0.0.1 directly via node:http rather than fetch('http://0.0.0.0:…'):
+      // NO_PROXY omits 0.0.0.0, so any process-global undici EnvHttpProxyAgent
+      // routes http://0.0.0.0 probes through the runner's egress proxy (which
+      // cannot reach the container's local listener and resets the write with
+      // ECONNRESET), and 0.0.0.0 is not a portable connect target. Sending the
+      // non-loopback Host header alongside matching Origin still exercises
+      // installRemoteSelfOriginMiddleware rather than loopback self-origin strip.
+      const { host: authority, port } = new URL(handle.url);
+      const probe = (headers: Record<string, string>) =>
+        new Promise<number | undefined>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/capabilities',
+              headers: { Host: authority, ...headers },
+              agent: false,
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode);
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
       // Pin the premises, not just the statuses: the daemon really bound the
       // wildcard (read from the socket, not from the option echoed back), and
       // every request below is answered by the bootstrap app — the runtime
@@ -13479,24 +13830,19 @@ describe('runQwenServe runtime startup failures', () => {
       // The single-workspace bootstrap capabilities handler answers 200; a
       // multi-workspace boot would be 503, which the guard's own retry loop
       // tolerates but this exception test is not about.
-      const authed = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+      expect(
+        await probe({
           Origin: handle.url,
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(authed.status).toBe(200);
-      const unauthed = await fetch(`${handle.url}/capabilities`, {
-        headers: { Origin: handle.url },
-      });
-      expect(unauthed.status).toBe(401);
-      const crossOrigin = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+        }),
+      ).toBe(200);
+      expect(await probe({ Origin: handle.url })).toBe(401);
+      expect(
+        await probe({
           Origin: 'http://evil.test',
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(crossOrigin.status).toBe(403);
+        }),
+      ).toBe(403);
       expect(createBridge).not.toHaveBeenCalled();
     } finally {
       await handle.close();

@@ -46,6 +46,7 @@ async function install(
   options: {
     tasks?: DaemonScheduledTask[];
     capable?: boolean;
+    multiDelivery?: boolean;
     multiWorkspace?: boolean;
     omitWorkspaces?: boolean;
     channelsFail?: boolean;
@@ -69,6 +70,7 @@ async function install(
         'scheduled_task_owner_selection',
         'workspace_channel_observed_contacts',
         ...(options.capable === false ? [] : ['channel_delivery']),
+        ...(options.multiDelivery ? ['scheduled_task_multi_delivery'] : []),
       ],
       workspaces: [
         {
@@ -613,6 +615,66 @@ test('uses the primary cwd when bootstrap capabilities omit workspaces @smoke', 
   await page.screenshot({
     path: info.outputPath('delivery-bootstrap-primary.png'),
   });
+});
+
+test('saves and clears multiple scheduled delivery Channels @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const state = await install(page, baseURL!, {
+    multiDelivery: true,
+    configuredWebhook: 'dingtalk-webhook',
+  });
+  await createForm(page);
+  const addChannel = page.getByRole('combobox', {
+    name: 'Add delivery channel',
+    exact: true,
+  });
+  const release = page.getByRole('group', { name: 'release-bot', exact: true });
+  const ops = page.getByRole('group', { name: 'ops-bot', exact: true });
+  await addChannel.selectOption('release-bot');
+  await release
+    .getByRole('combobox', { name: 'Suggested destination', exact: true })
+    .selectOption(JSON.stringify(target));
+  await addChannel.selectOption('ops-bot');
+  const configuredHint = ops.getByText(
+    'Messages are sent to the group configured for this Channel.',
+    { exact: true },
+  );
+  await expect(configuredHint).toBeVisible();
+
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect.poll(() => state.writes.length).toBe(1);
+  expect(state.writes[0]).toMatchObject({
+    method: 'POST',
+    body: {
+      deliveries: [
+        delivery,
+        {
+          kind: 'channel',
+          target: { channelName: 'ops-bot', type: 'chat', id: 'default' },
+        },
+      ],
+    },
+  });
+  expect(state.writes[0]!.body).not.toHaveProperty('delivery');
+  const card = page.getByTestId('scheduled-task-delivery');
+  await expect(card).toContainText('release-bot · chat-1; ops-bot · default');
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(
+    release.getByRole('textbox', { name: 'Destination ID', exact: true }),
+  ).toHaveValue('chat-1');
+  await expect(configuredHint).toBeVisible();
+  await release.getByRole('button', { name: 'Remove release-bot' }).click();
+  await ops.getByRole('button', { name: 'Remove ops-bot' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => state.writes.length).toBe(2);
+  expect(state.writes[1]).toMatchObject({
+    method: 'PATCH',
+    body: { deliveries: [] },
+  });
+  await expect(card).toHaveCount(0);
 });
 
 test('requires explicit per-run delivery resolution in a narrow Chromium viewport @smoke', async ({

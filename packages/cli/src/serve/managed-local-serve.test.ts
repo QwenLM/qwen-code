@@ -124,6 +124,7 @@ describe('Managed local service environment', () => {
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY']).toBe(
       'runtime-key',
     );
+    expect(environment['QWEN_MANAGED_AGENT_HARNESS_BASE_URL']).toBeUndefined();
     expect(environment['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe('harness');
     expect(
       environment['QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY'],
@@ -257,6 +258,12 @@ describe('Managed local startup supervision', () => {
             }),
           }),
         );
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_HOSTED_HARNESS_INSTANCE_ID,
+        ).toBe('managed-local');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_HARNESS_WORK_URL,
+        ).toBe('http://127.0.0.1:5011');
         expect(
           mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_RUNTIME_BROKER_URL,
         ).toBe('http://127.0.0.1:5011');

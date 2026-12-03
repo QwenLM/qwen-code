@@ -282,7 +282,19 @@ async function bootHarness(): Promise<HostedHarnessProcess> {
       '--managed-runtime-broker-token',
       'hosted-tools-broker-token',
     ],
+    env: {
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'harness-1',
+      QWEN_MANAGED_HARNESS_WORK_URL: config.storeUrl,
+    },
   });
+  await waitUntil(async () => {
+    try {
+      const response = await fetch(`${config.storeUrl}/actuator/health`);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }, 30_000);
   return cli;
 }
 
