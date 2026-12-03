@@ -511,6 +511,18 @@ describe('verify-pr-bwrap-host unit tests', () => {
         hostHome: '/',
       }),
     ).toThrow(/host home directory resolves to the filesystem root/);
+    // G6 (round-18): the non-absolute refusal had no fixture, so disabling it
+    // survived the whole suite.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-relative-home',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: 'relative-home',
+      }),
+    ).toThrow(/hostHome must be an absolute path/);
     expect(() =>
       buildBwrapLaunchPlan({
         runId: 'bw-bad-proxy-overlap',

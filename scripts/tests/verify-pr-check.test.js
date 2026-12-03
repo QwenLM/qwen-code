@@ -7103,6 +7103,18 @@ describe('bwrap lightweight backend contract', () => {
       'The run did not fail despite running inside a Docker container.',
       'not only did it run inside a Docker container.',
       'Not a problem the round ran inside a Docker container.',
+      // G3 (round-18): an image tag is a claim after an execution verb too,
+      // not only after an execution preposition. Requiring a preposition let
+      // a bwrap report name the image it ran and draw no warning.
+      'Ran node:22-bookworm.',
+      'Used node:22-bookworm.',
+      'The round ran node:22-bookworm.',
+      'Ran debian:bookworm-slim.',
+      'Executed node:22-bookworm.',
+      'Ran the node:22-bookworm image.',
+      // Each execution verb is independently load-bearing.
+      'Run node:22-bookworm.',
+      'Running node:22-bookworm.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
@@ -7169,6 +7181,16 @@ describe('bwrap lightweight backend contract', () => {
       // complementizer `that` must not end the negation's scope.
       'The report did not say that it ran inside a Docker container.',
       'never said that it ran inside a Docker container.',
+      // G2 (round-18): an existential "no <subject> was <verb>" negates the
+      // subject of the predicate that carries the prepositional claim, so the
+      // auxiliary must let the noun-phrase negator govern it.
+      'No round was run inside a Docker container.',
+      'No sandbox was run inside a Docker container.',
+      // G1 (round-18) deliberate trade-off: `or` joins two negated predicates
+      // here, so the claim stays inside the negation. Both verify rounds list
+      // the identical construction (Y3, "did not run on a VM or in a Docker
+      // container") as a standing gap, i.e. a false positive.
+      'The boundary was not waived or based on a container image.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({

@@ -1594,10 +1594,13 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     if (boundaryMode === 'bwrap') {
       // A negation exempts only the claim it governs. "no"/"without"/"non-"
       // negate a noun phrase, which is complete before a following execution
-      // preposition, so they never govern a prepositional claim. "not"/"never"/
-      // "neither"/"nor" negate the predicate and do govern it, until a
-      // preposition, connective, focus particle or completed noun phrase ends
-      // their scope. These are closed classes, so no verb inventory is needed.
+      // preposition, so they govern a prepositional claim only when an
+      // auxiliary shows the phrase is the subject of that predicate ("no round
+      // was run inside …"). "not"/"never"/"neither"/"nor" negate the predicate
+      // and do govern it, until a preposition, connective, focus particle or
+      // completed noun phrase ends their scope. These are closed classes, so
+      // no verb inventory is needed. An image tag is a claim after an execution
+      // preposition or an execution verb, but not after "the host … toolchain".
       // Cue and scope positions are scanned once per clause and walked with
       // monotone pointers: a per-claim rescan is quadratic on a cue-heavy line.
       const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
@@ -1605,9 +1608,11 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       const scopeBreak =
         /\b(?:in|on|inside|within|using|via|with|and|but|because|while|when|since|though|although|despite|only)\b/gi;
       const npComplete = /\b(?:a|an|the|any|some)\s+\S/gi;
+      const auxiliary =
+        /\b(?:was|were|is|are|am|be|been|being|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must)\b/gi;
       const prepositional = /^(?:in|on|inside|within|using|via)\b/i;
       const claim =
-        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
+        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:(?:in|on|inside|within|using|via)|(?:used|ran|run|running|executed))\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
       const hasContradictoryClause = content
         .split(/[,;()—–]|:\s+|\.\s+/)
         .some((clause) => {
@@ -1615,9 +1620,11 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
           const cues = [...stripped.matchAll(cue)];
           const breaks = [...stripped.matchAll(scopeBreak)];
           const npEnds = [...stripped.matchAll(npComplete)];
+          const auxEnds = [...stripped.matchAll(auxiliary)];
           let ci = 0;
           let bi = 0;
           let ni = 0;
+          let ai = 0;
           for (const match of stripped.matchAll(claim)) {
             while (
               ci < cues.length &&
@@ -1628,7 +1635,6 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
             if (!last) return true;
             const cueEnd = last.index + last[0].length;
             const isPrepositional = prepositional.test(match[0]);
-            if (isPrepositional && npCue.test(last[0])) return true;
             while (
               bi < breaks.length &&
               breaks[bi].index + breaks[bi][0].length <= match.index
@@ -1642,6 +1648,14 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
               )
                 ni++;
               if (ni > 0 && npEnds[ni - 1].index >= cueEnd) return true;
+              if (npCue.test(last[0])) {
+                while (
+                  ai < auxEnds.length &&
+                  auxEnds[ai].index + auxEnds[ai][0].length <= match.index
+                )
+                  ai++;
+                if (!(ai > 0 && auxEnds[ai - 1].index >= cueEnd)) return true;
+              }
             }
           }
           return false;
