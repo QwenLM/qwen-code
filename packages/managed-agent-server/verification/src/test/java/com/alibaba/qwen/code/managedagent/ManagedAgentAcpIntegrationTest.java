@@ -675,6 +675,158 @@ class ManagedAgentAcpIntegrationTest {
     }
 
     @Test
+    void adoptedMidWindowResumeRefetchesPersistedPermissionsEvictedByNewerActions() throws Exception {
+        when(sessionRecord.lastSequence()).thenReturn(2L);
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        List<JsonNode> initialDescending = new ArrayList<>();
+        for (int index = 31; index >= 0; index--) {
+            initialDescending.add(permissionNode("act-" + index, "call-" + index));
+        }
+        AtomicReference<List<JsonNode>> listed = new AtomicReference<>(List.copyOf(initialDescending));
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32))
+                .thenAnswer(ignored -> new WebShellPage<>(listed.get(), null, false));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-0", true)).thenReturn(json.readTree("""
+                {"actionId":"act-0","turnId":"turn-1","state":"completed","kind":"permission",
+                 "functionCallId":"call-0","toolName":"run_shell_command","inputRevision":1,"policyRevision":"policy-1",
+                 "options":[{"id":"allow","label":"Allow"}]}
+                """));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-1", true))
+                .thenThrow(new ManagedAgentException(404, "action_not_found", "The Action was not found."));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-2", true)).thenReturn(json.readTree("""
+                {"actionId":"act-2","turnId":"turn-1","state":"completed","kind":"permission",
+                 "functionCallId":"call-2","toolName":"run_shell_command","inputRevision":1,"policyRevision":"policy-1",
+                 "options":[{"id":"allow","label":"Allow"}]}
+                """));
+        for (int index = 3; index <= 14; index++) {
+            when(actions.get(TENANT, ACTOR, SESSION, "act-" + index, true))
+                    .thenReturn(permissionNode("act-" + index, "call-" + index));
+        }
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+
+            Set<String> receivedPermissions = new HashSet<>();
+            long prevId = 0L;
+            String resumeId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                // Read 20 adopt frames: act-0..act-9 (tool+perm each -> last id 221).
+                SseFrame last = null;
+                for (int reads = 0; reads < 20; reads++) {
+                    last = nextEvent(first);
+                    long frameId = Long.parseLong(last.id());
+                    assertThat(frameId).isGreaterThan(prevId);
+                    prevId = frameId;
+                    if ("session/request_permission".equals(last.payload().path("method").asText())) {
+                        receivedPermissions.add(last.payload().path("id").asText());
+                    }
+                }
+                assertThat(receivedPermissions).hasSize(10);
+                assertThat(last.id()).isEqualTo("221");
+                resumeId = last.id();
+            }
+
+            // While disconnected, 15 new requested actions slide the newest-32 page to act-46..act-15,
+            // evicting still-requested undelivered permissions act-10..act-14.
+            List<JsonNode> slidDescending = new ArrayList<>();
+            for (int index = 46; index >= 15; index--) {
+                slidDescending.add(permissionNode("act-" + index, "call-" + index));
+            }
+            listed.set(List.copyOf(slidDescending));
+            try (BufferedReader resumed = stream(connection, SESSION, resumeId)) {
+                // Remaining frames: act-10..act-31 (22 permissions x 2 frames = 44 frames, ids 222..265).
+                for (int reads = 0; reads < 44; reads++) {
+                    SseFrame frame = nextEvent(resumed);
+                    long frameId = Long.parseLong(frame.id());
+                    assertThat(frameId).isGreaterThan(prevId);
+                    assertThat(frameId).isLessThanOrEqualTo(265L);
+                    prevId = frameId;
+                    if ("session/request_permission".equals(frame.payload().path("method").asText())) {
+                        assertThat(receivedPermissions.add(frame.payload().path("id").asText())).isTrue();
+                    }
+                }
+                assertThat(receivedPermissions).hasSize(32);
+                assertThat(prevId).isEqualTo(265L);
+            }
+            for (int index = 10; index <= 14; index++) {
+                verify(actions).get(TENANT, ACTOR, SESSION, "act-" + index, true);
+            }
+            verify(actions, never()).get(TENANT, ACTOR, SESSION, "act-15", true);
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void adoptedResumeRefetchesPersistedPermissionsWhenLatestPageHasOnlyQuestions() throws Exception {
+        when(sessionRecord.lastSequence()).thenReturn(2L);
+        PublicSession session = mock(PublicSession.class);
+        when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 2));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn(TURN, "agent.turn", SESSION, "input-1", "running", 1L, null, null)),
+                        false, null));
+        JsonNode questionAction = json.readTree("""
+                {"actionId":"q-1","turnId":"turn-1","state":"requested","kind":"question",
+                 "functionCallId":"call-q1","toolName":"ask_user_question","inputRevision":1,"policyRevision":"policy-1"}
+                """);
+        AtomicReference<WebShellPage<JsonNode>> firstPage = new AtomicReference<>(new WebShellPage<>(
+                List.of(questionAction, permissionNode("act-1", "call-1")), "p2", true));
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32)).thenAnswer(ignored -> firstPage.get());
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, "p2", 32))
+                .thenReturn(new WebShellPage<>(List.of(permissionNode("act-0", "call-0")), null, false));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-0", true)).thenReturn(permissionNode("act-0", "call-0"));
+        when(actions.get(TENANT, ACTOR, SESSION, "act-1", true)).thenReturn(permissionNode("act-1", "call-1"));
+
+        String connection = initializeWithNotices();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+
+            String resumeId;
+            try (BufferedReader first = stream(connection, SESSION)) {
+                SseFrame tool0 = nextEvent(first);
+                SseFrame perm0 = nextEvent(first);
+                assertThat(tool0.id()).isEqualTo("202");
+                assertThat(perm0.id()).isEqualTo("203");
+                assertThat(perm0.payload().path("id").asText()).isEqualTo("permission-act-0");
+                resumeId = perm0.id();
+            }
+
+            // On resume, the newest page holds only non-permission question actions (candidateIds is empty).
+            firstPage.set(new WebShellPage<>(List.of(questionAction), null, false));
+            try (BufferedReader resumed = stream(connection, SESSION, resumeId)) {
+                SseFrame tool1 = nextEvent(resumed);
+                SseFrame perm1 = nextEvent(resumed);
+                assertThat(tool1.id()).isEqualTo("204");
+                assertThat(perm1.id()).isEqualTo("205");
+                assertThat(perm1.payload().path("id").asText()).isEqualTo("permission-act-1");
+            }
+            verify(actions).get(TENANT, ACTOR, SESSION, "act-1", true);
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
     void sessionLoad404AfterFirstPageFailsRequestWithoutClosingConnection() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));

@@ -609,11 +609,13 @@ public final class ManagedAcpStore {
         }
         List<String> bounded = candidateActionIds.size() <= MAX_PENDING_APPROVALS
                 ? candidateActionIds : candidateActionIds.subList(0, MAX_PENDING_APPROVALS);
-        jdbc.update("UPDATE ma_acp_session_binding SET adopt_actions_json = ?, gmt_modified = " + NOW
-                        + " WHERE connection_hash = ? AND session_id = ? AND stream_gen = ?"
-                        + " AND prompt_key = ? AND prompt_state = 'TRACKING'"
-                        + " AND adopt_actions_json IS NULL",
-                writeStringList(bounded), connectionHash, sessionId, generation, promptKey);
+        if (!bounded.isEmpty()) {
+            jdbc.update("UPDATE ma_acp_session_binding SET adopt_actions_json = ?, gmt_modified = " + NOW
+                            + " WHERE connection_hash = ? AND session_id = ? AND stream_gen = ?"
+                            + " AND prompt_key = ? AND prompt_state = 'TRACKING'"
+                            + " AND adopt_actions_json IS NULL",
+                    writeStringList(bounded), connectionHash, sessionId, generation, promptKey);
+        }
         List<SessionBinding> rows = findBinding(connectionHash, sessionId);
         if (rows.isEmpty() || rows.getFirst().streamGen() != generation
                 || !promptKey.equals(rows.getFirst().promptKey())) {

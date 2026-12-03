@@ -72,6 +72,7 @@ public class ManagedAcpController {
     private static final byte[] KEEPALIVE = ": keepalive\n\n".getBytes(StandardCharsets.UTF_8);
     private static final int MAX_REQUEST_BYTES = 1024 * 1024;
     private static final long SESSION_STRIDE = ManagedAcpStore.SESSION_STRIDE;
+    private static final int MAX_ADOPT_LIST_PAGES = 4;
     private static final long ADOPT_SLOT_START = 2L;
     private static final long ADOPT_SLOT_MAX = 65L;
     private static final long ADOPTED_TERMINAL_SLOT = 66L;
@@ -766,21 +767,32 @@ public class ManagedAcpController {
         String sessionId = binding.sessionId();
         String turnId = binding.promptTurnId();
         long adoptStrideBase = binding.adoptCursor() * SESSION_STRIDE;
-        var page = actions.listWebShell(tenant.tenantId(), tenant.actorId(), sessionId, null,
-                ManagedAcpStore.MAX_PENDING_APPROVALS);
-        if (page == null || page.data() == null || page.data().isEmpty()) {
-            return lastSentId;
-        }
+        boolean hasPersistedAdoptIds = binding.adoptActionsJson() != null;
         List<JsonNode> pending = new ArrayList<>();
-        for (JsonNode action : page.data()) {
-            if ("requested".equals(action.path("state").asText())
-                    && turnId.equals(action.path("turnId").asText())
-                    && "permission".equals(action.path("kind").asText())) {
-                pending.add(action);
+        String cursor = null;
+        int maxPages = hasPersistedAdoptIds ? 1 : MAX_ADOPT_LIST_PAGES;
+        for (int pageNum = 0; pageNum < maxPages
+                && pending.size() < ManagedAcpStore.MAX_PENDING_APPROVALS; pageNum++) {
+            var page = actions.listWebShell(tenant.tenantId(), tenant.actorId(), sessionId, cursor,
+                    ManagedAcpStore.MAX_PENDING_APPROVALS);
+            if (page == null || page.data() == null || page.data().isEmpty()) {
+                if (pageNum == 0) {
+                    return lastSentId;
+                }
+                break;
             }
-        }
-        if (pending.isEmpty()) {
-            return lastSentId;
+            for (JsonNode action : page.data()) {
+                if (isRequestedTurnPermission(action, turnId)) {
+                    pending.add(action);
+                    if (pending.size() >= ManagedAcpStore.MAX_PENDING_APPROVALS) {
+                        break;
+                    }
+                }
+            }
+            if (!page.hasMore() || page.nextCursor() == null || page.nextCursor().isEmpty()) {
+                break;
+            }
+            cursor = page.nextCursor();
         }
         Collections.reverse(pending);
         Map<String, JsonNode> pendingById = new HashMap<>();
@@ -791,7 +803,7 @@ public class ManagedAcpController {
                 candidateIds.add(actionId);
             }
         }
-        if (candidateIds.isEmpty()) {
+        if (candidateIds.isEmpty() && !hasPersistedAdoptIds) {
             return lastSentId;
         }
         List<String> adoptedIds = store.getOrRegisterAdoptActions(connHash, sessionId, attachment.generation(),
@@ -801,14 +813,17 @@ public class ManagedAcpController {
         long current = lastSentId;
         for (int index = 0; index < adoptedIds.size() && index < ManagedAcpStore.MAX_PENDING_APPROVALS; index++) {
             String actionId = adoptedIds.get(index);
-            JsonNode action = pendingById.get(actionId);
-            if (action == null) {
-                continue;
-            }
             long toolSlot = firstSlot + index * 2L;
             long permSlot = toolSlot + 1L;
             if (permSlot > maxAdoptSlot) {
                 break;
+            }
+            JsonNode action = pendingById.get(actionId);
+            if (action == null) {
+                action = fetchRequestedAdoptedPermission(tenant, sessionId, turnId, actionId);
+            }
+            if (action == null) {
+                continue;
             }
             presentedActions.add(actionId);
             String toolId = EventIdentity.toolCallItemId(turnId, action.path("functionCallId").asText());
@@ -830,6 +845,26 @@ public class ManagedAcpController {
             }
         }
         return current;
+    }
+
+    private JsonNode fetchRequestedAdoptedPermission(TenantContext tenant, String sessionId,
+            String turnId, String actionId) {
+        try {
+            JsonNode action = actions.get(tenant.tenantId(), tenant.actorId(), sessionId, actionId, true);
+            return isRequestedTurnPermission(action, turnId) ? action : null;
+        } catch (ManagedAgentException missing) {
+            if (missing.getStatus() == 404 && "action_not_found".equals(missing.getCode())) {
+                return null;
+            }
+            throw missing;
+        }
+    }
+
+    private static boolean isRequestedTurnPermission(JsonNode action, String turnId) {
+        return action != null
+                && "requested".equals(action.path("state").asText())
+                && turnId.equals(action.path("turnId").asText())
+                && "permission".equals(action.path("kind").asText());
     }
 
     private long handleActionEvent(TenantContext tenant, String connHash, String sessionId, SessionBinding binding,
