@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -155,7 +156,7 @@ class HostedHookFaultGatesIT {
             if (System.nanoTime() - attachedAt[0] > 1_000_000_000L) {
                 attachedAt[0] = System.nanoTime();
                 try {
-                    connector.createOrLoad(tenant, session, true, true);
+                    HarnessClaimWait.awaiting(() -> connector.createOrLoad(tenant, session, true, true));
                 } catch (RuntimeException refused) {
                     refusal = refused.getMessage();
                 }
@@ -307,11 +308,11 @@ class HostedHookFaultGatesIT {
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -430,6 +431,8 @@ class HostedHookFaultGatesIT {
                 "OPENAI_API_KEY", "fixture-only", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
@@ -440,6 +443,7 @@ class HostedHookFaultGatesIT {
                     .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
                     HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
