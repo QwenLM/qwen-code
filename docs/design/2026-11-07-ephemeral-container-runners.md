@@ -113,8 +113,9 @@ lifetime: healthy idle runners remain available and late-assigned jobs are not
 interrupted by container age. Every five minutes after that threshold, the
 manager checks the recorded GitHub runner ID, name and online status. Missing,
 offline, invalid or unavailable registration information raises `WATCHDOG ALERT`
-without destroying the container. GitHub workflow job timeouts bound normal
-execution (45–90 minutes for the routed jobs).
+without destroying the container. GitHub workflow job timeouts bound normal execution with lane-specific
+limits: Web-shell Visuals capture uses 120 minutes on self-hosted runners,
+while Managed Host retains its separate 90-minute pool ceiling.
 
 A `docker wait` transport error also does not prove that the container exited;
 the manager checks Docker state and retries the observation. The wait client
@@ -424,8 +425,10 @@ Three things follow from joining the fleet:
 - The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
   bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
   browser download the pool skips on top of the same two render passes. Both
-  self-hosted arms keep 90 and hosted keeps 45; the first fleet run confirmed
-  that pricing (measured below).
+  self-hosted arms used 90 and hosted kept 45 at that fleet split. The later
+  capture-budget change raised only the self-hosted arms to 120 and kept
+  hosted at 45. The first fleet run's data below used the historical
+  90-minute ceiling.
 - The capture inherits the fleet's reused workspace, so it adopts the standard
   pre-checkout pair and joins the checkout matrix. Adding that row exposed a
   gap in the shared guard: it pinned the heal step's NAME but not its `if`, so a
@@ -470,8 +473,139 @@ absent — a runner that has never rendered, or any runner after a Playwright bu
 base install 15m20s, base render 12m28s: the job finished `success` in 61m31s
 (13:19:26Z–14:20:57Z), the lane's first complete capture since 2026-11-24. That
 is well past the hosted 45-minute ceiling, so splitting the ceiling on trust
-would have cancelled this very run; 90 stays on both arms, with 28m29s of
-headroom on the measured shape.
+would have cancelled this very run. At that time, the original
+90-minute ceiling left 28m29s of headroom on this measured shape. The later
+budget update below does not change that historical measurement.
+
+## Capture budget update (2026-12-01)
+
+The capture-only self-hosted budget now rises from 90 to 120 minutes on both
+arms. The upstream maintainer kill-switch fallback stays 45. Managed Host's
+separate ceilings, runner selection, credentials and failure predicates are
+unchanged. Earlier figures, including the original 90-minute policy and the
+61m31s fleet run, are historical measurements, not rewritten current budgets.
+
+Both attempts of [run 46587695887](https://github.com/QwenLM/qwen-code/actions/runs/46587695887)
+for #18703 completed head capture and base installation, then were cancelled
+during base capture at the old 90-minute ceiling. A bounded higher limit gives
+the actual two-pass measurement room to finish instead of repeating that
+cancellation; acceptance still includes comparison and publication, not hiding
+a real capture failure. It cannot guarantee that every future workload will
+fit 120 minutes. The CI-budget command counts an expression-valued deadline as
+unbounded, so `PR-stage CI budget holds` does not verify this numeric ceiling;
+the routing regression suite and the actual workflow run provide that evidence.
+
+The 45-minute fallback above is specifically the upstream maintainer
+kill-switch path, not a general hosted fallback for foreign copies. The capture
+job is gated by `if: github.repository == 'QwenLM/qwen-code'`, so a copied
+workflow running in another repository skips the job rather than selecting
+`ubuntu-latest` with 120. The job-level repository guard, not a runtime
+fork-variable asymmetry, is the compatibility boundary. The timeout expression
+does not itself name the repository, so that guard is load-bearing and remains
+unchanged. If a future change widens the capture job's repository admission,
+the runner and timeout pairing must be reassessed rather than relying on the
+old claim. For upstream, the self-hosted arms have 120, and the maintainer
+kill-switch alone routes to hosted 45.
+
+One existing session-list capture scenario also carries a stale historical contract:
+its base already renders the current touch action sheet and non-inline Pin
+layout, not the older inline/menu expectations. The staging step backports
+that corrected fixture only when the base already has the matching layout
+contract and the PR has no Web Shell production-source
+delta outside this capture recipe, its meta-test and the accompanying
+runner-design notes and README. Runtime aliases can cross package boundaries,
+so every other repository input must match the installed base. Otherwise,
+the original before-side fixture and its compatibility helpers stay untouched.
+Coupled e2e inputs are checked before any injection. Apart from the targeted
+mobile correction, alone or paired with a newly added exec scenario, every other
+multi-file entry must be an addition of a supported scene/helper path. Modified or unknown dependencies never mix a head scenario with stale
+base helpers, including when that scenario was previously missing. The backport correction itself remains limited to that one scenario; coupled
+helper revisions stay out of the base. The upstream
+`exec-tool-code-view.spec.ts` is injected only when it is missing from this
+base, matching main's before-capture command. The compatible path accepts
+that correction alone, or paired with this named new scenario—not other
+coupled e2e changes. A deleted head scenario leaves the historical base fixture
+intact. This is a narrow
+compatibility backport verified with 80 Linux staging cases using independently
+shallow-cloned bases, not a blanket overwrite of historical scenarios or
+removal of layout and interaction assertions. Those cases also make every
+capture-recipe exclusion load-bearing, independently exercise the inline-Pin
+conjunct in a mixed-width fixture, and verify complete spec/helper injection
+(including adding both `mobile-session-list.spec.ts` and `exec-tool-code-view.spec.ts` when `sessionListDensityFixture.ts` already exists)
+and temporary-file cleanup. Additional cases exercise compact current-width syntax (including multiple rules in one compact coarse block and compact `}@media` transitions), historical `@media (hover: none) and (pointer: coarse)` transition baselines (in either feature order) alongside bare `@media (hover: none)` rejection, non-85% coarse overrides and later root overrides after coarse, grouped or multiline selectors targeting `.sidebar`, nested media inside a sidebar rule, strict inline-action array-literal and single-match checks, explicit unknown-layout skipping (both preserved and newly injected), dangling-symlink target rejection, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target (directory or dangling symlink) stops its group with one warning and does not
+trigger a later backport.
+
+The before arm separately receives the base's layout and touch-menu
+signatures from staging. Width evidence is limited to direct `width` and
+`min-width` declarations on recognized `.sidebar` or `.sidebar.mobileOpen`
+rules evaluated in a single source-order pass (`!important` and logical
+`inline-size`/`min-inline-size` overrides fail closed to `unknown`).
+Conditional current width is accepted only from a root-level pure
+`@media(pointer:coarse)` block or the historical root-level
+`@media(hover:none)and(pointer:coarse)` (in either feature order), in single- or
+multi-line form, with each rule evaluated independently even when multiple rules
+share one line; bare `@media(hover:none)` remains unknown. A non-85% width
+declared inside a recognized coarse block, or a root `.sidebar` width rule
+appearing after a coarse 85% block, fails closed to `unknown`. A known 70% or
+85% width on a root-level selector remains usable when unrelated media rules
+appear elsewhere in the stylesheet, while mixed root 70% and 85% widths stay
+`unknown`. Selector lists or other unsupported
+selectors whose subject targets `.sidebar` (single- or multi-line), as well as
+a target selector's width in an unrecognized nested context or a `@media` block
+nested inside a sidebar rule, make the layout unknown; descendant rules
+targeting child elements under `.sidebar` do not supply or falsify sidebar
+width. Widths on unrelated
+selectors or in unrelated properties do not supply layout evidence.
+Additional viewport, media, support, container or layer constraints, nested
+pointer queries, and unrecognized width or inline-action combinations (including
+missing/duplicate `DEFAULT_INLINE_ACTION_ITEMS:` matches, missing `=`, or
+non-literal initializers) also
+remain unknown. A known current layout without inline Pin keeps its 85%
+and action-sheet checks; a confirmed historical 70% layout with inline Pin keeps
+its legacy width and inline-Pin checks. The desktop session-title width check
+keeps its `>120` threshold on current and after layouts while applying an
+explicit `>100` compatibility bound only on confirmed `LEGACY_BASE_LAYOUT`
+captures (matching historical baseline `39f15664e3a`, whose real rendered
+desktop title measured 108px with inline Pin). Comments and quoted strings are not
+treated as declarations. A current width with ambiguous Pin state, or an
+unrecognized layout, is reported as `unknown` instead of choosing legacy. A base
+with a recognized current layout but without the action sheet retains its legacy
+menu and current width.
+
+The before command includes the mobile scenario only when
+`baseIncludeSessionList=1`, which requires a recognized `0` or `1` layout and a
+regular staged scenario file. For a current layout, the final staged fixture
+must declare base-layout capabilities. Copy success alone is not compatibility:
+a protocol-unaware replacement is still excluded. If degradation retains a protocol-unaware fixture, its
+mobile before is skipped rather than running incompatible expectations. Unknown
+or missing output excludes only this one before scene, including when base
+already has the old spec; all other before
+scenarios continue, as do all after captures. The selector is computed after
+staging, so a compatible newly injected scenario can be selected, while a missing
+or rolled-back one cannot. This preserves older base fixtures without requiring
+the new spec's own skip guard to run first.
+
+New scenarios/helpers are copied into sibling temporary files before any are
+renamed. If a required copy or rename fails, or a target has an unsuitable shape,
+the group removes every file it newly injected and clears its temporary files,
+without deleting existing base files or directory contents. A later compatible
+backport is not attempted after that failed group, preventing a second partial
+assembly. A compatible single-scenario backport retains its independent atomic
+sibling-copy replacement. A directory target yields one warning and no retry of
+a known-bad replacement. Fetch, comparison and copy failures emit warnings, and
+staging continues best-effort without discarding the available after-preview.
+
+The staging helper executes from the head checkout rather than from the older
+base checkout, so a historical base does not need to contain that helper.
+
+The base is an independent shallow checkout rather than a linked worktree that
+shares the head object store. Before the comparison, the staging step imports
+the PR head object locally, so a missing object is not misread as no production
+delta. Runtime compatibility is checked before injecting a mobile scenario:
+a real production/runtime delta keeps a missing scenario missing instead of
+injecting it and then selecting it. The regression fixture likewise uses a full head repository and a base
+independently cloned from it at depth 1, rather than a linked worktree with
+shared objects.
 
 ## References
 
