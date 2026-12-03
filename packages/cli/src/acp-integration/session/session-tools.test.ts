@@ -905,6 +905,33 @@ describe('Session', () => {
         },
       );
 
+      it.each([48, 12000])(
+        'reports a finalized nested tool preview at %i characters',
+        async (size) => {
+          mockConfig.getToolOutputBatchBudget = vi.fn().mockReturnValue(256);
+          const body = 'x'.repeat(size);
+          const tool = nestedTool(
+            'mcp__fixture__lookup',
+            core.Kind.Read,
+            async () => output(body),
+          );
+          const result = await runCode([tool], async (runtime, signal) => {
+            const nested = await runtime.dispatch(tool.name, {}, signal);
+            return { truncated: nested.truncated, chars: nested.output.length };
+          });
+          const observed = JSON.parse(
+            String(result.parts[0].functionResponse?.response?.['output']),
+          );
+          if (size > 256) {
+            expect(observed.truncated).toBe(true);
+            expect(observed.chars).toBeGreaterThan(0);
+            expect(observed.chars).toBeLessThanOrEqual(256);
+          } else {
+            expect(observed).toEqual({ chars: size });
+          }
+        },
+      );
+
       it('records zero overlap when Code Mode calls no tools', async () => {
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
