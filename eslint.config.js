@@ -10,6 +10,7 @@ import reactPlugin from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import importPlugin from 'eslint-plugin-import';
+import oxlint from 'eslint-plugin-oxlint';
 import vitest from '@vitest/eslint-plugin';
 import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
@@ -50,6 +51,36 @@ const extraneousDependencyOptions = {
   devDependencies: true,
   optionalDependencies: true,
   peerDependencies: true,
+};
+
+const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
+  `${import.meta.dirname}/.oxlintrc.json`,
+);
+const oxlintDelegatedRules = new Set(
+  oxlintConfigs.flatMap((config) =>
+    Object.entries(config.rules ?? {})
+      .filter(([, value]) => value === 'off' || value === 0)
+      .map(([rule]) => rule),
+  ),
+);
+const UNUSED_DISABLE_DIRECTIVE_RE =
+  /^Unused eslint-disable directive \(no problems were reported from (.+)\)\.$/;
+
+function isDelegatedUnusedDisableDirective(message) {
+  if (message.ruleId !== null) return false;
+  const match = UNUSED_DISABLE_DIRECTIVE_RE.exec(message.message);
+  if (!match) return false;
+  const rules = [...match[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return (
+    rules.length > 0 && rules.every((rule) => oxlintDelegatedRules.has(rule))
+  );
+}
+
+const filterDelegatedUnusedDisablesProcessor = {
+  preprocess: (text) => [text],
+  postprocess: ([messages]) =>
+    messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
+  supportsAutofix: true,
 };
 
 export default tseslint.config(
@@ -100,6 +131,12 @@ export default tseslint.config(
         version: 'detect',
       },
     },
+  },
+  {
+    // Keep unused eslint-disable directive enforcement active for every rule
+    // still owned by ESLint; filter out only unused-directive warnings whose
+    // rules are delegated to Oxlint via `oxlintConfigs`.
+    processor: filterDelegatedUnusedDisablesProcessor,
   },
   {
     // Import specific config
@@ -705,4 +742,7 @@ export default tseslint.config(
       'react/react-in-jsx-scope': 'off',
     },
   },
+  // Disable rules already enforced by Oxlint (must stay last so every block
+  // above yields its delegated rules while keeping plugin definitions loaded).
+  ...oxlintConfigs,
 );

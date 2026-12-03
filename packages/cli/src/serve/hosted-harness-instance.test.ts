@@ -106,6 +106,40 @@ describe('Hosted Harness instance lifecycle', () => {
     expect(
       createHostedHarnessContract(digest, bootId, [], undefined).features,
     ).not.toContain('harness-pool-owner/1');
+  });
+
+  it('starts draining idempotently through beginDrain for SIGTERM shutdown', () => {
+    let drainCalls = 0;
+    const counters = {
+      attachedSessions: 1,
+      activeTurns: 0,
+      openingSessions: 0,
+      pendingInputs: 0,
+      heldResources: 0,
+      pendingPublications: 0,
+    };
+    const contract = {
+      ...createHostedHarnessContract(digest, bootId, [], 'pod-a'),
+      instanceId: 'pod-a',
+    };
+    const instance = new HostedHarnessInstance(
+      contract,
+      () => counters,
+      () => {
+        drainCalls += 1;
+      },
+    );
+    expect(instance.accepting).toBe(true);
+    instance.beginDrain();
+    instance.beginDrain();
+    expect(drainCalls).toBe(1);
+    expect(instance.accepting).toBe(false);
+    expect(instance.snapshot().state).toBe('QUIESCING');
+    counters.attachedSessions = 0;
+    expect(instance.snapshot().state).toBe('DRAINED');
+  });
+
+  it('validates complete placement records', () => {
     expect(
       parseHostedHarnessPlacement({
         instanceId: 'pod-a',

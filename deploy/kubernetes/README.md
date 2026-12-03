@@ -189,12 +189,14 @@ first because `<release>-internal:8081` is cluster-reachable.
   Pods' `harnessContract` readiness indicator turns `UP`.
 - Server Pods bind `0.0.0.0:8081` and pass
   `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=https://<release>-internal:8081`.
-- Harness Pods run in a separate `<release>-harness` Deployment, listen
-  privately on `127.0.0.1:4170`, derive `QWEN_HOSTED_HARNESS_INSTANCE_ID` from
-  their Kubernetes Pod name (`metadata.name`), and poll
-  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`. When
-  `runtime.enabled` is true, Harness Pods also receive
-  `QWEN_MANAGED_RUNTIME_BROKER_URL=https://<release>-internal:8081` and
+- Harness Pods run in a separate `<release>-harness` Deployment without opening
+  any local HTTP listener, derive `QWEN_HOSTED_HARNESS_INSTANCE_ID` from their
+  Kubernetes Pod name (`metadata.name`), poll
+  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`, report
+  startup/liveness/readiness through
+  `$QWEN_RUNTIME_DIR/hosted-harness-health.json`, and gracefully drain held
+  Sessions on `SIGTERM`. When `runtime.enabled` is true, Harness Pods also
+  receive `QWEN_MANAGED_RUNTIME_BROKER_URL=https://<release>-internal:8081` and
   `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`; when false, they receive neither,
   preserving text-only Sessions.
 

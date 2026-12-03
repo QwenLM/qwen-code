@@ -895,6 +895,57 @@ it.each(['runtime_idempotency_conflict', 'runtime_execution_conflict'])(
   },
 );
 
+it.each([
+  { window: undefined, settles: false },
+  { window: 360_000, settles: true },
+])(
+  'observes a late result according to the requested window ($window)',
+  async ({ window, settles }) => {
+    let now = 0;
+    let polls = 0;
+    const broker = await fixture((path) => {
+      const isPoll = !path.endsWith(':start');
+      if (isPoll) {
+        polls++;
+        now = 180_000;
+      }
+      return {
+        body: {
+          ...identity,
+          executionCallId: 'execution',
+          status:
+            polls < 2
+              ? { state: 'executing' }
+              : {
+                  state: 'settled',
+                  result: { executionStatus: 'success', responseParts: [] },
+                },
+        },
+      };
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const result = broker.execute(
+        'execution',
+        '{}',
+        new AbortController().signal,
+        window,
+      );
+      if (settles) {
+        await expect(result).resolves.toMatchObject({
+          executionStatus: 'success',
+        });
+        expect(polls).toBe(2);
+      } else {
+        await expect(result).rejects.toThrow('observation window');
+        expect(polls).toBe(1);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
 it('preserves a definite payload-invalid start rejection without polling', async () => {
   const paths: string[] = [];
   const broker = await fixture((path) => {

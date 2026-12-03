@@ -209,14 +209,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    private void removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+    private boolean removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+        boolean[] removed = {false};
         attachments.computeIfPresent(key, (ignored, held) -> {
             if (held != ref) {
                 return held;
             }
             pendingRecovery.remove(key);
+            removed[0] = true;
             return null;
         });
+        return removed[0];
     }
 
     private void completeRecovery(AttachmentKey key, HarnessSessionRef ref) {
@@ -1338,12 +1341,21 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
             String eventEpoch, long afterSequence) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
-        // Like an observed stream, a push follows the attachment that admitted the Turn and never loads one.
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
-        if (ref == null) {
+        if (ref != null) {
+            try {
+                client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+                return;
+            } catch (DaemonHttpException error) {
+                if (!evictVanished(tenantId, sessionId, ref, error)) {
+                    throw error;
+                }
+            }
+        }
+        if (placementCall(tenantId, sessionId) == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
-        client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+        client().pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -2697,11 +2709,36 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
+    Map<AttachmentKey, CachedAttachmentRefs> snapshotCachedAttachments() {
+        Map<AttachmentKey, CachedAttachmentRefs> snapshot = new LinkedHashMap<>();
+        attachments.forEach((key, ref) -> snapshot.put(key, new CachedAttachmentRefs(ref, null)));
+        mcpManagementAttachments.forEach((key, ref) -> snapshot.merge(
+                key,
+                new CachedAttachmentRefs(null, ref),
+                (existing, added) -> new CachedAttachmentRefs(existing.attachment(), added.management())));
+        return snapshot;
+    }
+
+    void evictCachedAttachment(AttachmentKey key, CachedAttachmentRefs expected) {
+        HostedHarnessClient current = this.client;
+        if (expected.attachment() != null && removeAttachment(key, expected.attachment()) && current != null) {
+            current.retireAttachment(expected.attachment());
+        }
+        if (expected.management() != null
+                && mcpManagementAttachments.remove(key, expected.management())
+                && current != null) {
+            current.retireAttachment(expected.management());
+        }
+    }
+
     private static final class AttachmentLock {
         private final ReentrantLock lock = new ReentrantLock();
         private int holders;
     }
 
-    private record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
+    record CachedAttachmentRefs(HarnessSessionRef attachment, HarnessSessionRef management) {
+    }
+
+    record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
     }
 }

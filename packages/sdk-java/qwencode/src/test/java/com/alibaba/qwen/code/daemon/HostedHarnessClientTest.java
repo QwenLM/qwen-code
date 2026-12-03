@@ -372,6 +372,36 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void asksTheHolderToPushUnattachedEventsWithoutClientIdHeader() {
+        AtomicReference<Map<String, Object>> sent = new AtomicReference<>();
+        AtomicReference<String> clientHeader = new AtomicReference<>("unset");
+        server.createContext("/session/" + SESSION_ID + "/events/push", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            clientHeader.set(exchange.getRequestHeaders().getFirst("X-Qwen-Client-Id"));
+            sent.set(JsonSupport.parseObject(readBody(exchange), "push"));
+            sendControlPlaneSessionJson(exchange, 202,
+                    JsonSupport.encode(Map.of("accepted", true, "promptId", PROMPT_ID)));
+        });
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(DaemonException.class,
+                    () -> client.pushUnattachedEvents(SESSION_ID, "turn-1", PROMPT_ID, "epoch", 3));
+        }
+        assertNull(sent.get());
+        capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                "\"hostedHarness\":{\"features\":[\"holder-channel/1\"],"));
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.pushUnattachedEvents("not-a-uuid", "turn-1", PROMPT_ID, "epoch", 3));
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.pushUnattachedEvents(SESSION_ID, "", PROMPT_ID, "epoch", 3));
+            client.pushUnattachedEvents(SESSION_ID, "turn-1", PROMPT_ID, "epoch", 3);
+        }
+        assertNull(clientHeader.get());
+        assertEquals(Map.of("turnId", "turn-1", "promptId", PROMPT_ID, "eventEpoch", "epoch", "afterSequence", 3),
+                sent.get());
+    }
+
+    @Test
     void oldHarnessStatusDoesNotProveOriginalRecoveryReady() {
         createSessionRoute();
         server.createContext("/session/" + SESSION_ID + "/status", exchange ->
@@ -7653,6 +7683,57 @@ class HostedHarnessClientTest {
             HarnessSessionRef second = createSession(client);
             awaitRetirementNotices(retired, 2);
             assertSame(second, retired.get(1));
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void retireAttachmentLocallyCancelsHeartbeatOnlyForMatchingClientId()
+            throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        server.createContext("/session", exchange -> {
+            String cid = created.incrementAndGet() == 1 ? CLIENT_ID : "client-2";
+            sendSessionJson(exchange, 200, "{\"sessionId\":\"" + SESSION_ID
+                    + "\",\"workspaceCwd\":\"/control\",\"attached\":true,"
+                    + "\"clientId\":\"" + cid + "\"}");
+        });
+        AtomicInteger heartbeats = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/heartbeat",
+                exchange -> {
+                    heartbeats.incrementAndGet();
+                    exchange.getResponseHeaders().set(
+                            HostedHarnessClient.BOOT_ID_HEADER, BOOT_ID);
+                    sendJson(exchange, 200, "{\"ok\":true}", false);
+                });
+        HostedHarnessClient client = HostedHarnessClient.builder()
+                .baseUri(baseUri)
+                .bearerToken("harness-token")
+                .capabilityDigest(DIGEST)
+                .heartbeatInterval(Duration.ofMillis(20))
+                .build();
+        List<HarnessSessionRef> retired = new CopyOnWriteArrayList<>();
+        client.onAttachmentRetirement(retired::add);
+        try {
+            Field attachmentsField = HostedHarnessClient.class.getDeclaredField("attachments");
+            attachmentsField.setAccessible(true);
+            Map<?, ?> tracked = (Map<?, ?>) attachmentsField.get(client);
+
+            HarnessSessionRef first = createSession(client);
+            HarnessSessionRef second = createSession(client);
+            client.retireAttachment(null);
+            // Retiring the superseded client id must leave the newer attachment active.
+            client.retireAttachment(first);
+            assertTrue(retired.isEmpty());
+            assertTrue(tracked.containsKey(SESSION_ID));
+
+            // Retiring the active client id removes it locally, stops heartbeats, and notifies listeners.
+            client.retireAttachment(second);
+            assertEquals(List.of(second), retired);
+            assertTrue(tracked.isEmpty());
+            int afterRetire = heartbeats.get();
+            Thread.sleep(80);
+            assertTrue(heartbeats.get() <= afterRetire + 1);
         } finally {
             client.close();
         }

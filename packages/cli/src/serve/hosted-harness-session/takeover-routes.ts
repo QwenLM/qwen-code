@@ -42,6 +42,7 @@ import {
   fillParkedRoundAgentGaps,
   fillParkedRoundCommandGaps,
   HostedChildLedgerRecoveryRequiredError,
+  type HostedRuntimeStop,
   settleCancelledAgentWaitRuns,
   settleCancelledCommandWaitRuns,
   settleParkedTurnCancelled,
@@ -52,10 +53,7 @@ import {
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
-import type {
-  HostedWorkspaceBroker,
-  HostedWorkspaceBrokerOptions,
-} from '../hosted-workspace-broker.js';
+import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
@@ -1158,8 +1156,7 @@ export function registerHostedTakeoverRoutes({
       // Executions the stop accepted on the Broker's terminal fence alone:
       // their journal entry must stay honest (no stop was observed), on the
       // first settle and on a compensating retry alike.
-      let unobserved: ReadonlySet<string> | undefined;
-      let broker: HostedWorkspaceBroker | undefined;
+      let stopped: HostedRuntimeStop | undefined;
       try {
         // The phase-shape invariants decide the two settlement shapes
         // outright (R1-51): the agent wait's park names outstanding runs
@@ -1251,7 +1248,6 @@ export function registerHostedTakeoverRoutes({
           // the ids a stop counted before throwing, which its return value
           // would have discarded.
           const carried = new Set(session.recoveryUnobserved?.get(promptId));
-          let stopped: Awaited<ReturnType<typeof stopParkedRuntimeExecutions>>;
           try {
             stopped = await stopParkedRuntimeExecutions({
               session: session.managed,
@@ -1262,8 +1258,6 @@ export function registerHostedTakeoverRoutes({
           } finally {
             persistRecoveryUnobserved(session, promptId, carried);
           }
-          broker = stopped.broker;
-          unobserved = carried;
           // Settle the parked executions as cancelled so the terminal record
           // can move the checkpoint past the durable wait instead of wedging
           // the session on its next prompt.
@@ -1275,8 +1269,7 @@ export function registerHostedTakeoverRoutes({
               sessionId,
               cwd: session.cwd,
               promptId,
-              unobserved,
-              broker,
+              ...stopped,
               shell: session.shell,
             });
             if (settleOutcome === 'not-runnable')
@@ -1347,7 +1340,7 @@ export function registerHostedTakeoverRoutes({
         // runtime_session_busy while an execution is active. An agent wait
         // never held one — its recovery acquires nothing (acquiredRuntime
         // false), so there is no lease to hand back here.
-        const releaseBroker = broker;
+        const releaseBroker = stopped?.broker;
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
@@ -1371,13 +1364,13 @@ export function registerHostedTakeoverRoutes({
           // existed; the teardown skips what is now a redundant handback.
           session.runtimeLeaseHeld = undefined;
           session.runtimeLeaseOwedByTerminalRoute = false;
-        } else if (broker !== undefined) {
+        } else if (releaseBroker !== undefined) {
           // Owed under the identity whose release just failed: the next
           // settled /prompt, a cancel replay, or close hands it back on the
           // same key.
           session.runtimeLeaseHeld = {
             promptId,
-            runtimeSessionId: broker.runtimeSessionId,
+            runtimeSessionId: releaseBroker.runtimeSessionId,
           };
           session.runtimeLeaseOwedByTerminalRoute = true;
         }
@@ -1406,8 +1399,7 @@ export function registerHostedTakeoverRoutes({
             sessionId,
             cwd: session.cwd,
             promptId,
-            unobserved,
-            broker,
+            ...stopped,
             shell: session.shell,
           }).then(
             // A noop is completion here — the identity already moved past

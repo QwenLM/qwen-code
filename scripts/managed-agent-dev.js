@@ -15,7 +15,7 @@
  * Maven — see the env file it writes) and finally opens the Web Shell Vite
  * dev server with the Managed panel selected.
  *
- * Usage: npm run dev:managed-agent -- [--daemon-port N] [--harness-port N]
+ * Usage: npm run dev:managed-agent -- [--daemon-port N]
  *        [--java-url URL] [--tenant ID] [--workspace PATH] [--skip-java-wait]
  */
 
@@ -27,7 +27,9 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -44,7 +46,6 @@ const HOST = '127.0.0.1';
 // web banner must spell the same host Vite bound.
 const WEB_HOST = 'localhost';
 const DEFAULT_DAEMON_PORT = 4170;
-const DEFAULT_HARNESS_PORT = 4270;
 const DEFAULT_WEB_PORT = 5174;
 const DEFAULT_JAVA_URL = 'http://127.0.0.1:8080';
 const DEFAULT_TENANT = 'local-java-demo';
@@ -69,7 +70,6 @@ function ps1Quote(value) {
 
 const VALUE_OPTIONS = new Set([
   '--daemon-port',
-  '--harness-port',
   '--java-url',
   '--tenant',
   '--workspace',
@@ -78,7 +78,6 @@ const FLAG_OPTIONS = new Set(['--skip-java-wait']);
 
 const OPTION_KEYS = {
   '--daemon-port': 'daemonPort',
-  '--harness-port': 'harnessPort',
   '--java-url': 'javaUrl',
   '--tenant': 'tenant',
   '--workspace': 'workspace',
@@ -98,7 +97,6 @@ function parsePortOption(name, raw) {
 export function parseLauncherArgs(argv) {
   const result = {
     daemonPort: undefined,
-    harnessPort: undefined,
     javaUrl: DEFAULT_JAVA_URL,
     tenant: DEFAULT_TENANT,
     workspace: undefined,
@@ -138,15 +136,7 @@ export function parseLauncherArgs(argv) {
     }
     const key = OPTION_KEYS[name];
     result[key] =
-      name === '--daemon-port' || name === '--harness-port'
-        ? parsePortOption(name, value)
-        : value;
-  }
-  if (
-    result.daemonPort !== undefined &&
-    result.daemonPort === result.harnessPort
-  ) {
-    throw new Error('--daemon-port and --harness-port must differ.');
+      name === '--daemon-port' ? parsePortOption(name, value) : value;
   }
   let javaUrl;
   try {
@@ -512,24 +502,20 @@ export function generateHarnessSecrets() {
 }
 
 export function buildHarnessWiring({
-  harnessPort,
   workspace,
   harnessToken,
   capabilityDigest,
   sessionStoreBindingKey = crypto.randomBytes(32).toString('hex'),
   javaUrl = DEFAULT_JAVA_URL,
+  healthFile = join(springEnvDir(root), 'hosted-harness-health.json'),
 }) {
   return {
-    harnessPort,
+    healthFile,
     serveArgs: [
       'scripts/dev.js',
       'serve',
       '--profile',
       'hosted-harness',
-      '--hostname',
-      HOST,
-      '--port',
-      String(harnessPort),
       '--require-auth',
       '--no-web',
       '--workspace',
@@ -540,6 +526,7 @@ export function buildHarnessWiring({
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
       QWEN_HOSTED_HARNESS_INSTANCE_ID: 'dev-harness',
       QWEN_MANAGED_HARNESS_WORK_URL: javaUrl,
+      QWEN_HOSTED_HARNESS_HEALTH_FILE: healthFile,
     },
     springEnv: renderSpringEnv({
       harnessToken,
@@ -563,12 +550,8 @@ export function buildServeStages({
   serveEnv,
   harnessWiring,
   pinnedDaemonPort,
-  pinnedHarnessPort,
 }) {
   const daemonUrl = `http://${HOST}:${daemonPort}`;
-  const harnessUrl = `http://${HOST}:${harnessWiring.harnessPort}`;
-  const capabilityDigest =
-    harnessWiring.extraEnv.QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST;
   return [
     {
       label: 'daemon',
@@ -605,24 +588,20 @@ export function buildServeStages({
       args: harnessWiring.serveArgs,
       env: { ...serveEnv, ...harnessWiring.extraEnv },
       health: {
-        url: `${harnessUrl}/capabilities`,
-        token: harnessWiring.extraEnv.QWEN_SERVER_TOKEN,
+        file: harnessWiring.healthFile,
         expectBody: (body) => {
           if (
             body !== null &&
             typeof body === 'object' &&
-            'hostedHarness' in body
+            body.format === 'qwen-hosted-harness-health/1' &&
+            body.instanceId ===
+              harnessWiring.extraEnv.QWEN_HOSTED_HARNESS_INSTANCE_ID
           ) {
-            return body.hostedHarness?.capabilityDigest === capabilityDigest
-              ? true
-              : 'capabilityDigest mismatch — a different harness owns this port';
+            return true;
           }
-          return 'not a hosted-harness responder';
+          return 'not a hosted-harness health record';
         },
       },
-      ...(pinnedHarnessPort === undefined
-        ? {}
-        : { pinnedPort: pinnedHarnessPort, pinnedLabel: '--harness-port' }),
     },
   ];
 }
@@ -960,6 +939,31 @@ export function installTeardownHandlers() {
   });
 }
 
+async function waitForHealthFile(
+  filePath,
+  { timeoutMs = 60_000, intervalMs = 250, expectBody } = {},
+) {
+  const deadline = Date.now() + timeoutMs;
+  let lastReason = 'health file not written yet';
+  while (Date.now() < deadline) {
+    if (shuttingDown) {
+      throw new Error(`Aborted while waiting for ${filePath}`);
+    }
+    try {
+      const body = JSON.parse(readFileSync(filePath, 'utf8'));
+      const verdict = expectBody ? expectBody(body) : true;
+      if (verdict === true) return;
+      lastReason = String(verdict);
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, intervalMs));
+  }
+  throw new Error(
+    `Timed out waiting for ${filePath} after ${timeoutMs}ms (${lastReason})`,
+  );
+}
+
 async function main() {
   const options = parseLauncherArgs(args);
 
@@ -969,31 +973,22 @@ async function main() {
   if (options.daemonPort !== undefined) {
     await ensurePortFree(options.daemonPort, '--daemon-port');
   }
-  if (options.harnessPort !== undefined) {
-    await ensurePortFree(options.harnessPort, '--harness-port');
-  }
   const daemonPort =
-    options.daemonPort ??
-    (await findAvailablePort(
-      DEFAULT_DAEMON_PORT,
-      new Set(options.harnessPort !== undefined ? [options.harnessPort] : []),
-    ));
-  const harnessPort =
-    options.harnessPort ??
-    (await findAvailablePort(DEFAULT_HARNESS_PORT, new Set([daemonPort])));
+    options.daemonPort ?? (await findAvailablePort(DEFAULT_DAEMON_PORT));
   const workspace = resolve(options.workspace ?? process.cwd());
   const daemonToken = generateDaemonToken();
   const secrets = generateHarnessSecrets();
+  const envDirectory = springEnvDir(root);
+  const harnessHealthFile = join(envDirectory, 'hosted-harness-health.json');
   const harnessWiring = buildHarnessWiring({
-    harnessPort,
     workspace,
     harnessToken: secrets.harnessToken,
     capabilityDigest: secrets.capabilityDigest,
     sessionStoreBindingKey: secrets.sessionStoreBindingKey,
     javaUrl: options.javaUrl,
+    healthFile: harnessHealthFile,
   });
 
-  const envDirectory = springEnvDir(root);
   const springEnvPath = springEnvFilePath(root);
   const springPs1Path = springEnvPs1FilePath(root);
   const envExisted = existsSync(springEnvPath);
@@ -1005,9 +1000,9 @@ async function main() {
     springPs1Env: harnessWiring.springPs1Env,
     isWinPlatform: isWin,
   });
+  rmSync(harnessHealthFile, { force: true });
 
   const daemonUrl = `http://${HOST}:${daemonPort}`;
-  const harnessUrl = `http://${HOST}:${harnessPort}`;
   const webShellPath = buildManagedWebShellPath({
     tenant: options.tenant,
     daemonToken,
@@ -1031,7 +1026,9 @@ async function main() {
 
   console.log('qwen managed-agent dev');
   console.log(`  daemon (ordinary panels): ${daemonUrl}`);
-  console.log(`  hosted harness (private): ${harnessUrl}`);
+  console.log(
+    `  hosted harness (pull):    listener-less (polling ${options.javaUrl})`,
+  );
   console.log(`  java url for web proxy:   ${options.javaUrl}`);
   console.log(`  workspace: ${workspace}`);
   console.log(`  tenant:    ${options.tenant}`);
@@ -1055,7 +1052,6 @@ async function main() {
     serveEnv,
     harnessWiring,
     pinnedDaemonPort: options.daemonPort,
-    pinnedHarnessPort: options.harnessPort,
   });
   try {
     await runServeStages(stages, {
@@ -1071,11 +1067,16 @@ async function main() {
           env: stage.env,
         }),
       waitStage: (stage) =>
-        waitForHttpOk(stage.health.url, {
-          token: stage.health.token,
-          timeoutMs: 60_000,
-          expectBody: stage.health.expectBody,
-        }),
+        stage.health.file
+          ? waitForHealthFile(stage.health.file, {
+              timeoutMs: 60_000,
+              expectBody: stage.health.expectBody,
+            })
+          : waitForHttpOk(stage.health.url, {
+              token: stage.health.token,
+              timeoutMs: 60_000,
+              expectBody: stage.health.expectBody,
+            }),
     });
   } catch (err) {
     console.error(
@@ -1099,7 +1100,7 @@ async function main() {
     webShellPath,
     daemonUrl,
     javaUrl: options.javaUrl,
-    excludedPorts: new Set([daemonPort, harnessPort]),
+    excludedPorts: new Set([daemonPort]),
     spawnShell: (launch) =>
       spawnDevProcess('web-shell', launch.command, launch.args, {
         cwd: root,
