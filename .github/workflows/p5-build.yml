@@ -1,0 +1,44 @@
+name: P5 current candidate images
+run-name: P5 candidate images for 4886d6c8635
+on:
+  push:
+    branches: [diag/p5-current-images-4886d6c8635]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: 4886d6c86352b429b691440539663f315203b310
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: server
+            dockerfile: packages/managed-agent-server/Dockerfile
+          - role: harness
+            dockerfile: Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: QwenLM/qwen-code
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Build and save candidate image
+        env:
+          ROLE: ${{ matrix.role }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          image="qwen-p5-$ROLE:${CANDIDATE_SHA:0:11}"
+          docker build --label "org.opencontainers.image.revision=$CANDIDATE_SHA" -f "$DOCKERFILE" -t "$image" .
+          mkdir -p "$RUNNER_TEMP/p5-images"
+          docker save "$image" | zstd -T0 -4 -o "$RUNNER_TEMP/p5-images/$ROLE.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p5-current-image-${{ matrix.role }}
+          path: ${{ runner.temp }}/p5-images/${{ matrix.role }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
