@@ -15,6 +15,7 @@ import {
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
@@ -455,6 +456,39 @@ it('refuses the resident capability with Session isolation', async () => {
   await expect(broker.acquire()).rejects.toThrow('scope');
 });
 
+it('admits the external Shell capability with Session isolation and refuses Workspace isolation', async () => {
+  let isolationClass: 'session' | 'workspace' = 'session';
+  const broker = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await broker.acquire();
+  expect(broker.capabilityDigest).toBe(EXTERNAL_SHELL_CAPABILITY_DIGEST);
+
+  isolationClass = 'workspace';
+  const workspaceIsolated = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
+});
+
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {
   const requests: Array<Record<string, unknown>> = [];
   const broker = await fixture((path, body) => {
@@ -854,6 +888,57 @@ it.each(['runtime_idempotency_conflict', 'runtime_execution_conflict'])(
     expect(paths).toEqual([
       '/internal/runtime-broker/v1/executions/execution:start',
     ]);
+  },
+);
+
+it.each([
+  { window: undefined, settles: false },
+  { window: 360_000, settles: true },
+])(
+  'observes a late result according to the requested window ($window)',
+  async ({ window, settles }) => {
+    let now = 0;
+    let polls = 0;
+    const broker = await fixture((path) => {
+      const isPoll = !path.endsWith(':start');
+      if (isPoll) {
+        polls++;
+        now = 180_000;
+      }
+      return {
+        body: {
+          ...identity,
+          executionCallId: 'execution',
+          status:
+            polls < 2
+              ? { state: 'executing' }
+              : {
+                  state: 'settled',
+                  result: { executionStatus: 'success', responseParts: [] },
+                },
+        },
+      };
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const result = broker.execute(
+        'execution',
+        '{}',
+        new AbortController().signal,
+        window,
+      );
+      if (settles) {
+        await expect(result).resolves.toMatchObject({
+          executionStatus: 'success',
+        });
+        expect(polls).toBe(2);
+      } else {
+        await expect(result).rejects.toThrow('observation window');
+        expect(polls).toBe(1);
+      }
+    } finally {
+      clock.mockRestore();
+    }
   },
 );
 

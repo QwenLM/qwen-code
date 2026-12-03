@@ -150,7 +150,10 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
     await expect(editor(mobile)).toBeEditable();
     await writeDraft(mobile, 'draft-not-submitted');
     await mobile.getByRole('button', { name: 'Add to message' }).click();
-    await mobile.getByRole('button', { name: 'Input history' }).click();
+    await mobile
+      .locator('[data-web-shell-mobile-add-menu]')
+      .getByRole('button', { name: 'Input history' })
+      .click();
     const historyPanel = mobile
       .locator('[data-web-shell-composer-history-search]')
       .locator('..')
@@ -181,6 +184,30 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
       .getByRole('button', { name: 'close', exact: true })
       .click();
     await expectEditorText(editor(mobile), 'draft-not-submitted');
+
+    // Touch editing-row Up/Down buttons also page shared history and restore the draft.
+    const mobileUp = mobile.locator('[data-web-shell-mobile-caret-up]');
+    const mobileDown = mobile.locator('[data-web-shell-mobile-caret-down]');
+    await mobileUp.click();
+    await expectEditorText(editor(mobile), 'desktop-followup');
+    await mobileUp.click();
+    await expectEditorText(editor(mobile), 'desktop-original');
+    await mobileDown.click();
+    await expectEditorText(editor(mobile), 'desktop-followup');
+    await mobileDown.click();
+    await expectEditorText(editor(mobile), 'draft-not-submitted');
+
+    // The editing-row entry reaches the same shared history in one tap,
+    // without opening the Add drawer first.
+    await mobile.locator('[data-web-shell-mobile-history]').click();
+    await expect(historyEntries).toHaveCount(3);
+    await expect(historyPanel).toContainText('desktop-followup');
+    await expect(historyPanel).toContainText('desktop-original');
+    await historyPanel
+      .getByRole('button', { name: 'close', exact: true })
+      .click();
+    await expectEditorText(editor(mobile), 'draft-not-submitted');
+
     const persisted = await fetch(`${daemon.base}/workspace/input-history`, {
       headers: { Authorization: `Bearer ${token}` },
     });

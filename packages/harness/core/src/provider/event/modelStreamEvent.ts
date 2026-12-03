@@ -90,6 +90,8 @@ export interface ModelToolUseBlockStartEvent {
   readonly contentBlock: {
     readonly type: 'tool_use';
     readonly id: string;
+    /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+    readonly callId?: string;
     readonly name: string;
     /** Tool input arrives incrementally through `input_json_delta` events. */
     readonly input: Readonly<Record<string, never>>;

@@ -6,339 +6,628 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.HostedHarnessGenerationException;
 import com.alibaba.qwen.code.daemon.HostedHarnessPlacement;
 import com.alibaba.qwen.code.daemon.MutationOutcomeUnknownException;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.JsonNode;
-
-import javax.net.ssl.SSLContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
-/** Sticky routing over independently fenced Hosted process incarnations. */
+/** Sticky pull-only routing over independently fenced Hosted Harness pollers. */
 public class HarnessPoolConnector implements HarnessConnector {
+    private static final Logger LOG = LoggerFactory.getLogger(HarnessPoolConnector.class);
+    // A pull holder is reached through its work poll, never at an address.
+    private static final URI CHANNEL_URI = URI.create("http://holder-channel.invalid");
+    // A caller waits this long for a claim before it answers the wait code and retries.
+    private static final long CLAIM_WAIT_MILLIS = 2_000;
+    // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
+    private static final long HOLDER_POLL_MILLIS = 60_000;
+    private static final long CONTRACT_LEASE_MILLIS = 60_000;
+    private static final long CONTRACT_RENEW_INTERVAL_MILLIS = 15_000;
+    private static final long CONTRACT_PROMOTE_PROBE_MILLIS = 5_000;
+    private static final long AWAITS_SYNC_INTERVAL_MILLIS = 1_000;
+    private static final int CONTRACT_FAILURE_WARN_THRESHOLD = 3;
+
     private final ManagedAgentSettings properties;
+    private final String capabilityDigest;
+    private final long contractLeaseMillis;
     private final HarnessPlacementStore placements;
+    private final HarnessRequestStore requests;
     private final WriterCredentialPolicy credentials;
-    private final HarnessDiscovery discovery;
-    private final Function<HarnessDiscovery.Endpoint, QwenHostedHarnessConnector> connectors;
-    private final Function<HarnessDiscovery.Endpoint, HostedHarnessClient> clients;
+    private final Supplier<QwenHostedHarnessConnector> connectors;
     private final ManagedSessionSkills skills;
-    private final SSLContext tls;
-    private final Map<Owner, Member> members = new ConcurrentHashMap<>();
-    private final AtomicInteger next = new AtomicInteger();
-    private static final int REAPER_BATCH_SIZE = 32;
-    private static final Set<String> REAPER_DEFER_CODES = Set.of("harness_owner_still_live",
-            "harness_placement_changed", "harness_placement_not_admitted", "session_not_found");
-    private final ScheduledExecutorService refreshes = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "managed-harness-pool");
-        thread.setDaemon(true);
-        return thread;
-    });
-    private volatile List<Member> accepting = List.of();
-    private volatile Contract contract;
+    private final QwenHostedHarnessConnector sessionProfiles;
+    private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
+    // One per holder, so a holder that does not answer its negotiation delays no claim of another one.
+    private final Map<Owner, Object> channelLocks = new ConcurrentHashMap<>();
+    private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
+    private final HolderWaits waits;
+    private final ScheduledExecutorService maintenance;
+    private final LongSupplier nanoClock;
+    private final Object awaitsSyncLock = new Object();
+    private final AtomicInteger contractSyncFailures = new AtomicInteger();
+    private final AtomicInteger contractObserveFailures = new AtomicInteger();
+    private volatile ContractSyncState contractState = ContractSyncState.EMPTY;
+    private boolean awaitsSynced;
+    private long lastAwaitsSyncAtNanos;
     private volatile boolean closed;
+    private volatile Runnable demandListener = () -> {};
+    private volatile LinkedPackagePreparation linkedPreparation;
 
     private record Owner(String instanceId, String bootId) {
     }
 
-    private record Contract(Set<String> features, int title, int lifecycle, Set<String> profiles) {
-        static Contract of(HostedHarnessCapabilities capabilities) {
-            return new Contract(Set.copyOf(capabilities.getFeatures()), capabilities.getTitleProtocolVersion(),
-                    capabilities.getLifecycleProtocolVersion(), Set.copyOf(capabilities.getLifecycleV2Profiles()));
-        }
+    private record ContractSyncState(
+            HarnessContract contract,
+            long generation,
+            boolean renewed,
+            long lastRenewedAtNanos,
+            boolean probed,
+            long lastProbeAtNanos) {
+        private static final ContractSyncState EMPTY = new ContractSyncState(null, 0, false, 0, false, 0);
     }
 
-    private static final class Member {
-        private final HarnessDiscovery.Endpoint endpoint;
-        private final HostedHarnessClient client;
-        private final QwenHostedHarnessConnector connector;
-        private volatile boolean reachable;
-        private volatile boolean quiescing;
-        private final AtomicInteger sideQueries = new AtomicInteger();
-        Member(HarnessDiscovery.Endpoint endpoint, HostedHarnessClient client, QwenHostedHarnessConnector connector) {
-            this.endpoint = endpoint;
-            this.client = client;
-            this.connector = connector;
-        }
-
-        Owner owner() {
-            return new Owner(endpoint.instanceId(), client.capabilities().getBootId());
-        }
+    private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport,
+            HarnessContract contract) {
     }
 
-    private record Selected(Placement placement, Member member, QwenHostedHarnessConnector.PoolCall call) {
+    private record Selected(Placement placement, Channel channel, QwenHostedHarnessConnector.PoolCall call) {
+    }
+
+    private record PolledCapabilities(byte[] document, long polledAt, HarnessContract contract) {
     }
 
     public HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
-            HarnessDiscovery discovery, Function<HarnessDiscovery.Endpoint, QwenHostedHarnessConnector> connectors,
+            HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
             ManagedSessionSkills skills) {
-        this(properties, placements, discovery, connectors, skills, HarnessTls.poolContext(properties.getHarness().getPool()), null);
+        this(properties, placements, requests, connectors, skills, true, System::nanoTime);
     }
 
     HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
-            HarnessDiscovery discovery, Function<HarnessDiscovery.Endpoint, QwenHostedHarnessConnector> connectors,
-            ManagedSessionSkills skills, SSLContext tls,
-            Function<HarnessDiscovery.Endpoint, HostedHarnessClient> clients) {
+            HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
+            ManagedSessionSkills skills, boolean scheduleMaintenance) {
+        this(properties, placements, requests, connectors, skills, scheduleMaintenance, System::nanoTime);
+    }
+
+    HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
+            HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
+            ManagedSessionSkills skills, boolean scheduleMaintenance, LongSupplier nanoClock) {
         this.properties = properties;
         this.placements = placements;
+        this.requests = Objects.requireNonNull(requests, "Harness request store is required");
         this.credentials = new WriterCredentialPolicy(properties);
-        this.discovery = discovery;
         this.connectors = connectors;
         this.skills = skills;
-        this.tls = tls;
+        this.nanoClock = Objects.requireNonNull(nanoClock, "Nano clock is required");
         if (!properties.getSessionStore().isEnabled() || !credentials.isBound()) {
-            throw new IllegalStateException("Harness pool requires an enabled Session Store and binding key");
+            throw new IllegalStateException("Hosted Harness requires an enabled Session Store and binding key");
         }
         var settings = properties.getHarness();
         if (settings.getToken().isBlank() || !settings.getCapabilityDigest().matches("sha256:[0-9a-f]{64}")) {
-            throw new IllegalStateException("Harness pool requires a token and capability digest");
+            throw new IllegalStateException("Hosted Harness requires a token and capability digest");
         }
-        if (!"static".equals(settings.getPool().getDiscovery())) {
-            throw new IllegalStateException("Harness pool discovery must be static");
-        }
-        for (var endpoint : discovery.snapshot().endpoints()) {
-            validateEndpoint(endpoint, tls);
-        }
-        this.clients = clients == null ? this::connect : clients;
-        if (clients == null) {
-            refreshes.scheduleWithFixedDelay(() -> {
+        this.capabilityDigest = settings.getCapabilityDigest();
+        long writerLeaseMillis = properties.getSessionStore().getWriterLeaseDuration().toMillis();
+        // Keep the shared contract live past both a draining holder's writer lease and one renewal interval.
+        this.contractLeaseMillis = Math.max(CONTRACT_LEASE_MILLIS,
+                writerLeaseMillis + CONTRACT_RENEW_INTERVAL_MILLIS);
+        // A leaf that never contacts a Harness reads each Session's client-files profile.
+        this.sessionProfiles = connectors.get();
+        this.waits = new HolderWaits(placements, () -> requests);
+        syncContract();
+        if (scheduleMaintenance) {
+            this.maintenance = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "managed-harness-pool");
+                thread.setDaemon(true);
+                return thread;
+            });
+            this.maintenance.scheduleWithFixedDelay(() -> {
                 try {
-                    refresh();
-                } catch (RuntimeException unavailable) {
-                    accepting = List.of();
+                    cleanup();
+                } catch (RuntimeException failure) {
+                    LOG.debug("Hosted Harness channel cleanup failed: {}", failure.getMessage(), failure);
                 }
-            }, 0, 5, TimeUnit.SECONDS);
+            }, 5, 5, TimeUnit.SECONDS);
+        } else {
+            this.maintenance = null;
         }
     }
 
-    private HostedHarnessClient connect(HarnessDiscovery.Endpoint endpoint) {
-        validateEndpoint(endpoint, tls);
-        var settings = properties.getHarness();
-        return HostedHarnessClient.builder().baseUri(endpoint.baseUri()).sslContext(tls)
-                .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
-                .connectTimeout(settings.getConnectTimeout()).requestTimeout(settings.getRequestTimeout())
-                .loadTimeout(settings.getLoadTimeout()).heartbeatInterval(settings.getHeartbeatInterval()).build();
-    }
-
-    static void validateEndpoint(HarnessDiscovery.Endpoint endpoint, SSLContext tls) {
-        var uri = endpoint.baseUri();
-        if (endpoint.instanceId() == null || !endpoint.instanceId().matches("[A-Za-z0-9._:-]{1,128}")
-                || uri == null || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null
-                || uri.getFragment() != null || uri.getPath() != null && !uri.getPath().isEmpty()
-                        && !"/".equals(uri.getPath())) {
-            throw new IllegalArgumentException("Invalid Harness pool endpoint");
-        }
-        boolean local = Set.of("127.0.0.1", "localhost", "[::1]", "::1").contains(uri.getHost());
-        if (!("https".equals(uri.getScheme()) || local && "http".equals(uri.getScheme()))
-                || !local && tls == null) {
-            throw new IllegalArgumentException("Remote Harness pool endpoints require configured mTLS");
-        }
-    }
-
-    synchronized void refresh() {
+    void cleanup() {
         if (closed) {
             return;
         }
-        var snapshot = discovery.snapshot();
-        if (!snapshot.current()) {
-            accepting = List.of();
-            return;
-        }
-        List<Member> ready = new ArrayList<>();
-        for (var endpoint : snapshot.endpoints()) {
-            if (closed) {
-                return;
-            }
-            Member existing = members.values().stream()
-                    .filter(member -> member.endpoint.instanceId().equals(endpoint.instanceId())
-                            && member.endpoint.baseUri().equals(endpoint.baseUri()))
-                    .filter(member -> member.reachable).findFirst().orElse(null);
-            Member member = existing;
-            HostedHarnessClient created = null;
-            try {
-                if (member == null) {
-                    created = clients.apply(endpoint);
-                    if (closed) {
-                        created.close();
-                        return;
-                    }
-                    var capabilities = created.capabilities();
-                    if (!endpoint.instanceId().equals(capabilities.getInstanceId())
-                            || !capabilities.getFeatures().containsAll(
-                                    List.of("harness-pool-owner/1", "harness-instance-lifecycle/1"))) {
-                        throw new IllegalStateException("Harness pool identity or capabilities differ");
-                    }
-                    Contract negotiated = Contract.of(capabilities);
-                    if (contract != null && !contract.equals(negotiated)) {
-                        throw new IllegalStateException("Harness pool capabilities are not homogeneous");
-                    }
-                    var leaf = connectors.apply(endpoint);
-                    leaf.configurePool(endpoint, created, tls, skills);
-                    member = new Member(endpoint, created, leaf);
-                    Owner registeredOwner = member.owner();
-                    var previous = members.putIfAbsent(registeredOwner, member);
-                    if (previous != null) {
-                        leaf.close();
-                        member = previous;
-                    }
-                    created = null;
-                    if (closed) {
-                        members.remove(registeredOwner, member);
-                        member.connector.close();
-                        return;
-                    }
-                    contract = negotiated;
+        syncContract();
+        holderPollers.values().removeIf(polled -> !fresh(polled));
+        for (var entry : List.copyOf(channels.entrySet())) {
+            if (!placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())) {
+                if (channels.remove(entry.getKey(), entry.getValue())) {
+                    entry.getValue().connector().close();
+                    entry.getValue().transport().close();
+                    channelLocks.remove(entry.getKey());
                 }
-                var status = member.client.readInstance();
-                member.quiescing = !endpoint.accepting() || !"ACCEPTING".equals(status.get("state"));
-                member.reachable = true;
-                if (!member.quiescing) {
-                    ready.add(member);
-                }
-            } catch (RuntimeException unavailable) {
-                if (member != null) {
-                    member.reachable = false;
-                }
-                if (created != null) {
-                    created.close();
-                }
-            }
-        }
-        ready.sort(Comparator.comparing(member -> member.endpoint.instanceId()));
-        accepting = List.copyOf(ready);
-        reapDepartedPlacements(snapshot);
-        members.entrySet().removeIf(entry -> {
-            if (ready.contains(entry.getValue())) {
-                return false;
-            }
-            Member member = entry.getValue();
-            boolean owns = placements.hasUnreleasedOwnership(member.owner().instanceId(), member.owner().bootId());
-            if (!owns && member.sideQueries.get() == 0) {
-                member.connector.close();
-                return true;
-            }
-            return false;
-        });
-    }
-
-    private void reapDepartedPlacements(HarnessDiscovery.Snapshot snapshot) {
-        List<Member> candidates = accepting.stream()
-                .filter(value -> value.reachable && !value.quiescing).toList();
-        if (candidates.isEmpty()) {
-            return;
-        }
-        // Unreachability alone never authorizes recovery; it only lets the
-        // Store consider the independent lease/seal proof. Unknown health is
-        // never enough, so instances without a negotiated member stay excluded.
-        Set<String> configured = Set.copyOf(snapshot.endpoints().stream()
-                .map(HarnessDiscovery.Endpoint::instanceId).toList());
-        Set<String> excluded = new HashSet<>(configured);
-        for (String instanceId : configured) {
-            List<Member> incarnations = members.values().stream()
-                    .filter(member -> member.endpoint.instanceId().equals(instanceId)).toList();
-            if (!incarnations.isEmpty() && incarnations.stream().noneMatch(member -> member.reachable)) {
-                excluded.remove(instanceId);
-            }
-        }
-        for (Placement candidate : placements.findExpiredSuspensions(excluded, REAPER_BATCH_SIZE)) {
-            Member successor = candidates.get(Math.floorMod(next.getAndIncrement(), candidates.size()));
-            try {
-                placements.takeover(candidate.tenantId(), candidate.sessionId(), candidate,
-                        successor.endpoint.instanceId(), successor.owner().bootId());
-            } catch (ManagedAgentException refusal) {
-                if (!REAPER_DEFER_CODES.contains(refusal.getCode())) {
-                    throw refusal;
-                }
+            } else {
+                evictStaleAttachments(entry.getKey(), entry.getValue().connector());
             }
         }
     }
 
-    private static boolean matches(Placement placement, Member member) {
-        return placement != null && placement.instanceId().equals(member.endpoint.instanceId())
-                && placement.bootId().equals(member.client.capabilities().getBootId());
+    private void evictStaleAttachments(Owner owner, QwenHostedHarnessConnector connector) {
+        var snapshot = connector.snapshotCachedAttachments();
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        Set<SessionKey> sessionKeys = new HashSet<>(snapshot.size());
+        for (var key : snapshot.keySet()) {
+            sessionKeys.add(new SessionKey(key.tenantId(), key.sessionId()));
+        }
+        Map<SessionKey, Long> activeEpochs;
+        try {
+            activeEpochs = placements.findActivePlacementEpochs(owner.instanceId(), owner.bootId(), sessionKeys);
+        } catch (RuntimeException failure) {
+            LOG.debug("Hosted Harness stale attachment lookup failed for {}:{}: {}",
+                    owner.instanceId(), owner.bootId(), failure.getMessage(), failure);
+            return;
+        }
+        for (var entry : snapshot.entrySet()) {
+            var key = entry.getKey();
+            Long activeEpoch = activeEpochs.get(new SessionKey(key.tenantId(), key.sessionId()));
+            if (activeEpoch == null || activeEpoch.longValue() != key.placementEpoch()) {
+                connector.evictCachedAttachment(key, entry.getValue());
+            }
+        }
     }
 
     private Selected select(String tenant, String session, boolean mayAcquire) {
-        return select(tenant, session, mayAcquire, null);
-    }
-
-    private Selected select(String tenant, String session, boolean mayAcquire, OperationRecord operation) {
         if (closed) {
             throw unavailable();
         }
-        Placement placement = placements.get(tenant, session);
-        Member member = placement == null ? null : members.get(new Owner(placement.instanceId(), placement.bootId()));
-        boolean quiescingOwner = member != null && member.reachable && member.quiescing && "ACTIVE".equals(placement.state());
-        if (mayAcquire && (placement == null || member == null || !member.reachable
-                || quiescingOwner || !"ACTIVE".equals(placement.state()))) {
-            List<Member> candidates = accepting.stream()
-                    .filter(value -> value.reachable && !value.quiescing).toList();
-            if (candidates.isEmpty()) {
-                // A released placement's owner has let the Session go and can answer its calls
-                // hosted_session_not_found, which a caller may take for the Session having ended
-                // (#15795). A quiescing owner still holds the Session until its release commits.
-                if (member == null || !member.reachable || "RELEASED".equals(placement.state())) {
-                    throw unavailable();
-                }
-            } else {
-                Member candidate = candidates.get(Math.floorMod(next.getAndIncrement(), candidates.size()));
-                try {
-                    if (operation == null) {
-                        placement = placement == null
-                                ? placements.assign(tenant, session, candidate.endpoint.instanceId(), candidate.owner().bootId())
-                                : placements.takeover(tenant, session, placement, candidate.endpoint.instanceId(), candidate.owner().bootId());
-                    } else {
-                        placement = placement == null
-                                ? placements.assignForLifecycle(operation, candidate.endpoint.instanceId(), candidate.owner().bootId())
-                                : placements.takeoverForLifecycle(operation, placement, candidate.endpoint.instanceId(), candidate.owner().bootId());
-                    }
-                } catch (ManagedAgentException refusal) {
-                    if (!quiescingOwner || !member.reachable || refusal.getStatus() != 409
-                            || !"harness_owner_still_live".equals(refusal.getCode())) {
-                        throw refusal;
-                    }
-                    // Keep completion RPCs on the live owner while its SQL fence
-                    // refuses a handoff; its process gate still rejects new work.
-                }
-                member = members.get(new Owner(placement.instanceId(), placement.bootId()));
-            }
+        Holder holder = placements.holder(tenant, session);
+        Placement placement = holder.placement();
+        if (pullHeld(holder) && holder.live()) {
+            return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
         }
-        if (placement == null || member == null) {
-            if (mayAcquire) {
-                throw unavailable();
-            }
+        if (!mayAcquire) {
             return null;
         }
+        long demandAge = placements.recordDemand(tenant, session);
+        long waitStarted = System.nanoTime();
+        demandListener.run();
+        // Virtual threads (dispatcher, coordinators) and synchronous HTTP callers wait briefly for a claim;
+        // periodic scheduler sweeps return immediately and retry on their next pass.
+        boolean waitsForClaim = Thread.currentThread().isVirtual() || HarnessClaimWait.isAwaiting();
+        Selected claimed = waitsForClaim ? awaitClaim(tenant, session) : null;
+        if (claimed != null) {
+            return claimed;
+        }
+        throw new HarnessClaimWait(demandAge + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStarted));
+    }
+
+    /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
+    private Selected awaitClaim(String tenant, String session) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
+        try (var signal = waits.claim(tenant, session)) {
+            while (!closed) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                signal.await(remaining);
+                Holder holder = placements.holder(tenant, session);
+                if (pullHeld(holder) && holder.live()) {
+                    Placement placement = holder.placement();
+                    return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return null;
+    }
+
+    private static boolean pullHeld(Holder holder) {
+        return holder.pullHeld() && holder.placement() != null && !"RELEASED".equals(holder.placement().state());
+    }
+
+    @Override
+    public String pullHolderBoot(String tenant, String session) {
+        Holder holder = placements.holder(tenant, session);
+        return pullHeld(holder) && holder.live() ? holder.placement().bootId() : null;
+    }
+
+    private QwenHostedHarnessConnector.PoolCall poolCall(String tenant, String session, Placement placement) {
         String workspace = placement.workspaceId() == null
                 ? properties.getSessionStore().getWorkspaceId() : placement.workspaceId();
         var descriptor = new HostedHarnessPlacement(placement.instanceId(), placement.bootId(), placement.epoch());
         String token = credentials.issue(tenant, workspace, session, placement.instanceId(), placement.bootId(), placement.epoch());
-        return new Selected(placement, member, new QwenHostedHarnessConnector.PoolCall(tenant, session, descriptor, token));
+        return new QwenHostedHarnessConnector.PoolCall(tenant, session, descriptor, token);
+    }
+
+    /**
+     * Prepares packages through any capable poller, with their bytes in object storage. An item that no poller
+     * receives within {@code unclaimedMillis} fails as unavailable.
+     */
+    public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
+        linkedPreparation = new LinkedPackagePreparation(requests, objects, waits, () -> demandListener.run(),
+                unclaimedMillis);
+    }
+
+    /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
+    private Channel channel(Placement placement) {
+        if (closed) {
+            throw unavailable();
+        }
+        Owner owner = new Owner(placement.instanceId(), placement.bootId());
+        Channel existing = channels.get(owner);
+        if (existing != null) {
+            return verifiedChannel(existing);
+        }
+        synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
+            if (closed) {
+                throw unavailable();
+            }
+            existing = channels.get(owner);
+            if (existing != null) {
+                return verifiedChannel(existing);
+            }
+            var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
+                    () -> demandListener.run(), () -> polledCapabilities(owner));
+            HostedHarnessClient unownedClient = null;
+            try {
+                HostedHarnessClient client = transport.forSession(placement.sessionId(),
+                        () -> channelClient(transport));
+                unownedClient = client;
+                var capabilities = client.capabilities();
+                HarnessContract negotiated = contractOf(capabilities);
+                if (!owner.instanceId().equals(capabilities.getInstanceId())
+                        || !owner.bootId().equals(capabilities.getBootId())
+                        || !agrees(negotiated)) {
+                    throw unavailable();
+                }
+                var leaf = connectors.get();
+                leaf.configureHolder(owner.instanceId(), client, skills);
+                unownedClient = null;
+                Channel created = new Channel(owner, leaf, transport, negotiated);
+                Channel raced = channels.putIfAbsent(owner, created);
+                if (raced != null) {
+                    created.connector().close();
+                    created.transport().close();
+                    return verifiedChannel(raced);
+                }
+                if (closed) {
+                    if (channels.remove(owner, created)) {
+                        created.connector().close();
+                    }
+                    throw unavailable();
+                }
+                return created;
+            } catch (RuntimeException failure) {
+                if (unownedClient != null) {
+                    unownedClient.close();
+                }
+                transport.close();
+                throw failure;
+            }
+        }
+    }
+
+    private Channel verifiedChannel(Channel channel) {
+        if (!agrees(channel.contract())) {
+            throw unavailable();
+        }
+        return channel;
+    }
+
+    private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
+        var settings = properties.getHarness();
+        return HostedHarnessClient.builder().baseUri(CHANNEL_URI).httpClient(transport)
+                .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
+                .requestTimeout(settings.getRequestTimeout()).loadTimeout(settings.getLoadTimeout())
+                .heartbeatInterval(settings.getHeartbeatInterval()).build();
+    }
+
+    private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {
+        return new HarnessContract(Set.copyOf(capabilities.getFeatures()), capabilities.getTitleProtocolVersion(),
+                capabilities.getLifecycleProtocolVersion(), Set.copyOf(capabilities.getLifecycleV2Profiles()));
+    }
+
+    /** The features and lifecycle profiles that {@code one} has and {@code other} lacks. */
+    private static Set<String> beyond(HarnessContract one, HarnessContract other) {
+        return Stream.concat(
+                one.features().stream().filter(feature -> !other.features().contains(feature)),
+                one.lifecycleV2Profiles().stream().filter(profile -> !other.lifecycleV2Profiles().contains(profile)))
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private HarnessContract activeContract() {
+        return contractState.contract();
+    }
+
+    void syncContract() {
+        if (closed) {
+            return;
+        }
+        try {
+            SharedContract shared = placements.findContract(capabilityDigest);
+            contractSyncFailures.set(0);
+            if (shared != null) {
+                applySharedContract(shared, null, nanoClock.getAsLong());
+            }
+        } catch (RuntimeException failure) {
+            logContractFailure("sync", contractSyncFailures, failure);
+        }
+    }
+
+    private HarnessContract observeSharedContract(HarnessContract offered, boolean force) {
+        if (closed) {
+            return activeContract();
+        }
+        long nowNanos = nanoClock.getAsLong();
+        ContractSyncState current = contractState;
+        if (!force && current.contract() != null) {
+            if (offered.equals(current.contract())) {
+                if (current.renewed()
+                        && nowNanos - current.lastRenewedAtNanos()
+                                < TimeUnit.MILLISECONDS.toNanos(CONTRACT_RENEW_INTERVAL_MILLIS)) {
+                    return current.contract();
+                }
+            } else if (current.probed()
+                    && nowNanos - current.lastProbeAtNanos()
+                            < TimeUnit.MILLISECONDS.toNanos(CONTRACT_PROMOTE_PROBE_MILLIS)) {
+                return current.contract();
+            }
+        }
+        try {
+            SharedContract observed = placements.observeContract(capabilityDigest, offered, contractLeaseMillis);
+            contractObserveFailures.set(0);
+            if (observed != null) {
+                return applySharedContract(observed, offered, nowNanos);
+            }
+        } catch (RuntimeException failure) {
+            logContractFailure("observation", contractObserveFailures, failure);
+        }
+        return activeContract();
+    }
+
+    private static void logContractFailure(String operation, AtomicInteger consecutive, RuntimeException failure) {
+        int count = consecutive.incrementAndGet();
+        if (failure instanceof IllegalStateException
+                || count == CONTRACT_FAILURE_WARN_THRESHOLD
+                || count > CONTRACT_FAILURE_WARN_THRESHOLD && count % 10 == 0) {
+            LOG.warn("Hosted Harness contract {} failed (consecutiveFailures={}): {}",
+                    operation, count, failure.getMessage(), failure);
+        } else {
+            LOG.debug("Hosted Harness contract {} failed: {}", operation, failure.getMessage(), failure);
+        }
+    }
+
+    private synchronized HarnessContract applySharedContract(
+            SharedContract shared, HarnessContract offered, long observedAtNanos) {
+        ContractSyncState previous = contractState;
+        if (previous.contract() != null && shared.generation() < previous.generation()) {
+            return previous.contract();
+        }
+        boolean sameGeneration = previous.contract() != null && shared.generation() == previous.generation();
+        boolean matchedOffer = offered != null && offered.equals(shared.contract());
+        boolean mismatchedOffer = offered != null && !matchedOffer;
+        boolean renewed = matchedOffer || (sameGeneration && previous.renewed());
+        long lastRenewed = matchedOffer
+                ? observedAtNanos
+                : (sameGeneration ? previous.lastRenewedAtNanos() : 0);
+        boolean probed = mismatchedOffer || (sameGeneration && previous.probed());
+        long lastProbed = mismatchedOffer
+                ? observedAtNanos
+                : (sameGeneration ? previous.lastProbeAtNanos() : 0);
+        contractState = new ContractSyncState(
+                shared.contract(), shared.generation(), renewed, lastRenewed, probed, lastProbed);
+        return shared.contract();
+    }
+
+    /** Whether a holder's contract satisfies the shared active contract; establishes one when none exists. */
+    private boolean agrees(HarnessContract negotiated) {
+        if (!HarnessFeature.EVENT_INGEST.in(negotiated.features())) {
+            return false;
+        }
+        HarnessContract active = activeContract();
+        if (active == null) {
+            active = observeSharedContract(negotiated, true);
+            return active != null && negotiated.satisfies(active);
+        }
+        if (negotiated.satisfies(active)) {
+            return true;
+        }
+        syncContract();
+        active = activeContract();
+        return active != null && negotiated.satisfies(active);
+    }
+
+    /**
+     * What a poller's document negotiates through the SDK; null when it does not, or when it lacks event ingest,
+     * which a pull-held Turn requires.
+     */
+    private HarnessContract negotiate(Owner owner, byte[] document) {
+        var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
+                () -> {}, () -> document);
+        try (transport; var client = channelClient(transport)) {
+            var capabilities = client.capabilities();
+            return owner.instanceId().equals(capabilities.getInstanceId())
+                    && owner.bootId().equals(capabilities.getBootId())
+                    && HarnessFeature.EVENT_INGEST.in(capabilities.getFeatures()) ? contractOf(capabilities) : null;
+        } catch (RuntimeException invalid) {
+            return null;
+        }
+    }
+
+    @Override
+    public boolean awaitsContract() {
+        if (activeContract() != null) {
+            return false;
+        }
+        if (closed) {
+            return true;
+        }
+        if (shouldSyncForAwaits()) {
+            syncContract();
+        }
+        return activeContract() == null;
+    }
+
+    private boolean shouldSyncForAwaits() {
+        long nowNanos = nanoClock.getAsLong();
+        synchronized (awaitsSyncLock) {
+            if (!awaitsSynced
+                    || nowNanos - lastAwaitsSyncAtNanos
+                            >= TimeUnit.MILLISECONDS.toNanos(AWAITS_SYNC_INTERVAL_MILLIS)) {
+                awaitsSynced = true;
+                lastAwaitsSyncAtNanos = nowNanos;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenant, String session) {
+        return closed ? null : placements.unclaimedDemandAgeMillis(tenant, session);
+    }
+
+    @Override
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        Owner owner = new Owner(instanceId, bootId);
+        PolledCapabilities previous = holderPollers.get(owner);
+        boolean documentChanged = previous == null || !Arrays.equals(previous.document(), capabilities);
+        boolean renegotiate = documentChanged || previous.contract() == null;
+        HarnessContract polled = renegotiate ? negotiate(owner, capabilities) : previous.contract();
+        if (polled != null) {
+            HarnessContract active = observeSharedContract(polled, false);
+            if (renegotiate) {
+                if (active == null || !polled.satisfies(active)) {
+                    LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
+                            + " do not satisfy the active feature contract (lacks={} adds={})",
+                            instanceId, bootId,
+                            active == null ? Set.of() : beyond(active, polled),
+                            active == null ? Set.of() : beyond(polled, active));
+                } else if (!active.equals(polled)) {
+                    LOG.info("Hosted Harness poller instance={} boot={} satisfies the active feature contract"
+                            + " with additional capabilities: adds={}",
+                            instanceId, bootId, beyond(polled, active));
+                }
+            }
+        } else if (documentChanged) {
+            LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
+                    + " did not negotiate", instanceId, bootId);
+        }
+        holderPollers.put(owner, new PolledCapabilities(capabilities, nanoClock.getAsLong(), polled));
+    }
+
+    private byte[] polledCapabilities(Owner owner) {
+        PolledCapabilities polled = holderPollers.get(owner);
+        return polled == null || !fresh(polled) ? null : polled.document();
+    }
+
+    private boolean fresh(PolledCapabilities polled) {
+        return nanoClock.getAsLong() - polled.polledAt() <= TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS);
+    }
+
+    /** A live poller whose negotiated contract satisfies the shared active contract may claim. */
+    private boolean holderPoller(Owner owner) {
+        HarnessContract active = activeContract();
+        PolledCapabilities polled = holderPollers.get(owner);
+        return active != null && polled != null && fresh(polled)
+                && polled.contract() != null && polled.contract().satisfies(active);
+    }
+
+    @Override
+    public boolean acceptsWorkPullClaims(String instanceId, String bootId) {
+        return !closed && holderPoller(new Owner(instanceId, bootId));
+    }
+
+    @Override
+    public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
+        return !closed && holderPoller(new Owner(instanceId, bootId));
+    }
+
+    @Override
+    public boolean servesClaim(Placement placement, LifecycleClaim lifecycle) {
+        return !closed && holderPoller(new Owner(placement.instanceId(), placement.bootId()))
+                && channel(placement).connector().serves(placement.tenantId(), placement.sessionId(), lifecycle);
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        if (closed) {
+            return false;
+        }
+        Owner owner = new Owner(instanceId, bootId);
+        PolledCapabilities polled = holderPollers.get(owner);
+        return polled != null && polled.contract() != null && holderPoller(owner)
+                && HarnessFeature.PACKAGE_PREPARATION_LINK.in(polled.contract().features());
+    }
+
+    @Override
+    public Map<String, Object> claimLoad(String tenant, String session, Placement placement) {
+        Owner owner = new Owner(placement.instanceId(), placement.bootId());
+        if (closed || !holderPoller(owner)) {
+            throw unavailable();
+        }
+        Channel target = channel(placement);
+        return target.connector().withPlacement(poolCall(tenant, session, placement),
+                () -> target.connector().passiveWakeLoad(tenant, session));
+    }
+
+    @Override
+    public void onClaimDemand(Runnable listener) {
+        demandListener = listener;
+    }
+
+    @Override
+    public void requestAnswered(String tenant, String requestId) {
+        waits.answered(tenant, requestId);
     }
 
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "harness_pool_unavailable", "No compatible Harness owner is available");
+    }
+
+    private static ManagedAgentException packagePreparationUnavailable() {
+        return new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.");
     }
 
     private <T> T call(String tenant, String session, Function<QwenHostedHarnessConnector, T> action) {
@@ -353,27 +642,34 @@ public class HarnessPoolConnector implements HarnessConnector {
             var selectedCall = fresh.call();
             var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
                     selectedCall.writerToken(), true);
-            return call(new Selected(fresh.placement(), fresh.member(), retry), action);
+            return call(new Selected(fresh.placement(), fresh.channel(), retry), action);
         }
     }
 
     private <T> T lifecycleCall(OperationRecord operation, Function<QwenHostedHarnessConnector, T> action) {
-        return call(select(operation.tenantId(), operation.sessionId(), true, operation), action);
+        return call(select(operation.tenantId(), operation.sessionId(), true), action);
     }
 
     private <T> T call(Selected selected, Function<QwenHostedHarnessConnector, T> action) {
         try {
-            return selected.member().connector.withPlacement(selected.call(), () -> action.apply(selected.member().connector));
+            Supplier<T> invoke = () -> selected.channel().connector().withPlacement(selected.call(),
+                    () -> action.apply(selected.channel().connector()));
+            return selected.channel().transport().forSession(selected.call().sessionId(), invoke);
         } catch (DaemonTransportException | HostedHarnessGenerationException | MutationOutcomeUnknownException error) {
-            selected.member().reachable = false;
+            // The SDK reports a channel refusal, such as a placement that moved before delivery, as a transport
+            // failure; the caller selects again on the refusal itself.
+            for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+                if (cause instanceof ManagedAgentException refused) {
+                    throw refused;
+                }
+            }
             throw error;
         }
     }
 
     private <T> T observe(String tenant, String session, T absent, Function<QwenHostedHarnessConnector, T> action) {
         Selected selected = select(tenant, session, false);
-        return selected == null ? absent : selected.member().connector.withPlacement(selected.call(),
-                () -> action.apply(selected.member().connector));
+        return selected == null ? absent : call(selected, action);
     }
 
     @Override
@@ -382,7 +678,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     private boolean feature(HarnessFeature feature) {
-        return contract != null && feature.in(contract.features());
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && feature.in(negotiated.features());
     }
 
     @Override
@@ -426,11 +723,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsUserMessageQueue() { return feature(HarnessFeature.USER_MESSAGE_QUEUE); }
+    public boolean supportsUserMessageQueue() {
+        return feature(HarnessFeature.USER_MESSAGE_QUEUE);
+    }
 
     @Override
     public boolean supportsSideQueries() {
-        return feature(HarnessFeature.SIDE_QUERY) && !accepting.isEmpty();
+        return feature(HarnessFeature.SIDE_QUERY);
     }
 
     @Override
@@ -439,29 +738,66 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public synchronized SideQueryTarget prepareSideQuery() {
+    public SideQueryTarget prepareSideQuery(String tenant, String session) {
         if (closed || !supportsSideQueries()) {
             throw new ManagedAgentException(503, "harness_unavailable", "No side-query Harness is available.");
         }
-        var candidates = accepting;
-        var member = candidates.get(Math.floorMod(next.getAndIncrement(), candidates.size()));
-        var selected = member.connector.prepareSideQuery();
-        member.sideQueries.incrementAndGet();
+        Selected holder = select(tenant, session, true);
+        var target = holder.channel().connector().prepareSideQuery(tenant, session);
         return new SideQueryTarget() {
-            private boolean released;
-            @Override public String instanceId() { return member.owner().instanceId(); }
-            @Override public String bootId() { return member.owner().bootId(); }
-            @Override public Map<String, Object> submit(Map<String, Object> body) { return selected.submit(body); }
-            @Override public Map<String, Object> status(String id, Map<String, Object> claim) { return selected.status(id, claim); }
-            @Override public void cancel(String id, Map<String, Object> claim) { selected.cancel(id, claim); }
-            @Override public synchronized void close() {
-                if (!released) {
-                    released = true;
-                    selected.close();
-                    member.sideQueries.decrementAndGet();
-                }
+            @Override
+            public String instanceId() {
+                return target.instanceId();
+            }
+
+            @Override
+            public String bootId() {
+                return target.bootId();
+            }
+
+            @Override
+            public Map<String, Object> submit(Map<String, Object> body) {
+                return call(holder, leaf -> target.submit(body));
+            }
+
+            @Override
+            public Map<String, Object> status(String id, Map<String, Object> claim) {
+                return call(holder, leaf -> target.status(id, claim));
+            }
+
+            @Override
+            public void cancel(String id, Map<String, Object> claim) {
+                call(holder, leaf -> {
+                    target.cancel(id, claim);
+                    return null;
+                });
+            }
+
+            @Override
+            public void close() {
+                target.close();
             }
         };
+    }
+
+    @Override
+    public void cancelSideQuery(String tenant, String session, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (closed || !supportsSideQueries()) {
+            return;
+        }
+        Holder holder = placements.holder(tenant, session);
+        Placement placement = holder.placement();
+        if (!pullHeld(holder) || !holder.live()
+                || !Objects.equals(instanceId, placement.instanceId())
+                || !Objects.equals(bootId, placement.bootId())) {
+            return;
+        }
+        Selected selected = new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+        call(selected, leaf -> {
+            leaf.cancelSideQuery(tenant, session, queryId, instanceId, bootId, claim);
+            return null;
+        });
     }
 
     @Override
@@ -485,64 +821,77 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsMcpManagement() {
+        return feature(HarnessFeature.MCP_MANAGEMENT);
+    }
+
+    @Override
+    public Map<String, Object> mcpManagement(String tenant, String session) {
+        return call(tenant, session, leaf -> leaf.mcpManagement(tenant, session));
+    }
+
+    @Override
+    public Map<String, Object> manageMcp(String tenant, String session, Map<String, Object> command) {
+        return call(tenant, session, leaf -> leaf.manageMcp(tenant, session, command));
+    }
+
+    @Override
+    public Map<String, Object> mcpManagementOperation(String tenant, String session, String operationId) {
+        return call(tenant, session, leaf -> leaf.mcpManagementOperation(tenant, session, operationId));
+    }
+
+    @Override
     public boolean supportsSessionExtensions() {
         return feature(HarnessFeature.SESSION_EXTENSIONS);
     }
 
     @Override
-    public boolean supportsPackagePreparation() { return feature(HarnessFeature.PACKAGE_PREPARATION); }
+    public boolean supportsPackagePreparation() {
+        return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
+    }
 
-    private Member packagePreparationMember() {
-        List<Member> candidates = accepting;
-        if (closed || !supportsPackagePreparation() || candidates.isEmpty()) {
-            throw new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.");
+    private LinkedPackagePreparation linkedPreparation() {
+        LinkedPackagePreparation linked = linkedPreparation;
+        if (closed || linked == null || !supportsPackagePreparation()) {
+            throw packagePreparationUnavailable();
         }
-        Member member = candidates.get(Math.floorMod(next.getAndIncrement(), candidates.size()));
-        if (!member.reachable || member.quiescing) {
-            throw new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.");
-        }
-        return member;
+        return linked;
     }
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.preparePackage(metadata, source);
+        return linkedPreparation().prepare(metadata, source);
     }
 
     @Override
     public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.inspectPackage(metadata, source);
+        return linkedPreparation().inspect(metadata, source);
     }
 
     @Override
     public Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
-        return packagePreparationMember().connector.previewPackage(metadata, source);
+        return linkedPreparation().preview(metadata, source);
     }
 
     @Override
-    public boolean supportsRuntimeSkillImport() { return feature(HarnessFeature.RUNTIME_SKILL_IMPORT); }
+    public boolean supportsRuntimeSkillImport() {
+        return feature(HarnessFeature.RUNTIME_SKILL_IMPORT);
+    }
 
     @Override
-    public boolean supportsClientFiles() { return feature(HarnessFeature.CLIENT_FILES); }
+    public boolean supportsClientFiles() {
+        return feature(HarnessFeature.CLIENT_FILES);
+    }
 
     @Override
     public boolean supportsClientFiles(SessionRecord session) {
-        if (!feature(HarnessFeature.CLIENT_FILES)) {
-            return false;
-        }
-        // All pool members share the same deployment/session dispatch policy;
-        // ask any ready member so the capability matches the register refusal.
-        for (Member member : accepting) {
-            if (member.reachable) {
-                return member.connector.supportsClientFiles(session);
-            }
-        }
-        return true;
+        return feature(HarnessFeature.CLIENT_FILES) && sessionProfiles.clientFilesProfile(session);
     }
 
     @Override
     public Map<String, Object> clientFilesOperation(String tenantId, String sessionId, Map<String, Object> body) {
-        Selected selected = select(tenantId, sessionId, false);
+        // Without a live holder no client is registered, so only a registration has the Session claimed.
+        Selected selected = select(tenantId, sessionId, "register".equals(body.get("action")));
         if (selected == null) {
             throw new ManagedAgentException(503, "client_files_relay_unavailable",
                     "No Hosted Harness accepts the Session.");
@@ -550,10 +899,12 @@ public class HarnessPoolConnector implements HarnessConnector {
         return call(selected, connector -> connector.clientFilesOperation(tenantId, sessionId, body));
     }
 
-    private <T> T existingRuntimeSkillOwner(String tenant, String session, Function<QwenHostedHarnessConnector, T> action) {
+    private <T> T existingRuntimeSkillOwner(String tenant, String session,
+            Function<QwenHostedHarnessConnector, T> action) {
         Selected selected = select(tenant, session, false);
         if (selected == null) {
-            throw new ManagedAgentException(409, "managed_extension_owner_unavailable", "The original Runtime owner is unavailable.");
+            throw new ManagedAgentException(409, "managed_extension_owner_unavailable",
+                    "The original Runtime owner is unavailable.");
         }
         return call(selected, action);
     }
@@ -579,7 +930,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> continueExtensionOperation(String tenant, String session, String operationId, boolean recoverPrevious) {
+    public Map<String, Object> continueExtensionOperation(String tenant, String session, String operationId,
+            boolean recoverPrevious) {
         return call(tenant, session, leaf -> leaf.continueExtensionOperation(tenant, session, operationId, recoverPrevious));
     }
 
@@ -590,7 +942,8 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsFencedTitles() {
-        return contract != null && contract.title() == 1;
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && negotiated.titleProtocolVersion() == 1;
     }
 
     @Override
@@ -600,31 +953,30 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsLifecycle(String profile) {
-        if (WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)) {
+        if (WorkspaceToolProfiles.isExternal(profile)) {
             return isWorkspaceFilesAvailable() && supportsSavedLifecycle(profile);
         }
-        // D3: ordinary files joins the negotiated v2 profiles, keeping its
-        // availability gate; external-files stays on the saved v1 path above.
         if (WorkspaceToolProfiles.FILES.equals(profile) && !isWorkspaceFilesAvailable()) {
             return false;
         }
-        return contract != null
+        HarnessContract negotiated = activeContract();
+        return negotiated != null
                 && WorkspaceToolProfiles.lifecycleProtocol(profile) == 2
-                && contract.profiles().contains(profile);
+                && negotiated.lifecycleV2Profiles().contains(profile);
     }
 
     @Override
     public boolean supportsSavedLifecycle(String profile) {
-        return WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
-                ? contract != null && contract.lifecycle() == 1 && contract.features().contains(WorkspaceToolProfiles.EXTERNAL_FILES)
+        HarnessContract negotiated = activeContract();
+        return WorkspaceToolProfiles.isExternal(profile)
+                ? negotiated != null && negotiated.lifecycleProtocolVersion() == 1
+                        && negotiated.features().contains(profile)
                 : supportsLifecycle(profile);
     }
 
     @Override
     public boolean supportsPublicChildAgents() {
-        // D5′: the negotiated pool contract gates children — the same feature
-        // token and lifecycle v2 Shell the single connector reads.
-        Contract negotiated = contract;
+        HarnessContract negotiated = activeContract();
         return negotiated != null
                 && HarnessFeature.PUBLIC_CHILD_AGENTS.in(negotiated.features())
                 && supportsLifecycle(WorkspaceToolProfiles.SHELL);
@@ -633,10 +985,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public List<AttachedSession> attachedSessions() {
         List<AttachedSession> attached = new ArrayList<>();
-        for (Member member : members.values()) {
-            for (var session : member.connector.attachedSessions()) {
+        for (Channel channel : channels.values()) {
+            for (var session : channel.connector().attachedSessions()) {
                 Placement placement = placements.get(session.tenantId(), session.sessionId());
-                if (matches(placement, member) && placement.epoch() == session.placementEpoch()) {
+                if (placement != null
+                        && placement.instanceId().equals(channel.owner().instanceId())
+                        && placement.bootId().equals(channel.owner().bootId())
+                        && placement.epoch() == session.placementEpoch()) {
                     attached.add(session);
                 }
             }
@@ -645,31 +1000,29 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> drainInstance(String instance, String operationId) {
-        Member member = members.values().stream().filter(value -> value.endpoint.instanceId().equals(instance)
-                && value.reachable).findFirst().orElseThrow(HarnessPoolConnector::unavailable);
-        var receipt = member.client.drainInstance(operationId);
-        member.quiescing = true;
-        accepting = accepting.stream().filter(value -> value != member).toList();
-        return receipt;
-    }
-
-    @Override
-    public ContextCompressionSubmission prepareContextCompression(String tenant, String session, Map<String, Object> body) {
+    public ContextCompressionSubmission prepareContextCompression(String tenant, String session,
+            Map<String, Object> body) {
         Selected selected = select(tenant, session, true);
-        var submission = selected.member().connector.withPlacement(selected.call(),
-                () -> selected.member().connector.prepareContextCompression(tenant, session, body));
-        return () -> selected.member().connector.withPlacement(selected.call(), submission::submit);
+        var submission = call(selected, leaf -> leaf.prepareContextCompression(tenant, session, body));
+        return () -> call(selected, leaf -> submission.submit());
     }
 
     @Override
     public void close() {
         closed = true;
-        refreshes.shutdownNow();
-        discovery.close();
-        members.values().forEach(member -> member.connector.close());
-        members.clear();
-        accepting = List.of();
+        if (maintenance != null) {
+            maintenance.shutdownNow();
+        }
+        waits.close();
+        for (var entry : List.copyOf(channels.entrySet())) {
+            if (channels.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().connector().close();
+                entry.getValue().transport().close();
+            }
+        }
+        channelLocks.clear();
+        holderPollers.clear();
+        sessionProfiles.close();
     }
 
     @Override
@@ -716,34 +1069,51 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public Attachment recoverManagedFailureCancellation(String tenant, String session, String turn, String owner, String prompt) {
-        return call(tenant, session, leaf -> leaf.recoverManagedFailureCancellation(tenant, session, turn, owner, prompt));
+    public Attachment recoverManagedFailureCancellation(String tenant, String session, String turn, String owner,
+            String prompt) {
+        return call(tenant, session,
+                leaf -> leaf.recoverManagedFailureCancellation(tenant, session, turn, owner, prompt));
     }
 
     @Override
-    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input, String digest) {
+    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
+            String digest) {
         return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest));
     }
 
     @Override
-    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input, String digest,
-            String ingestTurn) {
+    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
+            String digest, String ingestTurn) {
         return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn));
     }
 
     @Override
-    public Admission continueManagedRuntime(String tenant, String session, String prompt, String checkpoint, String activation) {
+    public Admission continueManagedRuntime(String tenant, String session, String prompt, String checkpoint,
+            String activation) {
         return call(tenant, session, leaf -> leaf.continueManagedRuntime(tenant, session, prompt, checkpoint, activation));
     }
 
     @Override
-    public Admission cancelManagedRuntime(String tenant, String session, String prompt, String checkpoint, String activation) {
+    public Admission cancelManagedRuntime(String tenant, String session, String prompt, String checkpoint,
+            String activation) {
         return call(tenant, session, leaf -> leaf.cancelManagedRuntime(tenant, session, prompt, checkpoint, activation));
     }
 
     @Override
     public SourceStream stream(String tenant, String session, long last, String epoch) {
-        return call(tenant, session, leaf -> leaf.stream(tenant, session, last, epoch));
+        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
+    }
+
+    @Override
+    public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
+        Selected selected = select(tenant, session, false);
+        if (selected == null) {
+            throw new IllegalStateException("Original Harness placement is unavailable");
+        }
+        call(selected, leaf -> {
+            leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
+            return null;
+        });
     }
 
     @Override
@@ -822,7 +1192,10 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public String closeSession(OperationRecord operation) {
-        return lifecycleCall(operation, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
+        // A close opens nothing, so it reaches only a live holder; without one no Harness answers.
+        Selected holder = select(operation.tenantId(), operation.sessionId(), false);
+        return holder == null ? null
+                : call(holder, leaf -> leaf.closeSession(operation.tenantId(), operation.sessionId()));
     }
 
     @Override
@@ -864,9 +1237,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (selected == null || selected.placement().epoch() != expectedPlacementEpoch) {
             throw new IllegalStateException("Original Harness placement is unavailable");
         }
-        return selected.member().connector.withPlacement(selected.call(),
-                () -> selected.member().connector.releaseOwnership(
-                        tenant, session, operation, expectedPlacementEpoch));
+        return call(selected, leaf -> leaf.releaseOwnership(tenant, session, operation, expectedPlacementEpoch));
     }
 
     @Override
@@ -922,11 +1293,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (selected == null || !"ACTIVE".equals(selected.placement().state())) {
             return null;
         }
-        if (!selected.member().reachable) {
-            throw unavailable();
-        }
-        var leaf = selected.member().connector;
-        var status = leaf.withPlacement(selected.call(), () -> leaf.inspectUnattachedRecovery(session, promptId));
+        var status = call(selected, leaf -> leaf.inspectUnattachedRecovery(session, promptId));
         if (!selected.placement().equals(placements.get(session.tenantId(), session.sessionId()))) {
             throw unavailable();
         }
@@ -940,10 +1307,6 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public SourceStream observeStream(String tenant, String session, String boot, long last, String epoch) {
-        SourceStream stream = observe(tenant, session, null, leaf -> leaf.observeStream(tenant, session, boot, last, epoch));
-        if (stream == null) {
-            throw unavailable();
-        }
-        return stream;
+        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
     }
 }

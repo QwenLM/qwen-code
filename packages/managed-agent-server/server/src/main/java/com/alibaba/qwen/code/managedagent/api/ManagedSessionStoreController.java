@@ -30,6 +30,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -39,11 +40,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.CacheControl;
+import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -54,7 +57,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 @Qualifier("managedAgentTransactionManager")
 @RestController
@@ -62,6 +67,8 @@ import java.util.Map;
         name = "enabled", havingValue = "true")
 @RequestMapping("/internal/managed-session-store/v1/sessions/{sessionId}")
 public class ManagedSessionStoreController {
+    private static final int DEADLOCK_RETRY_ATTEMPTS = 3;
+    private static final long DEADLOCK_RETRY_BACKOFF_MS = 25L;
     private final JdbcManagedSessionStore store;
     private final JdbcManagedUserMessageStore userMessages;
     private final ManagedNativeJournalSnapshots snapshots;
@@ -100,7 +107,8 @@ public class ManagedSessionStoreController {
     @Transactional
     public ResponseEntity<Object> modelConfig(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
-            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers) {
+            @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers,
+            HttpServletResponse response) {
         var authority = lifecycleAuthority(headers);
         if (request.kind() != null && !"legacy-close".equals(request.kind())) {
             throw new ManagedAgentException(400, "invalid_model_config_query", "Invalid model configuration query.");
@@ -113,12 +121,15 @@ public class ManagedSessionStoreController {
             store.authorizeLifecycle(tenant.tenantId(), sessionId, writerToken, owner, authority);
         }
         var config = modelConfigs.read(tenant.tenantId(), sessionId, request.expectedDigest());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(Map.of("digest", config.digest(), "config", config.wireValue()));
+        // TenantContextFilter pre-sets no-store on /internal/managed-session-store/v1/ paths;
+        // setHeader replaces it instead of ResponseEntity.cacheControl() appending a duplicate header.
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResponseEntity.ok(Map.of("digest", config.digest(), "config", config.wireValue()));
     }
 
     @PostMapping("/user-messages:claim")
-    @Transactional
+    // The claim joins this transaction, so it sets the queue's isolation level.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
@@ -255,8 +266,9 @@ public class ManagedSessionStoreController {
                     String writerToken,
             @Valid @RequestBody CommitTransactionRequest request,
             @RequestHeader HttpHeaders headers) {
-        return store.commit(tenant.tenantId(), sessionId,
-                writerToken, request, lifecycleAuthority(headers));
+        RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
+        return retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
+                writerToken, request, authority));
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -280,7 +292,9 @@ public class ManagedSessionStoreController {
             @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody PublishToolResultRequest request, @RequestHeader HttpHeaders headers) {
-        return store.publishToolResult(tenant.tenantId(), sessionId, writerToken, request, lifecycleAuthority(headers));
+        RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
+        return retryDeadlock(() -> store.publishToolResult(tenant.tenantId(), sessionId,
+                writerToken, request, authority));
     }
 
     @GetMapping("/transactions")
@@ -363,8 +377,17 @@ public class ManagedSessionStoreController {
                 .body(resource.bytes());
     }
 
+    @PostMapping("/resources:read-batch")
+    public List<StoredResource> readMessageBatch(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody ManagedSessionStoreModels.ReadMessageBatchRequest request) {
+        return store.readOwnerMessageBatch(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.resourceIds(), writerToken);
+    }
+
     @PostMapping("/resources:allocate")
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> allocateResource(TenantContext tenant,
             @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -377,7 +400,7 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> uploadResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -392,7 +415,7 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> uploadResourceJson(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -419,7 +442,7 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/resources/{resourceId}:finalize")
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> finalizeResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -430,5 +453,24 @@ public class ManagedSessionStoreController {
                         writerGeneration));
         resourceObjects.finalize(tenant.tenantId(), sessionId, resourceId);
         return ResponseEntity.ok(Map.of("resourceId", resourceId, "state", "PUBLISHED"));
+    }
+
+    private static <T> T retryDeadlock(Supplier<T> action) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return action.get();
+            } catch (DeadlockLoserDataAccessException error) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()
+                        || attempt == DEADLOCK_RETRY_ATTEMPTS) {
+                    throw error;
+                }
+                try {
+                    Thread.sleep(DEADLOCK_RETRY_BACKOFF_MS << (attempt - 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw error;
+                }
+            }
+        }
     }
 }

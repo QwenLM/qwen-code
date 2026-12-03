@@ -18,7 +18,15 @@ import {
   backgroundTurnContext,
   type BackgroundNotificationTurn,
 } from '../utils/background-turn-context.js';
-import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
+import {
+  createRootAgentToolOwnerResolver,
+  findDeletedLegacyAgentLaunchIds,
+  type RootAgentToolOwnerResolver,
+} from '../agents/agent-transcript.js';
+import {
+  getAgentLaunchPromptId,
+  getCurrentAgentId,
+} from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -101,6 +109,7 @@ import {
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
   withSessionArchiveWriteLockSync,
+  type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
   SessionTranscriptChangedError,
@@ -122,17 +131,21 @@ import { getRecordRewindId } from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
+  getLatestSessionPromptTurn,
 } from './session-turn-state.js';
 import {
+  createAgentLaunchCallResolver,
   deleteTranscriptMessageGroups,
   getTranscriptMessageGroups,
   messageGroupsSnapshot,
   MessageGroupDeletionError,
   parseMessageGroupTranscript,
+  rootOwnedTelemetrySubagentId,
   telemetryRecordIdentity,
   type DeleteMessageGroupsRequest,
   type DeleteMessageGroupsResult,
   type MessageGroupsSnapshot,
+  type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
 import type {
   AgentMentionRecordPayload,
@@ -452,7 +465,7 @@ export class ManagedSessionRecordRefusedError extends Error {
   }
 }
 
-export interface ChatRecord {
+export interface ChatRecord extends TelemetryDeletionIds {
   /** Daemon admission identity, distinct from CLI file-history prompt IDs. */
   daemonPromptId?: string;
   /** Unique identifier for this logical message */
@@ -1010,6 +1023,9 @@ export interface UiTelemetryRecordPayload {
     | RequestLifecycleRecord
     | ToolLifecycleRecord
     | HookLifecycleRecord;
+  rootAgentToolUseId?: string;
+  rootAgentPromptId?: string;
+  rootAgentLegacyLaunchId?: string;
 }
 
 /**
@@ -1261,7 +1277,7 @@ export interface BranchCheckpointCursor {
   pendingToolCalls: readonly BranchToolCallIdentity[];
 }
 
-export interface ChatRecordingRestoreState {
+export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1340,7 +1356,11 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: { filePath: string; value?: string };
+  private legacyArchiveGeneration?: {
+    filePath: string;
+    value?: string;
+    readIdentity?: SessionArchiveReadIdentity;
+  };
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1363,7 +1383,8 @@ export class ChatRecordingService {
   private handoffRequested = false;
   /** Prevents asynchronous metadata writers from becoming checkpoint siblings. */
   private topologyFence: TranscriptTopologyFence | undefined;
-  private readonly deletedTelemetryPromptIds = new Set<string>();
+  private deletedTelemetryPromptIds = new Set<string>();
+  private deletedTelemetryAgentLaunchIds = new Set<string>();
   private readonly deletedTelemetryCallIds = new Set<string>();
   private readonly invalidatedHookExecutions = new Set<string>();
   private readonly pendingHookTurnParents = new Map<string, string | null>();
@@ -1494,7 +1515,11 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) this.captureLegacyArchiveGeneration();
+      if (restoreState || resumed) {
+        this.captureLegacyArchiveGeneration(
+          restoreState ? undefined : resumed?.archiveReadIdentity,
+        );
+      }
       if (restoreState) {
         this.restoreProjectedState(restoreState);
       } else {
@@ -1503,6 +1528,9 @@ export class ChatRecordingService {
             ? {
                 conversation: resumed.conversation ?? { messages: [] },
                 lastCompletedUuid: resumed.lastCompletedUuid,
+                deletedTelemetryPromptIds: resumed.deletedTelemetryPromptIds,
+                deletedTelemetryAgentLaunchIds:
+                  resumed.deletedTelemetryAgentLaunchIds,
               }
             : undefined,
           resumed ? this.readPersistedTitleInfo() : undefined,
@@ -1617,7 +1645,9 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration() {
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
     const filePath = path.join(
       this.config.storage.getProjectDir(),
       'chats',
@@ -1626,7 +1656,10 @@ export class ChatRecordingService {
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
       this.legacyArchiveGeneration = {
         filePath,
-        value: readSessionArchiveGeneration(filePath),
+        value: readIdentity
+          ? readIdentity.generation
+          : readSessionArchiveGeneration(filePath),
+        readIdentity,
       };
     }
     return this.legacyArchiveGeneration;
@@ -1635,13 +1668,14 @@ export class ChatRecordingService {
   private ensureConversationFile(): string {
     if (this.cachedConversationFile) return this.cachedConversationFile;
     this.ensureChatsDir();
-    const { filePath, value } = this.captureLegacyArchiveGeneration();
+    const { filePath, value, readIdentity } =
+      this.captureLegacyArchiveGeneration();
     // The async writer validates the archive epoch before writing. Only
     // creation needs the lock here; an existing file needs no mutation.
     if (!fs.existsSync(filePath)) {
       try {
         withSessionArchiveWriteLockSync(filePath, () => {
-          assertSessionArchiveGeneration(filePath, value);
+          assertSessionArchiveGeneration(filePath, value, readIdentity);
           this.createConversationFile(filePath);
         });
       } catch (error) {
@@ -2392,11 +2426,15 @@ export class ChatRecordingService {
           project(); // The active writer already owns the long-lived lease.
           return undefined;
         }
-        const generation = this.legacyArchiveGeneration?.value;
+        const generation = this.legacyArchiveGeneration;
         const published = withSessionArchiveWriteLockSync(
           legacyConversationFile,
           () => {
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
             if (!fs.existsSync(legacyConversationFile)) return false;
             project(legacyConversationFile);
             return true;
@@ -2436,10 +2474,11 @@ export class ChatRecordingService {
         this.seedTitleSidecarWhileOwned(promptDisplayText);
         return;
       }
-      const { filePath, value } = this.captureLegacyArchiveGeneration();
+      const { filePath, value, readIdentity } =
+        this.captureLegacyArchiveGeneration();
       if (!fs.existsSync(filePath)) return;
       const seed = () => {
-        assertSessionArchiveGeneration(filePath, value);
+        assertSessionArchiveGeneration(filePath, value, readIdentity);
         if (fs.existsSync(filePath)) {
           this.seedTitleSidecarWhileOwned(promptDisplayText, filePath);
         }
@@ -2500,7 +2539,7 @@ export class ChatRecordingService {
   }
 
   private restoreSessionState(
-    sessionData?: {
+    sessionData?: TelemetryDeletionIds & {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
     },
@@ -2508,6 +2547,12 @@ export class ChatRecordingService {
   ): void {
     this.lastRecordUuid = sessionData?.lastCompletedUuid ?? null;
     this.lastPersistedRecordUuid = this.lastRecordUuid;
+    this.deletedTelemetryPromptIds = new Set(
+      sessionData?.deletedTelemetryPromptIds,
+    );
+    this.deletedTelemetryAgentLaunchIds = new Set(
+      sessionData?.deletedTelemetryAgentLaunchIds,
+    );
     this.resetExternalRecordIndex();
     this.currentCustomTitle = undefined;
     this.currentTitleSource = undefined;
@@ -2621,6 +2666,10 @@ export class ChatRecordingService {
     this.clearPrefixUuidBloom();
     this.lastRecordUuid = state.lastCompletedUuid;
     this.lastPersistedRecordUuid = state.lastCompletedUuid;
+    this.deletedTelemetryPromptIds = new Set(state.deletedTelemetryPromptIds);
+    this.deletedTelemetryAgentLaunchIds = new Set(
+      state.deletedTelemetryAgentLaunchIds,
+    );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
     this.turnParentUuids = [...state.turnParentUuids];
@@ -2657,7 +2706,7 @@ export class ChatRecordingService {
 
   activate(
     lease: SessionWriterLease,
-    sessionData?: {
+    sessionData?: TelemetryDeletionIds & {
       conversation: { messages: ChatRecord[] };
       lastCompletedUuid: string | null;
     },
@@ -2831,7 +2880,7 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
@@ -2857,7 +2906,11 @@ export class ChatRecordingService {
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(legacyConversationFile, generation);
+            assertSessionArchiveGeneration(
+              legacyConversationFile,
+              generation?.value,
+              generation?.readIdentity,
+            );
             const prep = this.preparePrefixStateBeforeWrite(
               record,
               legacyConversationFile,
@@ -2869,6 +2922,9 @@ export class ChatRecordingService {
             }
             await jsonl.writeLine(legacyConversationFile, record);
             lock.assertHeld();
+            // This recorder has now joined the transcript under the archive
+            // lock. Subsequent writes only need the captured generation.
+            if (generation) generation.readIdentity = undefined;
             this.recordUuidForPrefixBloom(record);
             if (changesPromptTime) {
               await this.updatePromptTimeSidecar(
@@ -3283,7 +3339,7 @@ export class ChatRecordingService {
       );
     const sessionId = this.getSessionId();
     const transcriptPath = this.ensureConversationFile();
-    const generation = this.legacyArchiveGeneration?.value;
+    const generation = this.legacyArchiveGeneration;
     const lease = await SessionWriterLease.acquire({
       runtimeBaseDir: this.config.storage.getRuntimeBaseDir(),
       processKind: 'acp',
@@ -3298,7 +3354,11 @@ export class ChatRecordingService {
       const lock = await acquireSessionArchiveWriteLock(transcriptPath);
       try {
         lock.assertHeld();
-        assertSessionArchiveGeneration(transcriptPath, generation);
+        assertSessionArchiveGeneration(
+          transcriptPath,
+          generation?.value,
+          generation?.readIdentity,
+        );
         await lease.assertOwnedAndUnchanged();
       } finally {
         await lock.release();
@@ -3333,7 +3393,7 @@ export class ChatRecordingService {
       const records = parseMessageGroupTranscript(text);
       return {
         snapshot: messageGroupsSnapshot(records),
-        groups: getTranscriptMessageGroups(records),
+        groups: getTranscriptMessageGroups(records, this.rootAgentToolOwners()),
       };
     });
   }
@@ -3362,14 +3422,41 @@ export class ChatRecordingService {
             'The session history changed; refresh before deleting',
           );
         }
-        const { records, result } = deleteTranscriptMessageGroups(
-          original,
-          request.groupIds,
-          {
-            ...this.createBaseRecord('system'),
-            promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
-          },
-        );
+        const { records, result, deletionAnchor } =
+          deleteTranscriptMessageGroups(
+            original,
+            request.groupIds,
+            {
+              ...this.createBaseRecord('system'),
+              promptId: `${this.getSessionId()}########${computeInitialTurnFromHistory(original, this.getSessionId())}`,
+            },
+            this.rootAgentToolOwners(),
+          );
+        const retained = new Set(records.map((record) => record.uuid));
+        const removedCallIds = new Set<string>();
+        for (const record of original) {
+          if (retained.has(record.uuid)) continue;
+          for (const { functionCall } of record.message?.parts ?? []) {
+            if (functionCall?.id) removedCallIds.add(functionCall.id);
+          }
+        }
+        // Bind a deleted call to the legacy sidecar generation that saw it,
+        // since another agent can use the same provider call ID.
+        if (removedCallIds.size) {
+          const resolveAgentLaunchCall =
+            createAgentLaunchCallResolver(original);
+          const legacyIds = findDeletedLegacyAgentLaunchIds(
+            this.config.storage.getProjectDir(),
+            this.getSessionId(),
+            (callId, createdAt) => {
+              if (!removedCallIds.has(callId)) return false;
+              const uuid = resolveAgentLaunchCall(callId, createdAt);
+              return uuid !== undefined && !retained.has(uuid);
+            },
+          );
+          if (legacyIds.length)
+            deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
+        }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
         await lease.replaceTranscript(
           updated,
@@ -3381,13 +3468,9 @@ export class ChatRecordingService {
         ]) {
           this.deletedTelemetryPromptIds.add(id);
         }
-        const retained = new Set(records.map((record) => record.uuid));
-        for (const record of original) {
-          if (retained.has(record.uuid)) continue;
-          for (const part of record.message?.parts ?? []) {
-            if (part.functionCall?.id)
-              this.deletedTelemetryCallIds.add(part.functionCall.id);
-          }
+        for (const id of removedCallIds) this.deletedTelemetryCallIds.add(id);
+        for (const id of deletionAnchor.deletedTelemetryAgentLaunchIds ?? []) {
+          this.deletedTelemetryAgentLaunchIds.add(id);
         }
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
@@ -4856,11 +4939,28 @@ export class ChatRecordingService {
       | HookLifecycleRecord,
   ): void {
     try {
+      const subagentId = rootOwnedTelemetrySubagentId(uiEvent);
+      const launchPromptId = subagentId
+        ? getAgentLaunchPromptId(this.getSessionId())
+        : undefined;
+      const rootOwner =
+        subagentId && !launchPromptId
+          ? this.rootAgentToolOwners()(subagentId)
+          : undefined;
+      const rootAgentPromptId = launchPromptId ?? rootOwner?.promptId;
+      const rootAgentToolUseId = rootOwner?.callId;
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'ui_telemetry',
-        systemPayload: { uiEvent },
+        systemPayload: {
+          uiEvent,
+          ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
+          ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
+          ...(rootOwner?.legacyLaunchId
+            ? { rootAgentLegacyLaunchId: rootOwner.legacyLaunchId }
+            : {}),
+        } satisfies UiTelemetryRecordPayload,
       };
       if (
         uiEvent['event.name'] === 'hook_lifecycle' &&
@@ -4897,13 +4997,33 @@ export class ChatRecordingService {
     return typeof id === 'string' && id.trim() ? id : undefined;
   }
 
+  private rootAgentToolOwners(): RootAgentToolOwnerResolver {
+    // The recorder shares its transcript with native children. Their
+    // classifier events carry a child round ID rather than a root turn ID.
+    let resolve: RootAgentToolOwnerResolver | undefined;
+    return (agentId) =>
+      (resolve ??= createRootAgentToolOwnerResolver(
+        this.config.storage.getProjectDir(),
+        this.getSessionId(),
+      ))(agentId);
+  }
+
   private isDeletedTelemetry(record: ChatRecord): boolean {
-    const { promptId, callId } = telemetryRecordIdentity(record);
-    return (
-      (promptId !== undefined &&
-        this.deletedTelemetryPromptIds.has(promptId)) ||
-      (callId !== undefined && this.deletedTelemetryCallIds.has(callId))
+    if (
+      !this.deletedTelemetryPromptIds.size &&
+      !this.deletedTelemetryAgentLaunchIds.size &&
+      !this.deletedTelemetryCallIds.size
+    )
+      return false;
+    const { promptId, callId, legacyLaunchId } = telemetryRecordIdentity(
+      record,
+      (agentId) => this.rootAgentToolOwners()(agentId),
     );
+    if (promptId !== undefined)
+      return this.deletedTelemetryPromptIds.has(promptId);
+    if (legacyLaunchId !== undefined)
+      return this.deletedTelemetryAgentLaunchIds.has(legacyLaunchId);
+    return callId !== undefined && this.deletedTelemetryCallIds.has(callId);
   }
 
   /**
@@ -4974,11 +5094,21 @@ export class ChatRecordingService {
       // post-rewind identical snapshot would be skipped and the rewound
       // session would lose all attribution state on restore.
       this.lastAttributionSnapshotJson = undefined;
+      // A rewind can leave a deletion anchor off the active branch. A later
+      // resume must still allocate new prompt IDs above the deleted turns.
+      const sessionId = this.getSessionId();
+      const deletedTurn = getLatestSessionPromptTurn(
+        this.deletedTelemetryPromptIds,
+        sessionId,
+      );
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'rewind',
         systemPayload: payload,
+        ...(deletedTurn !== undefined
+          ? { promptId: `${sessionId}########${deletedTurn}` }
+          : {}),
       };
 
       this.appendRecord(record);

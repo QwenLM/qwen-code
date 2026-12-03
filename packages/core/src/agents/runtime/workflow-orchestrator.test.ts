@@ -4817,6 +4817,67 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   const isolated = (mgrOpts: MgrOpts = {}) =>
     dispatchVia(mgrOpts, 'hi', { isolation: 'worktree' });
 
+  it('reports a pending worktree tool timeout before dispatch settlement', async () => {
+    let releaseTool!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    const message = 'Tool write_file timed out. Waiting for it to stop.';
+    const { config } = fakeConfigWithMgr({
+      onCreate: async () => ({
+        finalText: 'done',
+        terminateMode: 'GOAL',
+        runWithEmitter: async (emitter) => {
+          emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: 'sub-1',
+            callId: 'write-1',
+            outputChunk: message,
+            pendingTimeout: { toolName: 'write_file', message },
+          });
+          reportStarted();
+          await held;
+        },
+      }),
+    });
+    const toolTimeoutPending = vi.fn();
+    const dispatchSettled = vi.fn();
+    const orchestrator = new WorkflowOrchestrator(
+      createProductionDispatch(config),
+    );
+    const running = orchestrator.run({
+      script: `return await agent('write', { label: 'writer', isolation: 'worktree' });`,
+      args: {},
+      emitter: { logAppended: toolTimeoutPending, dispatchSettled },
+    });
+    try {
+      await Promise.race([started, running]);
+      expect(toolTimeoutPending).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(message),
+        true,
+      );
+      expect(dispatchSettled).not.toHaveBeenCalled();
+      expect(
+        worktreeStubs.instances.flatMap(
+          (stub) => stub.removeUserWorktree.mock.calls,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      releaseTool();
+      await running;
+    }
+    expect((await running).logs).toEqual([expect.stringContaining(message)]);
+    expect(dispatchSettled).toHaveBeenCalledOnce();
+    expect(
+      worktreeStubs.instances.flatMap(
+        (stub) => stub.removeUserWorktree.mock.calls,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("isolation:'worktree' refuses when parent cwd is already inside a worktree", async () => {
     const { config } = fakeConfigWithMgr({});
     // A target dir that looks nested-worktree-ish.

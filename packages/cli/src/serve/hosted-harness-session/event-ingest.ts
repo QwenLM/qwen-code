@@ -9,8 +9,11 @@ import {
   ManagedSessionStoreTransportError,
   type ManagedEventIngestRequest,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import type { Application } from 'express';
 import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { HOSTED_UUID } from '../hosted-file-history.js';
 import { eventEnvelope } from './observation-routes.js';
+import { error, identity, object } from './session-http.js';
 import type { HostedSession } from './session-state.js';
 
 const MAX_EVENTS = 64;
@@ -63,16 +66,11 @@ export function startHostedEventIngest(options: {
 
   const batch = async (): Promise<{ events: unknown[]; through: number }> => {
     if (seededThrough !== cursor) {
-      streamedDeltaIds = new Set(
-        authority
-          .eventsInSequenceRange(1, cursor)
-          .filter((event) => event.kind === 'message.delta')
-          .map((event) => event.payload['messageId'] as string),
-      );
+      streamedDeltaIds = authority.streamedDeltaMessageIds(cursor);
     }
     const events: unknown[] = [];
     let through = cursor;
-    for (const event of authority.readEvents({
+    for (const event of await authority.readCommittedEvents({
       afterSequence: cursor,
       limit: MAX_EVENTS,
     })) {
@@ -225,4 +223,51 @@ export function startHostedEventIngest(options: {
   session.streams.add(stop);
   void tick();
   return handle;
+}
+
+/**
+ * Where the control plane would open an event stream for a Session it reaches
+ * only through this Harness's work poll, it hands the Turn's dispatch lease to
+ * this Harness first and asks it to push from the consumed cursor instead.
+ */
+export function registerHostedEventPushRoute(
+  app: Application,
+  sessions: Map<string, HostedSession>,
+  epoch: string,
+): void {
+  app.post('/session/:id/events/push', (req, res) => {
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
+    if (!session) return error(res, 404, 'hosted_session_not_found');
+    const body = object(req.body);
+    const turnId = body?.['turnId'];
+    const promptId = body?.['promptId'];
+    const afterSequence = body?.['afterSequence'];
+    if (
+      typeof turnId !== 'string' ||
+      turnId.length === 0 ||
+      turnId.length > 64 ||
+      typeof promptId !== 'string' ||
+      !HOSTED_UUID.test(promptId) ||
+      typeof body?.['eventEpoch'] !== 'string' ||
+      !Number.isSafeInteger(afterSequence) ||
+      (afterSequence as number) < 0
+    )
+      return error(res, 400, 'invalid_hosted_event_delivery');
+    if (body['eventEpoch'] !== epoch)
+      return error(res, 409, 'hosted_event_epoch_mismatch');
+    if ((afterSequence as number) > session.managed.authority.committedSequence)
+      return error(res, 400, 'invalid_event_cursor');
+    if (!session.stores)
+      return error(res, 409, 'hosted_event_ingest_unavailable');
+    startHostedEventIngest({
+      session,
+      sessionId: req.params['id'],
+      epoch,
+      promptId,
+      turnId,
+      afterSequence: afterSequence as number,
+    });
+    res.status(202).json({ accepted: true, promptId });
+  });
 }

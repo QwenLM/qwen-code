@@ -103,6 +103,10 @@ final class ManagedSessionRetirementStore {
         if (!clientFilesBindings.isEmpty()) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id=? AND session_id=? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
         var messages =
                 jdbc.queryForList(
                         "SELECT item_id FROM ma_message WHERE tenant_id = ? AND session_id = ?"
@@ -192,6 +196,14 @@ final class ManagedSessionRetirementStore {
                     + " AND resource_id = ?", tenant, session, row.get("owner_ref"), row.get("owner_revision"), row.get("resource_id"));
         }
         if (!cleanupOwners.isEmpty()) {
+            return true;
+        }
+        if (jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND session_id = ? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
+        if (jdbc.update("DELETE FROM ma_wake_recovery_proof WHERE tenant_id = ? AND session_id = ?",
+                tenant, session) > 0) {
             return true;
         }
         var stagedRows = jdbc.queryForList(

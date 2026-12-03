@@ -20,6 +20,7 @@
 
 import type { Config } from '../config/config.js';
 import { noteHumanTurn } from '../messaging/outbound-tracking.js';
+import { isGoalHumanInput } from '../input/isHumanCommand.js';
 import { PlanModeExitAttachment } from './models/plan-attachments.js';
 import { createAttachmentMessage } from './factory.js';
 import {
@@ -35,7 +36,10 @@ import {
   getSkillListingAttachments,
   type SkillListingConfig,
 } from './generators/skill-generators.js';
-import { getDateChangeAttachments } from './generators/system-generators.js';
+import {
+  getCodeModeReceiptAttachments,
+  getDateChangeAttachments,
+} from './generators/system-generators.js';
 import { getEnvironmentAttachments } from './generators/environment-generators.js';
 import {
   seedStaticMemoryPaths,
@@ -111,7 +115,7 @@ import { API_MAX_MEDIA_PER_REQUEST } from '../utils/constants.js';
 import type { ImagePreparationContext } from '../hooks/imagePrepare.js';
 
 /** Absolute timeout for optional attachment generators (ms). */
-const ATTACHMENT_TIMEOUT_MS = 10_000;
+export const ATTACHMENT_TIMEOUT_MS = 10_000;
 
 /** Options for getAttachments(). */
 export interface GetAttachmentsOptions {
@@ -129,7 +133,7 @@ export interface GetAttachmentsOptions {
   isInitialTurn?: boolean;
 
   /**
-   * Whether the write_todos tool is currently enabled for this session.
+   * Whether TodoWrite is present in the current model-visible tool set.
    * When false or omitted, todo_reminder generation is skipped.
    */
   isTodoToolEnabled?: boolean;
@@ -270,9 +274,12 @@ export async function getAttachments(
     const agentMentions = processAgentMentions(input, externalContext);
     const agentNames = new Set(agentMentions.map((a) => a.agentType));
     const [atMentions, mcpResources] = await Promise.all([
-      withTimeout(
-        'processAtMentionedFiles',
-        () => processAtMentionedFiles(input, ctx, agentNames, signal),
+      processAtMentionedFiles(
+        input,
+        ctx,
+        agentNames,
+        signal,
+        externalContext?.effectiveModel,
         ATTACHMENT_TIMEOUT_MS,
         diagnostics,
       ),
@@ -399,6 +406,7 @@ export async function getAttachments(
     {
       agentId: ctx.agentId,
       isMainAgent: ctx.isMainAgent,
+      config: ctx.config,
       imagePreparation: { config: ctx.config, ...imagePreparation, failureMode: 'throw' },
       signal,
     },
@@ -427,8 +435,10 @@ export async function getAttachments(
   // pass of either kind, because a cancelled tool skips the continuation and
   // goes straight to the next human turn. On a human turn the plan generator
   // owns the plan_mode reminder, so a queued copy is dropped when it emitted.
-  const deferredPostCompactDeltas =
-    drainPendingPostCompactDeltaAttachments(ctx);
+  const deferredPostCompactDeltas = drainPendingPostCompactDeltaAttachments(
+    ctx,
+    externalContext?.toolRegistry,
+  );
   const deferredPostCompactDeltasPromise = planModePromise.then((planMode) =>
     planMode.length > 0
       ? deferredPostCompactDeltas.filter((a) => a.type !== 'plan_mode')
@@ -457,7 +467,7 @@ export async function getAttachments(
     // Changed files (external modifications since last read)
     maybe(
       'getChangedFiles',
-      async () => getChangedFiles(ctx),
+      () => getChangedFiles(ctx),
       diagnostics,
     ),
 
@@ -557,6 +567,15 @@ export async function getAttachments(
     // Hook outputs (queue drain — synchronous)
     Promise.resolve(drainHookOutputAttachments(ctx)),
 
+    // CodeMode scripts cancelled with the previous turn. Only where a turn
+    // starts, so a receipt never rides a tool continuation; subagents drain
+    // theirs with their first request.
+    Promise.resolve(
+      input !== null && ctx.isMainAgent !== false
+        ? getCodeModeReceiptAttachments(ctx)
+        : [],
+    ),
+
     // Team context (delta by hash)
     maybe(
       'getTeamContextAttachment',
@@ -599,10 +618,8 @@ export async function getAttachments(
         )
       : Promise.resolve([]),
 
-    // Todo reminder: throttled injection when write_todos hasn't been called
-    // recently. Fires on both human-turn boundaries (input !== null) and
-    // inter-turn boundaries (input === null) so compaction-resume sessions
-    // are covered even when the first assistant turn is in agent-loop.
+    // Inter-turn progress reminders. The first request collects these after
+    // selecting its model so initial input processing can leave them unset.
     Promise.resolve(
       getTodoReminderAttachments(
         messages,
@@ -692,6 +709,7 @@ const QUEUED_IMAGE_CONCURRENCY = 3;
 const QUEUED_IMAGE_PROCESSING_TIMEOUT_MS = 30_000;
 
 interface BuildQueuedCommandAttachmentsOptions {
+  config?: Config;
   agentId?: string;
   isMainAgent?: boolean;
   /** Uses the same internal image preparation hook as normal submission. */
@@ -718,6 +736,7 @@ async function buildQueuedCommandAttachments(
   const {
     agentId,
     isMainAgent = true,
+    config,
     imagePreparation = {},
     signal,
   } = options;
@@ -810,6 +829,9 @@ async function buildQueuedCommandAttachments(
         (cmd.origin === undefined || cmd.origin.kind === 'human')
       ) {
         noteHumanTurn();
+      }
+      if (isMainAgent && isGoalHumanInput(cmd, cmd.origin)) {
+        config?.noteGoalHumanInput();
       }
     }
     return results;
@@ -989,7 +1011,7 @@ export function createAttachmentContext(
     cwd,
     isFirstTurnSeedDone: false,
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     announcedMcpInstructionServers: new Set(),
     announcedLazyMcpTools: new Set(),
     // Agent listing delta tracking

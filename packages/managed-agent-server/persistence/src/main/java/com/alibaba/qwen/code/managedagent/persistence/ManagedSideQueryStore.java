@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -221,22 +222,23 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 || row.readDeadline() <= now()) {
             throw error(409, "side_query_claim_conflict");
         }
-        String token = UUID.randomUUID() + ":" + UUID.randomUUID();
         long generation = row.generation() + 1;
-        jdbc.update("UPDATE ma_side_query SET claim_instance_id=?,claim_boot_id=?,claim_generation=?,claim_token_hash=?"
-                + " WHERE tenant_id=? AND query_id=?", instance, boot, generation, ManagedSchemaKeys.key(token), tenant, id);
-        return new Claim(instance, boot, generation, token);
+        return SideQueryClaims.issue(jdbc, credentials, tenant, id, instance, boot, generation);
+    }
+
+    @Override
+    public Claim claimOf(String tenant, String session, String id) {
+        return SideQueryClaims.reconstruct(jdbc, credentials, tenant, session, id);
     }
 
     private JdbcJournalPacks packs;
+    private WriterCredentialPolicy credentials = WriterCredentialPolicy.unbound();
 
     @Autowired(required = false)
-    void setSessionResources(
-            ManagedAgentSettings settings,
-            ObjectProvider<
-                    ToolPublicationObjectStore> objects) {
+    void setSessionResources(ManagedAgentSettings settings, ObjectProvider<ToolPublicationObjectStore> objects) {
         if (settings != null) {
             this.packs = new JdbcJournalPacks(jdbc, objects.getIfAvailable(), settings);
+            this.credentials = new WriterCredentialPolicy(settings);
         }
     }
 
@@ -735,11 +737,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private static void requireClaim(Row row, Claim claim) {
-        if (claim == null || !Objects.equals(row.instance(), claim.instanceId()) || !Objects.equals(row.boot(), claim.bootId())
-                || row.generation() != claim.generation() || claim.token() == null
-                || !Objects.equals(row.claimHash(), ManagedSchemaKeys.key(claim.token()))) {
-            throw error(409, "side_query_claim_conflict");
-        }
+        SideQueryClaims.requireMatch(row.instance(), row.boot(), row.generation(), row.claimHash(), claim);
     }
 
     private static void validate(Create request) {

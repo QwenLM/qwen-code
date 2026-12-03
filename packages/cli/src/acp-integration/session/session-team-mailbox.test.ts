@@ -1,0 +1,373 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { InProcessBackend } from '@qwen-code/qwen-code-core/agents/backends/InProcessBackend.js';
+import { MAX_BACKGROUND_NOTIFICATION_QUEUE } from '@qwen-code/qwen-code-core/agents/background-notification-queue.js';
+import { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
+import {
+  readInbox,
+  writeMessage,
+} from '@qwen-code/qwen-code-core/agents/team/mailbox.js';
+import { SendMessageType } from '@qwen-code/qwen-code-core';
+import {
+  createEmptyStream,
+  createOpenStream,
+  mockBackgroundShellRegistry,
+  mockChat,
+  mockClient,
+  mockConfig,
+  mockLlmClient,
+  session,
+  setupSessionTests,
+} from './__tests__/session-test-fixture.js';
+
+describe('Session', () => {
+  setupSessionTests();
+
+  it('delivers the team leader mailbox as its own ACP turn', async () => {
+    const qwenHome = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'acp-team-inbox-'),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    const manager = new TeamManager(new InProcessBackend(mockConfig), {
+      name: 'acp-team',
+      createdAt: Date.now(),
+      leadAgentId: 'leader',
+      members: [],
+    });
+    try {
+      const onTeamChanged = vi.mocked(mockConfig.onTeamManagerChange).mock
+        .calls[0]?.[0];
+      onTeamChanged?.(manager);
+      let markStreaming!: () => void;
+      const streaming = new Promise<void>((resolve) => {
+        markStreaming = resolve;
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockImplementationOnce(
+          async (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) =>
+            createOpenStream(
+              [],
+              request.config.abortSignal,
+              new Promise<void>(() => {}),
+              markStreaming,
+            ),
+        )
+        .mockImplementation(async () => createEmptyStream());
+
+      await writeMessage('acp-team', 'leader', {
+        from: 'researcher',
+        text: 'The reproduction passed.',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      await manager.drainLeaderInbox();
+      expect((await readInbox('acp-team', 'leader'))[0]?.read).toBe(true);
+      await vi.waitFor(() =>
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
+      );
+      const parts = (
+        vi.mocked(mockChat.sendMessageStream).mock.calls[0]![1] as {
+          message: Array<{ text: string }>;
+        }
+      ).message;
+      expect(
+        parts.some(
+          ({ text }) =>
+            text.includes('<teammate_message') &&
+            text.includes('The reproduction passed.'),
+        ),
+      ).toBe(true);
+      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            _meta: expect.objectContaining({
+              backgroundTurn: expect.objectContaining({ kind: 'teammate' }),
+            }),
+          }),
+        }),
+      );
+
+      await manager.drainLeaderInbox();
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+
+      await streaming;
+      await session.cancelPendingPrompt();
+      await writeMessage('acp-team', 'leader', {
+        from: 'researcher',
+        text: 'Wait for the leader to resume.',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      await manager.drainLeaderInbox();
+      expect((await readInbox('acp-team', 'leader')).at(-1)?.read).toBe(false);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'Resume the investigation.' }],
+      });
+      await manager.drainLeaderInbox();
+      expect((await readInbox('acp-team', 'leader')).at(-1)?.read).toBe(true);
+      await vi.waitFor(() =>
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3),
+      );
+
+      const detach = vi.spyOn(manager, 'setLeaderMessageCallback');
+      session.dispose();
+      expect(mockConfig.onTeamManagerChange).toHaveBeenLastCalledWith(
+        null,
+        onTeamChanged,
+      );
+      expect(detach).toHaveBeenLastCalledWith(null);
+      await writeMessage('acp-team', 'leader', {
+        from: 'researcher',
+        text: 'This still belongs to the mailbox.',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      await manager.drainLeaderInbox();
+      expect((await readInbox('acp-team', 'leader')).at(-1)?.read).toBe(false);
+    } finally {
+      session.dispose();
+      await manager.cleanup();
+      await fs.rm(qwenHome, { recursive: true, force: true });
+    }
+  });
+
+  describe('team leader mailbox admission', () => {
+    let manager: TeamManager;
+    let qwenHome: string;
+
+    beforeEach(async () => {
+      qwenHome = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'acp-team-admission-'),
+      );
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      manager = new TeamManager(new InProcessBackend(mockConfig), {
+        name: 'admission-team',
+        createdAt: Date.now(),
+        leadAgentId: 'leader',
+        members: [],
+      });
+      vi.mocked(mockConfig.getTeamManager).mockReturnValue(manager);
+      vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(manager);
+    });
+
+    afterEach(async () => {
+      session.dispose();
+      await manager.cleanup();
+      await fs.rm(qwenHome, { recursive: true, force: true });
+    });
+
+    async function report(text: string) {
+      await writeMessage('admission-team', 'leader', {
+        from: 'researcher',
+        text,
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      await manager.drainLeaderInbox();
+    }
+
+    it.each(['dispose', 'rebind'] as const)(
+      'keeps reports unread during a foreground turn before %s',
+      async (action) => {
+        let markStreaming!: () => void;
+        const streaming = new Promise<void>((resolve) => {
+          markStreaming = resolve;
+        });
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockImplementation(
+            async (
+              _model: string,
+              request: { config: { abortSignal: AbortSignal } },
+            ) =>
+              createOpenStream(
+                [],
+                request.config.abortSignal,
+                new Promise<void>(() => {}),
+                markStreaming,
+              ),
+          );
+        const prompt = session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'Investigate first.' }],
+        });
+        await streaming;
+        await report('This report must stay in the mailbox.');
+        expect((await readInbox('admission-team', 'leader'))[0]?.read).toBe(
+          false,
+        );
+        if (action === 'dispose') {
+          session.dispose();
+        } else {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+          session.rebindGoalRuntimeForNewSession();
+        }
+        await manager.drainLeaderInbox();
+        expect((await readInbox('admission-team', 'leader'))[0]?.read).toBe(
+          false,
+        );
+        expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+        if (action === 'rebind') await session.cancelPendingPrompt();
+        await prompt;
+      },
+    );
+
+    it('keeps a full team inbox unread without taking the peer allowance', async () => {
+      const internals = session as unknown as {
+        notificationProcessing: boolean;
+      };
+      internals.notificationProcessing = true;
+      for (let i = 0; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+        expect(
+          session.enqueuePeerMessage('peer', 'peer', { msgId: `peer-${i}` }),
+        ).toBe(true);
+      }
+      for (let i = 0; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+        await report(`report-${i}`);
+      }
+      const inbox = await readInbox('admission-team', 'leader');
+      expect(inbox.every((message) => message.read)).toBe(true);
+      await report('overflow');
+      expect((await readInbox('admission-team', 'leader')).at(-1)?.read).toBe(
+        false,
+      );
+      expect(await manager.getLeaderMessages()).toEqual([]);
+      expect(session.takeQueuedPeerDeliveries()).toHaveLength(
+        MAX_BACKGROUND_NOTIFICATION_QUEUE,
+      );
+      internals.notificationProcessing = false;
+    });
+
+    it('keeps a queued teammate report when background results overflow', async () => {
+      const internals = session as unknown as {
+        notificationProcessing: boolean;
+        notificationQueue: Array<{ taskId: string; kind: string }>;
+      };
+      internals.notificationProcessing = true;
+      await report('Preserve this queued report.');
+      expect(internals.notificationQueue[0]?.kind).toBe('teammate');
+
+      const shellCallback =
+        mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+      for (let i = 0; i <= MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+        shellCallback('shell completed', 'shell result', {
+          shellId: `shell-${i}`,
+          status: 'completed',
+        });
+      }
+
+      expect(internals.notificationQueue[0]?.kind).toBe('teammate');
+      const shells = internals.notificationQueue.filter(
+        (item) => item.kind === 'shell',
+      );
+      expect(shells).toHaveLength(MAX_BACKGROUND_NOTIFICATION_QUEUE);
+      expect(shells[0]?.taskId).toBe('shell-1');
+      internals.notificationProcessing = false;
+    });
+
+    it('uses Teammate on the unified loop and Notification for other results', async () => {
+      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
+      const send = vi.fn(() => createEmptyStream());
+      Object.assign(mockLlmClient, { sendMessageStream: send });
+      await report('Unified teammate report.');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send).toHaveBeenLastCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining('Unified teammate report.'),
+          }),
+        ]),
+        expect.any(AbortSignal),
+        expect.any(String),
+        expect.objectContaining({ type: SendMessageType.Teammate }),
+      );
+      const shellCallback =
+        mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+      shellCallback('shell completed', 'shell result', {
+        shellId: 'shell-1',
+        status: 'completed',
+      });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(send).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.any(String),
+        expect.objectContaining({ type: SendMessageType.Notification }),
+      );
+      expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    });
+
+    it.each(['dispose', 'rebind'] as const)(
+      'expires queued reports and late callbacks on %s',
+      (action) => {
+        const callback = vi.spyOn(manager, 'setLeaderMessageCallback');
+        vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(null);
+        vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(manager);
+        const deliver = callback.mock.calls.at(-1)![0]!;
+        const queuedExpired = vi.fn();
+        const lateExpired = vi.fn();
+        const internals = session as unknown as {
+          notificationProcessing: boolean;
+        };
+        internals.notificationProcessing = true;
+        deliver('queued report', 'queued report', queuedExpired);
+        if (action === 'dispose') {
+          session.dispose();
+        } else {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+          session.rebindGoalRuntimeForNewSession();
+        }
+        deliver('late report', 'late report', lateExpired);
+        expect(queuedExpired).toHaveBeenCalledOnce();
+        expect(lateExpired).toHaveBeenCalledOnce();
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+        internals.notificationProcessing = false;
+      },
+    );
+
+    it.each([true, false])(
+      'expires an in-flight report if disposal precedes admission=%s',
+      async (accepted) => {
+        let admit!: (result: { accepted: boolean }) => void;
+        const admission = new Promise<{ accepted: boolean }>((resolve) => {
+          admit = resolve;
+        });
+        mockClient.extMethod = vi
+          .fn()
+          .mockImplementation((method: string) =>
+            method === '_qwencode/start_turn' ? admission : Promise.resolve({}),
+          );
+        const callback = vi.spyOn(manager, 'setLeaderMessageCallback');
+        vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(null);
+        vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(manager);
+        const expired = vi.fn();
+        callback.mock.calls.at(-1)![0]!('report', 'report', expired);
+        await vi.waitFor(() =>
+          expect(mockClient.extMethod).toHaveBeenCalledWith(
+            '_qwencode/start_turn',
+            expect.any(Object),
+          ),
+        );
+        session.dispose();
+        admit({ accepted });
+        await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce());
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+      },
+    );
+  });
+});

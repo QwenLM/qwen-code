@@ -102,11 +102,7 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
-  await page
-    .locator('[data-web-shell-sidebar-more]')
-    .getByRole('button', { name: 'Settings', exact: true })
-    .click();
+  await rail.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
@@ -193,11 +189,8 @@ for (const theme of ['dark', 'light']) {
     const home = rail.locator('[data-web-shell-home-trigger]');
     await rail.getByRole('button', { name: 'Plugins', exact: true }).click();
     await home.hover();
-    await expect(page.getByRole('tooltip')).toHaveText('Home');
-    await expect(page.locator('[data-web-shell-home-popover]')).toHaveCount(0);
-    await rail.getByRole('button', { name: 'Collapse', exact: true }).click();
-    await home.hover();
     const preview = page.locator('[data-web-shell-home-popover]');
+    await expect(preview).toBeVisible();
     await expect(
       preview.getByText('Host brand', { exact: true }),
     ).toBeVisible();

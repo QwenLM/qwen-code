@@ -538,4 +538,52 @@ describe('client files registration route', () => {
       });
     }
   });
+
+  it('reattaches a resident files-profile Session via mcpManagementOnly for client-files registration without enabling MCP management', async () => {
+    const { peer, url } = await relayPeer();
+    const { server, sessionId, clientId } = await sessionWithClient();
+    try {
+      const reattached = await headers(
+        supertest(server).post(`/session/${sessionId}/load`),
+      ).send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        mcpManagementOnly: true,
+      });
+      expect(reattached.status).toBe(200);
+      const managementClientId = reattached.body.clientId as string;
+
+      const dispatch = JSON.parse(
+        await readFile(
+          new URL(
+            '../../../managed-agent-server/verification/src/test/resources/clientfiles/dispatch-register.json',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      ) as Record<string, unknown>;
+      const registered = await headers(
+        supertest(server).post(`/session/${sessionId}/client-files`),
+      )
+        .set('X-Qwen-Client-Id', managementClientId)
+        .send({ ...dispatch, url });
+      expect(registered.status).toBe(200);
+      expect(registered.body).toMatchObject({ registered: true, toolCount: 1 });
+
+      const mcpManagement = await headers(
+        supertest(server).get(`/session/${sessionId}/mcp/management`),
+      ).set('X-Qwen-Client-Id', managementClientId);
+      expect(mcpManagement.status).toBe(409);
+      expect(mcpManagement.body.code).toBe('hosted_mcp_management_unavailable');
+    } finally {
+      await headers(supertest(server).delete(`/session/${sessionId}`)).set(
+        'X-Qwen-Client-Id',
+        clientId,
+      );
+      await new Promise<void>((resolve) => {
+        peer.close(() => resolve());
+        peer.closeAllConnections();
+      });
+    }
+  });
 });
