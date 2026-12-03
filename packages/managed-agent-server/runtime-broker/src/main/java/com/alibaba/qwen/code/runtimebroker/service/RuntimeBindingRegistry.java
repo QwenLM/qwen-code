@@ -284,8 +284,9 @@ final class RuntimeBindingRegistry {
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
         // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800).
-        private String mountClaim;
+        // mount back (#13800). Volatile for lock-free pre-checks; writers still
+        // hold guard so mutations serialize with releaseMountAfterSweep.
+        private volatile String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {

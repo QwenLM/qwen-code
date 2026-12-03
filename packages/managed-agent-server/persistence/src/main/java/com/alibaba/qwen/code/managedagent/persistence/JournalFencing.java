@@ -263,6 +263,12 @@ final class JournalFencing {
         return JdbcHarnessPlacementStore.requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork);
     }
 
+    JdbcHarnessPlacementStore.Placement requirePlacementReadOnly(String tenant, String workspace,
+            String session, String token, String writer, boolean newWork) {
+        return JdbcHarnessPlacementStore.requireCurrent(
+                jdbc, credentials, tenant, workspace, session, token, writer, newWork, false);
+    }
+
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,
             long writerGeneration, String writerToken, Timestamp now,
             boolean requireUnexpired) {

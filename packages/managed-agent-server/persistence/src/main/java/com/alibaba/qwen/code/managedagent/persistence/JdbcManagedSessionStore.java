@@ -363,7 +363,7 @@ public class JdbcManagedSessionStore
         return writerLifecycle.hasLiveWriter(tenantId, sessionId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public long authenticateEventIngest(String tenantId, String sessionId,
             String writerToken, String workspaceId, String writerId,
             long writerGeneration, boolean sealed) {

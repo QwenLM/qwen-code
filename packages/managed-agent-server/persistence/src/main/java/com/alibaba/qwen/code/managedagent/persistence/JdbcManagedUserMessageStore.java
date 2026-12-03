@@ -76,7 +76,7 @@ public class JdbcManagedUserMessageStore
         } catch (IllegalArgumentException invalid) {
             throw refusal("invalid_request", "A bounded Idempotency-Key is required.");
         }
-        lockSession(tenant, session);
+        String status = lockSession(tenant, session);
         if (command == null || command.action() == null) {
             throw refusal("invalid_request", "A queue action is required.");
         }
@@ -93,7 +93,7 @@ public class JdbcManagedUserMessageStore
             return decode(replay.getFirst().getValue(), Snapshot.class);
         }
         agents.authorizeUserMessages(tenant, actor, session);
-        lock(tenant, session);
+        requireActiveAndEnsureQueue(tenant, session, status);
         if (!agents.supportsUserMessageQueue()) {
             throw conflict("unsupported_feature");
         }
@@ -220,7 +220,7 @@ public class JdbcManagedUserMessageStore
                 + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void startNext(String tenant, String session, QueuedTurnSubmitter submitter) {
         if (!agents.supportsUserMessageQueue()) {
             return;
@@ -268,8 +268,8 @@ public class JdbcManagedUserMessageStore
         bumpQueueRevision(tenant, session);
     }
 
-    @Transactional
-    public synchronized void retireClosed() {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void retireClosed() {
         if (retirementCursor == 0) {
             Long roundEnd = jdbc.queryForObject("SELECT MAX(id) FROM ma_user_message_queue", Long.class);
             retirementRoundEnd = roundEnd == null ? 0 : roundEnd;
@@ -337,7 +337,11 @@ public class JdbcManagedUserMessageStore
     }
 
     private void lock(String tenant, String session) {
-        if (!"ACTIVE".equals(lockSession(tenant, session))) {
+        requireActiveAndEnsureQueue(tenant, session, lockSession(tenant, session));
+    }
+
+    private void requireActiveAndEnsureQueue(String tenant, String session, String status) {
+        if (!"ACTIVE".equals(status)) {
             throw conflict("session_not_active");
         }
         if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",

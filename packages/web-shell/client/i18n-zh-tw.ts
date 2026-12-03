@@ -2816,6 +2816,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.selectSessions': '多選對話',
   'sidebar.exitSelection': '退出多選',
   'sidebar.selectedSessions': (v) => `已選擇 ${v?.count ?? 0} 個對話`,
+  'sidebar.selectAll': '全選',
+  'sidebar.deselectAll': '全不選',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全選 ${v?.name ?? ''} 中目前可見的對話`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全選 ${v?.name ?? ''} 中目前可見的對話`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `刪除 ${v?.count ?? 0} 個對話？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已選擇的 ${v?.count ?? 0} 個對話及其聊天記錄將被永久刪除，此操作無法復原。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含目前開啟的對話，刪除後將關閉該對話。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 個已選對話正在執行或無法刪除，將自動略過。`,
   'sidebar.unpin': '取消置頂',
   'sidebar.sessionGroup': '分組',
   'sidebar.moveToWorkspace': '移動到 workspace…',
