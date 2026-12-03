@@ -121,6 +121,9 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
+  /** Measured duration of work that is not recorded elsewhere. */
+  getAttributedDurationMs?(): number | undefined;
+
   /** Release prepared resources when the scheduler finalizes the call. */
   release?(): Promise<void>;
 }
@@ -710,6 +713,12 @@ export interface ToolResult {
    * honored when the tool batch carries a Goal context; ignored otherwise.
    */
   terminateTurn?: boolean;
+
+  /**
+   * A tool hook of a call this tool ran (a Code Mode `exec` call) returned
+   * `continue: false`: the turn ends after this batch, with this reason.
+   */
+  hookStopReason?: string;
 }
 
 /**

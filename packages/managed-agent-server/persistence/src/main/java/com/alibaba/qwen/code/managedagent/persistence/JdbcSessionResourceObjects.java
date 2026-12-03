@@ -5,14 +5,17 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -49,11 +52,13 @@ public class JdbcSessionResourceObjects {
         // surrounding controller transaction).
         this.finalizeTx = new TransactionTemplate(manager);
         this.finalizeTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.finalizeTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.quarantineTx = new TransactionTemplate(manager);
         this.quarantineTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.quarantineTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public JdbcSessionResourceObjects(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             ObjectProvider<ToolPublicationObjectStore> objects, ManagedAgentSettings settings) {
         this(jdbc, objects.getIfAvailable(), settings);
@@ -98,7 +103,7 @@ public class JdbcSessionResourceObjects {
         byte[] bytes;
         try (InputStream stream = store().open(text(row.get("object_key")), () -> {})) {
             bytes = stream.readAllBytes();
-        } catch (java.io.IOException error) {
+        } catch (IOException error) {
             throw new IllegalStateException("Session resource read failed", error);
         }
         if (bytes.length != ((Number) row.get("byte_length")).longValue()
@@ -111,7 +116,7 @@ public class JdbcSessionResourceObjects {
                 bytes.length, text(row.get("sha256")), bytes);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Allocation allocate(String tenantId, String sessionId, AllocateRequest request) {
         ManagedAgentSettings.SessionResources config = config();
         JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);
@@ -158,7 +163,7 @@ public class JdbcSessionResourceObjects {
                 request.digest());
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void upload(String tenantId, String sessionId, String resourceId, byte[] bytes) {
         config();
         Map<String, Object> row = lockAllocation(tenantId, sessionId, resourceId);
@@ -191,7 +196,7 @@ public class JdbcSessionResourceObjects {
             byte[] bytes;
             try (InputStream stream = store().open(objectKey, () -> {})) {
                 bytes = stream.readAllBytes();
-            } catch (java.io.IOException error) {
+            } catch (IOException error) {
                 throw new IllegalStateException("Session resource read failed", error);
             }
             if (bytes.length != ((Number) row.get("byte_length")).longValue()

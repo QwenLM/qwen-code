@@ -1,0 +1,137 @@
+package com.alibaba.qwen.code.managedagent.api;
+
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Stateless ACP SQL coordination under real InnoDB across concurrent instances:
+ * exclusive initial stream leases, single prompt admission, approval
+ * deduplication, and expiry sweeps without gap-lock deadlocks.
+ */
+class ManagedAcpStoreMySqlIT {
+    private static final int THREADS = 12;
+    private static final TenantContext TENANT = new TenantContext("tenant-mysql", "actor-mysql");
+
+    private IsolatedManagedSchemaMySqlTestDatabase database;
+    private JdbcTemplate jdbc;
+    private ObjectMapper mapper;
+
+    @BeforeEach
+    void setUp() {
+        database = new IsolatedManagedSchemaMySqlTestDatabase();
+        ManagedSchema.initialize(database.source());
+        jdbc = new ManagedSchemaJdbcTemplate(database.source());
+        mapper = new ObjectMapper();
+    }
+
+    @AfterEach
+    void cleanUp() {
+        if (database != null) {
+            database.close();
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void concurrentStreamOpenPromptReserveAndApprovalRecordAdmitExactlyOneWinner() throws Exception {
+        ManagedAcpStore seed = new ManagedAcpStore(jdbc, mapper);
+        String connectionId = seed.createConnection(TENANT, true);
+        var control = seed.openControlStream(TENANT, connectionId, null);
+        String hash = control.connection().hash();
+        seed.bindSession(hash, "s1", 0L, null, 0L);
+
+        // Concurrent retries with the same control RPC ID admit exactly one reservation; others get 409.
+        List<Object> controlReserves = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .reserveControlPending(hash, "99", "session/load", "s1", "ws", "."));
+        assertThat(controlReserves).filteredOn(ManagedAcpStore.ControlReservation.class::isInstance).hasSize(1);
+        assertThat(controlReserves).filteredOn(item -> item instanceof ManagedAgentException error
+                && error.getStatus() == 409).hasSize(THREADS - 1);
+
+        // Concurrent initial GET /acp (without Last-Event-ID) admits exactly one writer; others get 409.
+        List<Object> streamOpens = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .openSessionStream(TENANT, connectionId, "s1", null, 0L));
+        assertThat(streamOpens).filteredOn(ManagedAcpStore.SessionAttachment.class::isInstance).hasSize(1);
+        assertThat(streamOpens).filteredOn(item -> item instanceof ManagedAgentException error
+                && error.getStatus() == 409).hasSize(THREADS - 1);
+
+        // Concurrent POST session/prompt admits exactly one prompt slot; others get 409.
+        List<Object> prompts = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .reservePrompt(hash, "s1", Integer.toString(100 + index)));
+        List<String> keys = prompts.stream().filter(String.class::isInstance).map(String.class::cast).toList();
+        assertThat(keys).hasSize(1);
+        assertThat(prompts).filteredOn(item -> item instanceof ManagedAgentException error
+                && error.getStatus() == 409).hasSize(THREADS - 1);
+
+        // Concurrent duplicate approval replies for the same action admit exactly one response.
+        String promptKey = keys.getFirst();
+        seed.markPromptTracking(hash, "s1", promptKey, "turn-1");
+        List<Object> approvals = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .tryRecordAnsweredAction(hash, "s1", promptKey, "act-1"));
+        assertThat(approvals).filteredOn(Boolean.TRUE::equals).hasSize(1);
+        assertThat(approvals).filteredOn(Boolean.FALSE::equals).hasSize(THREADS - 1);
+    }
+
+    @Test
+    @Timeout(60)
+    void concurrentConnectionCreationAndSweepRunWithoutDeadlock() throws Exception {
+        ManagedAcpStore seed = new ManagedAcpStore(jdbc, mapper);
+        for (int index = 0; index < THREADS; index++) {
+            seed.createConnection(TENANT, false);
+        }
+        jdbc.update("UPDATE ma_acp_connection SET expires_at = 1");
+        List<Object> results = race(index -> {
+            ManagedAcpStore worker = new ManagedAcpStore(jdbc, mapper);
+            if (index % 2 == 0) {
+                return worker.createConnection(TENANT, false);
+            }
+            worker.sweepExpired();
+            return "swept";
+        });
+        assertThat(results).filteredOn(Throwable.class::isInstance).isEmpty();
+        seed.sweepExpired();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_connection WHERE expires_at > 1", Long.class))
+                .isEqualTo((long) (THREADS / 2));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_connection WHERE expires_at = 1", Long.class))
+                .isZero();
+    }
+
+    private static List<Object> race(IntFunction<Object> work) throws InterruptedException {
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(THREADS);
+        List<Object> results = Collections.synchronizedList(new ArrayList<>());
+        for (int index = 0; index < THREADS; index++) {
+            int i = index;
+            Thread.startVirtualThread(() -> {
+                try {
+                    start.await();
+                    results.add(work.apply(i));
+                } catch (Throwable error) {
+                    results.add(error);
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        start.countDown();
+        assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
+        return results;
+    }
+}
