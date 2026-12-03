@@ -18,7 +18,7 @@ makes the size of the isolated file relevant beyond readability. No local
 profiling was performed, so the share attributable to mock cleanup is unknown.
 
 This change partitions that suite, the Web Shell App suite, and the autofix workflow suite. Existing duplicate-test removal remains in
-the same PR. The interactive driver also checks an already-rendered screen immediately, then polls unmet predicates every 50 ms within the original timeout. Other integration waits remain unchanged, especially negative-observation windows.
+the same PR. The interactive driver also checks an already-rendered screen immediately, then polls unmet predicates every 50 ms within the original timeout. Other integration waits remain unchanged, especially negative-observation windows; tests that read a journal right after a screen match poll for the rows they assert.
 
 ## Implementation
 
