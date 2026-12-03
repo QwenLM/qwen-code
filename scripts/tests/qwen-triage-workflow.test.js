@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -23,6 +24,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
@@ -17124,6 +17126,788 @@ describe('triage agent-state ownership hand-back (#16616)', () => {
     expect(home).toBeTruthy();
     expect(suffix).toBeTruthy();
     expect(restoreStep().run).toContain(`"$RUNNER_TEMP"/${home}.${suffix}*`);
+  });
+});
+
+describe('triage draft presence guard', () => {
+  // Run 46774186209 (PR #18914): the agent wrote every draft to
+  // /__w/temp/triage-drafts instead of the injected /__w/_temp/triage-drafts.
+  // upload-artifact only warned "No files were found" (if-no-files-found:
+  // warn + continue-on-error), the triage job stayed green, and the red
+  // landed in publish-triage — "succeeded but produced no drafts" — one job
+  // from the cause. The guard reds that shape inside the triage job, before
+  // the lifecycle comment can claim "finished". It delegates the contract to
+  // the publisher's own validateDrafts (a bash re-statement drifted in both
+  // directions), materialised from the reviewed commit so the agent-writable
+  // working tree is never executed.
+  const doc = () => parse(workflow);
+  const guard = () =>
+    doc().jobs['triage'].steps.find((s) => s.name === 'Verify triage drafts');
+  // The guard body lives in a staged script (kept out of the workflow to stay
+  // under the size gate); structural pins read it from there.
+  const guardScript = readFileSync(
+    '.github/scripts/triage-draft-guard.sh',
+    'utf8',
+  );
+
+  it('runs after Sanitize and before Finalize, on success() only', () => {
+    const names = doc().jobs['triage'].steps.map((s) => s.name);
+    const at = names.indexOf('Verify triage drafts');
+    expect(at).toBeGreaterThan(-1);
+    // After Sanitize: the guard validates exactly what upload-artifact carries
+    // (symlinks already stripped), not the pre-transport directory.
+    expect(names[at - 1]).toBe('Sanitize triage drafts');
+    // Before Finalize: a guard failure makes job.status=failure so the
+    // lifecycle comment reads "ended early", not "finished".
+    expect(names[at + 1]).toBe('Finalize triage status comment');
+    expect(names.indexOf('Sanitize triage drafts')).toBeLessThan(at);
+    expect(names.indexOf('Upload triage drafts')).toBeGreaterThan(at);
+    // success() mirrors the publisher's TRIAGE_RESULT=success gate: a
+    // failed or timed-out agent must still reach the always() upload with
+    // whatever it drafted, and the publisher's warning arm handles that.
+    expect(guard().if).toBe('success()');
+  });
+
+  it('stages the validator before the agent runs, outside the workspace', () => {
+    const names = doc().jobs['triage'].steps.map((s) => s.name);
+    const stageAt = names.indexOf('Stage triage validator');
+    expect(stageAt).toBeGreaterThan(-1);
+    // Before the chown that hands the workspace (incl. .git) to the agent.
+    expect(stageAt).toBeLessThan(names.indexOf('Prepare agent context'));
+    expect(stageAt).toBeGreaterThan(names.indexOf('Checkout repo'));
+    const stage = doc().jobs['triage'].steps[stageAt];
+    expect(stage.id).toBe('validator');
+    expect(stage.run).toContain('git show "${GITHUB_SHA}:.github/scripts/$f"');
+    // Pin the exact staging list: the guard body must be git-show'd, not merely
+    // mentioned in the chmod line (which would survive a dropped extraction).
+    expect(stage.run).toContain(
+      'for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do',
+    );
+    // R1-2: the home must be at the CONTAINER ROOT, not under $RUNNER_TEMP.
+    // RUNNER_TEMP is uid-1000-writable on this pool, so a 0700 dir inside it
+    // can be renamed away wholesale and replaced (rename(2) needs write on the
+    // PARENT). / is root:root 755 — outside the agent's reach by construction.
+    expect(stage.run).toContain('VDIR=/triage-validator');
+    expect(stage.run).toContain('install -d -m 0700 -o root -g root "$VDIR"');
+    expect(stage.run).toContain('rm -rf -- "$VDIR"');
+    expect(stage.run).not.toContain('RUNNER_TEMP');
+    // The guard executes the staged body, never the agent-owned object store.
+    expect(guard().env.VALIDATOR_DIR).toBe(
+      '${{ steps.validator.outputs.vdir }}',
+    );
+    expect(guard().run).toBe('bash "$VALIDATOR_DIR/triage-draft-guard.sh"');
+    expect(guardScript).toContain('node "$VALIDATOR_DIR/triage-publish.mjs"');
+    expect(guard().run).not.toContain('git show');
+  });
+
+  it('can fail the job: no continue-on-error, and a verdict output', () => {
+    // Adding continue-on-error would make the guard decorative while every
+    // replay still observed a non-zero script exit; pin it absent.
+    expect(guard()['continue-on-error']).toBeUndefined();
+    expect(guard().id).toBe('drafts');
+    expect(doc().jobs['triage'].outputs.drafts_verdict).toBe(
+      '${{ steps.drafts.outcome }}',
+    );
+  });
+
+  it('asserts the exact file the upload step uploads', () => {
+    const upload = doc().jobs['triage'].steps.find(
+      (s) => s.name === 'Upload triage drafts',
+    );
+    expect(upload.with.path).toBe('${{ runner.temp }}/triage-drafts/');
+    expect(guardScript).toContain('DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"');
+    expect(guardScript).toContain('DRAFTS="$DRAFT_DIR/actions.jsonl"');
+    // Delegates to the publisher's validator (staged copy).
+    expect(guardScript).toContain('--validate-only');
+    // R3-1: the workflow_dispatch kind lookup needs a read-only token. Use the
+    // secrets.GITHUB_TOKEN spelling — the token-isolation sweep in the
+    // node --test twin matches the literal 'github.token' substring and
+    // reserves it for the three PAT-fallback write steps.
+    expect(guard().env.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
+    // R3-2: the artifact must carry dot-file bodies the guard accepted.
+    expect(upload.with['include-hidden-files']).toBe(true);
+  });
+
+  it('the skill prints the resolved path inside the setup fence', () => {
+    expect(triageSkillDoc).toContain('never retype the path');
+    expect(triageSkillDoc).toContain('the setup command above prints');
+    // Position-aware: the echo must sit INSIDE the setup fence (the shell
+    // that assigns DRAFT_DIR), not merely anywhere in the file. Moving it
+    // below the closing fence reintroduces the empty-cross-shell-echo bug.
+    const fromMkdir = triageSkillDoc.slice(
+      triageSkillDoc.indexOf('mkdir -p "$DRAFT_DIR/bodies"'),
+    );
+    const fenceBody = fromMkdir.slice(0, fromMkdir.indexOf('```'));
+    expect(fenceBody).toContain('echo "DRAFT_DIR=$DRAFT_DIR"');
+  });
+
+  // Replay the real production sequence: 'Stage triage validator' extracts the
+  // publisher scripts from the pristine commit into a dir BEFORE the agent
+  // runs; 'Sanitize' strips non-regular files; the guard then validates exactly
+  // what upload-artifact carries, executing the staged copy (never the
+  // agent-writable object store). The fixture is a real git repo carrying the
+  // PR's own scripts at GITHUB_SHA. realpathSync mirrors the Linux runner's
+  // real RUNNER_TEMP (macOS /var is a symlink that breaks the node CLI entry's
+  // import.meta.url/argv[1] guard).
+  const stepBody = (name) =>
+    doc().jobs['triage'].steps.find((x) => x.name === name).run;
+  const runBash = (body, env, cwd) => {
+    const p = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', body],
+      { encoding: 'utf8', cwd, env: { ...process.env, ...env } },
+    );
+    return { status: p.status, out: `${p.stdout}${p.stderr}` };
+  };
+  // Overwrite the loose object for a committed blob with forged content. git
+  // show does not verify loose-object hashes, so this is what a steered agent
+  // (which owns .git after the chown) can do.
+  const forgeLooseObject = (repo, relPath, payload) => {
+    const blobSha = spawnSync(
+      'git',
+      ['-C', repo, 'rev-parse', `HEAD:${relPath}`],
+      { encoding: 'utf8' },
+    ).stdout.trim();
+    const header = `blob ${Buffer.byteLength(payload)}\0`;
+    const compressed = zlib.deflateSync(
+      Buffer.concat([Buffer.from(header), Buffer.from(payload)]),
+    );
+    const objDir = join(repo, '.git', 'objects', blobSha.slice(0, 2));
+    mkdirSync(objDir, { recursive: true });
+    const objPath = join(objDir, blobSha.slice(2));
+    // git writes loose objects 0444; the agent owns .git after the chown, so
+    // it can chmod its own object before overwriting it. Mirror that.
+    if (existsSync(objPath)) chmodSync(objPath, 0o644);
+    writeFileSync(objPath, compressed);
+  };
+  const replay = (prepare, opts = {}) => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'triage-drafts-'));
+    try {
+      const repo = join(dir, 'repo');
+      mkdirSync(join(repo, '.github', 'scripts'), { recursive: true });
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
+        cpSync(
+          join('.github', 'scripts', f),
+          join(repo, '.github', 'scripts', f),
+        );
+      }
+      spawnSync('git', ['init', '-q', '-b', 'main', repo]);
+      spawnSync('git', ['-C', repo, 'add', '.']);
+      spawnSync('git', [
+        '-C',
+        repo,
+        '-c',
+        'user.email=t@t',
+        '-c',
+        'user.name=t',
+        'commit',
+        '-qm',
+        'fixture',
+      ]);
+      const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      // Simulate the staged validator. Production stages at the CONTAINER ROOT
+      // (/triage-validator, install -d -o root) which the test cannot do as a
+      // non-root user; the home location/ownership is pinned structurally. The
+      // extraction itself mirrors production: git show from the pristine commit
+      // BEFORE any forge, into a 0700 home outside the agent-writable repo.
+      const vdir = join(dir, 'staged-validator');
+      mkdirSync(vdir, { recursive: true });
+      chmodSync(vdir, 0o700);
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
+        const shown = spawnSync(
+          'git',
+          ['-C', repo, 'show', `HEAD:.github/scripts/${f}`],
+          { encoding: 'utf8' },
+        );
+        writeFileSync(join(vdir, f), shown.stdout);
+      }
+      if (prepare) prepare(dir);
+      if (opts.afterStage) opts.afterStage(repo, dir, vdir);
+      // Derive Sanitize's strip line from the workflow (not a hand copy) so a
+      // production edit to the predicate feeds these replays; rewrite only the
+      // operand path to the fixture dir. The pkill half is about processes,
+      // orthogonal to what the guard validates, so it is not replayed.
+      const stripLine = stepBody('Sanitize triage drafts')
+        .split('\n')
+        .find(
+          (l) => l.trimStart().startsWith('find ') && l.includes('-delete'),
+        );
+      runBash(
+        stripLine.replace(
+          '"$RUNNER_TEMP/triage-drafts"',
+          `"${join(dir, 'triage-drafts')}"`,
+        ),
+        {},
+        repo,
+      );
+      const g = runBash(
+        guard().run,
+        {
+          RUNNER_TEMP: dir,
+          GITHUB_SHA: sha,
+          VALIDATOR_DIR: vdir,
+          SANITIZE_DROPPED: opts.sanitizeDropped ?? '',
+          GH_TOKEN: opts.ghToken ?? 'test-token',
+          GITHUB_REPOSITORY: 'o/r',
+          TARGET_KIND: opts.kind ?? 'pr',
+          GITHUB_EVENT_NAME: opts.event ?? 'pull_request_target',
+          NUMBER: opts.number ?? '7',
+          PATH: opts.path ?? process.env.PATH,
+        },
+        repo,
+      );
+      return {
+        ...g,
+        vdir,
+        markerExists: existsSync(join(dir, 'payload-marker')),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const draftsWith = (dir, actions, bodies = {}) => {
+    mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+    writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), actions);
+    for (const [name, content] of Object.entries(bodies)) {
+      writeFileSync(join(dir, 'triage-drafts', 'bodies', name), content);
+    }
+  };
+  const STAGE =
+    '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n';
+  const STAGE_BODY = { 'stage-1.md': '<!-- qwen-triage stage=1 -->\nbody\n' };
+
+  it('passes when actions.jsonl and its bodies are present', () => {
+    const r = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY));
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('passes for body-less actions (labels, close-*) without false positives', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '{"action":"labels","add":["type/bug"]}\n'),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  // The publisher resolves references with path.resolve, so these normalize
+  // inside bodies/ and are publishable. A literal-prefix bash guard false-
+  // reds them; delegation must accept them.
+  it('accepts a ./-prefixed body reference that resolves inside bodies/', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"./bodies/stage-1.md"}\n',
+        STAGE_BODY,
+      ),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('accepts a body reference whose .. segments normalize inside bodies/', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/sub/../stage-1.md"}\n',
+        STAGE_BODY,
+      ),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('rejects a symlinked body path once Sanitize strips the link', () => {
+    // validateDrafts would accept an internal symlink, but Sanitize deletes it
+    // before upload, so the artifact the publisher receives has no such body.
+    // Validating post-Sanitize, the guard reds it here — not one job away.
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/alias/s.md"}\n',
+      );
+      mkdirSync(join(dir, 'triage-drafts', 'bodies', 'realdir'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(dir, 'triage-drafts', 'bodies', 'realdir', 's.md'),
+        '<!-- qwen-triage stage=1 -->\nx\n',
+      );
+      symlinkSync(
+        join(dir, 'triage-drafts', 'bodies', 'realdir'),
+        join(dir, 'triage-drafts', 'bodies', 'alias'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('reds the triage job when the drafts landed elsewhere', () => {
+    // The incident shape: the prepare step created triage-drafts/bodies,
+    // the agent wrote everything into a sibling typo directory, and the
+    // drop zone the upload reads stayed empty.
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      mkdirSync(join(dir, 'temp', 'triage-drafts', 'bodies'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(dir, 'temp', 'triage-drafts', 'actions.jsonl'),
+        '{"action":"defer","body":"bodies/defer.md"}\n',
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+    expect(r.out).toContain('QWEN_TRIAGE_DRAFT_DIR');
+    // The documented no-op exit (Duplicate Guard) is the second cause the
+    // message must name, and it must not prescribe a blind re-run.
+    expect(r.out).toContain('Duplicate Guard');
+    expect(r.out).not.toContain('Re-run triage.');
+  });
+
+  it('rejects an empty actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), '');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a whitespace-only actions.jsonl (0 actions publish silently)', () => {
+    const r = replay((dir) => draftsWith(dir, '\n \n\t\n', STAGE_BODY));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a symlinked actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      writeFileSync(
+        join(dir, 'elsewhere.jsonl'),
+        '{"action":"labels","add":["type/bug"]}\n',
+      );
+      symlinkSync(
+        join(dir, 'elsewhere.jsonl'),
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a pretty-printed actions.jsonl (per-line grammar)', () => {
+    // jq's stream grammar accepts multi-line JSON; the publisher splits on
+    // newlines and JSON.parses each line, so this is invalid downstream.
+    const r = replay((dir) =>
+      draftsWith(dir, '{\n  "action": "labels",\n  "add": ["type/bug"]\n}\n'),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts invalid');
+    expect(r.out).toContain('invalid JSON');
+  });
+
+  it('rejects an upsert-comment with no body path', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '{"action":"upsert-comment","marker":"stage=1"}\n'),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('requires a body path');
+  });
+
+  it('rejects a symlinked bodies/ directory', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      mkdirSync(join(dir, 'real-bodies'), { recursive: true });
+      writeFileSync(join(dir, 'real-bodies', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'real-bodies'),
+        join(dir, 'triage-drafts', 'bodies'),
+      );
+      writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), STAGE);
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the bodies/ symlink; validateDrafts then lstats a
+    // missing dir (ENOENT) and the guard reds it.
+    expect(r.out).toContain('Triage drafts invalid');
+  });
+
+  it('rejects a referenced body that was never written', () => {
+    const r = replay((dir) => draftsWith(dir, STAGE));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts invalid');
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a body reference escaping bodies/', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/../outside.md"}\n',
+      );
+      writeFileSync(join(dir, 'triage-drafts', 'outside.md'), 'x');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects a body reference outside bodies/ entirely', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"/etc/passwd"}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects an empty body reference', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":""}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects a body reference spanning lines', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/a.md\\nbodies/b.md"}\n',
+        { 'a.md': 'x', 'b.md': 'y' },
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a symlinked body file', () => {
+    const r = replay((dir) => {
+      draftsWith(dir, STAGE);
+      writeFileSync(join(dir, 'target.md'), 'x');
+      symlinkSync(
+        join(dir, 'target.md'),
+        join(dir, 'triage-drafts', 'bodies', 'stage-1.md'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the leaf symlink; the body is then missing.
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a body path whose symlink leaves bodies/', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/sub/stage-1.md"}\n',
+      );
+      mkdirSync(join(dir, 'outside'), { recursive: true });
+      writeFileSync(join(dir, 'outside', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'outside'),
+        join(dir, 'triage-drafts', 'bodies', 'sub'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the escaping symlink; the body is then missing.
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('fails closed when RUNNER_TEMP is unset', () => {
+    const proc = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guardScript],
+      { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: '' } },
+    );
+    expect(proc.status).not.toBe(0);
+  });
+
+  // R2-3: once the guard can fail the job, publish-triage must reach the
+  // produced-no-drafts ERROR arm for a finished agent (verdict=failure), and
+  // keep the early-ended WARNING arm for a guard that never ran.
+  const publishReplay = (env, prepare) => {
+    const dir = mkdtempSync(
+      join(realpathSync(tmpdir()), 'triage-publish-gate-'),
+    );
+    try {
+      if (prepare) prepare(dir);
+      const body = step('Publish triage drafts')
+        .match(/run: \|-\n([\s\S]*)$/)[1]
+        .replace(/^ {10}/gm, '');
+      const proc = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', body],
+        {
+          encoding: 'utf8',
+          cwd: dir,
+          env: { ...process.env, NUMBER: '7', HAS_BOT_PAT: 'true', ...env },
+        },
+      );
+      return { status: proc.status, out: `${proc.stdout}${proc.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('publish gate: finished agent + failed guard takes the error arm', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'failure',
+      DRAFTS_VERDICT: 'failure',
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(
+      'The triage agent succeeded but produced no drafts',
+    );
+  });
+
+  it('publish gate: a guard that never ran keeps the warning arm', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'failure',
+      DRAFTS_VERDICT: 'skipped',
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('The triage run ended before writing drafts');
+  });
+
+  it('publish gate: a green triage with no drafts still fails closed', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'success',
+      DRAFTS_VERDICT: 'success',
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(
+      'The triage agent succeeded but produced no drafts',
+    );
+  });
+
+  it('publish gate reads the verdict from the triage job output', () => {
+    expect(step('Publish triage drafts')).toContain(
+      "DRAFTS_VERDICT: '${{ needs.triage.outputs.drafts_verdict }}'",
+    );
+  });
+
+  // R1-2: the validator must come from the pre-agent staged copy, never the
+  // agent-owned object store (a steered agent can forge a loose object that
+  // git show returns without hash verification, then run it as root).
+  it('executes the staged validator, not a forged object in the agent store', () => {
+    const r = replay(
+      // Invalid draft (missing body): the real validator reds; a forged
+      // exit-0 payload would green it and leave a marker.
+      (dir) => draftsWith(dir, STAGE),
+      {
+        afterStage: (repo, dir) => {
+          const marker = join(dir, 'payload-marker');
+          const payload = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nprocess.exit(0);\n`;
+          forgeLooseObject(repo, '.github/scripts/triage-publish.mjs', payload);
+        },
+      },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.markerExists).toBe(false);
+    expect(r.out).toContain('body file not found');
+  });
+
+  // R3-1 / R4-10: the dispatch kind lookup needs a read-only token, and a
+  // failing gh must reach the explicit annotation (|| KIND=''), not abort at
+  // the assignment under set -e.
+  it('workflow_dispatch kind lookup: token works, failure names the cause', () => {
+    const shimDir = mkdtempSync(join(realpathSync(tmpdir()), 'gh-shim-'));
+    try {
+      writeFileSync(
+        join(shimDir, 'gh'),
+        '#!/bin/bash\nif [ -z "${GH_TOKEN:-}" ]; then echo "set the GH_TOKEN environment variable" >&2; exit 4; fi\necho pr\n',
+      );
+      chmodSync(join(shimDir, 'gh'), 0o755);
+      const path = `${shimDir}:${process.env.PATH}`;
+      const ok = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY), {
+        event: 'workflow_dispatch',
+        path,
+        ghToken: 'tok',
+      });
+      expect(ok.status).toBe(0);
+      expect(ok.out).toContain('Triage drafts present');
+      // gh exits 4 (no token): || KIND='' routes it to the annotation rather
+      // than a bare gh error at the assignment.
+      const noTok = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY), {
+        event: 'workflow_dispatch',
+        path,
+        ghToken: '',
+      });
+      expect(noTok.status).not.toBe(0);
+      expect(noTok.out).toContain('Could not resolve the target kind');
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-3: Sanitize's taint drop is a distinct cause, not a path typo.
+  it('names the Sanitize taint drop instead of a path typo', () => {
+    const r = replay(
+      (dir) => mkdirSync(join(dir, 'triage-drafts'), { recursive: true }),
+      { sanitizeDropped: 'tainted' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts dropped');
+    expect(r.out).toContain('survived SIGKILL');
+    expect(r.out).not.toContain('Duplicate Guard');
+  });
+
+  // R4-13: a body-less set whose bodies/ is absent must pass — the guard
+  // mirrors the publisher's mkdir compensation before delegating.
+  it('accepts a body-less set whose bodies/ is absent', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      writeFileSync(
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+        '{"action":"labels","add":["type/bug"]}\n',
+      );
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  // R4-14: the strip predicate is derived from the workflow; pin the full
+  // non-regular type list so a production edit cannot silently shrink it.
+  it('Sanitize strip predicate covers all non-regular types', () => {
+    const body = stepBody('Sanitize triage drafts');
+    for (const t of ['-type l', '-type p', '-type s', '-type b', '-type c']) {
+      expect(body).toContain(t);
+    }
+    expect(body).toContain('-delete');
+  });
+
+  // R4-8: ordering, not presence — the mkdir must precede the publisher.
+  it('publish step recreates bodies/ BEFORE invoking the publisher', () => {
+    const body = step('Publish triage drafts')
+      .match(/run: \|-\n([\s\S]*)$/)[1]
+      .replace(/^ {10}/gm, '');
+    expect(body).toContain('mkdir -p triage-drafts/bodies');
+    expect(body.indexOf('mkdir -p triage-drafts/bodies')).toBeLessThan(
+      body.indexOf('node .github/scripts/triage-publish.mjs'),
+    );
+  });
+
+  // R4-9: a bodies entry that is a file must reach the publisher's precise
+  // diagnosis, not die at mkdir under set -e.
+  it('publish step: a file named bodies reaches the publisher diagnosis', () => {
+    const shimDir = mkdtempSync(join(realpathSync(tmpdir()), 'gh-pub-shim-'));
+    try {
+      writeFileSync(
+        join(shimDir, 'gh'),
+        '#!/bin/bash\necho \'{"pull_request":{}}\'\n',
+      );
+      chmodSync(join(shimDir, 'gh'), 0o755);
+      const r = publishReplay(
+        {
+          BOT_LOGIN: 'bot',
+          GITHUB_REPOSITORY: 'o/r',
+          PATH: `${shimDir}:${process.env.PATH}`,
+        },
+        (dir) => {
+          mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
+          for (const f of [
+            'triage-publish.mjs',
+            'assign-issue-owner.mjs',
+            'triage-draft-guard.sh',
+          ]) {
+            cpSync(
+              join('.github', 'scripts', f),
+              join(dir, '.github', 'scripts', f),
+            );
+          }
+          mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+          writeFileSync(
+            join(dir, 'triage-drafts', 'actions.jsonl'),
+            '{"action":"labels","add":["type/bug"]}\n',
+          );
+          writeFileSync(join(dir, 'triage-drafts', 'bodies'), 'i am a file');
+        },
+      );
+      expect(r.out).not.toContain('mkdir:');
+      expect(r.out).toContain('bodies/ must be a real directory');
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  // R1-2 / R3-3: the staged home is at the container root, reclaimed on every
+  // outcome (including a skipped guard).
+  it('restore step reclaims the container-root staged validator', () => {
+    expect(step('Restore workspace ownership after agent')).toContain(
+      'rm -rf /triage-validator',
+    );
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'triage-restore-'));
+    try {
+      const home = join(dir, 'triage-validator');
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'x'), 'y');
+      runBash(`rm -rf ${JSON.stringify(home)} 2>/dev/null || true`, {}, dir);
+      expect(existsSync(home)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-7: the shell channel needs the path re-stated in the same command.
+  it('skill shell channel: the documented example appends in a fresh shell', () => {
+    expect(triageSkillDoc).toContain('starts a fresh shell on every call');
+    // R4-6: run the DOCUMENTED example verbatim (path substituted), not a
+    // hand-built form. A prefix assignment (DRAFT_DIR=… jq … >> "$DRAFT_DIR/…")
+    // expands the redirect before the assignment and writes to /actions.jsonl,
+    // so it fails here; only the separate-statement (;) form lands the append.
+    const m = triageSkillDoc.match(
+      /`(DRAFT_DIR=[^`]*>> "\$DRAFT_DIR\/actions\.jsonl")`/,
+    );
+    expect(m).not.toBeNull();
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'skill-shell-'));
+    try {
+      const resolved = join(dir, 'triage-drafts');
+      mkdirSync(resolved, { recursive: true });
+      const cmd = m[1]
+        .replace('/…/triage-drafts', resolved)
+        .replace('jq -cn …', "jq -cn '{}'");
+      const env = { ...process.env };
+      delete env.DRAFT_DIR; // the fresh-shell state the paragraph declares
+      const r = spawnSync('bash', ['--noprofile', '--norc', '-c', cmd], {
+        encoding: 'utf8',
+        cwd: dir,
+        env,
+      });
+      expect(r.status).toBe(0);
+      expect(existsSync(join(resolved, 'actions.jsonl'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-11: the architectural rationale lives in a bilingual design doc, not
+  // only in trimmable YAML comments.
+  it('design doc pair exists with reciprocal links and a YAML pointer', () => {
+    const en = readFileSync(
+      'docs/design/2026-12-02-triage-draft-guard.md',
+      'utf8',
+    );
+    const zh = readFileSync(
+      'docs/design/2026-12-02-triage-draft-guard.zh-CN.md',
+      'utf8',
+    );
+    expect(en).toContain('2026-12-02-triage-draft-guard.zh-CN.md');
+    expect(zh).toContain('2026-12-02-triage-draft-guard.md');
+    expect(workflow).toContain('docs/design/2026-12-02-triage-draft-guard.md');
   });
 });
 
