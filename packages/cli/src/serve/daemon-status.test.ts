@@ -2710,6 +2710,7 @@ function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
         hostedEvents: 0,
         acpSse: 0,
         acpWs: 0,
+        daemonLink: 0,
       },
       byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
     }),
