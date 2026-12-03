@@ -6723,7 +6723,10 @@ describe('ChatEditor mobile composer actions', () => {
       document
         .querySelector('[data-web-shell-mobile-editing-actions]')!
         .querySelectorAll('button'),
-    ).toHaveLength(7);
+    ).toHaveLength(8);
+    const insertAtButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert @"]',
+    )!;
     const historyButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Input history"]',
     )!;
@@ -6752,6 +6755,7 @@ describe('ChatEditor mobile composer actions', () => {
       expect(mouseDown.defaultPrevented).toBe(true);
     };
 
+    expectMousedownPrevented(insertAtButton);
     expectMousedownPrevented(historyButton);
     expectMousedownPrevented(shellButton);
 
@@ -6963,7 +6967,7 @@ describe('ChatEditor mobile composer actions', () => {
     }
   });
 
-  it('reuses slot 6 for Hide input when blurred with onCollapseComposer, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
+  it('reuses the keyboard slot for Hide input when blurred, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
     const backend = mobileComposer('draft');
     const onCollapseComposer = vi.fn();
     const container = renderChatEditor({
@@ -6972,7 +6976,7 @@ describe('ChatEditor mobile composer actions', () => {
       disabled: true,
     });
 
-    // Blurred + callback provided -> slot 6 renders enabled Hide input button
+    // Blurred + callback provided -> the slot renders enabled Hide input button
     // even while the composer itself is disabled.
     const collapseButton = () =>
       container.querySelector<HTMLButtonElement>(
@@ -6989,9 +6993,9 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
         .length,
-    ).toBe(7);
+    ).toBe(8);
 
-    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input
+    // Focused -> the slot switches to Hide keyboard; blurring returns Hide input
     // as a distinct DOM node (separate React keys prevent click-through).
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7050,7 +7054,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(onCollapseComposer).toHaveBeenCalledOnce();
     expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
 
-    // Without onCollapseComposer, blurred slot 6 reverts to the hidden
+    // Without onCollapseComposer, the blurred slot reverts to the hidden
     // Hide keyboard placeholder.
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7492,7 +7496,7 @@ describe('ChatEditor mobile composer actions', () => {
           '[data-web-shell-mobile-editing-actions]',
         )!;
 
-      // Wide (iPad): inline workspace + full git branch alongside the 7 keys.
+      // Wide (iPad): inline workspace + full git branch alongside the keys.
       expect(actions().getAttribute('data-mobile-layout')).toBe('wide');
       expect(
         actions().querySelector('[class*="mobileContextRow"]'),
@@ -7524,7 +7528,7 @@ describe('ChatEditor mobile composer actions', () => {
         container.querySelector('[data-web-shell-composer-context-row]'),
       ).toBeNull();
 
-      // Narrow (phone 3A): top row has only the 7 editing keys; workspace + git
+      // Narrow (phone 3A): top row has only the editing keys; workspace + git
       // move below the composer while blurred and hide while focused.
       containerWidth = 390;
       act(() => fireResize(observers, surface));
