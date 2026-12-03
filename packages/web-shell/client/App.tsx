@@ -1618,6 +1618,15 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  /**
+   * Optional controlled/programmatic custom sidebar item id matching an entry
+   * in `sidebar.primaryNav.customItems` or `sidebar.footer.customItems` that
+   * provides `renderContent`. Set to `null` to close an active custom panel;
+   * omit to let Web Shell manage custom panel selection internally.
+   */
+  activeCustomSidebarItemId?: string | null;
+  /** Called when the active custom sidebar panel opens, switches, or closes. */
+  onActiveCustomSidebarItemChange?: (id: string | null) => void;
   /** Visual theme for the embedded shell. */
   theme?: WebShellTheme;
   /** Called when `/theme` changes the web-shell theme. */
@@ -4021,11 +4030,13 @@ function SecondaryWorkspaceSettingsBridge({
 function CustomSidebarPanelContent({
   renderContent,
   close,
+  compact,
 }: {
   renderContent: NonNullable<WebShellSidebarCustomItem['renderContent']>;
   close: () => void;
+  compact: boolean;
 }) {
-  return <>{renderContent({ close })}</>;
+  return <>{renderContent({ close, compact })}</>;
 }
 
 export function App({
@@ -4089,6 +4100,8 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
+  activeCustomSidebarItemId,
+  onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
   modelManagement,
   modelPicker,
@@ -24814,35 +24827,79 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
+  const openCustomSidebarPanel = useCallback(
+    (id: string) => {
+      const key = toCustomSidebarPageKey(id);
+      const currentNavigation = navigationRef.current;
+      splitClassificationGenerationRef.current += 1;
+      showChat();
+      setActivePanel(key);
+      if (currentNavigation) {
+        const leavesPage = currentNavigation.route.page !== 'chat';
+        if (
+          leavesPage ||
+          navigationAppliedRef.current !== currentNavigation.revision
+        ) {
+          // Preserve only this selection while App catches up to the chat URL.
+          pendingCustomPanelRef.current = {
+            panel: key,
+            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+          };
+        }
+        if (leavesPage) currentNavigation.reconcilePage(undefined);
+      }
+    },
+    [showChat],
+  );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
       closeMobileDrawer();
       if (item.renderContent) {
-        const key = toCustomSidebarPageKey(item.id);
-        const currentNavigation = navigationRef.current;
-        splitClassificationGenerationRef.current += 1;
-        showChat();
-        setActivePanel(key);
-        if (currentNavigation) {
-          const leavesPage = currentNavigation.route.page !== 'chat';
-          if (
-            leavesPage ||
-            navigationAppliedRef.current !== currentNavigation.revision
-          ) {
-            // Preserve only this selection while App catches up to the chat URL.
-            pendingCustomPanelRef.current = {
-              panel: key,
-              revision: currentNavigation.revision + (leavesPage ? 1 : 0),
-            };
-          }
-          if (leavesPage) currentNavigation.reconcilePage(undefined);
-        }
+        openCustomSidebarPanel(item.id);
       }
       item.onClick?.();
     },
-    [closeMobileDrawer, showChat],
+    [closeMobileDrawer, openCustomSidebarPanel],
   );
+  const activeCustomPanelId = activeCustomPanel?.id ?? null;
+  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    if (activeCustomSidebarItemId === undefined) {
+      prevControlledCustomItemIdRef.current = undefined;
+      return;
+    }
+    if (activeCustomSidebarItemId === prevControlledCustomItemIdRef.current) {
+      return;
+    }
+    if (activeCustomSidebarItemId === null) {
+      prevControlledCustomItemIdRef.current = null;
+      if (isCustomSidebarPageKey(activePanel)) closePanel();
+      return;
+    }
+    const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
+    if (!targetItem?.renderContent) return;
+    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
+    if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
+      openCustomSidebarPanel(targetItem.id);
+    }
+  }, [
+    activeCustomSidebarItemId,
+    activePanel,
+    closePanel,
+    customSidebarItemsById,
+    openCustomSidebarPanel,
+  ]);
+  const prevNotifiedCustomPanelIdRef = useRef<string | null>(
+    activeCustomPanelId,
+  );
+  useEffect(() => {
+    if (activeCustomPanelId === prevNotifiedCustomPanelIdRef.current) return;
+    prevNotifiedCustomPanelIdRef.current = activeCustomPanelId;
+    onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+  }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
   const openSessionsOverviewFromSidebar = useCallback(() => {
     closeMobileDrawer();
     openPanel('sessions');
@@ -28675,7 +28732,7 @@ export function App({
                         ? styles.customPanelBody
                         : styles.panelBody
                     }
-                    key={activePanel}
+                    key={activeCustomPanel?.panelKey ?? activePanel}
                   >
                     <ShadowDomBoundary
                       enabled={
@@ -29035,11 +29092,15 @@ export function App({
                       />
                     ) : activeCustomPanel?.renderContent ? (
                       <ErrorBoundary
-                        label={`custom-sidebar-panel:${activeCustomPanel.id}`}
-                        resetKeys={[
-                          activeCustomPanel.id,
-                          activeCustomPanel.renderContent,
-                        ]}
+                        label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
+                        resetKeys={
+                          activeCustomPanel.panelKey
+                            ? [activeCustomPanel.panelKey]
+                            : [
+                                activeCustomPanel.id,
+                                activeCustomPanel.renderContent,
+                              ]
+                        }
                         fallback={(error, reset) => (
                           <RootErrorFallback
                             error={error}
@@ -29051,6 +29112,7 @@ export function App({
                         <CustomSidebarPanelContent
                           renderContent={activeCustomPanel.renderContent}
                           close={returnToChat}
+                          compact={compactShell}
                         />
                       </ErrorBoundary>
                     ) : (

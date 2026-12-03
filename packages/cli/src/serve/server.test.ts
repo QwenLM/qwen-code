@@ -5,16 +5,17 @@
  */
 
 import { existsSync, realpathSync, promises as fsp } from 'node:fs';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import {
+  Agent,
   createServer,
   request as httpRequest,
   ServerResponse,
   type Server,
 } from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
@@ -60,10 +61,7 @@ import {
   type ChannelWorkerControlState,
 } from './channel-worker-manager.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
-import {
-  getServeAppLifecycle,
-  type ServeAppLifecycle,
-} from './serve-app-lifecycle.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { ChannelControlWorkspaceLimitError } from './channel-control-capacity.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import { tagListener } from './local-control/index.js';
@@ -500,21 +498,56 @@ const nonTrustedEmbedOpts: ServeOptions = {
   hostname: '0.0.0.0',
 };
 
-// Direct app tests bypass runQwenServe's reconciler cleanup.
-const createdApps = new Set<ReturnType<typeof createServeAppImpl>>();
-const createdAppLifecycles = new Map<
-  ReturnType<typeof createServeAppImpl>,
-  { lifecycle: ServeAppLifecycle; server: ReturnType<typeof createServer> }
+// Supertest connects to 127.0.0.1 even when its default listener binds `::`.
+// On macOS a different IPv4 listener can own the same port and answer instead.
+const createdApps = new Map<
+  express.Application,
+  { server: Server; agent: Agent } | undefined
 >();
 
+function listenForRequests(app: express.Application) {
+  const server = createServer(app);
+  getServeAppLifecycle(app).bindServer(server);
+  const listening = once(server, 'listening');
+  // A bind failure before the first request must not surface as an
+  // unattributed unhandled rejection; createConnection still handles it.
+  void listening.catch(() => undefined);
+  server.listen(0, '127.0.0.1');
+  server.unref();
+  // An explicit host binds asynchronously. Preserve Supertest's synchronous
+  // request builder while delaying the first connection until its port exists.
+  const agent = Object.assign(new Agent(), {
+    createConnection(
+      _options: unknown,
+      done: (error: Error | null, socket?: Socket) => void,
+    ) {
+      void listening.then(() => {
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+          done(new Error('Fixture listener closed before the request'));
+          return;
+        }
+        done(null, connect(address.port, address.address));
+      }, done);
+    },
+  });
+  const fixture = { server, agent };
+  createdApps.set(app, fixture);
+  return fixture;
+}
+
 function request(target: Parameters<typeof supertest>[0]) {
-  const bound = createdAppLifecycles.get(
-    target as ReturnType<typeof createServeAppImpl>,
-  );
-  return supertest(bound?.server ?? target);
+  const app = target as express.Application;
+  if (!createdApps.has(app)) return supertest(target);
+  const { server, agent } = createdApps.get(app) ?? listenForRequests(app);
+  if (server.listening) return supertest(server);
+  return supertest
+    .agent('http://127.0.0.1')
+    .use((req: supertest.Test) => req.agent(agent));
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
+  expectFixtureIntervalsReleased();
   const deps = args[2];
   const app = createServeAppImpl(
     args[0],
@@ -527,44 +560,135 @@ function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
         }
       : deps,
   );
-  createdApps.add(app);
-  if (deps?.liveConversationWorkspace) {
-    const lifecycle = getServeAppLifecycle(app);
-    const server = createServer(app);
-    lifecycle.bindServer(server);
-    server.listen(0);
-    server.unref();
-    createdAppLifecycles.set(app, { lifecycle, server });
-  }
+  createdApps.set(app, undefined);
+  if (deps?.liveConversationWorkspace) listenForRequests(app);
   return app;
 }
 
 async function stopCreatedApps() {
-  for (const app of createdApps) {
-    (
-      app.locals as { stopExtensionGenerationReconciler?: () => void }
-    ).stopExtensionGenerationReconciler?.();
-    const bound = createdAppLifecycles.get(app);
-    if (bound) {
-      await bound.lifecycle.close().catch(() => undefined);
+  const errors: unknown[] = [];
+  for (const app of createdApps.keys()) {
+    try {
+      await getServeAppLifecycle(app).close();
+    } catch (error) {
+      errors.push(error);
     }
   }
-  createdAppLifecycles.clear();
   createdApps.clear();
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to close direct serve test apps');
+  }
 }
 
-afterEach(stopCreatedApps);
+// Observe real sweepers through the ordinary afterEach, so teardown failures
+// name the route fixture that left a repeating timer behind. The guard is
+// installed by every direct-app fixture, not only by tests that ask for it.
+// Plain wrappers rather than vi spies keep the observation alive across a
+// nested afterEach that restores mocks before this module-level hook runs.
+let fixtureIntervalObserver:
+  | {
+      scheduled: Map<NodeJS.Timeout, number | undefined>;
+      cleared: Set<NodeJS.Timeout>;
+      restore: () => void;
+    }
+  | undefined;
+function expectFixtureIntervalsReleased() {
+  if (fixtureIntervalObserver) return;
+  // A test that mocked the timer API owns interval observation; wrapping its
+  // mock would hide the calls it asserts on.
+  if (vi.isMockFunction(globalThis.setInterval)) return;
+  const scheduled = new Map<NodeJS.Timeout, number | undefined>();
+  const cleared = new Set<NodeJS.Timeout>();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((
+    ...args: Parameters<typeof originalSetInterval>
+  ) => {
+    const handle = originalSetInterval(...args);
+    scheduled.set(handle, args[1]);
+    return handle;
+  }) as typeof originalSetInterval;
+  globalThis.clearInterval = ((
+    handle?: Parameters<typeof originalClearInterval>[0],
+  ) => {
+    cleared.add(handle as NodeJS.Timeout);
+    return originalClearInterval(handle);
+  }) as typeof originalClearInterval;
+  fixtureIntervalObserver = {
+    scheduled,
+    cleared,
+    restore: () => {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+    },
+  };
+}
+function assertFixtureIntervalsReleased() {
+  const observer = fixtureIntervalObserver;
+  fixtureIntervalObserver = undefined;
+  if (!observer) return;
+  try {
+    const leaked = [...observer.scheduled.keys()].filter(
+      (handle) => !observer.cleared.has(handle),
+    );
+    expect(
+      leaked.map((handle) => `${observer.scheduled.get(handle)}ms`).join(', '),
+      'intervals surviving app teardown',
+    ).toBe('');
+  } finally {
+    observer.restore();
+  }
+}
 
-it('stops extension generation reconcilers for direct app tests', async () => {
-  const stopExtensionGenerationReconciler = vi.fn();
-  createdApps.add({
-    locals: { stopExtensionGenerationReconciler },
-  } as ReturnType<typeof createServeAppImpl>);
+afterEach(async () => {
+  await stopCreatedApps();
+  // Socket 'close' handlers run after the destroy returns; give the event
+  // loop a few turns so their interval cleanup is observable.
+  for (let turn = 0; turn < 5; turn++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assertFixtureIntervalsReleased();
+});
+
+it('drains direct app fixtures even without a bound listener', async () => {
+  const bridge = fakeBridge();
+  createServeApp(baseOpts, undefined, { bridge });
 
   await stopCreatedApps();
 
-  expect(stopExtensionGenerationReconciler).toHaveBeenCalledOnce();
-  expect(createdApps.size).toBe(0);
+  expect(bridge.shutdownCalls).toBe(1);
+});
+
+it('keeps simultaneous requests on their own fixture listener until teardown', async () => {
+  const publicApp = createServeApp(baseOpts);
+  const privateApp = createServeApp({ ...baseOpts, token: 'secret' });
+  const requests = [publicApp, privateApp, publicApp, privateApp].map((app) =>
+    request(app).get('/capabilities').set('Host', `127.0.0.1:${baseOpts.port}`),
+  );
+  const responses = await Promise.all(requests);
+  expect(responses.map((response) => response.status)).toEqual([
+    200, 401, 200, 401,
+  ]);
+  const listeners = [
+    createdApps.get(publicApp)!.server,
+    createdApps.get(privateApp)!.server,
+  ];
+  const addresses = listeners.map((server) => server.address() as AddressInfo);
+  expect(addresses.map((address) => address.address)).toEqual([
+    '127.0.0.1',
+    '127.0.0.1',
+  ]);
+  expect(addresses[0].port).not.toBe(addresses[1].port);
+  const contender = createServer();
+  try {
+    const bound = once(contender, 'listening');
+    contender.listen(addresses[0].port, '127.0.0.1');
+    await expect(bound).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  } finally {
+    if (contender.listening) await contender[Symbol.asyncDispose]();
+  }
+  await stopCreatedApps();
+  expect(listeners.map((server) => server.listening)).toEqual([false, false]);
 });
 
 it('disposes app-owned resources during direct lifecycle shutdown', async () => {
@@ -5004,6 +5128,7 @@ describe('createServeApp', () => {
     });
 
     it('returns 404 (not the shell) for a missing asset', async () => {
+      expectFixtureIntervalsReleased();
       // fallthrough:false — a stale/renamed chunk must 404, not fall through to
       // the SPA fallback and get a 200 index.html, even on a browser nav.
       const app = createServeApp(baseOpts, undefined, { webShellDir });
@@ -5028,6 +5153,7 @@ describe('createServeApp', () => {
     ])(
       'serves page document %s without bypassing API authentication',
       async (pagePath) => {
+        expectFixtureIntervalsReleased();
         const app = createServeApp(
           { ...baseOpts, token: 'secret' },
           undefined,
@@ -5038,7 +5164,7 @@ describe('createServeApp', () => {
             .get(path)
             .set('Host', host)
             .set('Accept', 'text/html');
-          expect(document.status).toBe(200);
+          expect(document.status, `GET ${path} as HTML`).toBe(200);
           expect(document.text).toContain('<div id="root">');
         }
         await request(app)
@@ -5076,7 +5202,7 @@ describe('createServeApp', () => {
           .set('Authorization', 'Bearer secret');
         expect(api.text).not.toContain('<div id="root">');
         if (pagePath === '/goals') {
-          expect(api.status).toBe(200);
+          expect(api.status, `GET ${pagePath} as authenticated JSON`).toBe(200);
           expect(api.headers['content-type']).toContain('application/json');
           expect(api.body.goals).toEqual([]);
         }
@@ -5191,6 +5317,7 @@ describe('createServeApp', () => {
     });
 
     it('leaves non-navigation API misses as JSON 404s', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp(baseOpts, undefined, { webShellDir });
       const res = await request(app)
         .get('/no/such/route')
@@ -6726,6 +6853,7 @@ describe('createServeApp', () => {
         publishWorkspaceEvent: primaryPublish,
       } as unknown as AcpSessionBridge;
       const secondaryBridge = {
+        ...fakeBridge(),
         invokeWorkspaceCommand: secondaryInvoke,
         publishWorkspaceEvent: secondaryPublish,
       } as unknown as AcpSessionBridge;
@@ -7330,6 +7458,7 @@ describe('createServeApp', () => {
     });
 
     it('omits mcp_workspace_pool / mcp_pool_restart when mcpPoolActive=false (F2 #4175 commit 5)', async () => {
+      expectFixtureIntervalsReleased();
       // Mirrors the env-var kill switch path: `run-qwen-serve.ts` infers
       // `mcpPoolActive: false` when the parent process has
       // `QWEN_SERVE_NO_MCP_POOL=1`. Verify the capability envelope
@@ -7525,6 +7654,7 @@ describe('createServeApp', () => {
     });
 
     it('returns workspace MCP status from the bridge', async () => {
+      expectFixtureIntervalsReleased();
       const payload: ServeWorkspaceMcpStatus = {
         v: 1,
         workspaceCwd: WS_BOUND,
@@ -8061,6 +8191,9 @@ describe('createServeApp', () => {
     });
 
     it('caches local workspace extension status briefly', async () => {
+      expectFixtureIntervalsReleased();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
       const restore = mockExtensionManagerMethods();
       try {
         const bridge = fakeBridge();
@@ -8070,19 +8203,26 @@ describe('createServeApp', () => {
           { bridge },
         );
 
-        const first = await request(app)
-          .get('/workspace/extensions')
-          .set('Host', `127.0.0.1:${baseOpts.port}`);
-        const second = await request(app)
-          .get('/workspace/extensions')
-          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        const read = () =>
+          request(app)
+            .get('/workspace/extensions')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+        const first = await read();
+        const second = await read();
 
         expect(first.status).toBe(200);
         expect(second.status).toBe(200);
         expect(
           vi.mocked(ExtensionManager.prototype.refreshCache),
         ).toHaveBeenCalledTimes(1);
+
+        clock.mockReturnValue(now + 2_001);
+        expect((await read()).status).toBe(200);
+        expect(
+          vi.mocked(ExtensionManager.prototype.refreshCache),
+        ).toHaveBeenCalledTimes(2);
       } finally {
+        clock.mockRestore();
         restore();
       }
     });
@@ -10205,6 +10345,7 @@ describe('createServeApp', () => {
     });
 
     it('rejects extension mutations when the operation queue is full', async () => {
+      expectFixtureIntervalsReleased();
       let releaseInstall: (() => void) | undefined;
       const installBlocker = new Promise<void>((resolve) => {
         releaseInstall = resolve;
@@ -10239,7 +10380,7 @@ describe('createServeApp', () => {
           Array.from({ length: 10 }, () => install()),
         );
         const rejected = await install();
-        const legacyRequests = Promise.all([
+        const [checkUpdatesResponse, refresh] = await Promise.all([
           request(app)
             .post('/workspace/extensions/check-updates')
             .set('Host', `127.0.0.1:${tokenOpts.port}`)
@@ -10253,10 +10394,6 @@ describe('createServeApp', () => {
             .set('X-Qwen-Client-Id', 'client-1')
             .send({}),
         ]);
-        const releaseTimer = setTimeout(() => releaseInstall?.(), 100);
-        const [checkUpdatesResponse, refresh] = await legacyRequests;
-        clearTimeout(releaseTimer);
-
         releaseInstall?.();
 
         expect(accepted.every((res) => res.status === 202)).toBe(true);
@@ -13586,6 +13723,7 @@ describe('createServeApp', () => {
     });
 
     it('uploads and reads session-scoped binary media', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp(
         { ...baseOpts, token: 'secret', workspace: WS_BOUND },
         undefined,
@@ -28680,6 +28818,7 @@ describe('createServeApp', () => {
     });
 
     it('200 with the live session summary', async () => {
+      expectFixtureIntervalsReleased();
       const summary: BridgeSessionSummary = {
         sessionId: 's-1',
         workspaceCwd: WS_BOUND,
@@ -29102,6 +29241,7 @@ describe('createServeApp', () => {
     });
 
     it('GET /session/:id/artifacts returns 404 for an unknown session', async () => {
+      expectFixtureIntervalsReleased();
       const bridge = fakeBridge({
         getSessionArtifactsImpl: async (sessionId) => {
           throw new SessionNotFoundError(sessionId);
@@ -29115,7 +29255,10 @@ describe('createServeApp', () => {
       );
 
       expect(res.status).toBe(404);
-      expect(res.body.sessionId).toBe('ghost');
+      expect(res.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: 'ghost',
+      });
       expect(bridge.sessionArtifactsCalls).toEqual([
         { sessionId: 'ghost', context: { clientId: 'client-1' } },
       ]);
@@ -36795,6 +36938,7 @@ describe('createServeApp', () => {
     }
 
     it('returns a paged transcript and does not expose EventBus cursors', async () => {
+      expectFixtureIntervalsReleased();
       const sid = '55555555-bbbb-cccc-dddd-aaaaaaaaaaaa';
       // The default route reads daemon-local (no ACP child), so the page is
       // replayed from the persisted file and the bridge page method is never
@@ -39532,6 +39676,7 @@ describe('createServeApp', () => {
     });
 
     it('invalidates catalogs only after an archive mutation settles', async () => {
+      expectFixtureIntervalsReleased();
       const sid = '11111111-bbbb-cccc-dddd-eeeeeeeeeeed';
       await writeSession(sid);
       let closeStarted!: () => void;
@@ -40875,6 +41020,7 @@ describe('createServeApp', () => {
     });
 
     it('404 on unknown session', async () => {
+      expectFixtureIntervalsReleased();
       const bridge = fakeBridge({
         updateMetadataImpl: (sessionId) => {
           throw new SessionNotFoundError(sessionId);
@@ -41539,6 +41685,7 @@ describe('createServeApp', () => {
 
   describe('assembled middleware boundaries', () => {
     it('mounts rate limiting after auth and exposes the limiter on app locals', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp({
         ...baseOpts,
         token: 'secret',
@@ -42877,6 +43024,7 @@ describe('createServeApp', () => {
     });
 
     it('keeps valid webhook sources when a sibling source is malformed', async () => {
+      expectFixtureIntervalsReleased();
       const previousQwenHome = process.env['QWEN_HOME'];
       const tempHome = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'qwen-channel-webhooks-bad-source-'),
@@ -54544,6 +54692,22 @@ describe('Deferred #17502 review pins (issue #17554, follow-up 4)', () => {
       { timeout: 5_000 },
     );
   }, 15_000);
+
+  it('reports an interval that survives a nested restore hook', () => {
+    createServeApp(baseOpts);
+    // This describe's afterEach restores mocks before the module-level guard
+    // runs. Simulate that ordering: the guard must observe timers through its
+    // own wrappers, not through restored spy history. The interval is real
+    // because fake timers would install a mock the guard deliberately skips;
+    // it is cleared immediately and never awaited.
+    vi.restoreAllMocks();
+    const leaked = setInterval(() => {}, 60_000);
+    try {
+      expect(() => assertFixtureIntervalsReleased()).toThrow('60000ms');
+    } finally {
+      clearInterval(leaked);
+    }
+  });
 });
 
 it('auto-records prompt, mid-turn-message, and shell inputs into workspace input history', async () => {
