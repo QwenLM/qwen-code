@@ -528,9 +528,15 @@ import {
 } from './shadowDom';
 import {
   WebShellSidebar,
+  CUSTOM_SIDEBAR_PAGE_PREFIX,
   DEFAULT_SESSION_ACTION_ITEMS,
   SIDEBAR_RAIL_WIDTH,
+  isCustomSidebarPageKey,
+  normalizeCustomSidebarItems,
+  toCustomSidebarPageKey,
+  type CustomSidebarPageKey,
   type WebShellSidebarBranding,
+  type WebShellSidebarCustomItem,
   type WebShellSidebarFooterOptions,
   type WebShellSidebarWorkspaceOverviewOptions,
   type WebShellSidebarLockedWorkspace,
@@ -538,6 +544,8 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
 import {
   isAgentCollaborationEnabledForWorkspace,
@@ -1574,15 +1582,6 @@ export type WebShellSlashCommandHandler = (
   command: WebShellSlashCommand,
 ) => boolean | void;
 
-export interface WebShellCustomPageRenderContext {
-  /** Active custom rail item id. */
-  pageId: string;
-  /** Return to the chat view (clears activeCustomPageId). */
-  close: () => void;
-  /** Whether the shell is currently in compact (<= 760px) container mode. */
-  compact: boolean;
-}
-
 export interface WebShellProps {
   /** Refresh and persist the host catalog before Qwen reloads models. No return data is required. */
   onRefreshModels?: WebShellCustomization['onRefreshModels'];
@@ -1619,6 +1618,15 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  /**
+   * Optional controlled/programmatic custom sidebar item id matching an entry
+   * in `sidebar.primaryNav.customItems` or `sidebar.footer.customItems` that
+   * provides `renderContent`. Set to `null` to close an active custom panel;
+   * omit to let Web Shell manage custom panel selection internally.
+   */
+  activeCustomSidebarItemId?: string | null;
+  /** Called when the active custom sidebar panel opens, switches, or closes. */
+  onActiveCustomSidebarItemChange?: (id: string | null) => void;
   /** Visual theme for the embedded shell. */
   theme?: WebShellTheme;
   /** Called when `/theme` changes the web-shell theme. */
@@ -1684,17 +1692,6 @@ export interface WebShellProps {
   chatMaxWidth?: number;
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
-  /** Controlled active custom primary-rail page id. Null/undefined shows the built-in view. */
-  activeCustomPageId?: string | null;
-  /** Called when user navigation selects or clears a custom primary-rail page. */
-  onActiveCustomPageChange?: (pageId: string | null) => void;
-  /**
-   * Unified host renderer for custom primary-rail pages.
-   * Rendered inside a single stable host container (not keyed by pageId) so
-   * switching between custom rail entries preserves stateful subtrees such as
-   * warm-navigated iframes without unmounting.
-   */
-  renderCustomPage?: (context: WebShellCustomPageRenderContext) => ReactNode;
   /** Persistent chat header options. */
   header?: WebShellChatHeaderOptions;
   /** Right extension panel options. */
@@ -4030,6 +4027,18 @@ function SecondaryWorkspaceSettingsBridge({
   return <>{render(state)}</>;
 }
 
+function CustomSidebarPanelContent({
+  renderContent,
+  close,
+  compact,
+}: {
+  renderContent: NonNullable<WebShellSidebarCustomItem['renderContent']>;
+  close: () => void;
+  compact: boolean;
+}) {
+  return <>{renderContent({ close, compact })}</>;
+}
+
 export function App({
   onRefreshModels,
   askUserFreeTextLabel,
@@ -4091,9 +4100,8 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
-  activeCustomPageId,
-  onActiveCustomPageChange,
-  renderCustomPage,
+  activeCustomSidebarItemId,
+  onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
   modelManagement,
   modelPicker,
@@ -5213,20 +5221,6 @@ export function App({
     hideGoalsEntry,
     hideArtifactsEntry,
   ]);
-  const activeCustomNavItem = useMemo(() => {
-    if (!activeCustomPageId) return undefined;
-    return sidebarPrimaryNav.customItems?.find(
-      (item) => item.id === activeCustomPageId,
-    );
-  }, [activeCustomPageId, sidebarPrimaryNav.customItems]);
-  const customPageVisible = Boolean(activeCustomNavItem && renderCustomPage);
-  const clearCustomPage = useCallback(() => {
-    if (activeCustomPageId) {
-      onActiveCustomPageChange?.(null);
-    }
-  }, [activeCustomPageId, onActiveCustomPageChange]);
-  const clearCustomPageRef = useRef(clearCustomPage);
-  clearCustomPageRef.current = clearCustomPage;
   const [pendingSessionContext, setPendingSessionContextState] = useState<
     DaemonProductSessionContext | undefined
   >(undefined);
@@ -12012,7 +12006,7 @@ export function App({
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
-  const [activePanel, setActivePanel] = useState<
+  type BuiltinActivePanel =
     | 'settings'
     | 'status'
     | 'sessions'
@@ -12024,9 +12018,33 @@ export function App({
     | 'channels'
     | 'channel-events'
     | 'live'
-    | 'workspaces'
-    | null
+    | 'workspaces';
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const customSidebarItemsById = useMemo(() => {
+    const map = new Map<string, WebShellSidebarCustomItem>();
+    const primary = normalizeCustomSidebarItems(sidebarPrimaryNav.customItems);
+    const footer =
+      sidebarOptions.footer === false ||
+      typeof sidebarOptions.footer !== 'object'
+        ? []
+        : normalizeCustomSidebarItems(sidebarOptions.footer.customItems);
+    for (const item of [...primary, ...footer]) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return map;
+  }, [sidebarOptions.footer, sidebarPrimaryNav.customItems]);
+  const activeCustomPanel = useMemo(() => {
+    if (!isCustomSidebarPageKey(activePanel)) return undefined;
+    const item = customSidebarItemsById.get(
+      activePanel.slice(CUSTOM_SIDEBAR_PAGE_PREFIX.length),
+    );
+    return item?.renderContent ? item : undefined;
+  }, [activePanel, customSidebarItemsById]);
+  if (isCustomSidebarPageKey(activePanel) && !activeCustomPanel) {
+    setActivePanel(null);
+  }
   const [managedSessionId, setManagedSessionId] = useState<string | undefined>(
     () => managedSelectionFromUrl().sessionId,
   );
@@ -12054,13 +12072,11 @@ export function App({
   const chatActive =
     !managedMode &&
     !activePanel &&
-    !customPageVisible &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const managedChatVisible =
     managedMode &&
     !activePanel &&
-    !customPageVisible &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
@@ -12098,6 +12114,7 @@ export function App({
     }
   }, [activePanel]);
   const closePanel = useCallback(() => {
+    pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
   }, []);
@@ -12120,6 +12137,7 @@ export function App({
     if (!projectFeaturesAvailable) setSplitSessionIds([]);
     if (
       !projectFeaturesAvailable &&
+      !isCustomSidebarPageKey(activePanel) &&
       activePanel !== 'status' &&
       !(
         activePanel === 'settings' &&
@@ -12187,33 +12205,18 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const openPanel = useCallback(
-    (
-      panel:
-        | 'settings'
-        | 'status'
-        | 'sessions'
-        | 'extensions'
-        | 'mcp'
-        | 'skills'
-        | 'plugins'
-        | 'agents'
-        | 'channels'
-        | 'channel-events'
-        | 'live'
-        | 'workspaces',
-    ) => {
+    (panel: BuiltinActivePanel) => {
+      pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
-      clearCustomPage();
       if (navigationRef.current && isWebShellPage(panel)) setMainView('chat');
       else showChat();
       setActivePanel(panel);
       if (isWebShellPage(panel)) navigationRef.current?.openPage(panel);
     },
-    [clearCustomPage, showChat],
+    [showChat],
   );
   const openScheduledTasks = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
-    clearCustomPage();
     setActivePanel(null);
     // Route through showChat so leaving the cockpit strips its ?view=cockpit
     // deep link — the URL-sync removal branch only fires when the feature is
@@ -12222,15 +12225,14 @@ export function App({
     if (!navigationRef.current) showChat();
     setMainView('scheduledTasks');
     navigationRef.current?.openPage('scheduled-tasks');
-  }, [clearCustomPage, showChat]);
+  }, [showChat]);
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
     splitClassificationGenerationRef.current += 1;
-    clearCustomPage();
     setActivePanel(null);
     showChat();
     setMainView('workflows');
-  }, [clearCustomPage, projectFeaturesAvailable, showChat, workflowsEnabled]);
+  }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
       mainView === 'workflows' &&
@@ -12241,22 +12243,20 @@ export function App({
   }, [mainView, projectFeaturesAvailable, showChat, workflowsEnabled]);
   const openGoals = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
-    clearCustomPage();
     setActivePanel(null);
     // See openScheduledTasks: leaving the cockpit must strip its deep link.
     if (!navigationRef.current) showChat();
     setMainView('goals');
     navigationRef.current?.openPage('goals');
-  }, [clearCustomPage, showChat]);
+  }, [showChat]);
   const openPrWatches = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
-    clearCustomPage();
     setActivePanel(null);
     // See openScheduledTasks: leaving the cockpit must strip its deep link.
     if (!navigationRef.current) showChat();
     setMainView('prWatches');
     navigationRef.current?.openPage('pr-watches');
-  }, [clearCustomPage, showChat]);
+  }, [showChat]);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -12270,17 +12270,11 @@ export function App({
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
     splitClassificationGenerationRef.current += 1;
-    clearCustomPage();
     setActivePanel(null);
     if (!navigationRef.current) showChat();
     setMainView('artifacts');
     navigationRef.current?.openPage('artifacts');
-  }, [
-    clearCustomPage,
-    projectFeaturesAvailable,
-    showChat,
-    workspaceArtifactLibraryAvailable,
-  ]);
+  }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
   useEffect(() => {
     if (
       mainView === 'artifacts' &&
@@ -12295,23 +12289,18 @@ export function App({
     workspaceArtifactLibraryAvailable,
   ]);
   const returnToChat = useCallback(() => {
-    clearCustomPage();
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
+      if (pendingCustomPanelRef.current) closePanel();
       navigationRef.current.returnToChat();
     } else {
       closePanel();
       showChat();
     }
-  }, [clearCustomPage, closePanel, showChat]);
-  useEffect(() => {
-    if (!customPageVisible) return;
-    closePanel();
-    showChat();
-  }, [closePanel, customPageVisible, showChat]);
+  }, [closePanel, showChat]);
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
-      (sidebarPrimaryNav.customItems?.length ?? 0) > 0 ||
+      normalizeCustomSidebarItems(sidebarPrimaryNav.customItems).length > 0 ||
         sidebarPrimaryNav.items.some((item) => {
           if (item === 'newTask') return false;
           if (item === 'managed') return externalManagedAgentAvailable;
@@ -12455,7 +12444,6 @@ export function App({
     }
   }, [navigation, liveSidebarEnabled]);
   const sidebarPage =
-    activeCustomNavItem?.id ??
     (activePanel === 'mcp' ||
     activePanel === 'skills' ||
     activePanel === 'agents' ||
@@ -12526,6 +12514,10 @@ export function App({
   const navigationAppliedRef = useRef<number | undefined>(undefined);
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
+  const pendingCustomPanelRef = useRef<{
+    panel: CustomSidebarPageKey;
+    revision: number;
+  } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
     activePanel && isWebShellPage(activePanel)
       ? activePanel
@@ -12575,24 +12567,29 @@ export function App({
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
     if (navigationAppliedRef.current === navigation.revision && allowed) return;
-    const isRouteTransition =
-      navigationAppliedRef.current !== null &&
-      navigationAppliedRef.current !== navigation.revision;
     navigationAppliedRef.current = navigation.revision;
     navigationSettledRef.current = false;
-    if (isRouteTransition) clearCustomPageRef.current();
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
-    setActivePanel(
-      nextPage === 'plugins' ||
+    const pendingCustomPanel = pendingCustomPanelRef.current;
+    pendingCustomPanelRef.current = null;
+    setActivePanel((panel) => {
+      if (
+        page === 'chat' &&
+        pendingCustomPanel?.revision === navigation.revision &&
+        pendingCustomPanel.panel === panel
+      ) {
+        return panel;
+      }
+      return nextPage === 'plugins' ||
         nextPage === 'channels' ||
         nextPage === 'channel-events' ||
         nextPage === 'live' ||
         nextPage === 'settings'
         ? nextPage
-        : null,
-    );
+        : null;
+    });
     setMainView(
       nextPage === 'scheduled-tasks'
         ? 'scheduledTasks'
@@ -12767,7 +12764,6 @@ export function App({
         setSplitViewSettled(true);
         return;
       }
-      clearCustomPage();
       setActivePanel(null);
       // See openScheduledTasks: leaving the cockpit must strip its deep link.
       showChat();
@@ -12822,7 +12818,6 @@ export function App({
     },
     [
       beginSplitClassification,
-      clearCustomPage,
       connection.sessionContext,
       connection.sessionId,
       connection.workspaceCwd,
@@ -13425,6 +13420,7 @@ export function App({
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
+  const customPanelRef = useRef<HTMLDivElement | null>(null);
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
   useEffect(() => {
@@ -13433,6 +13429,10 @@ export function App({
     prevActivePanelRef.current = activePanel;
     prevApprovalOverlayRef.current = approvalOverlayActive;
     if (activePanel) {
+      if (isCustomSidebarPageKey(activePanel)) {
+        customPanelRef.current?.focus();
+        return;
+      }
       if (
         activePanel === 'extensions' ||
         activePanel === 'channels' ||
@@ -13488,7 +13488,6 @@ export function App({
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
     if (activePanel) setActivePanel(null);
-    if (customPageVisible) clearCustomPage();
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
     // The fullscreen artifact panel hides the chat (display:none +
@@ -13518,8 +13517,6 @@ export function App({
   }, [
     approvalOverlayActive,
     activePanel,
-    clearCustomPage,
-    customPageVisible,
     modelDialogMode,
     showApprovalModeDialog,
     mainView,
@@ -13535,7 +13532,6 @@ export function App({
     !managedMode &&
     pendingToolApproval !== null &&
     !activePanel &&
-    !customPageVisible &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
@@ -13544,7 +13540,6 @@ export function App({
     !managedMode &&
     pendingAskUserApproval !== null &&
     !activePanel &&
-    !customPageVisible &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
@@ -15607,11 +15602,7 @@ export function App({
   // swallowing the Escape that shrinks the panel. Managed home also hides
   // this daemon composer; its shortcuts must not reach the Local session.
   const interactionBlocked =
-    managedMode ||
-    dialogOpen ||
-    customPageVisible ||
-    mainView !== 'chat' ||
-    artifactPanelFullscreen;
+    managedMode || dialogOpen || mainView !== 'chat' || artifactPanelFullscreen;
   chatFocusBlockedRef.current = interactionBlocked;
   const mainVoiceTarget = useMemo(
     () =>
@@ -20226,7 +20217,6 @@ export function App({
   const handleOpenHostSession = useCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
       if (!daemonTarget) return;
-      clearCustomPage();
       if (origin === focusedHostOrigin) {
         showChat();
         void loadSidebarSession(sessionId, workspaceCwd);
@@ -20237,13 +20227,7 @@ export function App({
         { kind: 'open', origin, sessionId, workspaceCwd },
       );
     },
-    [
-      clearCustomPage,
-      daemonTarget,
-      focusedHostOrigin,
-      loadSidebarSession,
-      showChat,
-    ],
+    [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
   );
 
   // Drain the intent carried across a focused-host switch (#13727): fires
@@ -20463,13 +20447,12 @@ export function App({
           (entry) => entry.primary && entry.trusted !== false,
         )?.cwd;
       if (!targetWorkspaceCwd) return false;
-      clearCustomPage();
       return createNewSession(
         { kind: 'workspace', cwd: targetWorkspaceCwd },
         { gitIntent: { mode: 'worktree' } },
       );
     },
-    [clearCustomPage, createNewSession, lockedWorkspaceCwd],
+    [createNewSession, lockedWorkspaceCwd],
   );
   // Clicking a card in the Session Overview panel switches the current window
   // to that session. loadSidebarSession already closes the panel, so this just
@@ -20481,7 +20464,6 @@ export function App({
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
     ) => {
-      clearCustomPage();
       splitClassificationGenerationRef.current += 1;
       // Explicit navigation cancels any pending shrink-fold split restore.
       if (mainView === 'split' || splitFoldedByShrinkRef.current) {
@@ -20530,7 +20512,6 @@ export function App({
     },
     [
       closeMobileDrawer,
-      clearCustomPage,
       closePanel,
       loadSidebarSession,
       mainView,
@@ -21690,7 +21671,6 @@ export function App({
   const openCockpit = useCallback((): boolean => {
     if (!sessionWorkflowEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    clearCustomPage();
     if (!cockpitViewRequested()) updateCockpitLocation(true);
     setActivePanel(null);
     closeTasksPanel();
@@ -21698,7 +21678,6 @@ export function App({
     return true;
   }, [
     approvalOverlayActive,
-    clearCustomPage,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
     sessionWorkflowEnabled,
@@ -21706,7 +21685,6 @@ export function App({
   const openWorkflowInspector = useCallback(() => {
     if (!sessionWorkflowEnabled || approvalOverlayActive) return;
     if (!requireActiveSessionForLocalCommand()) return;
-    clearCustomPage();
     rememberArtifactPanelTrigger();
     const tab: ArtifactPanelTab = {
       id: 'workflow',
@@ -21725,7 +21703,6 @@ export function App({
     setArtifactPanelOpen(true);
   }, [
     approvalOverlayActive,
-    clearCustomPage,
     getDefaultReviewPanelWidth,
     rememberArtifactPanelTrigger,
     requireActiveSessionForLocalCommand,
@@ -21793,7 +21770,6 @@ export function App({
       cockpitViewRequested() &&
       !approvalOverlayActive
     ) {
-      clearCustomPageRef.current();
       setMainView('cockpit');
     }
   }, [
@@ -21809,7 +21785,6 @@ export function App({
         return;
       if (cockpitViewRequested()) {
         if (sessionWorkflowEnabled && !approvalOverlayActive) {
-          clearCustomPageRef.current();
           setMainView('cockpit');
         } else {
           setMainView('chat');
@@ -24850,6 +24825,79 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
+  const openCustomSidebarPanel = useCallback(
+    (id: string) => {
+      const key = toCustomSidebarPageKey(id);
+      const currentNavigation = navigationRef.current;
+      splitClassificationGenerationRef.current += 1;
+      showChat();
+      setActivePanel(key);
+      if (currentNavigation) {
+        const leavesPage = currentNavigation.route.page !== 'chat';
+        if (
+          leavesPage ||
+          navigationAppliedRef.current !== currentNavigation.revision
+        ) {
+          // Preserve only this selection while App catches up to the chat URL.
+          pendingCustomPanelRef.current = {
+            panel: key,
+            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+          };
+        }
+        if (leavesPage) currentNavigation.reconcilePage(undefined);
+      }
+    },
+    [showChat],
+  );
+  const handleSelectCustomSidebarItem = useCallback(
+    (item: WebShellSidebarCustomItem) => {
+      if (item.disabled) return;
+      closeMobileDrawer();
+      if (item.renderContent) {
+        openCustomSidebarPanel(item.id);
+      }
+      item.onClick?.();
+    },
+    [closeMobileDrawer, openCustomSidebarPanel],
+  );
+  const activeCustomPanelId = activeCustomPanel?.id ?? null;
+  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    if (activeCustomSidebarItemId === undefined) {
+      prevControlledCustomItemIdRef.current = undefined;
+      return;
+    }
+    if (activeCustomSidebarItemId === prevControlledCustomItemIdRef.current) {
+      return;
+    }
+    if (activeCustomSidebarItemId === null) {
+      prevControlledCustomItemIdRef.current = null;
+      if (isCustomSidebarPageKey(activePanel)) closePanel();
+      return;
+    }
+    const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
+    if (!targetItem?.renderContent) return;
+    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
+    if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
+      openCustomSidebarPanel(targetItem.id);
+    }
+  }, [
+    activeCustomSidebarItemId,
+    activePanel,
+    closePanel,
+    customSidebarItemsById,
+    openCustomSidebarPanel,
+  ]);
+  const prevNotifiedCustomPanelIdRef = useRef<string | null>(
+    activeCustomPanelId,
+  );
+  useEffect(() => {
+    if (activeCustomPanelId === prevNotifiedCustomPanelIdRef.current) return;
+    prevNotifiedCustomPanelIdRef.current = activeCustomPanelId;
+    onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+  }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
   const openSessionsOverviewFromSidebar = useCallback(() => {
     closeMobileDrawer();
     openPanel('sessions');
@@ -26504,7 +26552,6 @@ export function App({
     environmentPanelOpen &&
     !isChatEmptyState &&
     !activePanel &&
-    !customPageVisible &&
     mainView === 'chat';
   const reserveQuestionSpaceForEnvironmentPanel =
     environmentPanelVisible &&
@@ -26546,7 +26593,6 @@ export function App({
   const workspaceGitStatusEnabled =
     !managedMode &&
     !activePanel &&
-    !customPageVisible &&
     !artifactPanelFullscreen &&
     !showMissingSessionState &&
     mainView === 'chat' &&
@@ -27846,12 +27892,6 @@ export function App({
                       });
                     }
                   }}
-                  onSelectCustomNavItem={(item) => {
-                    closeMobileDrawer();
-                    closePanel();
-                    showChat();
-                    onActiveCustomPageChange?.(item.id);
-                  }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
                     closeMobileDrawer();
@@ -27993,7 +28033,6 @@ export function App({
                     );
                   }}
                   onNewSession={(workspaceCwd) => {
-                    clearCustomPage();
                     if (managedMode && typeof workspaceCwd !== 'string') {
                       if (
                         managedSessionId &&
@@ -28035,10 +28074,9 @@ export function App({
                     closeUsageTabs([sessionId]);
                     void handleCurrentSessionRemoved({ sessionId, workspaceCwd });
                   }}
-                  onNewStandaloneSession={() => {
-                    clearCustomPage();
-                    return createNewSession({ kind: 'global' });
-                  }}
+                  onNewStandaloneSession={() =>
+                    createNewSession({ kind: 'global' })
+                  }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
                   onLoadSession={(
                     sessionId,
@@ -28046,7 +28084,6 @@ export function App({
                     artifactCount,
                     historyMode,
                   ) => {
-                    clearCustomPage();
                     showChat();
                     return loadSidebarSession(
                       sessionId,
@@ -28059,7 +28096,6 @@ export function App({
                   }}
                   onOpenHostSession={handleOpenHostSession}
                   onLoadStandaloneSession={(sessionId, displayName) => {
-                    clearCustomPage();
                     sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
                     setMainView('chat');
                     return loadSidebarSession(
@@ -28218,6 +28254,7 @@ export function App({
                   hideProjectHeader={sidebarOptions.hideProjectHeader}
                   sessionActions={sidebarOptions.sessionActions}
                   footer={sidebarOptions.footer}
+                  onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
               </div>
             )}
@@ -28232,7 +28269,6 @@ export function App({
             >
               {managedMode &&
                 !activePanel &&
-                !customPageVisible &&
                 mainView === 'chat' &&
                 sidebarOptions.enabled &&
                 sidebarOptions.showCompactToggle && (
@@ -28264,7 +28300,6 @@ export function App({
                 !managedMode &&
                 (!isChatEmptyState || emptyStateChatHeader) &&
                 !activePanel &&
-                !customPageVisible &&
                 (mainView === 'chat' || mainView === 'cockpit') && (
                 <div className={styles.chatHeaderRow}>
                   {sidebarOptions.enabled &&
@@ -28508,7 +28543,6 @@ export function App({
                 (!chatHeaderEnabled ||
                   (isChatEmptyState && !emptyStateChatHeader)) &&
                 !activePanel &&
-                !customPageVisible &&
                 mainView === 'chat' && (
                   <button
                     type="button"
@@ -28536,34 +28570,38 @@ export function App({
                   </button>
                 )}
               {activePanel &&
-                (projectFeaturesAvailable || activePanel === 'status' ||
+                (Boolean(activeCustomPanel) ||
+                  projectFeaturesAvailable ||
+                  activePanel === 'status' ||
                   (activePanel === 'settings' && settingsAvailable)) && (
                 <section
                   className={styles.panelHost}
                   role="region"
                   data-testid="inline-panel"
                   aria-label={
-                    activePanel === 'settings'
-                      ? t('settings.title')
-                      : activePanel === 'status'
-                        ? t('daemon.title')
-                        : activePanel === 'extensions'
-                          ? t('extensions.manage.title')
-                        : activePanel === 'mcp'
-                          ? t('mcp.title')
-                          : activePanel === 'skills'
-                            ? t('skills.title')
-                          : activePanel === 'agents'
-                              ? t('agents.title')
-                          : activePanel === 'plugins'
-                              ? t('plugins.title')
-                            : activePanel === 'channels'
-                              ? t('sidebar.channelSettings')
-                            : activePanel === 'live'
-                              ? t('sidebar.liveSettings')
-                              : activePanel === 'workspaces'
-                                ? t('workspacesOverview.title')
-                              : t('sessionsOverview.title')
+                    activeCustomPanel
+                      ? activeCustomPanel.label
+                      : activePanel === 'settings'
+                        ? t('settings.title')
+                        : activePanel === 'status'
+                          ? t('daemon.title')
+                          : activePanel === 'extensions'
+                            ? t('extensions.manage.title')
+                          : activePanel === 'mcp'
+                            ? t('mcp.title')
+                            : activePanel === 'skills'
+                              ? t('skills.title')
+                            : activePanel === 'agents'
+                                ? t('agents.title')
+                            : activePanel === 'plugins'
+                                ? t('plugins.title')
+                              : activePanel === 'channels'
+                                ? t('sidebar.channelSettings')
+                              : activePanel === 'live'
+                                ? t('sidebar.liveSettings')
+                                : activePanel === 'workspaces'
+                                  ? t('workspacesOverview.title')
+                                : t('sessionsOverview.title')
                   }
                 >
                   {activePanel !== 'extensions' &&
@@ -28573,7 +28611,8 @@ export function App({
                     activePanel !== 'plugins' &&
                     activePanel !== 'channels' &&
                     activePanel !== 'live' &&
-                    activePanel !== 'workspaces' && (
+                    activePanel !== 'workspaces' &&
+                    !isCustomSidebarPageKey(activePanel) && (
                     <div className={styles.panelHeader}>
                     <button
                       ref={panelBackRef}
@@ -28665,7 +28704,17 @@ export function App({
                     </div>
                     </div>
                   )}
-                  <div className={styles.panelBody} key={activePanel}>
+                  <div
+                    ref={activeCustomPanel ? customPanelRef : undefined}
+                    tabIndex={activeCustomPanel ? -1 : undefined}
+                    data-web-shell-custom-panel={activeCustomPanel?.id}
+                    className={
+                      activeCustomPanel
+                        ? styles.customPanelBody
+                        : styles.panelBody
+                    }
+                    key={activeCustomPanel?.panelKey ?? activePanel}
+                  >
                     <ShadowDomBoundary
                       enabled={
                         shadowDomOptions.plugins &&
@@ -29022,6 +29071,31 @@ export function App({
                         onError={reportError}
                         initialFocusRef={panelHeadingRef}
                       />
+                    ) : activeCustomPanel?.renderContent ? (
+                      <ErrorBoundary
+                        label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
+                        resetKeys={
+                          activeCustomPanel.panelKey
+                            ? [activeCustomPanel.panelKey]
+                            : [
+                                activeCustomPanel.id,
+                                activeCustomPanel.renderContent,
+                              ]
+                        }
+                        fallback={(error, reset) => (
+                          <RootErrorFallback
+                            error={error}
+                            onRetry={reset}
+                            language={selectedLanguage}
+                          />
+                        )}
+                      >
+                        <CustomSidebarPanelContent
+                          renderContent={activeCustomPanel.renderContent}
+                          close={returnToChat}
+                          compact={compactShell}
+                        />
+                      </ErrorBoundary>
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
@@ -29745,9 +29819,7 @@ export function App({
                   // App.module.css that keeps this wrap relative so the
                   // absolutely-positioned bottom panels keep their anchor.
                   CustomFooter ? styles.chatViewWithCustomFooter : undefined,
-                  managedMode ||
-                  activePanel ||
-                  customPageVisible ||
+                  managedMode || activePanel ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? styles.chatViewHidden
@@ -29762,9 +29834,7 @@ export function App({
                 // reach the outer composer/toolbar behind the covering surface.
                 // State is preserved (the node stays mounted).
                 aria-hidden={
-                  managedMode ||
-                  activePanel ||
-                  customPageVisible ||
+                  managedMode || activePanel ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? true
@@ -30667,9 +30737,7 @@ export function App({
                           atProviders: composerAtProviders,
                           composerTagIcons,
                           voiceTarget:
-                            activePanel !== null ||
-                            customPageVisible ||
-                            mainView !== 'chat'
+                            activePanel !== null || mainView !== 'chat'
                               ? undefined
                               : mainVoiceTarget,
                           voiceStatusRevision: mainVoiceStatusRevision,
@@ -31104,18 +31172,6 @@ export function App({
                 onOpenArtifact={openArtifactPanel}
                 onDismiss={dismissEnvironmentPanel}
               />
-            )}
-            {activeCustomNavItem && renderCustomPage && (
-              <div
-                className={styles.customPageHost}
-                data-web-shell-custom-page={activeCustomNavItem.id}
-              >
-                {renderCustomPage({
-                  pageId: activeCustomNavItem.id,
-                  close: returnToChat,
-                  compact: compactShell,
-                })}
-              </div>
             )}
             {!managedMode && artifactPanelOpen && useFloatingArtifactPanel && (
               <Drawer

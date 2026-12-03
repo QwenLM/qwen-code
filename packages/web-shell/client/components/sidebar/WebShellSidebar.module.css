@@ -223,7 +223,9 @@
   );
 }
 
-.newChatButton:disabled {
+.newChatButton:disabled,
+.pluginButton:disabled,
+.collapseButton:disabled {
   cursor: not-allowed;
   opacity: 0.48;
 }
@@ -242,8 +244,9 @@
   color: var(--warning-color);
 }
 
-.newChatButton:hover,
-.pluginButton:hover,
+.newChatButton:hover:where(:not(:disabled)),
+.pluginButton:hover:where(:not(:disabled)),
+.pluginButton[data-web-shell-sidebar-custom-item][aria-current='page'],
 .footerButton:hover,
 .projectRow:hover,
 .sessionRow:hover,
@@ -252,8 +255,9 @@
 .sessionGroupHeader:focus-visible,
 .sessionGroupActionButton:hover,
 .sessionGroupActionButton:focus-visible,
-.collapseButton:hover,
+.collapseButton:hover:where(:not(:disabled)),
 .collapseButton:focus-visible,
+.collapseButton[data-web-shell-sidebar-custom-item][aria-current='page'],
 .iconButton:hover,
 .iconButton:focus-visible,
 .projectIconButton:hover,
@@ -345,20 +349,6 @@
 .prWatchesNavBadgeActive {
   background: color-mix(in srgb, var(--success-color) 16%, transparent);
   color: var(--success-color);
-}
-
-.customNavBadgeOverlay {
-  position: absolute;
-  top: 0;
-  inset-inline-end: 0;
-  pointer-events: none;
-}
-
-.customNavBadgeTrailing {
-  margin-inline-start: auto;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
 }
 
 .navIcon svg,
@@ -3029,8 +3019,8 @@ button.livePendingSession:hover {
 
 .railLayout
   .rail
-  :is(.pluginButton, .footerButton, .collapseButton):not(:disabled):is(
-    :hover,
+  :is(.pluginButton, .footerButton, .collapseButton):is(
+    :hover:where(:not(:disabled)),
     :focus-visible,
     [aria-current='page']
   ) {
@@ -3040,11 +3030,6 @@ button.livePendingSession:hover {
     var(--sidebar-background)
   );
   color: var(--sidebar-accent-foreground);
-}
-
-.pluginButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
 }
 
 .rail .navIcon svg,
@@ -3159,11 +3144,6 @@ button.livePendingSession:hover {
   color: var(--accent-foreground);
 }
 
-.moreMenu .footerButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
 .moreMenu .footerButtonLabel,
 .moreMenu .collapseButton > span {
   min-width: 0;
@@ -3179,10 +3159,23 @@ button.livePendingSession:hover {
   flex-basis: 16px;
 }
 
-.moreMenu button:not(:disabled):hover,
-.moreMenu button:not(:disabled):focus-visible {
+.moreMenu [data-web-shell-sidebar-custom-item] > .navIcon,
+.footerActions [data-web-shell-sidebar-custom-item] > .navIcon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.moreMenu button:hover:where(:not(:disabled)),
+.moreMenu button:focus-visible,
+.moreMenu button[data-web-shell-sidebar-custom-item][aria-current='page'] {
   background: var(--accent);
   color: var(--accent-foreground);
+}
+
+.moreMenu button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
 }
 
 .moreLocalFiles::after {

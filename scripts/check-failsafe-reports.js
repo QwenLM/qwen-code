@@ -59,15 +59,29 @@ const SUREFIRE_BOUND = new Map([
   ['packages/managed-agent-server/verification', ['ManagedAgentPackagingIT']],
 ]);
 
+// A class gated by `@EnabledIfSystemProperty` runs only when an operator asks
+// for it, so the mysql-integration job can never report it while the class
+// still matches the non-hosted roster. Name each such class with the property
+// that enables it, and keep the annotation in agreement: the check below fails
+// when the source loses it, so a class that became unconditional is spotted
+// instead of silently skipped.
+const OPT_IN = new Map([
+  [
+    'packages/managed-agent-server/verification',
+    { ManagedSqlPerformanceMySqlIT: 'sqlperf.enabled' },
+  ],
+]);
+
 // The module argument is whatever the job passed to Maven: relative on CI,
 // absolute in the meta-tests, so match its trailing segments.
-const boundNames = (module) => {
+const moduleValue = (table, module) => {
   const normalized = path.normalize(module).split(path.sep).join('/');
-  for (const [dir, names] of SUREFIRE_BOUND) {
-    if (normalized === dir || normalized.endsWith(`/${dir}`)) return names;
+  for (const [dir, value] of table) {
+    if (normalized === dir || normalized.endsWith(`/${dir}`)) return value;
   }
-  return [];
+  return undefined;
 };
+const boundNames = (module) => moduleValue(SUREFIRE_BOUND, module) ?? [];
 
 const rosterExempt = (module, name) => boundNames(module).includes(name);
 
@@ -102,6 +116,31 @@ for (const requestedModule of modules) {
       const name = simpleName(className);
       if (!rosterExempt(module, name)) return true;
       console.log(`${module}: ${name} runs under surefire, not failsafe`);
+      return false;
+    })
+    .filter((className) => {
+      const name = simpleName(className);
+      const property = (moduleValue(OPT_IN, module) ?? {})[name];
+      if (property === undefined) return true;
+      const annotation = `@EnabledIfSystemProperty(named = "${property}", matches = "true")`;
+      const source = readFileSync(
+        `${path.join(module, 'src', 'test', 'java', ...className.split('.'))}.java`,
+        'utf8',
+      );
+      const header = source
+        .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+        .split('{', 1)[0];
+      const gate = header.match(
+        /^\s*@EnabledIfSystemProperty\s*\(\s*named\s*=\s*"([^"]+)"\s*,\s*matches\s*=\s*"true"\s*\)/m,
+      );
+      if (gate?.[1] !== property) {
+        failed = true;
+        console.error(
+          `::error::${module}: ${name} is listed as opt-in but no longer carries ${annotation}`,
+        );
+        return true;
+      }
+      console.log(`${module}: ${name} runs only with -D${property}=true`);
       return false;
     });
   for (const name of boundNames(module)) {

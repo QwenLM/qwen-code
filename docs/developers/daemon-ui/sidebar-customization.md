@@ -77,19 +77,25 @@ type WebShellSidebarPrimaryNavItem =
   | 'scheduledTasks' // 📅 Scheduled Tasks button
   | 'goals'; // 🎯 Goals button
 
-interface WebShellSidebarCustomNavItem {
-  id: string; // unique host-defined id (avoid built-in page ids such as 'plugins', 'channels', 'live', 'scheduledTasks', 'goals', 'artifacts', 'settings')
+interface WebShellSidebarCustomPageContext {
+  close: () => void; // close the custom panel and return to chat
+  compact: boolean; // whether the shell is currently in compact layout
+}
+
+interface WebShellSidebarCustomItem {
+  id: string; // stable unique host-defined id
   label: string; // accessible name & rail tooltip / overflow label
-  icon: ReactNode; // 16-17px icon rendered in the rail and More overflow section
-  badge?: ReactNode; // optional badge rendered as an overlay in the rail and trailing in More
-  disabled?: boolean; // disables the item in both rail and More overflow
-  hidesHomeColumn?: boolean; // default true: hides the Home secondary column when active
-  onSelect?: () => void; // optional click override instead of activating activeCustomPageId
+  icon: ReactNode; // 16-17px icon rendered in the rail and More menu
+  renderContent?: (context: WebShellSidebarCustomPageContext) => ReactNode; // renders full-pane custom content in the main area
+  panelKey?: string; // optional shared mount key to preserve subtree/iframe state across custom entries
+  onClick?: () => void; // optional click handler
+  active?: boolean; // controlled active state for items without renderContent
+  disabled?: boolean; // disables the item in both rail and More menu
 }
 
 interface WebShellSidebarPrimaryNavOptions {
   items?: readonly WebShellSidebarPrimaryNavItem[]; // which built-in buttons to show (default: ['newTask'])
-  customItems?: readonly WebShellSidebarCustomNavItem[]; // host-registered primary rail entries
+  customItems?: readonly WebShellSidebarCustomItem[]; // host-registered primary rail entries
   render?: () => ReactNode; // additional custom content after built-in buttons
 }
 ```
@@ -138,6 +144,7 @@ type WebShellSidebarFooterItem =
 
 interface WebShellSidebarFooterOptions {
   items?: readonly WebShellSidebarFooterItem[]; // which built-in items to show (default: ['collapse'])
+  customItems?: readonly WebShellSidebarCustomItem[]; // custom items shown in More (rail) or footer (single-column)
   onOpenSettings?: () => void; // optional click override for the Settings button
   render?: () => ReactNode; // custom content in the Home footer
 }
@@ -332,15 +339,15 @@ When the session list is visible, the following sub-areas are rendered but
 
 These `WebShellProps` affect sidebar behavior indirectly:
 
-| Prop                                                                   | Effect                                                                                                              |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `onNewSession`                                                         | Override the new-session handler                                                                                    |
-| `onLoadSession`                                                        | Override session loading logic                                                                                      |
-| `onSessionIdChange`                                                    | React to session switches                                                                                           |
-| `splitSessionIds`                                                      | Control split-view sessions externally                                                                              |
-| `theme` / `onThemeChange`                                              | Control / observe theme                                                                                             |
-| `language` / `onLanguageChange`                                        | Control / observe UI language                                                                                       |
-| `activeCustomPageId` / `onActiveCustomPageChange` / `renderCustomPage` | Control and render a persistent host full-page surface for `sidebar.primaryNav.customItems` without unmounting chat |
+| Prop                                                            | Effect                                                                              |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `onNewSession`                                                  | Override the new-session handler                                                    |
+| `onLoadSession`                                                 | Override session loading logic                                                      |
+| `onSessionIdChange`                                             | React to session switches                                                           |
+| `splitSessionIds`                                               | Control split-view sessions externally                                              |
+| `theme` / `onThemeChange`                                       | Control / observe theme                                                             |
+| `language` / `onLanguageChange`                                 | Control / observe UI language                                                       |
+| `activeCustomSidebarItemId` / `onActiveCustomSidebarItemChange` | Control or observe the active `renderContent` custom sidebar panel programmatically |
 
 ## Collapsed and mobile states
 

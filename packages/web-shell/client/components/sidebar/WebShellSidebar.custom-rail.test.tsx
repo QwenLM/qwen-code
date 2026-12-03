@@ -120,7 +120,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
   it('opens the Home hover preview when hovering Home from a non-home full page, shows the bell inside the preview, and toggles ActivityView in-place', () => {
     const onOpenHome = vi.fn();
     const { container } = mountSidebar({
-      activePage: 'skills',
+      activePage: 'custom:skills',
       onOpenHome,
       primaryNav: {
         items: ['newTask'],
@@ -129,6 +129,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
             id: 'skills',
             label: 'Skills',
             icon: <span data-testid="skills-icon" />,
+            renderContent: () => <div />,
           },
         ],
       },
@@ -174,7 +175,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(bell.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('mounts footer.render only once in rail layout and closes mobile drawer on custom onSelect and footer.onOpenSettings', () => {
+  it('mounts footer.render only once in rail layout and closes mobile drawer on custom onClick and footer.onOpenSettings', () => {
     const renderFooter = vi.fn(() => (
       <div data-testid="host-footer">Host footer</div>
     ));
@@ -198,7 +199,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     ).toBeNull();
 
     const onMobileClose = vi.fn();
-    const onSelect = vi.fn();
+    const onClick = vi.fn();
     const onCustomSettings = vi.fn();
     const mobile = mountSidebar({
       layout: 'single',
@@ -211,7 +212,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
             id: 'quick-action',
             label: 'Quick Action',
             icon: <span />,
-            onSelect,
+            onClick,
           },
         ],
       },
@@ -223,11 +224,11 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     act(() => {
       mobile.container
         .querySelector<HTMLButtonElement>(
-          '[data-web-shell-custom-nav-item="quick-action"]',
+          '[data-web-shell-sidebar-custom-item="quick-action"]',
         )!
         .click();
     });
-    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
     expect(onMobileClose).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -270,14 +271,44 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
   });
 
   it('folds overflowing custom rail items into the bottom More menu and highlights More when an overflowed item is active', () => {
-    const onSelectCustomNavItem = vi.fn();
+    const onSelectCustomItem = vi.fn();
     const customItems = [
-      { id: 'extensions', label: 'Suites', icon: <span /> },
-      { id: 'skills', label: 'Skills', icon: <span /> },
-      { id: 'mcp', label: 'Connectors', icon: <span /> },
-      { id: 'knowledge', label: 'Knowledge', icon: <span /> },
-      { id: 'rules', label: 'Rules', icon: <span /> },
-      { id: 'artifacts', label: 'Artifacts', icon: <span /> },
+      {
+        id: 'extensions',
+        label: 'Suites',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
+      {
+        id: 'skills',
+        label: 'Skills',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
+      {
+        id: 'mcp',
+        label: 'Connectors',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
+      {
+        id: 'knowledge',
+        label: 'Knowledge',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
+      {
+        id: 'rules',
+        label: 'Rules',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
+      {
+        id: 'artifacts',
+        label: 'Artifacts',
+        icon: <span />,
+        renderContent: () => <div />,
+      },
     ];
     const originalClientHeight = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
@@ -291,8 +322,8 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     });
     try {
       const { container } = mountSidebar({
-        activePage: 'artifacts',
-        onSelectCustomNavItem,
+        activePage: 'custom:artifacts',
+        onSelectCustomItem,
         primaryNav: {
           items: ['newTask'],
           customItems,
@@ -304,7 +335,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
 
       const rail = container.querySelector('[data-web-shell-navigation-rail]')!;
       const visibleCustom = rail.querySelectorAll(
-        '[data-web-shell-custom-nav-item]',
+        '[data-web-shell-sidebar-custom-item]',
       );
       expect(visibleCustom.length).toBeGreaterThan(0);
       expect(visibleCustom.length).toBeLessThan(customItems.length);
@@ -323,7 +354,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       )!;
       expect(overflowList).not.toBeNull();
       const artifactsBtn = overflowList.querySelector<HTMLButtonElement>(
-        '[data-web-shell-custom-nav-item="artifacts"]',
+        '[data-web-shell-sidebar-custom-item="artifacts"]',
       )!;
       expect(artifactsBtn).not.toBeNull();
       expect(artifactsBtn.getAttribute('aria-current')).toBe('page');
@@ -331,7 +362,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       act(() => {
         artifactsBtn.click();
       });
-      expect(onSelectCustomNavItem).toHaveBeenCalledWith(
+      expect(onSelectCustomItem).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'artifacts' }),
       );
     } finally {

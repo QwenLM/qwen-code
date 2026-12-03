@@ -537,34 +537,82 @@ export type WebShellSidebarPrimaryNavItem =
   | 'artifacts'
   | 'managed';
 
-export interface WebShellSidebarCustomNavItem {
-  /** Stable identifier used for active-state highlighting and custom page routing. */
+export interface WebShellSidebarCustomPageContext {
+  /** Close the custom page and return to the chat view. */
+  close: () => void;
+  /** Whether the shell is currently rendered in compact layout. */
+  compact: boolean;
+}
+
+export interface WebShellSidebarCustomItem {
+  /** Stable unique identifier for this custom navigation entry. */
   id: string;
-  /** Label shown in rail tooltips, aria-label, and the overflow menu. */
+  /** Display label used for button text, tooltip, aria-label, and panel landmark. */
   label: string;
-  /** Icon rendered in the 40x40 rail button and overflow menu row. */
+  /** Icon node rendered inside the sidebar entry. */
   icon: ReactNode;
-  /** Disable interactions when the target is temporarily unavailable. */
+  /**
+   * Render custom full-pane content in the Web Shell main area while keeping
+   * the left sidebar visible. Navigating to Home, a session, or another built-in
+   * view leaves the custom page automatically.
+   */
+  renderContent?: (context: WebShellSidebarCustomPageContext) => ReactNode;
+  /**
+   * Optional shared panel mount key. When multiple custom items share the same
+   * `panelKey`, switching between them preserves the mounted panel subtree
+   * (such as an embedded iframe) instead of unmounting and remounting it.
+   */
+  panelKey?: string;
+  /**
+   * Optional click handler. Without `renderContent`, makes this an action or
+   * host-managed navigation item. With `renderContent`, also called on selection.
+   */
+  onClick?: () => void;
+  /**
+   * Controlled active state for entries without `renderContent`.
+   * Ignored when `renderContent` is provided (Web Shell manages active state).
+   */
+  active?: boolean;
+  /** Disable interaction on this sidebar entry. */
   disabled?: boolean;
-  /** Optional badge rendered alongside the icon or overflow menu label. */
-  badge?: ReactNode;
-  /**
-   * Whether activating this item hides the desktop Home column (matching
-   * full-page built-ins such as Plugins). Defaults to true.
-   */
-  hidesHomeColumn?: boolean;
-  /**
-   * Optional direct action handler. When provided, clicking invokes this
-   * callback instead of switching `activeCustomPageId`.
-   */
-  onSelect?: () => void;
+}
+
+export const CUSTOM_SIDEBAR_PAGE_PREFIX = 'custom:';
+export type CustomSidebarPageKey =
+  `${typeof CUSTOM_SIDEBAR_PAGE_PREFIX}${string}`;
+
+export function toCustomSidebarPageKey(id: string): CustomSidebarPageKey {
+  return `${CUSTOM_SIDEBAR_PAGE_PREFIX}${id}`;
+}
+
+export function isCustomSidebarPageKey(
+  value: string | null | undefined,
+): value is CustomSidebarPageKey {
+  return (
+    typeof value === 'string' && value.startsWith(CUSTOM_SIDEBAR_PAGE_PREFIX)
+  );
+}
+
+export function normalizeCustomSidebarItems(
+  items?: readonly WebShellSidebarCustomItem[],
+): readonly WebShellSidebarCustomItem[] {
+  if (!items?.length) return [];
+  const seen = new Set<string>();
+  const result: WebShellSidebarCustomItem[] = [];
+  for (const item of items) {
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push(id === item.id ? item : { ...item, id });
+  }
+  return result;
 }
 
 export interface WebShellSidebarPrimaryNavOptions {
   /** Built-in primary nav entries to show. Embedded hosts default to New session only. */
   items?: readonly WebShellSidebarPrimaryNavItem[];
-  /** Custom primary rail entries owned by the embedding host. Non-empty enables the rail layout. */
-  customItems?: readonly WebShellSidebarCustomNavItem[];
+  /** Structured custom entries appended to the primary navigation rail/list. */
+  customItems?: readonly WebShellSidebarCustomItem[];
   /** Additional custom content rendered after the built-in nav buttons. */
   render?: () => ReactNode;
 }
@@ -572,10 +620,12 @@ export interface WebShellSidebarPrimaryNavOptions {
 export interface WebShellSidebarFooterOptions {
   /** Built-in footer entries to expose. Entries use the canonical footer order. */
   items?: readonly WebShellSidebarFooterItem[];
+  /** Structured custom entries shown in the footer (or More menu in rail layout). */
+  customItems?: readonly WebShellSidebarCustomItem[];
+  /** Optional click handler overriding the built-in Settings action. */
+  onOpenSettings?: () => void;
   /** Additional custom content rendered before the built-in footer items (left side). */
   render?: () => ReactNode;
-  /** Optional host handler replacing the built-in Settings page when clicking Settings. */
-  onOpenSettings?: () => void;
 }
 
 export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
@@ -723,7 +773,6 @@ interface WebShellSidebarProps {
   activePage?: string;
   containerWidth?: number;
   onOpenHome?: () => void;
-  onSelectCustomNavItem?: (item: WebShellSidebarCustomNavItem) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onOpenSettings: () => void;
   onOpenAgents?: (view?: 'agents' | 'squads' | 'runtime') => void;
@@ -872,6 +921,7 @@ interface WebShellSidebarProps {
     displayName?: string,
   ) => Promise<void> | void;
   onStandaloneNotice?: (message: string) => void;
+  onSelectCustomItem?: (item: WebShellSidebarCustomItem) => void;
 }
 
 function cx(...classes: Array<string | false | undefined>): string {
@@ -1433,7 +1483,6 @@ export function WebShellSidebar({
   activePage = 'home',
   containerWidth,
   onOpenHome,
-  onSelectCustomNavItem,
   onCollapsedChange,
   onOpenSettings,
   canOpenSettings,
@@ -1502,6 +1551,7 @@ export function WebShellSidebar({
   projectFeaturesEnabled = true,
   onLoadStandaloneSession,
   onStandaloneNotice,
+  onSelectCustomItem,
 }: WebShellSidebarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
@@ -1579,6 +1629,16 @@ export function WebShellSidebar({
     }
     open?.();
   };
+  const handleLoadStandaloneSession = useMemo(
+    () =>
+      onLoadStandaloneSession
+        ? (sessionId: string, displayName?: string) => {
+            setHomePreviewOpen(false);
+            return onLoadStandaloneSession(sessionId, displayName);
+          }
+        : undefined,
+    [onLoadStandaloneSession],
+  );
   const { t, isRtl, language } = useI18n();
   const brand = useBrand();
   const brandName = useBrandName();
@@ -1629,11 +1689,29 @@ export function WebShellSidebar({
     () => new Set(primaryNavOptions?.items ?? DEFAULT_PRIMARY_NAV_ITEMS),
     [primaryNavOptions?.items],
   );
+  const primaryNavCustomItems = useMemo(
+    () => normalizeCustomSidebarItems(primaryNavOptions?.customItems),
+    [primaryNavOptions?.customItems],
+  );
+  const footerCustomItems = useMemo(
+    () =>
+      !footer || typeof footer !== 'object'
+        ? []
+        : normalizeCustomSidebarItems(footer.customItems).filter(
+            (item) => !primaryNavCustomItems.some(({ id }) => id === item.id),
+          ),
+    [footer, primaryNavCustomItems],
+  );
+  const hasBaseMoreContent =
+    footer !== false &&
+    ([...footerItems].some(
+      (item) => item !== 'collapse' && item !== 'settings',
+    ) ||
+      footerCustomItems.length > 0);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
     connection.capabilities?.features?.includes('daemon_update');
-  const customPrimaryNavItems = primaryNavOptions?.customItems ?? [];
   const hasScrollingPrimaryNav =
     (projectFeaturesEnabled &&
       (primaryNavItems.has('plugins') ||
@@ -1648,7 +1726,7 @@ export function WebShellSidebar({
         primaryNavItems.has('goals') ||
         (primaryNavItems.has('artifacts') && Boolean(onOpenArtifacts)))) ||
     (primaryNavItems.has('managed') && Boolean(onOpenManagedSessions)) ||
-    customPrimaryNavItems.length > 0 ||
+    primaryNavCustomItems.length > 0 ||
     Boolean(primaryNavOptions?.render);
   const sessionActionItems = useMemo(
     () => new Set(sessionActionsOptions?.items ?? DEFAULT_SESSION_ACTION_ITEMS),
@@ -1736,16 +1814,9 @@ export function WebShellSidebar({
   const liveView =
     liveNavigationEnabled && activePage === 'live' && !homePreviewOpen;
   const sectionView = channelView || liveView;
-  const activeCustomPrimaryNavItem = customPrimaryNavItems.find(
-    (item) => item.id === activePage,
-  );
-  const activeCustomHidesHome = activeCustomPrimaryNavItem
-    ? activeCustomPrimaryNavItem.hidesHomeColumn !== false
-    : true;
   const homeHidden =
     railLayout &&
-    (collapsed ||
-      (activePage !== 'home' && !sectionView && activeCustomHidesHome)) &&
+    (collapsed || (activePage !== 'home' && !sectionView)) &&
     !mobileOpen;
   const homePreviewAvailable = homeHidden;
   // Whenever the Home column is not the visible status surface — the collapsed
@@ -2788,15 +2859,11 @@ export function WebShellSidebar({
     if (!activityOpen) {
       setSearchOpen(false);
     }
-    if (homePreviewOpen) {
-      // Inside the hover quick-preview popover, switch between sessions and
-      // activity in-place without navigating away from the current page.
-      setActivityOpen((value) => !value);
-      return;
-    }
     setActivityOpen((value) => !value);
-    if (collapsed) onCollapsedChange(false);
-    if (homeHidden) onOpenHome?.();
+    if (!homePreviewOpen) {
+      if (collapsed) onCollapsedChange(false);
+      if (homeHidden) onOpenHome?.();
+    }
   }, [
     activityEnabled,
     activityOpen,
@@ -4516,9 +4583,6 @@ export function WebShellSidebar({
         sessionId,
         workspaceCwd || primaryWorkspaceCwd,
       );
-      if (homePreviewOpen) {
-        setHomePreviewOpen(false);
-      }
       if (sessionIdentity === currentSessionIdentity) {
         onSelectCurrentSession?.();
         return;
@@ -4559,7 +4623,6 @@ export function WebShellSidebar({
     },
     [
       currentSessionIdentity,
-      homePreviewOpen,
       onError,
       onLoadSession,
       onSelectCurrentSession,
@@ -8381,7 +8444,7 @@ export function WebShellSidebar({
 
     const standaloneContent =
       showStandaloneInArchived &&
-      onLoadStandaloneSession &&
+      handleLoadStandaloneSession &&
       onStandaloneNotice ? (
         <StandaloneRecents
           sortBy={archivedServerSortBy}
@@ -8404,7 +8467,7 @@ export function WebShellSidebar({
               standalone,
             })
           }
-          onLoadSession={onLoadStandaloneSession}
+          onLoadSession={handleLoadStandaloneSession}
           onRenameSession={(sessionId, displayName) =>
             onSessionRenameConfirmed?.(undefined, sessionId, displayName)
           }
@@ -8484,6 +8547,7 @@ export function WebShellSidebar({
     handleStandaloneMutation,
     managedArchivedSessions,
     onError,
+    handleLoadStandaloneSession,
     onLoadStandaloneSession,
     onSessionRenameConfirmed,
     onStandaloneNotice,
@@ -8587,19 +8651,9 @@ export function WebShellSidebar({
       <SearchIcon size={18} strokeWidth={1.5} />
     </button>
   );
-  const handleLoadStandaloneSession = useCallback(
-    (sessionId: string, displayName?: string) => {
-      setHomePreviewOpen(false);
-      return onLoadStandaloneSession?.(sessionId, displayName);
-    },
-    [onLoadStandaloneSession],
-  );
-  const footerOptions =
-    footer && typeof footer === 'object' ? footer : undefined;
-  type PrimaryNavEntry = {
+  const primaryNavEntries: Array<{
     key: string;
     label: string;
-    displayLabel?: string;
     active: boolean;
     disabled?: boolean;
     testId?: string;
@@ -8608,13 +8662,12 @@ export function WebShellSidebar({
     iconOverlay?: ReactNode;
     trailingBadge?: ReactNode;
     onClick: () => void;
-  };
-  const primaryNavEntries: PrimaryNavEntry[] = [];
+  }> = [];
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({
       key: 'agents',
       label: t('agents.title'),
-      active: activePage === 'agents',
+      active: false,
       icon: <BotIcon size={16} strokeWidth={1.2} />,
       onClick: () => openNavigation(() => onOpenAgents('agents')),
     });
@@ -8682,37 +8735,38 @@ export function WebShellSidebar({
     primaryNavEntries.push({
       key: 'prWatches',
       label: prWatchesLabel,
-      displayLabel: t('sidebar.prWatches'),
       active: activePage === 'prWatches',
       icon: <GitPullRequestIcon size={16} strokeWidth={1.2} />,
-      iconOverlay: (collapsed || railLayout) && (hasAttention || hasActive) && (
-        <span
-          className={cx(
-            styles.prWatchesNavDot,
-            hasAttention
-              ? styles.prWatchesNavDotAttention
-              : styles.prWatchesNavDotActive,
-          )}
-          data-pr-watches-attention={hasAttention ? '' : undefined}
-          data-pr-watches-active={hasActive ? '' : undefined}
-          aria-hidden="true"
-        />
-      ),
-      trailingBadge: (hasAttention || hasActive) && (
-        <span
-          className={cx(
-            styles.prWatchesNavBadge,
-            hasAttention
-              ? styles.prWatchesNavBadgeAttention
-              : styles.prWatchesNavBadgeActive,
-          )}
-          data-pr-watches-attention={hasAttention ? '' : undefined}
-          data-pr-watches-active={hasActive ? '' : undefined}
-          aria-hidden="true"
-        >
-          {hasAttention ? needsHuman : active}
-        </span>
-      ),
+      iconOverlay:
+        hasAttention || hasActive ? (
+          <span
+            className={cx(
+              styles.prWatchesNavDot,
+              hasAttention
+                ? styles.prWatchesNavDotAttention
+                : styles.prWatchesNavDotActive,
+            )}
+            data-pr-watches-attention={hasAttention ? '' : undefined}
+            data-pr-watches-active={hasActive ? '' : undefined}
+            aria-hidden="true"
+          />
+        ) : undefined,
+      trailingBadge:
+        hasAttention || hasActive ? (
+          <span
+            className={cx(
+              styles.prWatchesNavBadge,
+              hasAttention
+                ? styles.prWatchesNavBadgeAttention
+                : styles.prWatchesNavBadgeActive,
+            )}
+            data-pr-watches-attention={hasAttention ? '' : undefined}
+            data-pr-watches-active={hasActive ? '' : undefined}
+            aria-hidden="true"
+          >
+            {hasAttention ? needsHuman : active}
+          </span>
+        ) : undefined,
       onClick: () => openNavigation(onOpenPrWatches),
     });
   }
@@ -8761,28 +8815,25 @@ export function WebShellSidebar({
       onClick: () => openNavigation(onOpenManagedSessions),
     });
   }
-  for (const item of customPrimaryNavItems) {
+  for (const item of primaryNavCustomItems) {
+    const isActive = item.renderContent
+      ? activePage === toCustomSidebarPageKey(item.id)
+      : Boolean(item.active);
     primaryNavEntries.push({
-      key: `custom:${item.id}`,
+      key: toCustomSidebarPageKey(item.id),
       label: item.label,
-      active: activePage === item.id,
+      active: isActive,
       disabled: item.disabled,
       customId: item.id,
       icon: item.icon,
-      iconOverlay: item.badge ? (
-        <span className={styles.customNavBadgeOverlay}>{item.badge}</span>
-      ) : undefined,
-      trailingBadge: item.badge ? (
-        <span className={styles.customNavBadgeTrailing}>{item.badge}</span>
-      ) : undefined,
       onClick: () =>
         openNavigation(() => {
-          if (item.onSelect) {
+          if (onSelectCustomItem) {
+            onSelectCustomItem(item);
+          } else {
             if (mobileOpen) onMobileClose?.();
-            item.onSelect();
-            return;
+            item.onClick?.();
           }
-          onSelectCustomNavItem?.(item);
         }),
     });
   }
@@ -8794,9 +8845,10 @@ export function WebShellSidebar({
           className={styles.pluginButton}
           type="button"
           data-testid={entry.testId}
-          data-web-shell-custom-nav-item={entry.customId}
+          data-web-shell-sidebar-custom-item={entry.customId}
           title={entry.label}
           aria-label={entry.label}
+          aria-current={entry.customId && entry.active ? 'page' : undefined}
           disabled={entry.disabled}
           onClick={entry.onClick}
         >
@@ -8806,7 +8858,7 @@ export function WebShellSidebar({
           </span>
           {!collapsed && (
             <>
-              <span>{entry.displayLabel ?? entry.label}</span>
+              <span>{entry.label}</span>
               {entry.trailingBadge}
             </>
           )}
@@ -8815,7 +8867,6 @@ export function WebShellSidebar({
       {primaryNavOptions?.render?.()}
     </div>
   );
-  const railNavEntries = railLayout ? primaryNavEntries : [];
   const collapseControl = (mobileOpen || footerItems.has('collapse')) && (
     <button
       className={styles.collapseButton}
@@ -8852,6 +8903,8 @@ export function WebShellSidebar({
       )}
     </button>
   );
+  const footerOptions =
+    footer && typeof footer === 'object' ? footer : undefined;
   const customSettingsHandler = footerOptions?.onOpenSettings;
   const settingsEntryEnabled =
     footer !== false &&
@@ -8869,9 +8922,6 @@ export function WebShellSidebar({
     }
     openNavigation(onOpenSettings);
   };
-  const hasBuiltinMoreFooterItems =
-    footer !== false &&
-    [...footerItems].some((item) => item !== 'collapse' && item !== 'settings');
   const RAIL_ITEM_HEIGHT = 40;
   const RAIL_ITEM_GAP = 6;
   const RAIL_ITEM_STEP = RAIL_ITEM_HEIGHT + RAIL_ITEM_GAP;
@@ -8880,7 +8930,7 @@ export function WebShellSidebar({
     overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
   const railBaseFooterSlots =
     (railSettingsVisible ? 1 : 0) +
-    (hasBuiltinMoreFooterItems ? 1 : 0) +
+    (hasBaseMoreContent ? 1 : 0) +
     (collapseControl ? 1 : 0);
   const railBaseFooterHeight =
     railBaseFooterSlots > 0
@@ -8894,18 +8944,18 @@ export function WebShellSidebar({
     (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
     RAIL_ITEM_GAP;
   const railNavTotalHeight =
-    railNavEntries.length > 0
-      ? railNavEntries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP
+    primaryNavEntries.length > 0
+      ? primaryNavEntries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP
       : 0;
   const railNavOverflows =
     railLayout &&
     railHeight > 0 &&
-    railNavEntries.length > 0 &&
+    primaryNavEntries.length > 0 &&
     railNavTotalHeight > railNavAvailableWithoutExtraMore;
   const railNavVisibleCount = !railNavOverflows
-    ? railNavEntries.length
+    ? primaryNavEntries.length
     : (() => {
-        const extraMoreHeight = hasBuiltinMoreFooterItems
+        const extraMoreHeight = hasBaseMoreContent
           ? 0
           : railBaseFooterSlots > 0
             ? RAIL_ITEM_STEP
@@ -8917,13 +8967,13 @@ export function WebShellSidebar({
           Math.floor((availWithMore + RAIL_ITEM_GAP) / RAIL_ITEM_STEP),
         );
       })();
-  const visibleRailNavEntries = railNavEntries.slice(0, railNavVisibleCount);
-  const overflowRailNavEntries = railNavEntries.slice(railNavVisibleCount);
+  const visibleRailNavEntries = primaryNavEntries.slice(0, railNavVisibleCount);
+  const overflowRailNavEntries = primaryNavEntries.slice(railNavVisibleCount);
   const hasActiveOverflowNav = overflowRailNavEntries.some(
     (entry) => entry.active,
   );
   const railMoreButtonVisible =
-    hasBuiltinMoreFooterItems || overflowRailNavEntries.length > 0;
+    hasBaseMoreContent || overflowRailNavEntries.length > 0;
   useEffect(() => {
     if (!railMoreButtonVisible) setMoreOpen(false);
   }, [railMoreButtonVisible]);
@@ -9088,6 +9138,32 @@ export function WebShellSidebar({
             {railLayout && <span>{t('sidebar.daemonStatus')}</span>}
           </button>
         )}
+        {footerCustomItems.map((item) => {
+          const isActive = item.renderContent
+            ? activePage === toCustomSidebarPageKey(item.id)
+            : Boolean(item.active);
+          return (
+            <button
+              key={item.id}
+              className={styles.collapseButton}
+              type="button"
+              title={item.label}
+              aria-label={item.label}
+              aria-current={isActive ? 'page' : undefined}
+              disabled={item.disabled}
+              data-web-shell-sidebar-custom-item={item.id}
+              onClick={() =>
+                openNavigation(() => {
+                  if (onSelectCustomItem) onSelectCustomItem(item);
+                  else item.onClick?.();
+                })
+              }
+            >
+              <span className={styles.navIcon}>{item.icon}</span>
+              {railLayout && <span>{item.label}</span>}
+            </button>
+          );
+        })}
         {railLayout ? (
           <div ref={setLocalFilesSlot} />
         ) : footerItems.has('localFiles') &&
@@ -9467,7 +9543,7 @@ export function WebShellSidebar({
               );
             else
               void Promise.resolve(
-                handleLoadStandaloneSession(
+                handleLoadStandaloneSession?.(
                   session.sessionId,
                   session.displayName,
                 ),
@@ -9968,7 +10044,7 @@ export function WebShellSidebar({
                         className={styles.pluginButton}
                         type="button"
                         data-testid={entry.testId}
-                        data-web-shell-custom-nav-item={entry.customId}
+                        data-web-shell-sidebar-custom-item={entry.customId}
                         aria-label={entry.label}
                         aria-current={entry.active ? 'page' : undefined}
                         disabled={entry.disabled}
@@ -9986,7 +10062,7 @@ export function WebShellSidebar({
               <div className={styles.footer} data-web-shell-rail-footer>
                 {railSettingsVisible && (
                   <button
-                    className={styles.footerButton}
+                    className={styles.collapseButton}
                     type="button"
                     data-web-shell-rail-settings
                     aria-label={t('sidebar.settings')}
@@ -10046,10 +10122,12 @@ export function WebShellSidebar({
                           {overflowRailNavEntries.map((entry) => (
                             <button
                               key={entry.key}
-                              type="button"
                               className={styles.footerButton}
+                              type="button"
                               data-testid={entry.testId}
-                              data-web-shell-custom-nav-item={entry.customId}
+                              data-web-shell-sidebar-custom-item={
+                                entry.customId
+                              }
                               aria-label={entry.label}
                               aria-current={entry.active ? 'page' : undefined}
                               disabled={entry.disabled}
@@ -10059,7 +10137,7 @@ export function WebShellSidebar({
                                 {entry.icon}
                               </span>
                               <span className={styles.footerButtonLabel}>
-                                {entry.displayLabel ?? entry.label}
+                                {entry.label}
                               </span>
                               {entry.trailingBadge}
                             </button>
@@ -10067,13 +10145,13 @@ export function WebShellSidebar({
                         </div>
                       )}
                       {overflowRailNavEntries.length > 0 &&
-                        hasBuiltinMoreFooterItems && (
+                        hasBaseMoreContent && (
                           <div
                             className={styles.moreMenuDivider}
                             role="separator"
                           />
                         )}
-                      {hasBuiltinMoreFooterItems && footerContent}
+                      {hasBaseMoreContent && footerContent}
                     </PopoverContent>
                     {showUpdate && (
                       <UpdateControl
@@ -11339,7 +11417,7 @@ export function WebShellSidebar({
               </div>
               {!liveView &&
                 standaloneSessionsVisible &&
-                onLoadStandaloneSession &&
+                handleLoadStandaloneSession &&
                 onStandaloneNotice && (
                   <StandaloneRecents
                     sortBy={questionSortSupported ? sessionSort : undefined}
@@ -11446,7 +11524,7 @@ export function WebShellSidebar({
                               );
                             else
                               void Promise.resolve(
-                                handleLoadStandaloneSession(
+                                onLoadStandaloneSession?.(
                                   session.sessionId,
                                   session.displayName,
                                 ),
@@ -11550,9 +11628,12 @@ export function WebShellSidebar({
               </button>
             </div>
           )}
-          {railLayout && footerOptions?.render && (
-            <div className={styles.homeFooter}>{footerOptions.render()}</div>
-          )}
+          {railLayout &&
+            footer &&
+            typeof footer === 'object' &&
+            footer.render && (
+              <div className={styles.homeFooter}>{footer.render()}</div>
+            )}
         </SidebarSessionSurface>
         {!railLayout && footerContent}
         <div
