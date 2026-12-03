@@ -1,8 +1,8 @@
-Managed Agent exposes a signed API.
-The application Pod runs a private two-member Harness pool.
+Managed Agent exposes a signed API on Service {{ .Release.Name }} (port 8080).
+Control-plane replicas run in Deployment {{ .Release.Name }} ({{ .Values.server.replicas }} replica(s)) and pull-only Hosted Harnesses run independently in Deployment {{ .Release.Name }}-harness ({{ .Values.harness.replicas }} replica(s)), communicating over internal HTTPS Service {{ .Release.Name }}-internal (port 8081) using TLS Secret {{ include "managed-agent.internalTlsSecret" . }}.
 {{ if .Values.runtime.enabled }}
-Trusted single-node Workspace files and foreground Shell are enabled.
-Close every tool Session and confirm physical holders are clear before replacing the Pod.
+Trusted single-node Workspace files and foreground Shell are enabled (server pinned to 1 replica with Recreate).
+Close every tool Session and confirm physical holders are clear before replacing the server Pod.
 {{ else }}
 Workspace tools are disabled.
 {{ end }}
@@ -20,5 +20,5 @@ Authenticate using web-token from Secret {{ include "managed-agent.secret" . }}.
 The fixed browser identity is {{ .Values.web.tenantId }}/{{ .Values.web.actorId }}.
 {{ end }}
 
-Uninstall retains the managed Secret, MySQL PVC and any Runtime/Workspace PVCs. Back them up before upgrades.
+Uninstall retains the managed Secrets, MySQL PVC and any Runtime/Workspace PVCs. Back them up before upgrades.
 Do not use automatic Helm rollback across database migrations.

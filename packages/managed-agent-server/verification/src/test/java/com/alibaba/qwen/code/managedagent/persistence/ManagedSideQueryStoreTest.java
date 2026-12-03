@@ -96,6 +96,35 @@ class ManagedSideQueryStoreTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void claimOfReconstructsBoundClaimAcrossCancellationAndReturnsNullWhenUnboundOrMismatched() {
+        String unboundId = tx(() -> queries.admit(tenant, actor, session, btw("unbound", "q"), true)).query().queryId();
+        tx(() -> queries.claim(tenant, session, unboundId, "instance", "boot"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, unboundId))).isNull();
+        tx(() -> queries.cancel(tenant, actor, session, unboundId));
+
+        var settings = new ManagedAgentProperties();
+        settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        queries.setSessionResources(settings, mock(ObjectProvider.class));
+
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("bound", "q"), true)).query().queryId();
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
+
+        Claim claimed = tx(() -> queries.claim(tenant, session, id, "instance-a", "boot-a"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+
+        Query cancelled = tx(() -> queries.cancel(tenant, actor, session, id));
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+        assertThat(tx(() -> queries.claimOf(tenant, session, "missing"))).isNull();
+
+        var rotated = new ManagedAgentProperties();
+        rotated.getSessionStore().setBindingKey("rotated-key-".repeat(4));
+        queries.setSessionResources(rotated, mock(ObjectProvider.class));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
+    }
+
+    @Test
     void actorPrivateReceiptReplaysAcrossDisableAndRejectsPayloadChanges() {
         Admission first = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true));
         assertThat(first.dispatch()).isTrue();
