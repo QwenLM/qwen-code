@@ -197,6 +197,52 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void findActivePlacementEpochsMatchesUnreleasedOwnershipAndExcludesReleasedOrOtherHolders() {
+        String sessionB = "22222222-2222-4222-8222-222222222222";
+        String sessionC = "33333333-3333-4333-8333-333333333333";
+        String sessionD = "44444444-4444-4444-8444-444444444444";
+        for (String extra : List.of(sessionB, sessionC, sessionD)) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, extra);
+        }
+        var activeA = place("pod-a", "boot-a");
+        var closedWithLease = tx.execute(status -> placements.claim(TENANT, sessionB,
+                new Placement(TENANT, sessionB, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a")).placement();
+        String sessionBToken = credentials.issue(TENANT, WORKSPACE, sessionB,
+                closedWithLease.instanceId(), closedWithLease.bootId(), closedWithLease.epoch());
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, sessionB, sessionBToken,
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, sessionB);
+
+        tx.execute(status -> placements.claim(TENANT, sessionC,
+                new Placement(TENANT, sessionC, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, sessionC);
+
+        tx.execute(status -> placements.claim(TENANT, sessionD,
+                new Placement(TENANT, sessionD, null, null, null, 0, "UNASSIGNED"), "pod-b", "boot-b"));
+
+        List<SessionKey> query = List.of(
+                new SessionKey(TENANT, SESSION),
+                new SessionKey(TENANT, sessionB),
+                new SessionKey(TENANT, sessionC),
+                new SessionKey(TENANT, sessionD));
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", List.of())).isEmpty();
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", query))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        new SessionKey(TENANT, SESSION), activeA.epoch(),
+                        new SessionKey(TENANT, sessionB), closedWithLease.epoch()));
+
+        jdbc.update("UPDATE ma_session_head SET state = 'SEALED' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionB);
+        jdbc.update("UPDATE ma_session SET is_resource_gc_completed = TRUE WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", query)).isEmpty();
+        assertThat(placements.findActivePlacementEpochs("pod-b", "boot-b", query))
+                .containsExactlyEntriesOf(Map.of(new SessionKey(TENANT, sessionD), 1L));
+    }
+
+    @Test
     void neverAcquiredPlacementCanMoveAfterReservationLapsesAndRejectsTheOriginalGrant() {
         var first = place("pod-a", "boot-a");
         String originalToken = token(first);

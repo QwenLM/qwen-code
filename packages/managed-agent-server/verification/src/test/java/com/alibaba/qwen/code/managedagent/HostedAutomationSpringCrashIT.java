@@ -37,7 +37,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,8 +51,6 @@ class HostedAutomationSpringCrashIT {
     private static final String MODEL = "fg11c2-model";
     private static final String TOKEN = "fg11-harness-token";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
-    private static final Pattern LISTENING = Pattern.compile(
-            "listening on http://127\\.0\\.0\\.1:(\\d+)");
     private final ObjectMapper json = new ObjectMapper();
     private final StringBuilder harnessLog = new StringBuilder();
     private final List<String> modelPrompts =
@@ -65,7 +62,6 @@ class HostedAutomationSpringCrashIT {
     private HttpServer model;
     private int modelPort;
     private Process harness;
-    private int harnessPort = -1;
     private int brokerPort = -1;
     private Process fixture;
     private JdbcTemplate jdbc;
@@ -121,7 +117,6 @@ class HostedAutomationSpringCrashIT {
         temporary = temporary.toRealPath();
         String tenant = UUID.randomUUID().toString();
         startModel();
-        harnessPort = reservePort();
         Path root = Files.createDirectories(
                 temporary.resolve("fixture"));
         startFixture(root, tenant);
@@ -271,10 +266,12 @@ class HostedAutomationSpringCrashIT {
                         Map.of("openai", List.of(Map.of("id", MODEL,
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = temporary.resolve("harness-runtime")
+                .resolve("hosted-harness-health.json");
+        Files.deleteIfExists(healthFile);
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", String.valueOf(harnessPort), "--hostname",
-                "127.0.0.1", "--require-auth", "--no-web", "--workspace",
+                "--require-auth", "--no-web", "--workspace",
                 workspace.toString(), "--managed-runtime-broker-url",
                 "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", "fg11-broker-token")
@@ -294,6 +291,7 @@ class HostedAutomationSpringCrashIT {
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString());
         environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
         environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
                 "http://127.0.0.1:" + brokerPort);
@@ -324,25 +322,17 @@ class HostedAutomationSpringCrashIT {
                 }
             }
         });
-        await("harness listening", 90, () -> {
+        await("harness ready", 90, () -> {
             if (!harness.isAlive()) {
                 return new IllegalStateException("harness exited:\n"
                         + harnessLogSnapshot());
             }
-            synchronized (harnessLog) {
-                var match = LISTENING.matcher(harnessLog);
-                if (!match.find()) {
-                    return null;
-                }
-                if (Integer.parseInt(match.group(1)) != harnessPort) {
-                    return new IllegalStateException("harness bound port "
-                            + match.group(1) + " instead of the reserved "
-                            + harnessPort + ":\n" + harnessLogSnapshot());
-                }
-                return true;
-            }
+            JsonNode health = HostedGateTestSupport.readHarnessHealth(healthFile);
+            return health != null
+                    && health.path("pid").asLong(-1L) == harness.pid()
+                    && !health.path("bootId").asText("").isBlank()
+                    ? true : null;
         });
-        await("harness ready", 30, () -> harnessReady() ? true : null);
         await("harness contract ready", 30,
                 () -> harnessContractReady(controlUrl) ? true : null);
     }
@@ -355,24 +345,6 @@ class HostedAutomationSpringCrashIT {
             connection.setConnectTimeout(1000);
             connection.setReadTimeout(1000);
             return connection.getResponseCode() == 204;
-        } catch (IOException unavailable) {
-            return false;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
-        }
-    }
-
-    private boolean harnessReady() {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
-                    + harnessPort + "/capabilities").toURL().openConnection();
-            connection.setRequestProperty("Authorization", "Bearer " + TOKEN);
-            connection.setConnectTimeout(1000);
-            connection.setReadTimeout(1000);
-            return connection.getResponseCode() == 200;
         } catch (IOException unavailable) {
             return false;
         } finally {
@@ -439,7 +411,6 @@ class HostedAutomationSpringCrashIT {
         temporary = temporary.toRealPath();
         String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = reservePort();
         Path root = Files.createDirectories(temporary.resolve("fire"));
         startFixture(root, tenantName);
         startHarness();
@@ -510,7 +481,6 @@ class HostedAutomationSpringCrashIT {
         temporary = temporary.toRealPath();
         String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = reservePort();
         Path root = Files.createDirectories(
                 temporary.resolve("kill-watermark"));
         startFixture(root, tenantName);
@@ -584,7 +554,6 @@ class HostedAutomationSpringCrashIT {
         temporary = temporary.toRealPath();
         String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = reservePort();
         Path root = Files.createDirectories(temporary.resolve("kill-answer"));
         startFixture(root, tenantName);
         startHarness();
@@ -709,7 +678,6 @@ class HostedAutomationSpringCrashIT {
         temporary = temporary.toRealPath();
         String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = reservePort();
         Path rootA = Files.createDirectories(temporary.resolve("race-a"));
         Path rootB = Files.createDirectories(temporary.resolve("race-b"));
         startFixture(rootA, tenantName);

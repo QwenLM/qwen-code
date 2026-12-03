@@ -138,11 +138,11 @@ P5 完成后（`main` 提交 `e421c3e80a3`），参考 Kubernetes 部署已经�
 
 ## 6. 后续切片：无监听 Harness 拉取模式（P6.4）
 
-P6.1–P6.3 合入且 CI 通过后：
+已在 [Managed Harness Pull：无监听拉取执行与 SIGTERM 优雅排空（P6.4）](2026-12-03-managed-harness-pull-listenerless.zh-CN.md) 中完成设计与实现（基于 [#19031](https://github.com/QwenLM/qwen-code/pull/19031)）：
 
-1. 将 `packages/cli/src/serve/hosted-harness-work-poll.ts` 中指向 `selfUrl()` 的本地 `fetch` 替换为进程内 Express 分发适配层，使 Pull 模式 Harness 无需绑定 TCP 端口即可执行 `/capabilities`、`/session/:id/load` 与通道请求。
-2. 允许携带 `QWEN_MANAGED_HARNESS_WORK_URL` 的 `--profile hosted-harness` 不传 `--hostname` / `--port`（无私有监听器）启动，并将 `SIGTERM` 直接接到优雅释放流程（`HostedHarnessInstance` drain + poll 停止）。
-3. 更新 `deploy/kubernetes/chart/templates/deployment.yaml` 与 `distribution/systemd/qwen-hosted-harness.service`，移除 `--hostname` / `--port` 并切换掉回环 HTTP 探针。
+1. 将 `packages/cli/src/serve/hosted-harness-work-poll.ts` 中指向 `selfUrl()` 的本地 `fetch` 替换为进程内 Express 分发适配层，使 Pull 模式 Harness 无需绑定 TCP 端口即可执行 `/capabilities`、`/session/:id/load`、通道请求与对象链接包准备。
+2. 当配置 `QWEN_MANAGED_HARNESS_WORK_URL` 时，`--profile hosted-harness` 严格以无监听模式运行（传入 `--port` / `--hostname` / TLS 选项直接失败关闭），并将 `SIGTERM` 直接接到优雅所有权排空流程（`HostedHarnessInstance.beginDrain()` + 有界排空等待后再停 poll 与包准备）。
+3. 更新 `deploy/kubernetes/chart/templates/deployment-harness.yaml`、`distribution/systemd/qwen-hosted-harness.service`、本地启动器与全部 Pull 模式集成测试夹具，移除 `--hostname` / `--port` 并将 Harness 探针切换至原子健康状态文件（`hosted-harness-health.json`）。
 
 ## 7. 故障、安全与并发语义
 
