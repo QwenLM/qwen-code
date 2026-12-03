@@ -28,6 +28,7 @@ import {
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
   type DaemonStatusReportSession,
+  type DaemonSessionClient,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -65,6 +66,7 @@ import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
 import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
@@ -158,6 +160,7 @@ export interface SessionCard {
   workspaceCwd: string;
   /** Catalog the session came from; 'standalone' has no workspace of its own. */
   sourceType?: string;
+  worktree?: DaemonSessionSummary['worktree'];
 }
 
 type SessionStatusFilter = 'all' | 'attention' | 'running' | 'idle';
@@ -273,9 +276,13 @@ export function deriveSessionCards(
         currentContextKind,
       ),
       prs: session.prs,
-      gitBranch: session.worktree?.branch ?? session.branch?.name,
+      gitBranch:
+        session.worktree?.branch ||
+        session.worktree?.slug ||
+        session.branch?.name,
       workspaceCwd: session.workspaceCwd,
       sourceType: session.sourceType,
+      ...(session.worktree ? { worktree: session.worktree } : {}),
     };
   });
   cards.sort((a, b) => {
@@ -325,6 +332,7 @@ function SessionOverviewPanelInner({
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
+    restoredSession?: DaemonSessionClient,
   ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
@@ -340,6 +348,13 @@ function SessionOverviewPanelInner({
   const connection = useConnection();
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const workspace = useWorkspace();
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
@@ -368,6 +383,10 @@ function SessionOverviewPanelInner({
   const canExportWorkspaceSessions =
     connection.capabilities?.features?.includes('workspace_session_export') ??
     false;
+  const restoreWorktreeEnabled =
+    connection.capabilities?.features?.includes(
+      'session_worktree_restore_v1',
+    ) ?? false;
   const registeredWorkspaces =
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
   const workspaceCatalogAdvertised =
@@ -623,6 +642,9 @@ function SessionOverviewPanelInner({
   const detailsOpenRef = useRef(detailsOpen);
   detailsOpenRef.current = detailsOpen;
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [restoringIds, setRestoringIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
@@ -746,12 +768,19 @@ function SessionOverviewPanelInner({
         workspaceLabel: openSessionContext(card)
           ? t('sidebar.noWorkspace')
           : undefined,
+        readOnly:
+          Boolean(openSessionContext(card)) ||
+          Boolean(
+            registeredWorkspaces?.some(
+              (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
+            ),
+          ),
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
       };
     },
-    [sessionByIdentity, sessionDetailsOwner, t],
+    [registeredWorkspaces, sessionByIdentity, sessionDetailsOwner, t],
   );
 
   const isPrimaryCard = useCallback(
@@ -788,22 +817,40 @@ function SessionOverviewPanelInner({
       isRegisteredTrustedCard(card),
     [currentWorkspaceCwd, isRegisteredTrustedCard],
   );
+  // The card's grade drives its sort and displayed status, so it stays as it
+  // is; the two destructive actions read the shared predicate as well, because
+  // a background-only session grades idle here and closing it kills that work.
+  // An unresolved session falls back to the grade alone rather than blocking.
+  const cardHasLiveWork = useCallback(
+    (card: SessionCard) => {
+      const session = sessionByIdentity.get(getSessionIdentity(card));
+      return session ? hasLiveWork(session) : false;
+    },
+    [sessionByIdentity],
+  );
   const canArchiveCard = useCallback(
     (card: SessionCard) =>
       sessionArchiveEnabled &&
       sessionByIdentity.get(getSessionIdentity(card))?.sourceType !==
         'qwen-live' &&
       card.status === 'idle' &&
+      !cardHasLiveWork(card) &&
       canUseSessionMutation(card),
-    [canUseSessionMutation, sessionArchiveEnabled, sessionByIdentity],
+    [
+      canUseSessionMutation,
+      cardHasLiveWork,
+      sessionArchiveEnabled,
+      sessionByIdentity,
+    ],
   );
   const canDeleteCard = useCallback(
     (card: SessionCard) =>
       sessionByIdentity.get(getSessionIdentity(card))?.sourceType !==
         'qwen-live' &&
       card.status === 'idle' &&
+      !cardHasLiveWork(card) &&
       canUseSessionMutation(card),
-    [canUseSessionMutation, sessionByIdentity],
+    [canUseSessionMutation, cardHasLiveWork, sessionByIdentity],
   );
   const canRenameCard = useCallback(
     (card: SessionCard) =>
@@ -856,15 +903,16 @@ function SessionOverviewPanelInner({
   }, []);
 
   const reloadData = useCallback(
-    () =>
-      Promise.all([
-        reload().catch(() => undefined),
-        reloadOther().catch(() => undefined),
-        liveStateActive
-          ? Promise.resolve()
-          : statusReload().catch(() => undefined),
-        reloadStandalone().catch(() => undefined),
-      ]),
+    (options?: { failOnError?: boolean }) => {
+      const settle = <T,>(request: Promise<T>) =>
+        options?.failOnError ? request : request.catch(() => undefined);
+      return Promise.all([
+        settle(reload()),
+        settle(reloadOther()),
+        liveStateActive ? Promise.resolve() : settle(statusReload()),
+        settle(reloadStandalone()),
+      ]);
+    },
     [liveStateActive, reload, reloadOther, reloadStandalone, statusReload],
   );
   const refresh = useCallback(() => {
@@ -979,6 +1027,19 @@ function SessionOverviewPanelInner({
         const ids = batch.map((card) => card.sessionId);
         try {
           if (mutation === 'archive') {
+            const selectedSessionId = connectionRef.current.sessionId;
+            const selectedClientId = connectionRef.current.clientId;
+            // Standalone archives require no active prompt or attached client.
+            if (
+              selectedSessionId &&
+              selectedClientId &&
+              batch.some((card) => card.sessionId === selectedSessionId)
+            ) {
+              await workspace.client.detachSession(
+                selectedSessionId,
+                selectedClientId,
+              );
+            }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
             for (const id of [
@@ -1049,6 +1110,97 @@ function SessionOverviewPanelInner({
       }
     },
     [],
+  );
+
+  const restoreWorktree = useCallback(
+    (card: SessionCard) => {
+      if (
+        !restoreWorktreeEnabled ||
+        card.worktree?.worktreeRemoved === undefined ||
+        card.worktree.canRestore !== true
+      ) {
+        return;
+      }
+      const identity = getSessionIdentity(card);
+      const busy = busyIds.has(identity) || restoringIds.has(identity);
+      if (busy || batchBusy) return;
+      setActionError(null);
+      setRestoringIds((prev) => new Set(prev).add(identity));
+      void runBusy(card, async () => {
+        let restoredSession: DaemonSessionClient | undefined;
+        let handedOff = false;
+        try {
+          const restored = await actions.restoreWorktreeSession(
+            card.sessionId,
+            {
+              workspaceCwd: card.workspaceCwd,
+            },
+          );
+          restoredSession = restored;
+          if (!mountedRef.current) return;
+          await reloadData({ failOnError: true });
+          if (!mountedRef.current) return;
+          onOpenSession(
+            card.sessionId,
+            card.workspaceCwd,
+            openSessionContext(card),
+            restored,
+          );
+          handedOff = true;
+        } catch (error) {
+          setActionError(
+            `${t('sessionsOverview.restoreWorktreeFailed')}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        } finally {
+          if (restoredSession && !handedOff) {
+            await restoredSession.detach().catch((error: unknown) => {
+              console.warn(
+                '[web-shell] worktree restore detach failed:',
+                error,
+              );
+            });
+          }
+        }
+      }).finally(() => {
+        setRestoringIds((prev) => {
+          const next = new Set(prev);
+          next.delete(identity);
+          return next;
+        });
+      });
+    },
+    [
+      actions,
+      batchBusy,
+      busyIds,
+      onOpenSession,
+      reloadData,
+      restoreWorktreeEnabled,
+      restoringIds,
+      runBusy,
+      t,
+    ],
+  );
+
+  const openSession = useCallback(
+    (card: SessionCard) => {
+      if (card.worktree?.worktreeRemoved === undefined) {
+        onOpenSession(
+          card.sessionId,
+          card.workspaceCwd,
+          openSessionContext(card),
+        );
+        return;
+      }
+      if (!restoreWorktreeEnabled || card.worktree.canRestore !== true) {
+        setActionError(t('sessionsOverview.restoreWorktreeUnavailable'));
+        return;
+      }
+      restoreWorktree(card);
+    },
+    [onOpenSession, restoreWorktree, restoreWorktreeEnabled, t],
   );
 
   const startRename = useCallback((card: SessionCard) => {
@@ -1514,7 +1666,7 @@ function SessionOverviewPanelInner({
                     <SessionDetailsTooltip {...sessionDetailsProps(card)}>
                       <button
                         type="button"
-                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-sm leading-5 text-current"
+                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-start text-sm leading-5 text-current"
                         data-web-shell-session-title
                         onClick={(event) => {
                           event.stopPropagation();
@@ -1523,11 +1675,7 @@ function SessionOverviewPanelInner({
                             window.getSelection()?.isCollapsed === false
                           )
                             return;
-                          onOpenSession(
-                            card.sessionId,
-                            card.workspaceCwd,
-                            openSessionContext(card),
-                          );
+                          openSession(card);
                         }}
                       >
                         {card.label}
@@ -1576,7 +1724,49 @@ function SessionOverviewPanelInner({
                     </span>
                   </>
                 )}
-                <SessionPrBadge prs={card.prs ?? []} />
+                {card.worktree?.worktreeRemoved && (
+                  <span
+                    className="inline-flex shrink-0 items-center"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="shrink-0"
+                      data-web-shell-session-restore-worktree
+                      title={
+                        card.worktree.canRestore === true
+                          ? t('sessionsOverview.restoreWorktree')
+                          : t('sessionsOverview.restoreWorktreeUnavailable')
+                      }
+                      aria-label={
+                        card.worktree.canRestore === true
+                          ? t('sessionsOverview.restoreWorktree')
+                          : t('sessionsOverview.restoreWorktreeUnavailable')
+                      }
+                      aria-busy={
+                        restoringIds.has(getSessionIdentity(card)) || undefined
+                      }
+                      disabled={
+                        batchBusy ||
+                        busyIds.has(getSessionIdentity(card)) ||
+                        restoringIds.has(getSessionIdentity(card)) ||
+                        !restoreWorktreeEnabled ||
+                        card.worktree.canRestore !== true
+                      }
+                      onClick={() => restoreWorktree(card)}
+                    >
+                      {restoringIds.has(getSessionIdentity(card))
+                        ? t('sessionsOverview.restoringWorktree')
+                        : t('sessionsOverview.restoreWorktree')}
+                    </Button>
+                  </span>
+                )}
+                <SessionPrBadge
+                  prs={card.prs ?? []}
+                  sessionId={card.sessionId}
+                />
               </div>
             </div>
           );
@@ -1806,8 +1996,11 @@ function SessionOverviewPanelInner({
       editingIdentity,
       handleExport,
       isCurrentCard,
-      onOpenSession,
+      openSession,
       registeredWorkspaces,
+      restoreWorktree,
+      restoreWorktreeEnabled,
+      restoringIds,
       sessionMetadataEnabled,
       sessionDetailsProps,
       startBindPr,
@@ -1924,12 +2117,12 @@ function SessionOverviewPanelInner({
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2">
       <div className="relative w-full max-w-[300px]">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <SearchIcon className="pointer-events-none absolute top-1/2 start-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
           placeholder={t('sessionsOverview.searchPlaceholder')}
-          className="h-7 w-full pl-7 text-xs"
+          className="h-7 w-full ps-7 text-xs"
           aria-label={t('sessionsOverview.searchPlaceholder')}
         />
       </div>
@@ -2023,7 +2216,7 @@ function SessionOverviewPanelInner({
         type="button"
         size="sm"
         variant="outline"
-        className="ml-auto"
+        className="ms-auto"
         disabled={refreshing}
         onClick={refresh}
       >
@@ -2114,12 +2307,7 @@ function SessionOverviewPanelInner({
           onRowClick={(row) => {
             if (editingCard || window.getSelection()?.isCollapsed === false)
               return;
-            const card = row.original;
-            onOpenSession(
-              card.sessionId,
-              card.workspaceCwd,
-              openSessionContext(card),
-            );
+            openSession(row.original);
           }}
           data-web-shell-session-table-viewport
         />
@@ -2329,6 +2517,7 @@ export function SessionOverviewPanel({
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
+    restoredSession?: DaemonSessionClient,
   ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (

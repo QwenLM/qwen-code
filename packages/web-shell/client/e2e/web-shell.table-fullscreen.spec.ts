@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from '@playwright/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -31,6 +37,23 @@ const fixture = [
       `| Item ${String(index + 1).padStart(2, '0')} | ${index % 2 ? 'Beta' : 'Alpha'} | ${80 - index} | A detailed description for item ${index + 1} that is longer than sixty characters to exercise the cell detail dialog. | Owner ${index % 4} | Region ${index % 5} | Active | Notes ${index} | 2026-10-07 | REF-${index} |`,
   ),
 ].join('\n');
+
+const tooltipFixture = [
+  '## Fullscreen table acceptance',
+  '',
+  '| Team | Detailed project label with an intentionally wide header |',
+  '| --- | --- |',
+  ...Array.from(
+    { length: 8 },
+    (_, index) =>
+      `| Team ${index + 1} ${'Additional project ownership and deployment details. '.repeat(3)} | Project ${index + 1} |`,
+  ),
+].join('\n');
+
+async function clickAtCenter(page: Page, control: Locator) {
+  const box = (await control.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
 
 async function openFixture(
   page: Page,
@@ -105,6 +128,97 @@ test.describe('enhanced table fullscreen', () => {
     process.env['TABLE_FULLSCREEN_BASELINE'] === '1',
     'After-change acceptance only.',
   );
+
+  test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo);
+    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await expect(
+      page.locator('[data-overflow-tooltip-content]'),
+    ).toBeInViewport();
+
+    const sort = page.getByRole('button', { name: /^Sort by Description/ });
+    await expect(sort).toHaveAttribute('data-sort-direction', 'none');
+    await clickAtCenter(page, sort);
+    await expect(sort).toHaveAttribute('data-sort-direction', 'asc');
+  });
+
+  for (const { action, target, control } of [
+    {
+      action: 'the density menu',
+      target: '[data-overflow-tooltip="header"][data-column-index="1"]',
+      control: /^Table density$/,
+    },
+    {
+      action: 'row details',
+      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      control: /details for row 2$/,
+    },
+  ]) {
+    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo, {
+        width: 1000,
+        markdown: tooltipFixture,
+      });
+      const button = page.getByRole('button', { name: control });
+      await expect(button).toHaveAttribute('aria-expanded', 'false');
+      await page.locator(target).hover();
+      await expect(
+        page.locator('[data-overflow-tooltip-content]'),
+      ).toBeInViewport();
+
+      await clickAtCenter(page, button);
+      await expect(button).toHaveAttribute('aria-expanded', 'true');
+    });
+  }
+
+  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      width: 1000,
+      markdown: tooltipFixture,
+    });
+    const target = page.locator(
+      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+    );
+    const covered = page.locator(
+      'td[data-row-index="1"][data-column-index="0"]',
+    );
+    const tooltip = page.locator('[data-overflow-tooltip-content]');
+
+    const openCoveringTooltip = async () => {
+      await target.hover();
+      await expect(tooltip).toBeInViewport();
+      await expect
+        .poll(() =>
+          covered.evaluate((cell) => {
+            const { x, y, width, height } = cell.getBoundingClientRect();
+            return Boolean(
+              document
+                .elementFromPoint(x + width / 2, y + height / 2)
+                ?.closest('[data-overflow-tooltip-content]'),
+            );
+          }),
+        )
+        .toBe(true);
+    };
+
+    await openCoveringTooltip();
+    await clickAtCenter(page, covered);
+    await expect(covered).toHaveClass(/selectedCell/);
+    await expect(tooltip).toHaveCount(0);
+
+    await openCoveringTooltip();
+    const box = (await covered.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole('dialog', { name: 'Current field value', exact: true }),
+    ).toContainText('Team 2 Additional project ownership');
+  });
 
   test('fills the viewport, scrolls both axes, and restores inline focus and position', async ({
     page,

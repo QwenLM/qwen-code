@@ -29,6 +29,7 @@
 
 import express from 'express';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import type { SessionAgentEventFrame } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
   isTerminalSessionAgentRunStatus,
@@ -57,6 +58,9 @@ import type {
 import type { RateLimiterInstance } from '../rate-limit.js';
 import type { StandaloneSessionService } from '../conversations/standalone-session-service.js';
 import { isLoopbackAddress } from '../loopback-binds.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+import type { SseAdmissionCaps } from '../daemon-status.js';
+import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 
 let orchestratorFactory:
   | ((runtime: WorkspaceRuntime) => SessionAgentOrchestrator | undefined)
@@ -103,6 +107,8 @@ export interface RegisterSessionAgentRoutesDeps {
   standaloneSessionService?: () =>
     | Pick<StandaloneSessionService, 'resume'>
     | undefined;
+  sseAdmissionCaps?: SseAdmissionCaps;
+  daemonLog?: DaemonLogger;
 }
 
 /**
@@ -166,6 +172,7 @@ export function registerSessionAgentRoutes(
     const orchestrator = ensureSessionAgentOrchestrator({
       workspaceCwd,
       bridge: runtime.bridge,
+      getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
       chainLimit: () => deps.agentChainLimitFor?.(workspaceCwd) ?? 0,
       ...(deps.agentTokenBudgetFor
         ? { tokenBudget: () => deps.agentTokenBudgetFor!(workspaceCwd) }
@@ -317,11 +324,12 @@ export function registerSessionAgentRoutes(
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      // A read never creates an orchestrator: no orchestrator, no runs.
+      // A read never creates an orchestrator. Its snapshot awaits recovery.
       const orchestrator = getSessionAgentOrchestrator(runtime.workspaceCwd);
       try {
         res.json({
           frames: orchestrator ? await orchestrator.snapshot(sessionId) : [],
+          authoritative: orchestrator !== undefined,
         });
       } catch (error) {
         fail(res, error);
@@ -343,6 +351,19 @@ export function registerSessionAgentRoutes(
       res.status(400).json({ error: 'invalid_session_id' });
       return;
     }
+    if (
+      !checkSseAdmission({
+        surface: 'agentEvents',
+        req,
+        res,
+        caps: deps.sseAdmissionCaps,
+        daemonLog: deps.daemonLog,
+        logContext: { sessionId },
+      })
+    ) {
+      return;
+    }
+    countSseStream('agentEvents', req, res);
     res.status(200).set({
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',

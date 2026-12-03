@@ -318,3 +318,321 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
   'live.requirementState.unavailable': '不可用',
   'live.requirementState.checking': '检查中',
 };
+
+export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
+  'live.feed.unsupported': 'Только снимки по запросу',
+  'live.feed.idle': 'Экран готов к звонку',
+  'live.feed.starting': 'Подключение живого экрана…',
+  'live.feed.streaming': 'Живой экран · спрашивайте о том, что видите',
+  'live.feed.stopped': 'Живой экран остановлен',
+  'live.feed.error':
+    'Трансляция экрана не удалась. Поделитесь снова, чтобы повторить.',
+  'live.more': 'Ещё',
+  'live.captions': 'Субтитры',
+  'live.feed.keepOpen':
+    'Держите эту страницу и звонок открытыми для живой демонстрации экрана.',
+  'live.title': 'Live Voice',
+  'live.open': 'Открыть Live Voice',
+  'live.manage': 'Управлять активным Live Voice',
+  'live.readyDescription':
+    'Qwen Live Host и все необходимые разрешения готовы.',
+  'live.setupDescription':
+    'Установите Qwen Live Host и выдайте все разрешения, прежде чем Live Voice сможет запуститься.',
+  'live.noFallback':
+    'Этот демон поддерживает Live Voice только через Qwen Live Host; он никогда не переходит в урезанный режим без Appshot.',
+  'live.shortcutHint': (v) => `Глобальная комбинация: ${v?.shortcut ?? ''}`,
+  'live.browser.connect': 'Говорить в этом браузере',
+  'live.browser.connecting': 'Подключение микрофона…',
+  'live.browser.requirement.host': 'Эта вкладка браузера',
+  'live.browser.level': 'Уровень микрофона',
+  'live.browser.levelMuted': 'Микрофон выключен',
+  'live.browser.levelDropping':
+    'Микрофон работает, но звук не доходит до демона',
+  'live.browser.requirement.runtime': 'Live runtime',
+  'live.browser.takeOver': 'Перехватить в этой вкладке',
+  'live.browser.disconnect': 'Освободить микрофон',
+  'live.browser.setupDescription':
+    'Используйте эту вкладку браузера как микрофон и динамик для Live Voice.',
+  'live.browser.readyDescription':
+    'Эта вкладка — микрофон и динамик для Live Voice.',
+  'live.browser.otherTabDescription':
+    'Другая вкладка Web Shell — микрофон и динамик для Live Voice.',
+  'live.browser.headphonesHint':
+    'Наушники дают лучший результат: ответ не попадает в микрофон.',
+  'live.browser.startScreenShare': 'Поделиться экраном',
+  'live.browser.stopScreenShare': 'Остановить демонстрацию экрана',
+  'live.browser.sharing': 'Экран демонстрируется',
+  'live.browser.sharingNamed': (v) => `${v?.target ?? 'Экран'}`,
+  'live.browser.screenRequested':
+    'Qwen просит увидеть ваш экран. Поделитесь им, чтобы он мог посмотреть.',
+  'live.browser.lookedAtScreen': 'Qwen посмотрел на ваш экран.',
+  'live.browser.closed.occupied':
+    'Другая конечная точка Live Voice уже подключена.',
+  'live.browser.closed.supersededNative':
+    'Qwen Live Host перехватил Live Voice из этой вкладки.',
+  'live.browser.closed.supersededTab':
+    'Другая вкладка Web Shell перехватила Live Voice.',
+  'live.browser.closed.refused':
+    'Live Voice выключен, или этой рабочей области нет доверия.',
+  'live.browser.closed.microphone': 'Не удалось открыть микрофон.',
+  'live.browser.closed.lost': 'Соединение Live Voice потеряно.',
+  'settings.liveShortcut.capture': 'Нажмите комбинацию',
+  'settings.liveShortcut.clear': 'Очистить',
+  'settings.liveShortcut.off': 'Выкл',
+  'settings.liveSetup.title': 'Qwen Live',
+  'settings.liveSetup.experimental': 'Экспериментально',
+  'settings.liveSetup.description':
+    'Говорите с Qwen с любого места на этом Mac с Realtime-голосом, Appshot и передачей задач.',
+  'settings.liveSetup.browserDescription':
+    'Говорите с Qwen с Realtime-голосом и передачей задач, используя этот браузер как микрофон и динамик.',
+  'settings.liveSetup.enable': 'Включить Qwen Live',
+  'settings.liveSetup.apiKey': 'Ключ DashScope Realtime API',
+  'settings.liveSetup.apiKeyPlaceholder': 'Введите ключ DashScope API',
+  'settings.liveSetup.apiKeyReplace': 'Введите новый ключ, чтобы заменить',
+  'settings.liveSetup.keyFromModel':
+    'Выбранная модель использует API-ключ из конфигурации её провайдера.',
+  'settings.liveSetup.keyFromEnv': (v) =>
+    `Читается из переменной окружения ${v?.env ?? ''} выбранной модели.`,
+  'settings.liveSetup.keyFromEnvMissing': (v) =>
+    `Выбранная модель читает ключ из ${v?.env ?? ''}, которая не задана в окружении демона.`,
+  'settings.liveSetup.model': 'Realtime-модель',
+  'settings.liveSetup.modelHint':
+    'Выберите «Другой id модели…», чтобы использовать любую Realtime-модель.',
+  'settings.liveSetup.modelCustom': 'Другой id модели…',
+  'settings.liveSetup.endpoint': 'Realtime-эндпоинт',
+  'settings.liveSetup.endpointUnchanged':
+    'Без изменений — оставить сохранённый эндпоинт',
+  'settings.liveSetup.endpointHint':
+    'Совместимый с OpenAI base URL региона вашего ключа или выделенного домена. Очистите поле, чтобы использовать значение по умолчанию (Пекин).',
+  'settings.liveSetup.endpointFromRoute':
+    'Следует base URL маршрута выбранной модели в modelProviders.',
+  'settings.liveSetup.voice': 'Голос',
+  'settings.liveSetup.voiceHint':
+    'Имя голоса выбранной модели. Проверяется у провайдера, когда Live Voice включён.',
+  'settings.liveSetup.appliesNextCall': 'Применится к следующему звонку.',
+  'settings.liveSetup.configured': 'Настроено',
+  'settings.liveSetup.notConfigured': 'Обязательно',
+  'settings.liveSetup.save': 'Сохранить',
+  'settings.liveSetup.removeKey': 'Удалить ключ',
+  'settings.liveSetup.shortcut': 'Глобальная комбинация',
+  'settings.liveSetup.host': 'Qwen Live Host',
+  'settings.liveSetup.openHost': 'Открыть Host',
+  'settings.liveSetup.retry': 'Повторить',
+  'settings.liveSetup.permission.microphone': 'Микрофон',
+  'settings.liveSetup.permission.accessibility': 'Универсальный доступ',
+  'settings.liveSetup.permission.screenRecording': 'Запись экрана',
+  'settings.liveSetup.permissionHint':
+    'Завершите ожидающие запросы разрешений в Qwen Live Host. Live недоступен, пока все разрешения не будут готовы.',
+  'settings.liveSetup.requirement.ready': 'Готово',
+  'settings.liveSetup.requirement.missing': 'Отсутствует',
+  'settings.liveSetup.requirement.denied': 'Не разрешено',
+  'settings.liveSetup.requirement.unavailable': 'Недоступно',
+  'settings.liveSetup.requirement.checking': 'Проверка',
+  'settings.liveSetup.install.missing': 'Ожидание установки',
+  'settings.liveSetup.install.checking': 'Проверка установки…',
+  'settings.liveSetup.install.downloading': 'Загрузка подписанного Host…',
+  'settings.liveSetup.install.verifying':
+    'Проверка подписи и контрольной суммы…',
+  'settings.liveSetup.install.installing': 'Установка…',
+  'settings.liveSetup.install.launching': 'Открытие Host…',
+  'settings.liveSetup.install.installed': 'Установлено',
+  'settings.liveSetup.install.error': 'Установка требует внимания',
+  'settings.liveSetup.confirmTitle': 'Включить экспериментальный Qwen Live?',
+  'settings.liveSetup.confirmDescription':
+    'Qwen Code скачает, проверит, установит и откроет подписанное приложение Qwen Live Host. Затем macOS попросит доступ к микрофону, универсальному доступу и записи экрана.',
+  'settings.liveSetup.conflict':
+    'Настройки изменились в другом месте, пока вы редактировали. Черновик не сохранён. Загрузите последние настройки и проверьте изменения перед сохранением.',
+  'settings.liveSetup.reloadSettings':
+    'Отбросить черновик и загрузить последние настройки',
+  'settings.liveSetup.keyRemovalPending': 'Ключ будет удалён при сохранении',
+  'settings.liveSetup.undoRemoveKey': 'Отменить удаление',
+  'settings.liveSetup.cancel': 'Отмена',
+  'settings.liveSetup.confirm': 'Включить и установить',
+  'live.refresh': 'Обновить статус',
+  'live.startOrResume': 'Начать или продолжить',
+  'live.newConversation': 'Новый разговор',
+  'live.stop': 'Остановить Live',
+  'live.muteInput': 'Выключить микрофон',
+  'live.unmuteInput': 'Включить микрофон',
+  'live.muteOutput': 'Выключить динамик',
+  'live.unmuteOutput': 'Включить динамик',
+  'live.state.unavailable': 'Голосовой чат недоступен',
+  'live.state.idle': 'Готов к голосовому чату',
+  'live.state.starting': 'Подготовка голосового чата…',
+  'live.state.listening': 'Слушает',
+  'live.state.thinking': 'Думает',
+  'live.state.speaking': 'Говорит',
+  'live.state.stopping': 'Остановка…',
+  'live.state.error': 'Голосовой чат остановлен',
+  'live.requirement.host': 'Qwen Live Host',
+  'live.requirement.microphone': 'Микрофон',
+  'live.requirement.accessibility': 'Универсальный доступ',
+  'live.requirement.screenRecording': 'Запись экрана',
+  'live.requirement.audioInput': 'Аудиовход',
+  'live.requirement.audioOutput': 'Аудиовыход',
+  'live.requirement.globalShortcut': 'Глобальная комбинация',
+  'live.requirement.appshot': 'Appshot',
+  'live.requirement.provider': 'Realtime-провайдер',
+  'live.requirementState.ready': 'Готово',
+  'live.requirementState.missing': 'Отсутствует',
+  'live.requirementState.denied': 'Не разрешено',
+  'live.requirementState.unavailable': 'Недоступно',
+  'live.requirementState.checking': 'Проверка',
+};
+
+export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
+  'live.feed.unsupported': 'لقطات عند الطلب فقط',
+  'live.feed.idle': 'الشاشة جاهزة لمكالمتك',
+  'live.feed.starting': 'جارٍ توصيل الشاشة المباشرة…',
+  'live.feed.streaming': 'شاشة مباشرة · اسأل عما تراه',
+  'live.feed.stopped': 'توقفت الشاشة المباشرة',
+  'live.feed.error': 'فشل بث الشاشة. شارك مجدداً للمحاولة مرة أخرى.',
+  'live.more': 'المزيد',
+  'live.captions': 'الترجمة النصية',
+  'live.feed.keepOpen':
+    'أبقِ هذه الصفحة والمكالمة مفتوحتين لمشاركة الشاشة المباشرة.',
+  'live.title': 'الصوت المباشر',
+  'live.open': 'فتح الصوت المباشر',
+  'live.manage': 'إدارة الصوت المباشر النشط',
+  'live.readyDescription': 'Qwen Live Host وجميع الأذونات المطلوبة جاهزة.',
+  'live.setupDescription':
+    'ثبّت Qwen Live Host وأكمل كل الأذونات قبل بدء الصوت المباشر.',
+  'live.noFallback':
+    'يدعم هذا الخادم الخفي الصوت المباشر عبر Qwen Live Host فقط؛ ولا يتراجع أبداً إلى وضع مختصر دون Appshot.',
+  'live.shortcutHint': (v) => `الاختصار العام: ${v?.shortcut ?? ''}`,
+  'live.browser.connect': 'تحدّث في هذا المتصفح',
+  'live.browser.connecting': 'جارٍ توصيل الميكروفون…',
+  'live.browser.requirement.host': 'تبويب المتصفح هذا',
+  'live.browser.level': 'مستوى الميكروفون',
+  'live.browser.levelMuted': 'الميكروفون مكتوم',
+  'live.browser.levelDropping':
+    'الميكروفون يعمل، لكن الصوت لا يصل إلى الخادم الخفي',
+  'live.browser.requirement.runtime': 'بيئة التشغيل المباشر',
+  'live.browser.takeOver': 'الاستلام في هذا التبويب',
+  'live.browser.disconnect': 'تحرير الميكروفون',
+  'live.browser.setupDescription':
+    'استخدم تبويب المتصفح هذا كميكروفون ومكبر صوت للصوت المباشر.',
+  'live.browser.readyDescription':
+    'هذا التبويب هو الميكروفون ومكبر الصوت للصوت المباشر.',
+  'live.browser.otherTabDescription':
+    'تبويب Web Shell آخر يعمل كميكروفون ومكبر صوت للصوت المباشر.',
+  'live.browser.headphonesHint':
+    'توفر سماعات الرأس أفضل نتيجة: فهي تمنع عودة الرد إلى الميكروفون.',
+  'live.browser.startScreenShare': 'مشاركة الشاشة',
+  'live.browser.stopScreenShare': 'إيقاف مشاركة الشاشة',
+  'live.browser.sharing': 'تمت مشاركة الشاشة',
+  'live.browser.sharingNamed': (v) => `${v?.target ?? 'الشاشة'}`,
+  'live.browser.screenRequested':
+    'طلب Qwen رؤية شاشتك. شارك شاشة ليتمكن من النظر إليها.',
+  'live.browser.lookedAtScreen': 'نظر Qwen إلى شاشتك.',
+  'live.browser.closed.occupied': 'نقطة نهاية صوت مباشر أخرى متصلة بالفعل.',
+  'live.browser.closed.supersededNative':
+    'استلم Qwen Live Host الصوت المباشر من هذا التبويب.',
+  'live.browser.closed.supersededTab':
+    'استلم تبويب Web Shell آخر الصوت المباشر.',
+  'live.browser.closed.refused':
+    'الصوت المباشر متوقف، أو مساحة العمل هذه غير موثوقة.',
+  'live.browser.closed.microphone': 'تعذر فتح الميكروفون.',
+  'live.browser.closed.lost': 'فُقد اتصال الصوت المباشر.',
+  'settings.liveShortcut.capture': 'اضغط الاختصار',
+  'settings.liveShortcut.clear': 'مسح',
+  'settings.liveShortcut.off': 'متوقف',
+  'settings.liveSetup.title': 'Qwen Live',
+  'settings.liveSetup.experimental': 'تجريبي',
+  'settings.liveSetup.description':
+    'تحدث إلى Qwen من أي مكان على جهاز Mac هذا عبر الصوت الفوري وAppshot وتسليم المهام.',
+  'settings.liveSetup.browserDescription':
+    'تحدث إلى Qwen عبر الصوت الفوري وتسليم المهام باستخدام هذا المتصفح كميكروفون ومكبر صوت.',
+  'settings.liveSetup.enable': 'تفعيل Qwen Live',
+  'settings.liveSetup.apiKey': 'مفتاح DashScope Realtime API',
+  'settings.liveSetup.apiKeyPlaceholder': 'أدخل مفتاح DashScope API',
+  'settings.liveSetup.apiKeyReplace': 'أدخل مفتاحاً جديداً لاستبداله',
+  'settings.liveSetup.keyFromModel':
+    'يستخدم النموذج المحدد مفتاح API من تهيئة مزوّد النموذج الخاص به.',
+  'settings.liveSetup.keyFromEnv': (v) =>
+    `يُقرأ من متغير البيئة ${v?.env ?? ''} للنموذج المحدد.`,
+  'settings.liveSetup.keyFromEnvMissing': (v) =>
+    `يقرأ النموذج المحدد مفتاحه من ${v?.env ?? ''}، وهو غير مضبوط في بيئة الخادم الخفي.`,
+  'settings.liveSetup.model': 'نموذج Realtime',
+  'settings.liveSetup.modelHint':
+    'اختر “معرّف نموذج آخر…” لاستخدام أي نموذج Realtime.',
+  'settings.liveSetup.modelCustom': 'معرّف نموذج آخر…',
+  'settings.liveSetup.endpoint': 'نقطة نهاية Realtime',
+  'settings.liveSetup.endpointUnchanged':
+    'دون تغيير — الاحتفاظ بنقطة النهاية المحفوظة',
+  'settings.liveSetup.endpointHint':
+    'العنوان الأساسي المتوافق مع OpenAI لمنطقة مفتاحك أو نطاقك المخصص. امسح الحقل لاستخدام الافتراضي (بكين).',
+  'settings.liveSetup.endpointFromRoute':
+    'يتبع العنوان الأساسي لمسار modelProviders الخاص بالنموذج المحدد.',
+  'settings.liveSetup.voice': 'الصوت',
+  'settings.liveSetup.voiceHint':
+    'اسم صوت للنموذج المحدد. يتم التحقق منه مع المزوّد عند تشغيل Live Voice.',
+  'settings.liveSetup.appliesNextCall': 'ينطبق على المكالمة التالية.',
+  'settings.liveSetup.configured': 'مهيأ',
+  'settings.liveSetup.notConfigured': 'مطلوب',
+  'settings.liveSetup.save': 'حفظ',
+  'settings.liveSetup.removeKey': 'إزالة المفتاح',
+  'settings.liveSetup.shortcut': 'الاختصار العام',
+  'settings.liveSetup.host': 'Qwen Live Host',
+  'settings.liveSetup.openHost': 'فتح Host',
+  'settings.liveSetup.retry': 'إعادة المحاولة',
+  'settings.liveSetup.permission.microphone': 'الميكروفون',
+  'settings.liveSetup.permission.accessibility': 'إمكانية الوصول',
+  'settings.liveSetup.permission.screenRecording': 'تسجيل الشاشة',
+  'settings.liveSetup.permissionHint':
+    'أكمل أي مطالبات أذونات معلقة في Qwen Live Host. يبقى البث المباشر غير متاح حتى تجهز جميع الأذونات.',
+  'settings.liveSetup.requirement.ready': 'جاهز',
+  'settings.liveSetup.requirement.missing': 'مفقود',
+  'settings.liveSetup.requirement.denied': 'غير مسموح',
+  'settings.liveSetup.requirement.unavailable': 'غير متوفر',
+  'settings.liveSetup.requirement.checking': 'جارٍ الفحص',
+  'settings.liveSetup.install.missing': 'في انتظار التثبيت',
+  'settings.liveSetup.install.checking': 'جارٍ فحص التثبيت…',
+  'settings.liveSetup.install.downloading': 'جارٍ تنزيل Host الموقّع…',
+  'settings.liveSetup.install.verifying':
+    'جارٍ التحقق من التوقيع والمجموع الاختباري…',
+  'settings.liveSetup.install.installing': 'جارٍ التثبيت…',
+  'settings.liveSetup.install.launching': 'جارٍ فتح Host…',
+  'settings.liveSetup.install.installed': 'مثبّت',
+  'settings.liveSetup.install.error': 'الإعداد يتطلب انتباهاً',
+  'settings.liveSetup.confirmTitle': 'تفعيل Qwen Live التجريبي؟',
+  'settings.liveSetup.confirmDescription':
+    'سيقوم Qwen Code بتنزيل تطبيق Qwen Live Host الموقّع والتحقق منه وتثبيته وفتحه. سيطلب منك macOS بعد ذلك منح أذونات الميكروفون وإمكانية الوصول وتسجيل الشاشة.',
+  'settings.liveSetup.conflict':
+    'تغيّرت الإعدادات من مكان آخر أثناء تعديلك. لم تُحفظ مسودتك. حمّل أحدث الإعدادات وراجع تغييراتك قبل الحفظ.',
+  'settings.liveSetup.reloadSettings': 'تجاهل المسودة وتحميل أحدث الإعدادات',
+  'settings.liveSetup.keyRemovalPending': 'ستتم إزالة المفتاح عند الحفظ',
+  'settings.liveSetup.undoRemoveKey': 'تراجع عن الإزالة',
+  'settings.liveSetup.cancel': 'إلغاء',
+  'settings.liveSetup.confirm': 'تفعيل وتثبيت',
+  'live.refresh': 'تحديث الحالة',
+  'live.startOrResume': 'بدء أو استئناف',
+  'live.newConversation': 'محادثة جديدة',
+  'live.stop': 'إيقاف البث المباشر',
+  'live.muteInput': 'كتم الميكروفون',
+  'live.unmuteInput': 'إلغاء كتم الميكروفون',
+  'live.muteOutput': 'كتم مكبر الصوت',
+  'live.unmuteOutput': 'إلغاء كتم مكبر الصوت',
+  'live.state.unavailable': 'المحادثة الصوتية غير متاحة',
+  'live.state.idle': 'جاهز للمحادثة الصوتية',
+  'live.state.starting': 'جارٍ تحضير المحادثة الصوتية…',
+  'live.state.listening': 'يستمع',
+  'live.state.thinking': 'يفكّر',
+  'live.state.speaking': 'يتحدث',
+  'live.state.stopping': 'جارٍ الإيقاف…',
+  'live.state.error': 'توقفت المحادثة الصوتية',
+  'live.requirement.host': 'Qwen Live Host',
+  'live.requirement.microphone': 'الميكروفون',
+  'live.requirement.accessibility': 'إمكانية الوصول',
+  'live.requirement.screenRecording': 'تسجيل الشاشة',
+  'live.requirement.audioInput': 'إدخال الصوت',
+  'live.requirement.audioOutput': 'إخراج الصوت',
+  'live.requirement.globalShortcut': 'الاختصار العام',
+  'live.requirement.appshot': 'Appshot',
+  'live.requirement.provider': 'مزوّد Realtime',
+  'live.requirementState.ready': 'جاهز',
+  'live.requirementState.missing': 'مفقود',
+  'live.requirementState.denied': 'غير مسموح',
+  'live.requirementState.unavailable': 'غير متوفر',
+  'live.requirementState.checking': 'جارٍ الفحص',
+};

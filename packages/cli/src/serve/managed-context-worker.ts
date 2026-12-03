@@ -99,6 +99,7 @@ import {
 import {
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   registerManagedMcpRoutes,
 } from './managed-mcp-routes.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
@@ -123,6 +124,7 @@ export const MANAGED_CONTEXT_WORKER_ROUTES = Object.freeze([
   WORKSPACE_ACTIVATION_ROUTE,
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   MANAGED_HOOK_WORKER_ROUTE,
   MANAGED_SHELL_WORKER_ROUTE,
   MANAGED_MONITOR_WORKER_ROUTE,
@@ -324,7 +326,7 @@ export function registerManagedContextRoutes(
   remotePublishers?: ManagedShellPublisherRegistry,
   mount = new ManagedContextMount(bootDocument.mountRoot),
   ledger?: ManagedRuntimeLedger,
-  sshForegroundOnly = false,
+  transport?: 'ssh' | 'external',
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
   if (isCsiFilesCapability(boot.capabilityDigest))
@@ -378,7 +380,8 @@ export function registerManagedContextRoutes(
         directory: processDirectory,
       })
     : undefined;
-  const foregroundOnly = sshForegroundOnly && !extensionConfiguration;
+  const foregroundOnly = transport !== undefined && !extensionConfiguration;
+  const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const activations = new WorkspaceActivations();
   const publisherMode = resolveManagedShellPublisherMode({
     capabilityDigest: boot.capabilityDigest,
@@ -612,9 +615,9 @@ export function registerManagedContextRoutes(
     backgroundSupervisor,
     backgroundRegistry,
     monitorRegistry,
-    { ledger, sshForegroundOnly },
+    { ledger, sshForegroundOnly: shellForegroundOnly },
   );
-  if (!sshForegroundOnly) {
+  if (!shellForegroundOnly) {
     registerManagedShellRoutes(
       app,
       boot,
@@ -629,6 +632,7 @@ export function registerManagedContextRoutes(
     for (const route of [
       MANAGED_MCP_WORKER_ROUTE,
       MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+      MANAGED_MCP_RECLAIM_WORKER_ROUTE,
       MANAGED_HOOK_WORKER_ROUTE,
       MANAGED_SHELL_WORKER_ROUTE,
       MANAGED_MONITOR_WORKER_ROUTE,
@@ -677,7 +681,7 @@ export function registerManagedContextRoutes(
             isActive,
           };
     },
-    sshForegroundOnly,
+    shellForegroundOnly,
   );
 
   if (extensionConfiguration && mcp && hooks && extensionProcesses) {
@@ -708,6 +712,9 @@ export function registerManagedContextRoutes(
       ReturnType<typeof stageManagedExtensionManifests>
     >();
     extensionRuntime = new ManagedExtensionRuntime({
+      agentsEnabled:
+        transport !== 'external' ||
+        extensionConfiguration.mode !== 'developer-process-group',
       directory: configurationDirectory,
       executionMode: extensionConfiguration.mode,
       ownerJournalId: extensionProcesses.journalId,

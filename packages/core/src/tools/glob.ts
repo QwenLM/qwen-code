@@ -29,6 +29,7 @@ import { ToolErrorType } from './tool-error.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import {
   searchGlobDirectory,
   type GlobDirectorySearch,
@@ -91,10 +92,16 @@ function renderGlobMatches(
 ): GlobListing {
   const { pattern, searchLocationDescription, fileLimit, hitCollectionLimit } =
     options;
+  // Code-mode callers read the path list from `codeModeData`, not from the
+  // display text, so every listing carries it.
+  const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
   if (paths.length === 0) {
     return {
       llmContent: `No files found matching pattern "${pattern}" ${searchLocationDescription}`,
       returnDisplay: 'No files found',
+      ...(codeMode && {
+        codeModeData: { paths: [], truncated: hitCollectionLimit },
+      }),
     };
   }
   const shown = paths.slice(0, fileLimit);
@@ -114,6 +121,9 @@ function renderGlobMatches(
     resultFilePaths: shown,
     collectedFilePaths: paths,
     globListingOptions: options,
+    ...(codeMode && {
+      codeModeData: { paths: shown, truncated },
+    }),
   };
 }
 
@@ -398,6 +408,7 @@ class GlobToolInvocation extends BaseToolInvocation<
  */
 export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
   static readonly Name = ToolNames.GLOB;
+  override readonly codeModeResultKind = 'paths';
 
   constructor(
     private config: Config,
