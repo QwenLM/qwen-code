@@ -56,7 +56,10 @@ public final class ManagedSchemaContract {
                     "ma_client_files_request",
                     "ma_terminal_ticket",
                     "ma_harness_request",
-                    "ma_harness_contract");
+                    "ma_harness_contract",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request");
 
     private ManagedSchemaContract() {}
 
