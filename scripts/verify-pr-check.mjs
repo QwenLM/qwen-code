@@ -1592,30 +1592,58 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       );
     }
     if (boundaryMode === 'bwrap') {
-      // A negation exempts only the claim it governs, never the whole clause:
-      // "Ran inside a Docker container with no network access" affirms a
-      // container boundary while negating something unrelated. The governing
-      // cue is the last one before the claim and its scope ends at the next
-      // preposition or conjunction, so a noun-phrase modifier ("no Docker
-      // container image") stays exempt while a second claim ("not inside a VM
-      // with a Docker container image") does not.
+      // A negation exempts only the claim it governs, never the whole clause.
+      // For a claim introduced by its own execution preposition the scope is
+      // fail-closed: only verbs and articles may intervene, so a completed
+      // noun phrase ("without network access inside a Docker container") ends
+      // it. A bare noun-phrase claim ("no Docker container image") keeps its
+      // modifiers, and its scope ends at the next preposition or conjunction.
       const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
       const scopeBreak =
         /\b(?:in|on|inside|within|using|via|with|and|but|or)\b/i;
-      const governed = (prefix) => {
+      const governsAcross = new Set([
+        'ran',
+        'run',
+        'running',
+        'executed',
+        'used',
+        'using',
+        'was',
+        'were',
+        'is',
+        'are',
+        'be',
+        'been',
+        'a',
+        'an',
+        'the',
+        'any',
+        'some',
+      ]);
+      const governed = (prefix, matchText) => {
         let last = null;
         for (const m of prefix.matchAll(cue)) last = m;
         if (!last) return false;
-        return !scopeBreak.test(prefix.slice(last.index + last[0].length));
+        const between = prefix.slice(last.index + last[0].length);
+        if (/^(?:in|on|inside|within|using|via)\b/i.test(matchText)) {
+          return between
+            .trim()
+            .toLowerCase()
+            .split(/\s+/)
+            .filter(Boolean)
+            .every((word) => governsAcross.has(word));
+        }
+        return !scopeBreak.test(between);
       };
       const claim =
-        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
+        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
       const hasContradictoryClause = content
         .split(/[,;()—–]|:\s+|\.\s+/)
         .some((clause) => {
           const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
           for (const match of stripped.matchAll(claim)) {
-            if (!governed(stripped.slice(0, match.index))) return true;
+            if (!governed(stripped.slice(0, match.index), match[0]))
+              return true;
           }
           return false;
         });

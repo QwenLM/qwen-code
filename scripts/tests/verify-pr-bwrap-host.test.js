@@ -499,6 +499,18 @@ describe('verify-pr-bwrap-host unit tests', () => {
         hostHome: join(root, 'missing-explicit-home'),
       }),
     ).toThrow(/sensitive host path/);
+    // R8-1: a home of '/' would make every absolute path "inside a protected
+    // home", silently disabling the sibling-home refusal, so it fails closed.
+    expect(() =>
+      buildBwrapLaunchPlan({
+        runId: 'bw-root-home',
+        prCloneDir: prClone,
+        artifactDir: artifact,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        hostHome: '/',
+      }),
+    ).toThrow(/host home directory resolves to the filesystem root/);
     expect(() =>
       buildBwrapLaunchPlan({
         runId: 'bw-bad-proxy-overlap',

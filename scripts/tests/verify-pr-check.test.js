@@ -7067,6 +7067,9 @@ describe('bwrap lightweight backend contract', () => {
       'not inside a VM with a Docker container image.',
       // Every clause is examined, not just the first.
       'bwrap sandbox on this host; ran inside a Docker container.',
+      // R8-2: a completed noun phrase ends the negation's scope, so the later
+      // prepositional claim is affirmed even though the line also names bwrap.
+      'bwrap sandbox without network access inside a Docker container.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
@@ -7113,6 +7116,9 @@ describe('bwrap lightweight backend contract', () => {
       // negation's scope (regression controls for the narrowed exemption).
       'bwrap sandbox; no Docker container image was used.',
       'bwrap sandbox; no base container image was pulled.',
+      // R8-2: a host toolchain reference is not a container image claim; the
+      // image tag must be introduced by an execution preposition.
+      'bwrap sandbox using the host node:22 toolchain.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({

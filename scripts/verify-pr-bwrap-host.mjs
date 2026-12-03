@@ -626,7 +626,16 @@ function getTempRoots() {
 function resolveProtectedHomes(hostHome) {
   const homes = [];
   const addUnique = (p) => {
-    if (p && !homes.includes(p)) homes.push(p);
+    if (!p) return;
+    // A home of '/' makes every absolute path "inside a protected home", so
+    // the sibling-home refusal below becomes unreachable and a sibling home
+    // is bound read-write instead of refused.
+    if (isFilesystemRoot(p)) {
+      throw new Error(
+        'cannot enforce sensitive host path boundary: host home directory resolves to the filesystem root',
+      );
+    }
+    if (!homes.includes(p)) homes.push(p);
   };
   if (hostHome === null) {
     const candidateHome = homedir();
@@ -635,26 +644,30 @@ function resolveProtectedHomes(hostHome) {
         'cannot enforce sensitive host path boundary: host home directory is unset or non-absolute',
       );
     }
+    let resolvedHome;
     try {
-      addUnique(realpathSync(candidateHome));
+      resolvedHome = realpathSync(candidateHome);
     } catch (error) {
       throw new Error(
         `cannot enforce sensitive host path boundary: host home directory unreadable (${error.code ?? 'ENOENT'}): ${candidateHome}`,
       );
     }
+    addUnique(resolvedHome);
   } else if (typeof hostHome === 'string' && hostHome !== '') {
     if (!isAbsolute(hostHome)) {
       throw new Error(
         `cannot enforce sensitive host path boundary: hostHome must be an absolute path: ${hostHome}`,
       );
     }
+    let resolvedHome;
     try {
-      addUnique(realpathSync(hostHome));
+      resolvedHome = realpathSync(hostHome);
     } catch (error) {
       throw new Error(
         `cannot enforce sensitive host path boundary: hostHome unreadable (${error.code ?? 'ENOENT'}): ${hostHome}`,
       );
     }
+    addUnique(resolvedHome);
   } else {
     throw new Error(
       'cannot enforce sensitive host path boundary: hostHome must be null or a non-empty absolute path',
@@ -667,7 +680,8 @@ function resolveProtectedHomes(hostHome) {
     }
   } catch {
     // Containers without a /etc/passwd entry for the current UID rely on the
-    // validated primary home above.
+    // validated primary home above. A passwd home of '/' is dropped here for
+    // the same reason: keeping it would disable the sibling-home refusal.
   }
   return homes;
 }
