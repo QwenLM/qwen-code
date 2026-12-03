@@ -98,7 +98,6 @@ function registryWith(
 
 describe('CodeModeOnly exposure', () => {
   const directTools = [
-    'tool_search',
     'ask_user_question',
     'agent',
     'enter_plan_mode',
@@ -162,7 +161,7 @@ describe('CodeModeOnly exposure', () => {
   );
 
   it('keeps tool_call hidden and exec non-nestable', () => {
-    for (const name of ['tool_call']) {
+    for (const name of ['tool_call', 'tool_search']) {
       expect(getToolExposure(name)).toBe('hidden');
       expect(isCodeModeToolCallAllowed(name, 'model')).toBe(false);
       expect(isCodeModeToolCallAllowed(name, 'code_mode')).toBe(false);
@@ -204,7 +203,8 @@ describe('CodeModeOnly exposure', () => {
 
     expect(directRegistry.getAllToolNames()).not.toContain('exec');
     expect(codeModeRegistry.getAllToolNames()).toContain('exec');
-    expect(codeModeRegistry.getAllToolNames()).toContain('tool_search');
+    expect(codeModeRegistry.getAllToolNames()).not.toContain('tool_search');
+    expect(directRegistry.getAllToolNames()).toContain('tool_search');
   });
 
   it('keeps Direct declarations unchanged', () => {
@@ -232,7 +232,6 @@ describe('CodeModeOnly exposure', () => {
       'agent',
       'ask_user_question',
       'exec',
-      'tool_search',
     ]);
     const exec = declarations.find((item) => item.name === 'exec');
     expect(exec?.description).toContain('tools.read_file');
@@ -308,7 +307,6 @@ describe('CodeModeOnly exposure', () => {
     ]);
     for (const fragment of [
       'tools.z_tool(args: { "count": number })',
-      'tools.a_tool(args: { "query": string })',
       'ImageContent',
       'truncated?: boolean',
       'generatedImage',
@@ -322,7 +320,7 @@ describe('CodeModeOnly exposure', () => {
     expect(buildExecDescription(first)).not.toContain('text(result.value)');
   });
 
-  it('keeps deferred tool schemas when search is unavailable', () => {
+  it('provides deferred signatures and complete input constraints inside the runtime', async () => {
     const deferredPlan = planCodeModeBindings(
       [
         new MockTool({
@@ -331,7 +329,7 @@ describe('CodeModeOnly exposure', () => {
           params: {
             type: 'object',
             properties: {
-              url: { type: 'string' },
+              url: { type: 'string', minLength: 5 },
               depth: { type: 'integer' },
             },
             required: ['url'],
@@ -342,12 +340,19 @@ describe('CodeModeOnly exposure', () => {
     );
     const description = buildExecDescription(deferredPlan);
 
-    expect(deferredPlan.bindings[0]?.deferred).toBe(true);
-    expect(description).toContain(
-      'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
-    );
-    expect(description).not.toContain('mcp__server__fetch(args: Record');
-    expect(description).toContain('"deferred":true');
+    expect(description).not.toContain('mcp__server__fetch');
+    const result = await runWith('text(ALL_TOOLS[0])', deferredPlan, vi.fn());
+    expect(JSON.parse(result.output)).toMatchObject({
+      jsName: 'mcp__server__fetch',
+      deferred: true,
+      signature: expect.stringContaining(
+        'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
+      ),
+      parametersJsonSchema: {
+        required: ['url'],
+        properties: { url: { minLength: 5 } },
+      },
+    });
   });
 
   it('omits deferred metadata while retaining callable bindings and stable declarations', () => {
@@ -371,7 +376,7 @@ describe('CodeModeOnly exposure', () => {
     const before = registry.getFunctionDeclarations();
     const description = before.find((d) => d.name === 'exec')!.description!;
     expect(description).toContain('tools.read_file(args:');
-    expect(description).toContain('tool_search');
+    expect(description).toContain('ALL_TOOLS.filter');
     expect(description).not.toContain('remote_lookup');
     expect(description).not.toContain('PRIVATE_DEFERRED_DESCRIPTION');
     expect(
@@ -384,7 +389,7 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getFunctionDeclarations()).toEqual(before);
     const scoped = registry.getFunctionDeclarationsFiltered(['remote_lookup']);
     expect(scoped.map((d) => d.name)).toEqual(['exec']);
-    expect(scoped[0].description).toContain('tools.remote_lookup(args:');
+    expect(scoped[0].description).not.toContain('tools.remote_lookup(args:');
     expect(scoped[0].description).not.toContain('tools.read_file(args:');
   });
 
@@ -430,6 +435,28 @@ describe('CodeModeOnly exposure', () => {
 });
 
 describe('code mode protocol', () => {
+  it('can inspect a large schema with a literal __proto__ property inside the host', async () => {
+    const toolPlan = plan('lookup');
+    toolPlan.bindings[0]!.parametersJsonSchema = {
+      type: 'object',
+      properties: {
+        ['__proto__']: {
+          type: 'string',
+          description: 'x'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES),
+        },
+      },
+    };
+    const result = await runWith(
+      'const fields = ALL_TOOLS[0].parametersJsonSchema.properties; text([Object.keys(fields), fields.__proto__.description.length]);',
+      toolPlan,
+      vi.fn(),
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['__proto__'],
+      CODE_MODE_MAX_CONTROL_FRAME_BYTES,
+    ]);
+  });
+
   it('allows large completion media without widening control messages', () => {
     const data = 'A'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES);
     const complete: HostMessage = {
@@ -549,6 +576,8 @@ describe('isolated code mode host', () => {
           jsName: 'echo',
           description: 'echo description',
           deferred: false,
+          signature: 'tools.echo(args: {  }): Promise<CodeModeToolResult>;',
+          parametersJsonSchema: { type: 'object' },
         },
       ],
     });
