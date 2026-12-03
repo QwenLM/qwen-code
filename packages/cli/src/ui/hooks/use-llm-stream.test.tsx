@@ -9942,20 +9942,31 @@ describe('useLlmStream', () => {
         });
         const withholdToolResults = vi.fn().mockReturnValue(new Set());
         client.getChat.mockReturnValue({ withholdToolResults });
-        mockSendMessageStream.mockImplementationOnce(async function* (
-          _parts,
-          signal: AbortSignal,
-          _promptId,
-          options: { onModelRequestDispatched?: () => void },
-        ) {
-          if (stage === 'after dispatch') options.onModelRequestDispatched?.();
-          markOpened();
-          if (!signal.aborted) {
-            await new Promise<void>((resolve) =>
-              signal.addEventListener('abort', () => resolve(), { once: true }),
-            );
-          }
-        });
+        mockSendMessageStream.mockImplementationOnce(
+          (
+            _parts,
+            signal: AbortSignal,
+            _promptId,
+            options: { onModelRequestDispatched?: () => void },
+          ): AsyncIterableIterator<never> => ({
+            [Symbol.asyncIterator]() {
+              return this;
+            },
+            async next() {
+              if (stage === 'after dispatch')
+                options.onModelRequestDispatched?.();
+              markOpened();
+              if (!signal.aborted) {
+                await new Promise<void>((resolve) =>
+                  signal.addEventListener('abort', () => resolve(), {
+                    once: true,
+                  }),
+                );
+              }
+              return { done: true, value: undefined };
+            },
+          }),
+        );
         await act(async () => {
           const settlement = getLastOnComplete()?.(completed);
           await opened;
