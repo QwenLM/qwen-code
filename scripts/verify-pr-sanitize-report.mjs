@@ -5,36 +5,37 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isEntryPoint } from './lib/entry-point.js';
+import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
-const NAMED_ENTITIES = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-};
+const md = new MarkdownIt({ html: true, linkify: false });
+const mdLinkify = new MarkdownIt({ html: true, linkify: true });
+
+const EXTERNAL_URL_RE = /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g;
+const GFM_AUTOLINK_HEAD_RE = /(https?|ftp):\/\/|(www)\.|(mailto|xmpp):/gi;
+const HTML_ENTITY_HEAD_RE =
+  /&(?=#\d+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)/g;
+const HTML_AT_ENTITY_RE =
+  /@|&#0*64;?(?![0-9])|&#[xX]0*40;?(?![0-9a-fA-F])|&commat;/gi;
+const HTML_AT_ENTITY_TEST_RE =
+  /@|&#0*64;?(?![0-9])|&#[xX]0*40;?(?![0-9a-fA-F])|&commat;/i;
+const INVISIBLE_WS_RE = /[\s\u00a0\u200b-\u200d\ufeff]+/g;
+const ASCII_PUNCT_RE = /\\(?=[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]|$)/g;
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function normalizeLabel(s) {
-  return s.trim().toLowerCase().replace(/\s+/g, ' ');
+function breakComments(s) {
+  return s.replace(/<!--/g, '&lt;!\\-\\-');
 }
 
-function unescapeCommonMark(s) {
-  return s
-    .replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1')
-    .replace(/&(amp|lt|gt|quot|apos);/g, (_, n) => NAMED_ENTITIES[n])
-    .replace(/&#(\d+);/g, (m, d) => {
-      const cp = Number(d);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-    })
-    .replace(/&#[xX]([0-9a-fA-F]+);/g, (m, h) => {
-      const cp = parseInt(h, 16);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-    });
+function defuseAtPlain(s) {
+  return s.replace(/@/g, '@&#8203;');
+}
+
+function defuseAtHtml(s) {
+  return s.replace(HTML_AT_ENTITY_RE, '@&#8203;');
 }
 
 function parseManifest(manifestText) {
@@ -51,10 +52,6 @@ function parseManifest(manifestText) {
       ? rel.slice(rel.lastIndexOf('/') + 1)
       : rel;
     const allowBare = !ambiguous && rel === `evidence/${origBase}`;
-    // Prose runs defuse `@` to `@&#8203;`; inline code spans keep it raw. Match
-    // either spelling when Pass 2 looks for a filename mention.
-    const toProsePattern = (raw) =>
-      escapeRegex(raw).replaceAll('@', '@(?:&#8203;)?');
     hosted.push({
       name,
       origBase,
@@ -63,11 +60,11 @@ function parseManifest(manifestText) {
       rel,
       allowBare,
       relRefRe: new RegExp(
-        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${toProsePattern(rel)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+        `(?<![A-Za-z0-9._/-])(?:\\.\\/)?${escapeRegex(rel)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
       ),
       bareRefRe: allowBare
         ? new RegExp(
-            `(?<![A-Za-z0-9._/-])${toProsePattern(origBase)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+            `(?<![A-Za-z0-9._/-])${escapeRegex(origBase)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
           )
         : null,
     });
@@ -75,976 +72,1196 @@ function parseManifest(manifestText) {
   return hosted;
 }
 
-function matchHostedTarget(hosted, rawDest) {
-  let d = rawDest.trim();
-  if (!d) return null;
-  if (d.startsWith('<') && d.endsWith('>')) d = d.slice(1, -1).trim();
-  d = unescapeCommonMark(d);
+function matchHostedTarget(hosted, rawSrc) {
+  const d = (rawSrc || '').trim();
   if (!d || /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(d)) return null;
   const hashIdx = d.indexOf('#');
   const frag = hashIdx === -1 ? '' : d.slice(hashIdx);
   if (frag && /[\s()<>]/.test(frag)) return null;
   let pathOnly = hashIdx === -1 ? d : d.slice(0, hashIdx);
+  const queryIdx = pathOnly.indexOf('?');
+  if (queryIdx !== -1) pathOnly = pathOnly.slice(0, queryIdx);
   pathOnly = pathOnly.replace(/^(?:\.\/)+/, '');
-  if (!pathOnly || pathOnly.split('/').includes('..')) return null;
-  for (const img of hosted) {
-    if (pathOnly === img.rel) return { img, frag };
-    if (img.allowBare && (pathOnly === img.origBase || pathOnly === img.name)) {
-      return { img, frag };
+  if (!pathOnly) return null;
+
+  const candidates = [pathOnly];
+  if (pathOnly.includes('%')) {
+    try {
+      const decoded = decodeURIComponent(pathOnly).replace(/^(?:\.\/)+/, '');
+      if (decoded && decoded !== pathOnly) candidates.push(decoded);
+    } catch {
+      // Malformed percent-encoding stays as raw pathOnly.
+    }
+  }
+  for (const cand of candidates) {
+    if (cand.split('/').includes('..')) continue;
+    for (const img of hosted) {
+      if (cand === img.rel) return { img, frag };
+      if (img.allowBare && (cand === img.origBase || cand === img.name)) {
+        return { img, frag };
+      }
     }
   }
   return null;
 }
 
-function parseLinkTarget(s, openIdx) {
-  let p = openIdx + 1;
-  while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p += 1;
-  if (p >= s.length) return null;
-  let dest = '';
-  if (s[p] === '<') {
-    const start = p;
-    p += 1;
-    while (p < s.length && s[p] !== '>' && s[p] !== '\n') {
-      if (s[p] === '\\' && p + 1 < s.length) p += 2;
-      else if (s[p] === '<') return null;
-      else p += 1;
+// In markdown-it's fence block rule, `token.map` spans [startLine, nextLine + (haveEndMarker ? 1 : 0)]
+// while `token.content` holds `nextLine - (startLine + 1)` lines, so an explicitly closed fence
+// satisfies `span - contentLines === 2` and an auto-closed fence (EOF or container dedent) has `1`.
+function isFenceClosed(token) {
+  if (!token.map) return false;
+  const span = token.map[1] - token.map[0];
+  const contentLines =
+    token.content === ''
+      ? 0
+      : token.content.split('\n').length -
+        (token.content.endsWith('\n') ? 1 : 0);
+  return span - contentLines === 2;
+}
+
+function longestCharRun(s, ch) {
+  let best = 0;
+  let cur = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === ch) {
+      cur += 1;
+      if (cur > best) best = cur;
+    } else {
+      cur = 0;
     }
-    if (p >= s.length || s[p] !== '>') return null;
-    dest = s.slice(start, p + 1);
-    p += 1;
+  }
+  return best;
+}
+
+function renderFencedCode(content, rawInfo = '') {
+  const safeContent = breakComments(content);
+  const safeInfo = breakComments(rawInfo.replace(/[\r\n]+/g, ' ').trim());
+  const fenceChar = safeInfo.includes('`') ? '~' : '`';
+  const fenceLen = Math.max(3, longestCharRun(safeContent, fenceChar) + 1);
+  const fence = fenceChar.repeat(fenceLen);
+  const body =
+    safeContent === ''
+      ? ''
+      : safeContent.endsWith('\n')
+        ? safeContent
+        : `${safeContent}\n`;
+  return `${fence}${safeInfo}\n${body}${fence}`;
+}
+
+function renderCodeInline(content, { inTableCell = false } = {}) {
+  let safe = breakComments(content);
+  if (inTableCell) safe = safe.replace(/\|/g, '\\|');
+  const maxTicks = longestCharRun(safe, '`');
+  const delim = '`'.repeat(maxTicks + 1);
+  const needsPad =
+    safe.startsWith('`') ||
+    safe.endsWith('`') ||
+    (safe.length > 0 &&
+      safe.startsWith(' ') &&
+      safe.endsWith(' ') &&
+      /[^ ]/.test(safe));
+  return needsPad ? `${delim} ${safe} ${delim}` : `${delim}${safe}${delim}`;
+}
+
+function escapeLineStart(line) {
+  if (/^(?: {4,}|\t)/.test(line)) {
+    return line.replace(/^[ \t]/, (ch) => (ch === '\t' ? '&#9;' : '&#32;'));
+  }
+  let m = line.match(/^( {0,3})(\d{1,9})([.)])(?=[ \t]|$)/);
+  if (m) return `${m[1]}${m[2]}\\${m[3]}${line.slice(m[0].length)}`;
+  m = line.match(
+    /^( {0,3})(~{3,}|#{1,6}(?=[ \t]|$)|>|[-+*](?=[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|\[(?=[^\]]+\]:))/,
+  );
+  if (m) return `${m[1]}\\${line.slice(m[1].length)}`;
+  return line;
+}
+
+function escapeTildeRuns(s) {
+  return s.replace(/~{2,}/g, (m) => m.replace(/~/g, '\\~'));
+}
+
+function breakGfmAutolinks(s) {
+  return s.replace(GFM_AUTOLINK_HEAD_RE, (m, proto, www, scheme) =>
+    proto ? `${proto}:&#8203;//` : www ? `${www}&#8203;.` : `${scheme}:&#8203;`,
+  );
+}
+
+function followedByCodeInlineWithoutSpace(children, idx) {
+  for (let j = idx + 1; j < children.length; j += 1) {
+    const tok = children[j];
+    if (tok.type === 'code_inline') return true;
+    if (tok.type === 'softbreak' || tok.type === 'hardbreak') return false;
+    if (tok.type === 'text' && /\s/.test(tok.content)) return false;
+  }
+  return false;
+}
+
+function escapeMarkdownText(
+  s,
+  {
+    inTableCell = false,
+    nextStartsBracket = false,
+    nextIsCodeInline = false,
+    prevIsStrike = false,
+    nextIsStrike = false,
+    inLinkLabel = false,
+  } = {},
+) {
+  let out = escapeTildeRuns(
+    s
+      .replace(ASCII_PUNCT_RE, '\\\\')
+      .replace(HTML_ENTITY_HEAD_RE, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/@/g, '@&#8203;')
+      .replace(/`/g, '\\`')
+      .replace(/\*/g, '\\*'),
+  );
+  if (prevIsStrike && out.startsWith('~')) {
+    out = `\\${out}`;
+  }
+  if (nextIsStrike && out.endsWith('~') && !out.endsWith('\\~')) {
+    out = `${out.slice(0, -1)}\\~`;
+  }
+  if (nextIsCodeInline && !/\s$/.test(out)) {
+    out = breakGfmAutolinks(out);
+  }
+  if (inLinkLabel) {
+    out = out.replace(/[[\]]/g, '\\$&');
   } else {
-    const start = p;
-    let parens = 0;
-    while (p < s.length && s[p] !== '\n') {
-      const ch = s[p];
-      if (ch === '\\' && p + 1 < s.length) {
-        p += 2;
-        continue;
+    out = out.replace(/!\[/g, '\\![').replace(/\]\(/g, ']\\(');
+  }
+  if (nextStartsBracket && out.endsWith('!')) {
+    out = `${out.slice(0, -1)}\\!`;
+  }
+  if (inTableCell) out = out.replace(/\|/g, '\\|');
+  return out;
+}
+
+function escapeHtmlInlineAsText(
+  raw,
+  { inTableCell = false, inLinkLabel = false } = {},
+) {
+  let out = breakGfmAutolinks(
+    escapeTildeRuns(
+      defuseAtHtml(
+        breakComments(raw.replace(ASCII_PUNCT_RE, '\\\\')).replace(
+          /</g,
+          '&lt;',
+        ),
+      )
+        .replace(/`/g, '\\`')
+        .replace(/\*/g, '\\*'),
+    ),
+  );
+  if (inLinkLabel) {
+    out = out.replace(/[[\]]/g, '\\$&');
+  } else {
+    out = out.replace(/!\[/g, '\\![').replace(/\]\(/g, ']\\(');
+  }
+  if (inTableCell) out = out.replace(/\|/g, '\\|');
+  return out;
+}
+
+function escapeInertHtmlBlock(raw) {
+  const text = breakGfmAutolinks(
+    escapeTildeRuns(
+      defuseAtHtml(
+        breakComments(raw.replace(ASCII_PUNCT_RE, '\\\\')).replace(
+          /</g,
+          '&lt;',
+        ),
+      )
+        .replace(/`/g, '\\`')
+        .replace(/\*/g, '\\*'),
+    ),
+  )
+    .replace(/!\[/g, '\\![')
+    .replace(/\]\(/g, ']\\(');
+  return text
+    .replace(/\n$/, '')
+    .split('\n')
+    .map((line) => escapeLineStart(line))
+    .join('\n');
+}
+
+function encodeControlChars(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      out += `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
+function formatDest(dest) {
+  const safe = encodeControlChars(dest.replace(/[\r\n]/g, ''))
+    .replace(/<!--/g, '%3C!--')
+    .replace(/</g, '%3C')
+    .replace(/>/g, '%3E');
+  if (!safe) return '';
+  let parens = 0;
+  let balanced = true;
+  for (let i = 0; i < safe.length; i += 1) {
+    if (safe[i] === '(') parens += 1;
+    else if (safe[i] === ')') {
+      parens -= 1;
+      if (parens < 0) {
+        balanced = false;
+        break;
       }
-      if (ch === ' ' || ch === '\t') break;
-      if (ch === '(') {
-        parens += 1;
-        p += 1;
-      } else if (ch === ')') {
-        if (parens === 0) break;
-        parens -= 1;
-        p += 1;
+    }
+  }
+  if (parens !== 0) balanced = false;
+  if (!balanced || /[\s\\]/.test(safe)) {
+    return `<${safe.replace(/\\/g, '%5C')}>`;
+  }
+  return safe;
+}
+
+function formatTitle(title) {
+  const safe = defuseAtPlain(
+    title
+      .replace(/[\r\n]+/g, ' ')
+      .replace(HTML_ENTITY_HEAD_RE, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"'),
+  );
+  return `"${safe}"`;
+}
+
+// Tokenize raw HTML into comments, tags (respecting quoted attribute values), and text.
+function tokenizeHtml(src) {
+  const parts = [];
+  let i = 0;
+  let textStart = 0;
+  const flushText = (end) => {
+    if (end > textStart) {
+      parts.push({ kind: 'text', raw: src.slice(textStart, end) });
+    }
+  };
+  while (i < src.length) {
+    if (src[i] !== '<') {
+      i += 1;
+      continue;
+    }
+    if (src.startsWith('<!--', i)) {
+      flushText(i);
+      const end = src.indexOf('-->', i + 4);
+      if (end === -1) {
+        parts.push({ kind: 'comment', raw: src.slice(i) });
+        textStart = src.length;
+        i = src.length;
       } else {
-        p += 1;
+        parts.push({ kind: 'comment', raw: src.slice(i, end + 3) });
+        i = end + 3;
+        textStart = i;
       }
-    }
-    if (parens !== 0 || p === start) return null;
-    dest = s.slice(start, p);
-  }
-  while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p += 1;
-  if (p >= s.length) return null;
-  let titlePart = '';
-  if (s[p] !== ')') {
-    const q = s[p];
-    if (q !== '"' && q !== "'" && q !== '(') return null;
-    const endCh = q === '(' ? ')' : q;
-    const tStart = p;
-    p += 1;
-    while (p < s.length && s[p] !== endCh && s[p] !== '\n') {
-      if (s[p] === '\\' && p + 1 < s.length) p += 2;
-      else p += 1;
-    }
-    if (p >= s.length || s[p] !== endCh) return null;
-    titlePart = ` ${s.slice(tStart, p + 1)}`;
-    p += 1;
-    while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p += 1;
-    if (p >= s.length || s[p] !== ')') return null;
-  }
-  return { dest, titlePart, closeIdx: p };
-}
-
-// A container prefix containing a TAB cannot be measured in columns by this
-// line model (a tab advances to the next 4-column stop), so the caller fails
-// closed rather than guessing an indent the renderer disagrees with.
-function parseFenceOpen(line) {
-  const top = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
-  if (top && !(top[2][0] === '`' && top[3].includes('`'))) {
-    return {
-      bq: 0,
-      container: false,
-      fi: top[1].length,
-      fc: top[2][0],
-      fl: top[2].length,
-    };
-  }
-  let rest = line;
-  let bq = 0;
-  let listIndent = 0;
-  let sawContainer = false;
-  let prefixHasTab = false;
-  for (;;) {
-    const bqm = rest.match(/^ {0,3}>[ \t]?/);
-    if (bqm) {
-      if (bqm[0].includes('\t')) prefixHasTab = true;
-      bq += 1;
-      sawContainer = true;
-      rest = rest.slice(bqm[0].length);
       continue;
     }
-    const lm = rest.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
-    if (lm) {
-      if (lm[0].includes('\t')) prefixHasTab = true;
-      sawContainer = true;
-      listIndent += lm[0].length;
-      rest = rest.slice(lm[0].length);
-      continue;
-    }
-    break;
-  }
-  if (!sawContainer) return null;
-  const cm = rest.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
-  if (!cm || (cm[2][0] === '`' && cm[3].includes('`'))) return null;
-  // Only a line that actually OPENS a fence is subject to the tab guard: an
-  // ordinary list item or blockquote whose marker is followed by a tab has no
-  // fence whose indent could be mismeasured, and must keep rendering.
-  if (prefixHasTab) return { tab: true };
-  return {
-    bq,
-    container: true,
-    fi: listIndent + cm[1].length,
-    fc: cm[2][0],
-    fl: cm[2].length,
-  };
-}
-
-// Single O(n) stack pass mapping every unescaped `[` to its matching `]` so
-// nested/hostile `![` runs never scan quadratically.
-function indexBracketPairs(s) {
-  const stack = [];
-  const pairs = new Map();
-  let i = 0;
-  while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) {
-      i += 2;
-      continue;
-    }
-    if (s[i] === '[') {
-      stack.push(i);
-    } else if (s[i] === ']' && stack.length > 0) {
-      pairs.set(stack.pop(), i);
+    if (i + 1 < src.length && /[A-Za-z/!?]/.test(src[i + 1])) {
+      let j = i + 1;
+      let quote = '';
+      while (j < src.length) {
+        const ch = src[j];
+        if (quote) {
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          break;
+        }
+        j += 1;
+      }
+      if (j < src.length && src[j] === '>') {
+        flushText(i);
+        parts.push({ kind: 'tag', raw: src.slice(i, j + 1) });
+        i = j + 1;
+        textStart = i;
+        continue;
+      }
     }
     i += 1;
   }
-  return pairs;
+  flushText(src.length);
+  return parts;
 }
 
-function isEscapedAt(s, pos) {
-  let bs = 0;
-  let b = pos - 1;
-  while (b >= 0 && s[b] === '\\') {
-    bs += 1;
-    b -= 1;
-  }
-  return bs % 2 === 1;
+function parseAllowlistedTag(raw) {
+  const m = raw.match(/^<(\/?)(details|summary)>$/i);
+  if (!m) return null;
+  return { close: m[1] === '/', name: m[2].toLowerCase() };
 }
 
-// End of the inline code span opened by the backtick run at `i`, or -1.
-function codeSpanEnd(s, i) {
-  let j = i;
-  while (j < s.length && s[j] === '`') j += 1;
-  const run = j - i;
-  let k = j;
-  while (k < s.length) {
-    if (s[k] === '`') {
-      let m = k;
-      while (m < s.length && s[m] === '`') m += 1;
-      if (m - k === run) return m;
-      k = m;
-    } else {
-      k += 1;
-    }
+function sanitizeHtmlBlock(content, state) {
+  if (state.containerDepth > 0) {
+    return escapeInertHtmlBlock(content);
   }
-  return -1;
-}
-
-function collectRefImgLabels(rawStr, targetSet) {
-  // Strip matched inline code spans so a code-span example is not treated as a
-  // live reference image; an unmatched backtick tail stays prose.
-  let prose = '';
-  let i = 0;
-  while (i < rawStr.length) {
-    if (rawStr[i] !== '`') {
-      prose += rawStr[i];
-      i += 1;
-      continue;
-    }
-    if (isEscapedAt(rawStr, i)) {
-      prose += rawStr[i];
-      i += 1;
-      continue;
-    }
-    const end = codeSpanEnd(rawStr, i);
-    if (end === -1) {
-      let j = i;
-      while (j < rawStr.length && rawStr[j] === '`') j += 1;
-      prose += rawStr.slice(i, j);
-      i = j;
-    } else {
-      prose += ' ';
-      i = end;
-    }
-  }
-  const pairs = indexBracketPairs(prose);
+  const parts = tokenizeHtml(content);
+  let startedLive = false;
+  let out = '';
   let idx = 0;
-  while (idx < prose.length) {
-    const hit = prose.indexOf('![', idx);
-    if (hit === -1) break;
-    if (isEscapedAt(prose, hit)) {
-      idx = hit + 2;
+
+  while (idx < parts.length && !startedLive) {
+    const p = parts[idx];
+    if (p.kind === 'text' && /^[ \t\n]*$/.test(p.raw)) {
+      idx += 1;
       continue;
     }
-    const cb = pairs.get(hit + 1);
-    if (cb === undefined) {
-      idx = hit + 2;
-      continue;
-    }
-    const altRaw = prose.slice(hit + 2, cb);
-    if (prose[cb + 1] === '[') {
-      const rb = pairs.get(cb + 1);
-      if (rb !== undefined) {
-        const lbl = normalizeLabel(prose.slice(cb + 2, rb) || altRaw);
-        if (lbl) targetSet.add(lbl);
-      }
-    } else if (prose[cb + 1] !== '(' && altRaw.trim()) {
-      targetSet.add(normalizeLabel(altRaw));
-    }
-    idx = hit + 2;
-  }
-}
-
-function hasUnclosedImageOpener(line) {
-  let i = 0;
-  let prose = '';
-  while (i < line.length) {
-    if (line[i] !== '`') {
-      prose += line[i];
-      i += 1;
-      continue;
-    }
-    if (isEscapedAt(line, i)) return false;
-    const end = codeSpanEnd(line, i);
-    if (end === -1) return false;
-    prose += ' ';
-    i = end;
-  }
-  const pairs = indexBracketPairs(prose);
-  let idx = 0;
-  while (idx < prose.length) {
-    const hit = prose.indexOf('![', idx);
-    if (hit === -1) return false;
-    if (!isEscapedAt(prose, hit) && !pairs.has(hit + 1)) return true;
-    idx = hit + 2;
-  }
-  return false;
-}
-
-function flushPending(out, pending, keepTrailingBlank) {
-  if (pending.length === 0) return;
-  if (out.length > 0 && out[out.length - 1] !== '') out.push('');
-  for (const img of pending) {
-    out.push(`![${img.alt}](${img.url})`);
-    out.push('');
-  }
-  pending.length = 0;
-  if (!keepTrailingBlank && out[out.length - 1] === '') out.pop();
-}
-
-// Text contexts (prose runs, image alt, opaque continuations). GitHub decodes
-// `&#64;` back to `@` before its mention filter runs, so entity spellings are
-// normalized to a literal `@` before the zero-width-space rewrite.
-function escText(s) {
-  return s
-    .replace(/</g, '&lt;')
-    .replace(/&lt;!--/g, '&lt;!\\-\\-')
-    .replace(/&(?:#0*64|#[xX]0*40|commat);/g, '@')
-    .replace(/@/g, '@&#8203;');
-}
-
-// Destination / title / HTML-attribute contexts. CommonMark decodes character
-// references inside a destination, so injecting a zero-width space here would
-// corrupt the authored URL (npm scopes, `mailto:`, `git@host`). No `@` rewrite.
-function escUrl(s) {
-  return s.replace(/</g, '&lt;').replace(/&lt;!--/g, '&lt;!\\-\\-');
-}
-
-function escCode(s) {
-  return s.replace(/<!--/g, '&lt;!\\-\\-');
-}
-
-// A link's `(destination "title")` tail keeps its authored `@`; a reference
-// label tail (`[guide]`, `[]`) is rendered text and must go through the `@`
-// choke point like prose.
-function tailOut(nextChar, tail) {
-  return nextChar === '(' ? escUrl(tail) : escText(tail);
-}
-
-// CommonMark accepts a reference-definition title on the following line only
-// when the opening delimiter also closes on that line and nothing but
-// whitespace follows it.
-function isRefDefTitleLine(line) {
-  const m = line.match(/^[ \t]*(["'(])/);
-  if (!m) return false;
-  const open = m[1];
-  const close = open === '(' ? ')' : open;
-  const start = m[0].length;
-  let i = start;
-  while (i < line.length) {
-    if (line[i] === '\\' && i + 1 < line.length) {
-      i += 2;
-      continue;
-    }
-    if (line[i] === close) return /^\s*$/.test(line.slice(i + 1));
-    i += 1;
-  }
-  return false;
-}
-
-// A leading whitespace run this line model cannot measure in columns (a tab
-// anywhere other than a lone leading tab) makes the indent decision unreliable.
-function leadingRunUnmeasurable(line) {
-  const lead = (line.match(/^[ \t]*/) || [''])[0];
-  return lead.includes('\t') && lead !== '\t';
-}
-
-const BARE_FOLD_TAG_RE = /<(\/?)(details|summary)>/y;
-const ZH_SUMMARY_RE = /<summary>[^<\n]*中文摘要[^<\n]*<\/summary>/y;
-const ANY_SUMMARY_RE = /<summary>[^<\n]*<\/summary>/y;
-
-/**
- * Sanitize an untrusted verification report for publication.
- *
- * Fold structure is NOT inferred from raw text. The line tokenizer carves out
- * every region CommonMark keeps inert — inline code spans, bracket constructs
- * (link/image/reference, valid or not), non-allowlisted HTML tags and comments,
- * indented lines, fenced blocks, and multi-line continuations of those — and
- * only a `<details>`/`<summary>` token sitting in a plain-text run outside all
- * of them is emitted live and counted. Everything else is escaped without
- * touching fold depth, so no inert spelling can drop the report's real closer.
- */
-export function sanitizeVerifyReport(rawText, manifestText = '') {
-  // eslint-disable-next-line no-control-regex
-  const text = rawText.replace(/[\u0000\u0001]/g, '');
-  const hosted = manifestText ? parseManifest(manifestText) : [];
-  const placed = new Set();
-  const usedImgLabels = new Set();
-  const seenRefLabels = new Set();
-  const refDefs = [];
-  let linePlaced = [];
-  let lineImgLabels = [];
-  // One entry per open fold. `zh` marks a fold whose FIRST summary carried the
-  // 中文摘要 label; `body` counts non-whitespace text emitted inside it, so an
-  // empty summary cannot pass itself off as the CI Chinese verdict.
-  let folds = [];
-  let hasZhSummary = false;
-  let inHtml = false;
-  let spanUnknown = false;
-  let bracketOpen = false;
-  let commentOpen = false;
-  let refDefTitlePending = false;
-
-  const closeFold = () => {
-    const f = folds.pop();
-    if (f && f.zh && f.body > 0) hasZhSummary = true;
-    return '</details>';
-  };
-
-  const noteBody = (s) => {
-    const n = s.replace(/\s+/g, '').length;
-    if (n > 0) for (const f of folds) f.body += n;
-  };
-
-  // Rewrite hosted images nested inside a link label. Everything that is not a
-  // hosted image stays escaped text, so a fold tag quoted in a label can never
-  // reach the fold accounting through this path.
-  const rewriteInnerImages = (raw) => {
-    const pairs = indexBracketPairs(raw);
-    let out = '';
-    let plainStart = 0;
-    let i = 0;
-    while (i < raw.length) {
-      // A code span in the label is a syntax EXAMPLE, not a rendered image:
-      // keep it verbatim and do not register its path as placed, or the
-      // publisher would skip the gallery and the capture would vanish.
-      if (raw[i] === '`' && !isEscapedAt(raw, i)) {
-        const end = codeSpanEnd(raw, i);
-        if (end !== -1) {
-          out += escText(raw.slice(plainStart, i));
-          out += escCode(raw.slice(i, end));
-          i = end;
-          plainStart = i;
-          continue;
-        }
-      }
-      if (raw[i] === '\\' && i + 1 < raw.length) {
-        i += 2;
-        continue;
-      }
-      if (raw[i] === '!' && raw[i + 1] === '[' && !isEscapedAt(raw, i)) {
-        const cb = pairs.get(i + 1);
-        if (cb !== undefined && raw[cb + 1] === '(') {
-          const parsed = parseLinkTarget(raw, cb + 1);
-          const match = parsed ? matchHostedTarget(hosted, parsed.dest) : null;
-          if (match) {
-            out += escText(raw.slice(plainStart, i));
-            out += `![${escText(raw.slice(i + 2, cb))}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
-            if (!linePlaced.includes(match.img.name)) {
-              linePlaced.push(match.img.name);
-            }
-            i = parsed.closeIdx + 1;
-            plainStart = i;
+    if (p.kind === 'tag') {
+      const allow = parseAllowlistedTag(p.raw);
+      if (allow) {
+        if (allow.name === 'details' && allow.close) {
+          if (state.folds.length === 0) {
+            idx += 1;
             continue;
           }
+          const top = state.folds.pop();
+          if (top.inSummary) out += '</summary>';
+          out += '</details>';
+          startedLive = true;
+          idx += 1;
+          break;
         }
-      }
-      i += 1;
-    }
-    out += escText(raw.slice(plainStart));
-    return out;
-  };
-
-  const renderLine = (raw, rewriteImages, htmlBlock = false) => {
-    // Inside a <details> HTML block, backticks and brackets are literal text
-    // per CommonMark/GitHub — not code spans or link constructs.
-    const pairs = htmlBlock ? new Map() : indexBracketPairs(raw);
-    let out = '';
-    let plain = '';
-    let i = 0;
-    const flushPlain = () => {
-      if (!plain) return;
-      noteBody(plain);
-      out += escText(plain);
-      plain = '';
-    };
-    while (i < raw.length) {
-      const ch = raw[i];
-      if (ch === '\\' && i + 1 < raw.length) {
-        plain += raw.slice(i, i + 2);
-        i += 2;
-        continue;
-      }
-      if (ch === '`' && !htmlBlock) {
-        const end = codeSpanEnd(raw, i);
-        flushPlain();
-        if (end === -1) {
-          // Unmatched run: the span may close on a later line, so the rest of
-          // this line stays opaque (and defused) until a blank line ends it.
-          out += escText(raw.slice(i));
-          spanUnknown = true;
-          return out;
-        }
-        out += escCode(raw.slice(i, end));
-        i = end;
-        continue;
-      }
-      if (ch === '[' && !htmlBlock) {
-        const isImg = i > 0 && raw[i - 1] === '!' && !isEscapedAt(raw, i - 1);
-        const cb = pairs.get(i);
-        if (cb === undefined) {
-          if (isImg) plain = plain.slice(0, -1);
-          flushPlain();
-          if (isImg) out += '!';
-          out += escText(raw.slice(i));
-          bracketOpen = true;
-          return out;
-        }
-        // Consume the whole construct — bracket group plus its destination or
-        // reference group — whether or not it parses as a valid link/image.
-        let end = cb + 1;
-        let parsed = null;
-        if (raw[cb + 1] === '(') {
-          parsed = parseLinkTarget(raw, cb + 1);
-          if (parsed) {
-            end = parsed.closeIdx + 1;
-          } else {
-            let depth = 0;
-            let k = cb + 1;
-            while (k < raw.length) {
-              if (raw[k] === '\\' && k + 1 < raw.length) {
-                k += 2;
-                continue;
-              }
-              if (raw[k] === '(') depth += 1;
-              else if (raw[k] === ')') {
-                depth -= 1;
-                if (depth === 0) {
-                  k += 1;
-                  break;
-                }
-              }
-              k += 1;
-            }
-            if (depth !== 0) {
-              if (isImg) plain = plain.slice(0, -1);
-              flushPlain();
-              if (isImg) out += '!';
-              out += escText(raw.slice(i));
-              bracketOpen = true;
-              return out;
-            }
-            end = k;
+        if (allow.name === 'details' && !allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && top.inSummary) {
+            out += '</summary>';
+            top.inSummary = false;
           }
-        } else if (raw[cb + 1] === '[') {
-          const rb = pairs.get(cb + 1);
-          if (rb === undefined) {
-            if (isImg) plain = plain.slice(0, -1);
-            flushPlain();
-            if (isImg) out += '!';
-            out += escText(raw.slice(i));
-            bracketOpen = true;
-            return out;
-          }
-          end = rb + 1;
+          state.folds.push({ inSummary: false });
+          out += '<details>';
+          startedLive = true;
+          idx += 1;
+          break;
         }
-        const altRaw = raw.slice(i + 1, cb);
-        const tailRaw = raw.slice(cb + 1, end);
-        const match =
-          rewriteImages && isImg && hosted.length > 0 && parsed
-            ? matchHostedTarget(hosted, parsed.dest)
-            : null;
-        if (isImg) plain = plain.slice(0, -1);
-        flushPlain();
-        if (isImg) out += '!';
-        noteBody(altRaw);
-        if (match) {
-          out += `[${escText(altRaw)}](${match.img.url}${escUrl(match.frag || '')}${escUrl(parsed.titlePart || '')})`;
-          if (!linePlaced.includes(match.img.name)) {
-            linePlaced.push(match.img.name);
-          }
-        } else if (!isImg && rewriteImages && hosted.length > 0) {
-          // A capture nested in a link label. The outer link may be inline
-          // (`(https://…)`), full/collapsed reference (`[guide]` / `[]`),
-          // shortcut (`[label]` with a definition elsewhere), or not a link at
-          // all — in every one of those the INNER image still renders, so
-          // rewrite it in place and keep the outer spelling. Registering it as
-          // placed stops Pass 2 from appending a detached duplicate.
-          out += `[${rewriteInnerImages(altRaw)}]${tailOut(raw[cb + 1], tailRaw)}`;
-        } else {
-          out += `[${escText(altRaw)}]${tailOut(raw[cb + 1], tailRaw)}`;
-          if (rewriteImages && isImg && hosted.length > 0) {
-            if (raw[cb + 1] === '[') {
-              const lbl = normalizeLabel(raw.slice(cb + 2, end - 1) || altRaw);
-              if (lbl) lineImgLabels.push(lbl);
-            } else if (!parsed && altRaw.trim()) {
-              lineImgLabels.push(normalizeLabel(altRaw));
-            }
-          }
-        }
-        i = end;
-        continue;
-      }
-      if (ch === '<') {
-        BARE_FOLD_TAG_RE.lastIndex = i;
-        const bare = BARE_FOLD_TAG_RE.exec(raw);
-        if (bare) {
-          flushPlain();
-          if (bare[2] === 'details') {
-            if (bare[1]) {
-              out += folds.length > 0 ? closeFold() : '';
-            } else {
-              folds.push({ seen: false, zh: false, body: 0 });
-              out += '<details>';
-            }
-          } else {
-            // `<summary>` / `</summary>` never open or close a fold; only a
-            // complete summary element sets the fold's first-summary flag.
-            let tok = bare[0];
-            if (!bare[1]) {
-              ZH_SUMMARY_RE.lastIndex = i;
-              const zh = ZH_SUMMARY_RE.exec(raw);
-              ANY_SUMMARY_RE.lastIndex = i;
-              const any = zh ? null : ANY_SUMMARY_RE.exec(raw);
-              if (zh || any) {
-                tok = zh ? zh[0] : any[0];
-                if (folds.length > 0 && !folds[folds.length - 1].seen) {
-                  folds[folds.length - 1].seen = true;
-                  if (zh) folds[folds.length - 1].zh = true;
-                }
-              } else if (folds.length > 0) {
-                folds[folds.length - 1].seen = true;
-              }
-            }
-            // The summary's inner text is rendered, so it goes through the
-            // same `@` choke point as prose; only the tags stay raw.
-            const inner = tok.slice('<summary>'.length, -'</summary>'.length);
-            out += tok.startsWith('<summary>')
-              ? `<summary>${escText(inner)}</summary>`
-              : tok;
-            i += tok.length;
-            continue;
-          }
-          i += bare[0].length;
-          continue;
-        }
-        flushPlain();
-        if (raw.startsWith('<!--', i)) {
-          const close = raw.indexOf('-->', i + 4);
-          if (close === -1) {
-            out += escText(raw.slice(i));
-            commentOpen = true;
-            return out;
-          }
-          out += escText(raw.slice(i, close + 3));
-          i = close + 3;
-          continue;
-        }
-        // Any other HTML tag: consume through its `>` honoring quoted
-        // attribute values, so a fold tag quoted in an attribute stays inert.
-        let k = i + 1;
-        let quote = '';
-        while (k < raw.length) {
-          const c = raw[k];
-          if (quote) {
-            if (c === quote) quote = '';
-          } else if (c === '"' || c === "'") {
-            quote = c;
-          } else if (c === '>') {
+        if (allow.name === 'summary' && !allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && !top.inSummary) {
+            top.inSummary = true;
+            out += '<summary>';
+            startedLive = true;
+            idx += 1;
             break;
           }
-          k += 1;
         }
-        const end = k < raw.length ? k + 1 : raw.length;
-        out += escText(raw.slice(i, end));
-        i = end;
+        if (allow.name === 'summary' && allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && top.inSummary) {
+            top.inSummary = false;
+            out += '</summary>';
+            startedLive = true;
+            idx += 1;
+            break;
+          }
+        }
+      }
+    }
+    const rest = parts
+      .slice(idx)
+      .map((x) => x.raw)
+      .join('');
+    return escapeInertHtmlBlock(rest);
+  }
+
+  if (!startedLive) return '';
+
+  for (; idx < parts.length; idx += 1) {
+    const p = parts[idx];
+    if (p.kind === 'tag') {
+      const allow = parseAllowlistedTag(p.raw);
+      if (allow) {
+        if (allow.name === 'details' && !allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && top.inSummary) {
+            out += '</summary>';
+            top.inSummary = false;
+          }
+          state.folds.push({ inSummary: false });
+          out += '<details>';
+          continue;
+        }
+        if (allow.name === 'details' && allow.close) {
+          if (state.folds.length === 0) continue;
+          const top = state.folds.pop();
+          if (top.inSummary) out += '</summary>';
+          out += '</details>';
+          continue;
+        }
+        if (allow.name === 'summary' && !allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && !top.inSummary) {
+            top.inSummary = true;
+            out += '<summary>';
+          } else {
+            out += '&lt;summary>';
+          }
+          continue;
+        }
+        if (allow.name === 'summary' && allow.close) {
+          const top = state.folds[state.folds.length - 1];
+          if (top && top.inSummary) {
+            top.inSummary = false;
+            out += '</summary>';
+          } else {
+            out += '&lt;/summary>';
+          }
+          continue;
+        }
+      }
+    }
+    out += defuseAtHtml(breakComments(p.raw).replace(/</g, '&lt;'));
+  }
+
+  out = out.replace(/\n+$/, '');
+  const top = state.folds[state.folds.length - 1];
+  if (top && top.inSummary) {
+    out += '</summary>';
+    top.inSummary = false;
+  }
+  return out;
+}
+
+function renderAltChildren(children, { inTableCell = false } = {}) {
+  if (!children) return '';
+  let out = '';
+  for (const c of children) {
+    switch (c.type) {
+      case 'text':
+        out += escapeMarkdownText(c.content, {
+          inTableCell,
+          inLinkLabel: true,
+        });
+        break;
+      case 'code_inline':
+        out += escapeMarkdownText(c.content, {
+          inTableCell,
+          inLinkLabel: true,
+        });
+        break;
+      case 'softbreak':
+        out += inTableCell ? ' ' : '\n';
+        break;
+      case 'hardbreak':
+        out += ' ';
+        break;
+      case 'html_inline':
+        out += escapeHtmlInlineAsText(c.content, {
+          inTableCell,
+          inLinkLabel: true,
+        });
+        break;
+      case 'image':
+        out += renderAltChildren(c.children, { inTableCell });
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+function strikeEnclosesTildeCode(children, openIdx) {
+  let depth = 0;
+  for (let j = openIdx; j < children.length; j += 1) {
+    const tok = children[j];
+    if (tok.type === 's_open') depth += 1;
+    else if (tok.type === 's_close') {
+      depth -= 1;
+      if (depth === 0) return false;
+    } else if (tok.type === 'code_inline' && tok.content.includes('~')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function renderInlineChildren(children, state, opts = {}) {
+  const { inTableCell = false, collapseBreaks = false } = opts;
+  if (!children || children.length === 0) return '';
+  let out = '';
+  const linkStack = [];
+  const strikeStack = [];
+
+  for (let i = 0; i < children.length; i += 1) {
+    const prev = i > 0 ? children[i - 1] : null;
+    const c = children[i];
+    const next = children[i + 1];
+    const inLinkLabel = linkStack.length > 0;
+    switch (c.type) {
+      case 'text': {
+        const nextStartsBracket = Boolean(
+          next && (next.type === 'link_open' || next.type === 'image'),
+        );
+        const nextIsCodeInline =
+          !/\s$/.test(c.content) &&
+          followedByCodeInlineWithoutSpace(children, i);
+        const prevIsStrike = Boolean(
+          prev && (prev.type === 's_open' || prev.type === 's_close'),
+        );
+        const nextIsStrike = Boolean(
+          next && (next.type === 's_open' || next.type === 's_close'),
+        );
+        out += escapeMarkdownText(c.content, {
+          inTableCell,
+          nextStartsBracket,
+          nextIsCodeInline,
+          prevIsStrike,
+          nextIsStrike,
+          inLinkLabel,
+        });
+        break;
+      }
+      case 'code_inline':
+        out += renderCodeInline(c.content, { inTableCell });
+        break;
+      case 'softbreak':
+        out += inTableCell || collapseBreaks ? ' ' : '\n';
+        break;
+      case 'hardbreak':
+        out += inTableCell || collapseBreaks ? ' ' : '  \n';
+        break;
+      case 'strong_open':
+        out += '**';
+        break;
+      case 'strong_close':
+        out += '**';
+        break;
+      case 'em_open':
+        out += c.markup === '_' ? '_' : '*';
+        break;
+      case 'em_close':
+        out += c.markup === '_' ? '_' : '*';
+        break;
+      case 's_open': {
+        const emit = !strikeEnclosesTildeCode(children, i);
+        strikeStack.push(emit);
+        if (emit) out += '~~';
+        break;
+      }
+      case 's_close':
+        if (strikeStack.pop()) out += '~~';
+        break;
+      case 'link_open':
+        linkStack.push({
+          href: c.attrGet('href') || '',
+          title: c.attrGet('title') || '',
+        });
+        out += '[';
+        break;
+      case 'link_close': {
+        const info = linkStack.pop() || { href: '', title: '' };
+        const dest = formatDest(info.href);
+        const title = info.title ? ` ${formatTitle(info.title)}` : '';
+        out += `](${dest}${title})`;
+        break;
+      }
+      case 'image': {
+        const src = c.attrGet('src') || '';
+        const title = c.attrGet('title') || '';
+        const alt = renderAltChildren(c.children, { inTableCell });
+        const matched =
+          state.hosted.length > 0 ? matchHostedTarget(state.hosted, src) : null;
+        if (matched) {
+          state.placed.add(matched.img.name);
+          const dest = formatDest(`${matched.img.url}${matched.frag || ''}`);
+          const tStr = title ? ` ${formatTitle(title)}` : '';
+          out += `![${alt}](${dest}${tStr})`;
+        } else {
+          const dest = formatDest(src);
+          const tStr = title ? ` ${formatTitle(title)}` : '';
+          out += `![${alt}](${dest}${tStr})`;
+        }
+        break;
+      }
+      case 'html_inline': {
+        if (/^<\/details>$/i.test(c.content)) {
+          // Drop inline closing </details> so surplus closers never leak out.
+          break;
+        }
+        out += escapeHtmlInlineAsText(c.content, { inTableCell, inLinkLabel });
+        break;
+      }
+      default:
+        if (c.content) {
+          out += escapeMarkdownText(c.content, { inTableCell, inLinkLabel });
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+function collectMentionText(tokens, start, end) {
+  const chunks = [];
+  for (let i = start; i < end; i += 1) {
+    const t = tokens[i];
+    if (t.type !== 'inline' || !t.children) continue;
+    let inExternalAuto = 0;
+    for (const c of t.children) {
+      if (c.type === 'link_open') {
+        const href = c.attrGet('href') || '';
+        if (
+          c.markup === 'autolink' &&
+          /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(href)
+        ) {
+          inExternalAuto += 1;
+        }
+      } else if (c.type === 'link_close') {
+        if (inExternalAuto > 0) inExternalAuto -= 1;
+      } else if (c.type === 'text' && inExternalAuto === 0) {
+        chunks.push(c.content.replace(EXTERNAL_URL_RE, ''));
+      } else if (c.type === 'code_inline') {
+        chunks.push(c.content.replace(EXTERNAL_URL_RE, ''));
+      }
+    }
+  }
+  return chunks.join('\n');
+}
+
+function findClosingIndex(tokens, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i += 1) {
+    depth += tokens[i].nesting;
+    if (depth === 0) return i;
+  }
+  return tokens.length - 1;
+}
+
+function renderTable(tokens, start, end, state) {
+  const rows = [];
+  const aligns = [];
+  let inHead = false;
+  let curRow = null;
+
+  for (let i = start + 1; i < end; i += 1) {
+    const t = tokens[i];
+    if (t.type === 'thead_open') inHead = true;
+    else if (t.type === 'thead_close') inHead = false;
+    else if (t.type === 'tr_open') curRow = [];
+    else if (t.type === 'tr_close') {
+      if (curRow) rows.push({ head: inHead, cells: curRow });
+      curRow = null;
+    } else if (t.type === 'th_open' || t.type === 'td_open') {
+      if (inHead) {
+        const style = t.attrGet('style') || '';
+        if (style.includes('text-align:center')) aligns.push(':---:');
+        else if (style.includes('text-align:right')) aligns.push('---:');
+        else if (style.includes('text-align:left')) aligns.push(':---');
+        else aligns.push('---');
+      }
+      const inlineTok = tokens[i + 1];
+      const cell =
+        inlineTok && inlineTok.type === 'inline'
+          ? renderInlineChildren(inlineTok.children, state, {
+              inTableCell: true,
+              collapseBreaks: true,
+            })
+          : '';
+      if (curRow) curRow.push(cell);
+    }
+  }
+  if (rows.length === 0) return '';
+  const colCount = Math.max(aligns.length, ...rows.map((r) => r.cells.length));
+  while (aligns.length < colCount) aligns.push('---');
+  const formatRow = (cells) => {
+    const padded = [...cells];
+    while (padded.length < colCount) padded.push('');
+    return `| ${padded.join(' | ')} |`;
+  };
+  const out = [];
+  out.push(formatRow(rows[0].cells));
+  out.push(`| ${aligns.join(' | ')} |`);
+  for (let r = 1; r < rows.length; r += 1) {
+    out.push(formatRow(rows[r].cells));
+  }
+  return out.join('\n');
+}
+
+function renderBlocks(tokens, start, end, state) {
+  const blocks = [];
+  let prevWasList = false;
+
+  for (let i = start; i < end; ) {
+    const t = tokens[i];
+    const foldBefore = state.folds.length;
+
+    if (t.type === 'paragraph_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const inlineTok = tokens[i + 1];
+      const rendered =
+        inlineTok && inlineTok.type === 'inline'
+          ? renderInlineChildren(inlineTok.children, state)
+              .split('\n')
+              .map((line) => escapeLineStart(line))
+              .join('\n')
+          : '';
+      const mentionText =
+        state.containerDepth === 0 && foldBefore === 0
+          ? collectMentionText(tokens, i, closeIdx + 1)
+          : '';
+      if (rendered) {
+        blocks.push({
+          text: rendered,
+          tight: Boolean(t.hidden),
+          mentionText,
+        });
+        prevWasList = false;
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+
+    if (t.type === 'heading_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const level = Math.min(6, Math.max(1, Number(t.tag.slice(1)) || 1));
+      const inlineTok = tokens[i + 1];
+      const rendered =
+        inlineTok && inlineTok.type === 'inline'
+          ? renderInlineChildren(inlineTok.children, state, {
+              collapseBreaks: true,
+            })
+          : '';
+      const mentionText =
+        state.containerDepth === 0 && foldBefore === 0
+          ? collectMentionText(tokens, i, closeIdx + 1)
+          : '';
+      blocks.push({
+        text: `${'#'.repeat(level)} ${rendered}`.trimEnd(),
+        tight: false,
+        mentionText,
+      });
+      prevWasList = false;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    if (t.type === 'fence') {
+      blocks.push({
+        text: renderFencedCode(t.content, t.info),
+        tight: false,
+        mentionText: '',
+      });
+      prevWasList = false;
+      i += 1;
+      continue;
+    }
+
+    if (t.type === 'code_block') {
+      const safe = breakComments(t.content);
+      const text =
+        prevWasList || state.containerDepth > 0
+          ? renderFencedCode(safe, '')
+          : safe
+              .replace(/\n$/, '')
+              .split('\n')
+              .map((line) => `    ${line}`)
+              .join('\n');
+      blocks.push({ text, tight: false, mentionText: '' });
+      prevWasList = false;
+      i += 1;
+      continue;
+    }
+
+    if (t.type === 'hr') {
+      blocks.push({ text: '---', tight: false, mentionText: '' });
+      prevWasList = false;
+      i += 1;
+      continue;
+    }
+
+    if (t.type === 'html_block') {
+      const rendered = sanitizeHtmlBlock(t.content, state);
+      if (rendered) {
+        blocks.push({ text: rendered, tight: false, mentionText: '' });
+        prevWasList = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (t.type === 'table_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const rendered = renderTable(tokens, i, closeIdx, state);
+      const mentionText =
+        state.containerDepth === 0 && foldBefore === 0
+          ? collectMentionText(tokens, i, closeIdx + 1)
+          : '';
+      if (rendered) {
+        blocks.push({ text: rendered, tight: false, mentionText });
+        prevWasList = false;
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+
+    if (t.type === 'blockquote_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const inner = renderBlocks(tokens, i + 1, closeIdx, {
+        ...state,
+        containerDepth: state.containerDepth + 1,
+      });
+      const joined = joinRenderedBlocks(inner);
+      const quoted = joined
+        ? joined
+            .split('\n')
+            .map((line) => (line === '' ? '>' : `> ${line}`))
+            .join('\n')
+        : '>';
+      const mentionText =
+        state.containerDepth === 0 && foldBefore === 0
+          ? collectMentionText(tokens, i, closeIdx + 1)
+          : '';
+      blocks.push({ text: quoted, tight: false, mentionText });
+      prevWasList = false;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    if (t.type === 'bullet_list_open' || t.type === 'ordered_list_open') {
+      const closeIdx = findClosingIndex(tokens, i);
+      const ordered = t.type === 'ordered_list_open';
+      let num = ordered ? Number(t.attrGet('start') || '1') : 1;
+      const items = [];
+      let isTightList = true;
+
+      for (let k = i + 1; k < closeIdx; ) {
+        if (tokens[k].type !== 'list_item_open') {
+          k += 1;
+          continue;
+        }
+        const itemClose = findClosingIndex(tokens, k);
+        const innerBlocks = renderBlocks(tokens, k + 1, itemClose, {
+          ...state,
+          containerDepth: state.containerDepth + 1,
+        });
+        if (
+          innerBlocks.some((b) => !b.tight && !b.isTightList) ||
+          innerBlocks.filter((b) => !b.isTightList).length > 1
+        ) {
+          isTightList = false;
+        }
+        const marker = ordered ? `${num}. ` : '- ';
+        num += 1;
+        const pad = ' '.repeat(marker.length);
+        const body = joinRenderedBlocks(innerBlocks);
+        if (!body) {
+          items.push(marker.trimEnd());
+        } else {
+          const lines = body.split('\n');
+          items.push(
+            lines
+              .map((line, idx) =>
+                idx === 0
+                  ? `${marker}${line}`
+                  : line === ''
+                    ? ''
+                    : `${pad}${line}`,
+              )
+              .join('\n'),
+          );
+        }
+        k = itemClose + 1;
+      }
+
+      const mentionText =
+        state.containerDepth === 0 && foldBefore === 0
+          ? collectMentionText(tokens, i, closeIdx + 1)
+          : '';
+      blocks.push({
+        text: items.join(isTightList ? '\n' : '\n\n'),
+        tight: false,
+        isTightList,
+        mentionText,
+      });
+      prevWasList = true;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return blocks;
+}
+
+function joinRenderedBlocks(blocks) {
+  if (blocks.length === 0) return '';
+  let out = blocks[0].text;
+  for (let i = 1; i < blocks.length; i += 1) {
+    const tightPair =
+      blocks[i - 1].tight && (blocks[i].tight || blocks[i].isTightList);
+    out += (tightPair ? '\n' : '\n\n') + blocks[i].text;
+  }
+  return out;
+}
+
+function hasVisibleInlineContent(children) {
+  if (!children) return false;
+  for (const c of children) {
+    if (c.type === 'image') return true;
+    if (
+      (c.type === 'text' || c.type === 'code_inline') &&
+      c.content.replace(INVISIBLE_WS_RE, '') !== ''
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function verifyInlineTokens(children, renderedImageSrcs) {
+  if (!children) return true;
+  for (const c of children) {
+    if (c.type === 'html_inline') return false;
+    if (c.type === 'text' && /@(?!\u200b)/.test(c.content)) return false;
+    if (c.type === 'image') {
+      renderedImageSrcs.add(c.attrGet('src') || '');
+      if (!verifyInlineTokens(c.children, renderedImageSrcs)) return false;
+    }
+  }
+  return true;
+}
+
+// Re-parse the emitted Markdown with the real CommonMark parser and verify
+// every security and structural invariant on the parsed result itself.
+function verifyEmittedOutput(output, hosted, candidatePlaced) {
+  if (output.includes('\u0000')) return { ok: false, reason: 'post-nul' };
+  if (output.includes('<!--')) return { ok: false, reason: 'post-comment' };
+
+  let sentinel = 'QWENVERIFYPOSTCHECKSENTINEL';
+  while (output.includes(sentinel)) sentinel += 'X';
+
+  const probe = output ? `${output}\n\n### ${sentinel}\n` : `### ${sentinel}\n`;
+
+  const verifyWithParser = (parser) => {
+    const tokens = parser.parse(probe, {});
+    if (tokens.length < 3)
+      return { ok: false, reason: 'post-sentinel-missing' };
+
+    const tail = tokens.slice(-3);
+    if (
+      tail[0].type !== 'heading_open' ||
+      tail[0].tag !== 'h3' ||
+      tail[1].type !== 'inline' ||
+      tail[1].content !== sentinel ||
+      tail[2].type !== 'heading_close'
+    ) {
+      return { ok: false, reason: 'post-sentinel-swallowed' };
+    }
+
+    let containerDepth = 0;
+    const folds = [];
+    let hasZhSummary = false;
+    const renderedImageSrcs = new Set();
+
+    for (let i = 0; i < tokens.length - 3; i += 1) {
+      const t = tokens[i];
+      if (t.type === 'blockquote_open' || t.type === 'list_item_open') {
+        containerDepth += 1;
         continue;
       }
-      plain += ch;
-      i += 1;
-    }
-    flushPlain();
-    return out;
-  };
-
-  const isPlainContinuation = (s) => {
-    if (/^\s*$/.test(s)) return false;
-    if (/^(?: {4}|\t)/.test(s)) return false;
-    if (parseFenceOpen(s)) return false;
-    if (/^\s*<\/?(?:details|summary)>/.test(s)) return false;
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(s)) return false;
-    if (/^ {0,3}(?:-[ \t]*){3,}$/.test(s)) return false;
-    if (/^ {0,3}\[[^\]\n]+\]:[ \t]*\S/.test(s)) return false;
-    return true;
-  };
-
-  const lines = text.split('\n');
-  const pass1 = [];
-  let inFence = false;
-  let fenceBq = 0;
-  let fenceContainer = false;
-  let fc = '';
-  let fl = 0;
-  let fi = 0;
-  // Content column of the innermost open list item, or 0. A fence indented to
-  // that column belongs to the list item even when its own line carries no
-  // container prefix, so it has a boundary its content can fall out of.
-  const listStack = [];
-
-  for (let li = 0; li < lines.length; li += 1) {
-    const line = lines[li];
-    if (inFence) {
-      let inner = line;
-      if (fenceBq > 0) {
-        for (let b = 0; b < fenceBq; b += 1) {
-          const bqm = inner.match(/^ {0,3}>[ \t]?/);
-          if (!bqm) return { ok: false, reason: 'open-fence' };
-          inner = inner.slice(bqm[0].length);
+      if (t.type === 'blockquote_close' || t.type === 'list_item_close') {
+        containerDepth -= 1;
+        continue;
+      }
+      if (t.type === 'fence') {
+        if (!isFenceClosed(t)) return { ok: false, reason: 'post-open-fence' };
+        continue;
+      }
+      if (t.type === 'html_inline') {
+        return { ok: false, reason: 'post-html-inline' };
+      }
+      if (t.type === 'html_block') {
+        if (containerDepth !== 0) {
+          return { ok: false, reason: 'post-nested-html-block' };
         }
-      }
-      const lead = inner.match(/^[ \t]*/)[0];
-      if (fenceContainer && lead.includes('\t') && /\S/.test(inner)) {
-        return { ok: false, reason: 'open-fence' };
-      }
-      const leadSpaces = lead.length;
-      // Only a container fence has a boundary content can fall out of; a
-      // top-level fence just strips up to `fi` spaces (CommonMark).
-      if (fenceContainer && /\S/.test(inner) && leadSpaces < fi) {
-        return { ok: false, reason: 'open-fence' };
-      }
-      // A closing fence may be indented at most three columns FROM ITS
-      // CONTAINER's start. Inside a container that start is `fi`, so stripping
-      // `fi` first is right; at top level the container start is column 0, so
-      // the allowance is three columns absolute — stripping `fi` there would
-      // grant `fi + 3` and close a fence the renderer keeps open.
-      const closerSource = fenceContainer
-        ? inner.slice(Math.min(fi, leadSpaces))
-        : inner;
-      const cm =
-        fenceContainer || leadSpaces <= 3
-          ? closerSource.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)
-          : null;
-      if (cm && cm[1][0] === fc && cm[1].length >= fl) {
-        inFence = false;
-        fenceBq = 0;
-        fenceContainer = false;
-      }
-      pass1.push({
-        text: escCode(line),
-        isBlank: false,
-        isBlockStart: false,
-        eligible: false,
-      });
-      continue;
-    }
-
-    const blank = /^\s*$/.test(line);
-    if (inHtml && blank) inHtml = false;
-    if (blank) {
-      spanUnknown = false;
-      bracketOpen = false;
-      commentOpen = false;
-      refDefTitlePending = false;
-    }
-    const indented = /^(?: {4}|\t)/.test(line);
-    const lineIndent = (line.match(/^ */) || [''])[0].length;
-    const listMarker = blank
-      ? null
-      : line.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
-    // A stack, not a single slot: a nested marker must not erase the outer
-    // item's content column, or a fence opened inside the outer item loses its
-    // container and the dedent bail never fires.
-    if (listMarker) {
-      const contentCol = lineIndent + listMarker[0].length;
-      while (
-        listStack.length > 0 &&
-        listStack[listStack.length - 1] > contentCol
-      ) {
-        listStack.pop();
-      }
-      listStack.push(contentCol);
-    } else if (!blank) {
-      while (
-        listStack.length > 0 &&
-        lineIndent < listStack[listStack.length - 1]
-      ) {
-        listStack.pop();
-      }
-    }
-    const inListContext = !listMarker && listStack.length > 0;
-    // A fold tag on a line whose indent cannot be measured in columns is not
-    // something this model may adjudicate — fail closed to the escaped report.
-    if (
-      !blank &&
-      leadingRunUnmeasurable(line) &&
-      /<\/?(?:details|summary)>/.test(line)
-    ) {
-      return { ok: false, reason: 'open-fence' };
-    }
-    // Inside a <details> HTML block a fence opener is literal text, not a fence.
-    const fenceOpen = inHtml || indented ? null : parseFenceOpen(line);
-    if (fenceOpen && fenceOpen.tab) return { ok: false, reason: 'open-fence' };
-    if (fenceOpen) {
-      inFence = true;
-      fenceBq = fenceOpen.bq;
-      fenceContainer = fenceOpen.container || inListContext;
-      fc = fenceOpen.fc;
-      fl = fenceOpen.fl;
-      fi = fenceOpen.fi;
-      pass1.push({
-        text: escCode(line),
-        isBlank: false,
-        isBlockStart: true,
-        eligible: false,
-      });
-      continue;
-    }
-
-    const wasHtml = inHtml;
-    const startsHtmlBlock =
-      !indented && /^\s*<\/?(?:details|summary)>/.test(line);
-    const depthBefore = folds.length;
-    let isRefDef = false;
-    let rendered;
-
-    if (!blank && commentOpen) {
-      const close = line.indexOf('-->');
-      if (close === -1) {
-        rendered = escUrl(line);
-      } else {
-        commentOpen = false;
-        rendered =
-          escUrl(line.slice(0, close + 3)) +
-          renderLine(
-            line.slice(close + 3),
-            !inHtml && !startsHtmlBlock,
-            inHtml || startsHtmlBlock,
-          );
-      }
-    } else if (!blank && (spanUnknown || bracketOpen)) {
-      // A code span / bracket construct opened earlier has not closed: keep the
-      // continuation inert until a blank line ends it. Do NOT register reference
-      // labels here — the renderer may still be inside the code span, and a
-      // placed-but-unrendered capture would be skipped by the gallery too.
-      rendered = escText(line);
-    } else if (!blank && refDefTitlePending && isRefDefTitleLine(line)) {
-      // Continuation title of a multi-line reference definition. CommonMark
-      // accepts it only when the delimiter closes and nothing but whitespace
-      // follows; an ordinary paragraph that merely starts with `(`/`'`/`"`
-      // stays prose (and keeps its `@` defusal and capture rewriting).
-      rendered = escText(line);
-      refDefTitlePending = false;
-    } else if (indented) {
-      rendered = escText(line);
-    } else {
-      const rawRefMatch =
-        !blank && !wasHtml && !startsHtmlBlock && !spanUnknown
-          ? line.match(
-              /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]+>|[^\s]+)([ \t]+.*)?$/,
-            )
-          : null;
-      if (rawRefMatch) {
-        isRefDef = true;
-        const label = normalizeLabel(rawRefMatch[2]);
-        const match =
-          hosted.length > 0 && !seenRefLabels.has(label)
-            ? matchHostedTarget(hosted, rawRefMatch[3])
-            : null;
-        if (!seenRefLabels.has(label)) seenRefLabels.add(label);
-        if (match) {
-          rendered = `${escUrl(rawRefMatch[1])}${match.img.url}${escUrl(match.frag || '')}${escUrl(rawRefMatch[4] || '')}`;
-          refDefs.push({ label, img: match.img });
-        } else {
-          rendered = escUrl(line);
-        }
-        // A definition without a same-line title may take one on the next line.
-        refDefTitlePending = !rawRefMatch[4];
-      } else {
-        const rewriteImages = !wasHtml && !startsHtmlBlock;
-        let consumedEnd = li;
-        let sourceChunk = line;
-        if (
-          rewriteImages &&
-          hosted.length > 0 &&
-          hasUnclosedImageOpener(line)
-        ) {
-          const maxLook = Math.min(lines.length - 1, li + 5);
-          for (let look = li + 1; look <= maxLook; look += 1) {
-            if (!isPlainContinuation(lines[look])) break;
-            const candidate = lines.slice(li, look + 1).join('\n');
-            const savedFolds = folds;
-            const savedZh = hasZhSummary;
-            const savedSpan = spanUnknown;
-            const savedBracket = bracketOpen;
-            const savedComment = commentOpen;
-            const savedPlaced = linePlaced;
-            const savedLabels = lineImgLabels;
-            folds = folds.map((f) => ({ ...f }));
-            linePlaced = [];
-            lineImgLabels = [];
-            renderLine(candidate, true);
-            const hit = !spanUnknown && linePlaced.length > 0;
-            folds = savedFolds;
-            hasZhSummary = savedZh;
-            spanUnknown = savedSpan;
-            bracketOpen = savedBracket;
-            commentOpen = savedComment;
-            linePlaced = savedPlaced;
-            lineImgLabels = savedLabels;
-            if (hit) {
-              consumedEnd = look;
-              sourceChunk = candidate;
-              break;
+        const parts = tokenizeHtml(t.content);
+        for (const p of parts) {
+          if (p.kind === 'comment') {
+            return { ok: false, reason: 'post-html-comment' };
+          }
+          if (p.kind === 'tag') {
+            if (!/^<(?:\/?details|\/?summary)>$/.test(p.raw)) {
+              return { ok: false, reason: 'post-disallowed-html' };
+            }
+            if (p.raw === '<details>') {
+              folds.push({
+                firstSummarySeen: false,
+                inSummary: false,
+                ignoreSummary: false,
+                summaryText: '',
+                isZh: false,
+                hasBody: false,
+              });
+            } else if (p.raw === '</details>') {
+              if (folds.length === 0 || folds[folds.length - 1].inSummary) {
+                return { ok: false, reason: 'post-unbalanced-fold' };
+              }
+              const closed = folds.pop();
+              if (closed.isZh && closed.hasBody) hasZhSummary = true;
+              if (
+                folds.length > 0 &&
+                (closed.hasBody ||
+                  closed.summaryText.replace(INVISIBLE_WS_RE, '') !== '')
+              ) {
+                folds[folds.length - 1].hasBody = true;
+              }
+            } else if (p.raw === '<summary>') {
+              const top = folds[folds.length - 1];
+              if (!top || top.inSummary) {
+                return { ok: false, reason: 'post-unbalanced-summary' };
+              }
+              top.inSummary = true;
+              if (!top.firstSummarySeen) {
+                top.firstSummarySeen = true;
+              } else {
+                top.ignoreSummary = true;
+              }
+            } else if (p.raw === '</summary>') {
+              const top = folds[folds.length - 1];
+              if (!top || !top.inSummary) {
+                return { ok: false, reason: 'post-unbalanced-summary' };
+              }
+              if (!top.ignoreSummary && top.summaryText.includes('中文摘要')) {
+                top.isZh = true;
+              }
+              top.inSummary = false;
+              top.ignoreSummary = false;
+            }
+          } else {
+            if (p.raw.includes('<')) {
+              return { ok: false, reason: 'post-raw-lt-in-html' };
+            }
+            const stripped = p.raw.replace(/@&#8203;/g, ' ');
+            if (HTML_AT_ENTITY_TEST_RE.test(stripped)) {
+              return { ok: false, reason: 'post-mention-in-html' };
+            }
+            const top = folds[folds.length - 1];
+            if (top) {
+              if (top.inSummary && !top.ignoreSummary) {
+                top.summaryText += p.raw;
+              } else if (
+                !top.inSummary &&
+                p.raw.replace(INVISIBLE_WS_RE, '') !== ''
+              ) {
+                top.hasBody = true;
+              }
             }
           }
         }
-        linePlaced = [];
-        lineImgLabels = [];
-        rendered = renderLine(
-          sourceChunk,
-          rewriteImages,
-          wasHtml || startsHtmlBlock,
-        );
-        li = consumedEnd;
-        for (const n of linePlaced) placed.add(n);
-        for (const l of lineImgLabels) usedImgLabels.add(l);
-        if (spanUnknown && hosted.length > 0) {
-          collectRefImgLabels(line, usedImgLabels);
+        const topAfter = folds[folds.length - 1];
+        if (topAfter && topAfter.inSummary) {
+          return { ok: false, reason: 'post-unclosed-summary' };
         }
-      }
-    }
-
-    // Enter the HTML-block state from the EMITTED line, never the raw one: a
-    // line diverted through escText (open code span, carried bracket/comment
-    // state, indented) is literal text, and arming `inHtml` from its raw
-    // spelling would suppress fence detection on the following lines while the
-    // renderer still opens a fence there.
-    if (!indented && /^\s*<\/?(?:details|summary)>/.test(rendered)) {
-      inHtml = true;
-    }
-    const isHeadingOrHr =
-      /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-      /^ {0,3}(?:-[ \t]*){3,}$/.test(line);
-    pass1.push({
-      text: rendered,
-      isBlank: blank,
-      isBlockStart:
-        isHeadingOrHr || startsHtmlBlock || folds.length > depthBefore,
-      eligible:
-        !blank &&
-        !isRefDef &&
-        !wasHtml &&
-        !inHtml &&
-        !startsHtmlBlock &&
-        !indented &&
-        !spanUnknown &&
-        !bracketOpen &&
-        !commentOpen &&
-        depthBefore === 0 &&
-        folds.length === 0,
-    });
-  }
-  if (inFence) return { ok: false, reason: 'open-fence' };
-
-  for (const rd of refDefs) {
-    if (usedImgLabels.has(rd.label)) placed.add(rd.img.name);
-  }
-
-  // Pass 2: insert unplaced hosted images right after the first eligible prose
-  // paragraph/table that mentions them.
-  const out = [];
-  const pending = [];
-  for (const item of pass1) {
-    if (item.isBlank) {
-      if (pending.length > 0) {
-        flushPending(out, pending, true);
         continue;
       }
-      out.push(item.text);
-      continue;
+      if (t.type === 'inline') {
+        if (!verifyInlineTokens(t.children, renderedImageSrcs)) {
+          return { ok: false, reason: 'post-inline-check-failed' };
+        }
+        const top = folds[folds.length - 1];
+        if (top && !top.inSummary && hasVisibleInlineContent(t.children)) {
+          top.hasBody = true;
+        }
+      }
     }
-    if (pending.length > 0 && item.isBlockStart) {
-      flushPending(out, pending, true);
+
+    if (containerDepth !== 0 || folds.length !== 0) {
+      return { ok: false, reason: 'post-unbalanced-depth' };
     }
-    out.push(item.text);
-    if (item.eligible && hosted.length > 0) {
-      const refText = item.text
-        .replace(/(^|[^\\])(?:\\\\)*\\!\[[^\]\n]*\]\([^)\n]*\)/g, '$1')
-        .replace(/(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^\s)\]`"'<>]+/g, '');
+    return { ok: true, hasZhSummary, renderedImageSrcs };
+  };
+
+  const baseCheck = verifyWithParser(md);
+  if (!baseCheck.ok) return baseCheck;
+  const linkifyCheck = verifyWithParser(mdLinkify);
+  if (!linkifyCheck.ok) return linkifyCheck;
+
+  const { hasZhSummary, renderedImageSrcs } = baseCheck;
+
+  const hostedByName = new Map(hosted.map((img) => [img.name, img]));
+  const verifiedPlaced = [];
+  for (const name of candidatePlaced) {
+    const img = hostedByName.get(name);
+    if (!img) continue;
+    let rendered = false;
+    for (const src of renderedImageSrcs) {
+      if (src === img.url || src.startsWith(`${img.url}#`)) {
+        rendered = true;
+        break;
+      }
+    }
+    if (rendered) verifiedPlaced.push(name);
+  }
+
+  return { ok: true, hasZhSummary, placed: verifiedPlaced };
+}
+
+export function sanitizeVerifyReport(rawText, manifestText = '') {
+  const normalized = rawText
+    .replaceAll('\u0000', '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  const hosted = parseManifest(manifestText);
+  const tokens = md.parse(normalized, {});
+
+  for (const t of tokens) {
+    if (t.type === 'fence' && !isFenceClosed(t)) {
+      return { ok: false, reason: 'open-fence' };
+    }
+  }
+
+  const state = {
+    hosted,
+    placed: new Set(),
+    folds: [],
+    containerDepth: 0,
+  };
+
+  const topBlocks = renderBlocks(tokens, 0, tokens.length, state);
+
+  // Pass 2: insert unplaced hosted images right after the first top-level
+  // non-code, outside-<details> block whose prose or code span mentions them.
+  const outBlocks = [];
+  for (const block of topBlocks) {
+    outBlocks.push(block.text);
+    if (hosted.length > 0 && block.mentionText) {
       for (const img of hosted) {
-        if (placed.has(img.name)) continue;
+        if (state.placed.has(img.name)) continue;
         if (
-          img.relRefRe.test(refText) ||
-          (img.bareRefRe && img.bareRefRe.test(refText))
+          img.relRefRe.test(block.mentionText) ||
+          (img.bareRefRe && img.bareRefRe.test(block.mentionText))
         ) {
-          placed.add(img.name);
-          pending.push(img);
+          state.placed.add(img.name);
+          outBlocks.push(`![${img.alt}](${img.url})`);
         }
       }
     }
   }
-  flushPending(out, pending, false);
 
-  let result = out.join('\n');
-  if (folds.length > 0) {
-    if (result && !result.endsWith('\n')) result += '\n';
-    while (folds.length > 0) result += `${closeFold()}\n`;
-  } else if (result && !result.endsWith('\n')) {
-    result += '\n';
+  while (state.folds.length > 0) {
+    const open = state.folds.pop();
+    outBlocks.push(open.inSummary ? '</summary>\n</details>' : '</details>');
   }
-  return { ok: true, output: result, placed: [...placed], hasZhSummary };
+
+  const output = outBlocks.length > 0 ? `${outBlocks.join('\n\n')}\n` : '';
+  const verified = verifyEmittedOutput(output, hosted, state.placed);
+  if (!verified.ok) {
+    return { ok: false, reason: verified.reason };
+  }
+
+  return {
+    ok: true,
+    output,
+    placed: verified.placed,
+    hasZhSummary: verified.hasZhSummary,
+  };
 }
 
 function main() {
@@ -1070,9 +1287,6 @@ function main() {
   process.stdout.write(res.output);
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (isEntryPoint(import.meta.url, process.argv[1])) {
   main();
 }

@@ -5166,14 +5166,14 @@ describe('qwen-triage verify hardening', () => {
       expect(topOut).toContain('const x = 1;');
       expect(topOut).toContain('TAIL-LINE');
 
-      // F4-2: assert on the RAW output that an indented `<details>` is escaped,
-      // so promoting it to a live fold (escAttr -> escProse) turns this red —
-      // the `^ {0,3}` counting regex above deliberately cannot see it.
+      // F4-2: a 4-space indented `<details>` is an inert code block in
+      // CommonMark — never promoted to a live fold (no column 0-3 `<details>`
+      // open and no appended `</details>` closer).
       const indPromote = join(dir, 'r5-indented-promotion.md');
       writeFileSync(indPromote, 'Evidence:\n\n    <details>\n\nTAIL-LINE\n');
       const indPromoteOut = emit(indPromote, 45000);
-      expect(indPromoteOut).toContain('    &lt;details>');
-      expect(indPromoteOut).not.toContain('<details>');
+      expect(indPromoteOut).toContain('    <details>');
+      expect(indPromoteOut).not.toMatch(/^ {0,3}<\/?details>/m);
 
       // R5-2: destinations keep their authored `@` (npm scope, mailto), while
       // entity-spelled mentions in prose are normalized and defused.
@@ -5466,14 +5466,56 @@ describe('qwen-triage verify hardening', () => {
     ]) {
       expect(sanitizeVerifyReport(prose, '').ok, prose).toBe(true);
     }
-    // ...while a tab-prefixed container that DOES open a fence stays fail-closed.
+    // Under CommonMark tab stops, `-\t```bash` advances list content to column 4
+    // so 2-space lines sit outside the list and leave unclosed fences (fail-closed),
+    // while `>\t```bash` is a valid closed blockquote fence emitted canonically
+    // with `<img src=x>` inert inside code.
     expect(
       sanitizeVerifyReport('-\t```bash\n  <img src=x> @everyone\n  ```\n', '')
         .ok,
     ).toBe(false);
-    expect(
-      sanitizeVerifyReport('>\t```bash\n> <img src=x>\n> ```\n', '').ok,
-    ).toBe(false);
+    const bqTab = sanitizeVerifyReport(
+      '>\t```bash\n> <img src=x>\n> ```\n',
+      '',
+    );
+    expect(bqTab.ok).toBe(true);
+    expect(md.render(bqTab.output)).not.toMatch(/<img\b/);
+    expect(md.render(bqTab.output)).toContain('&lt;img src=x&gt;');
+
+    // Former R6 deferred items now closed natively by the CommonMark parser:
+    // (1) reference-form capture nested inside a link label,
+    // (2) query-bearing capture destination,
+    // (3) container-scoped <details> neutralized so folds never cross </blockquote>/</li>.
+    const refInLink = sanitizeVerifyReport(
+      '[![cap][imgref]](https://example.com)\n\n[imgref]: evidence/ui.png\n',
+      manifest,
+    );
+    expect(refInLink.ok).toBe(true);
+    expect(refInLink.placed).toEqual(['ui.png']);
+    expect(md.render(refInLink.output)).toContain('src="https://raw/ui.png"');
+    expect(md.render(refInLink.output)).toContain('href="https://example.com"');
+
+    const queryImg = sanitizeVerifyReport(
+      '![q](evidence/ui.png?raw=1#dark)\n',
+      manifest,
+    );
+    expect(queryImg.ok).toBe(true);
+    expect(queryImg.placed).toEqual(['ui.png']);
+    expect(queryImg.output).toContain('![q](https://raw/ui.png#dark)');
+
+    for (const [cname, csrc] of [
+      ['blockquote-fold', '> <details>\n> <summary>q</summary>\n\nTAIL\n'],
+      ['list-fold', '- <details>\n  <summary>l</summary>\n\nTAIL\n'],
+      [
+        'list-then-dropped-closer-then-code',
+        '- item\n\n</details>\n\n    <details>\n\nTAIL\n',
+      ],
+    ]) {
+      const cr = sanitizeVerifyReport(csrc, '');
+      expect(cr.ok, cname).toBe(true);
+      const chtml = md.render(cr.output);
+      expect(chtml, cname).not.toMatch(/<\/?details\b/);
+    }
 
     // The publisher's appended heading stays a HEADING both for a valid closer
     // (3 columns) and for one the renderer rejects (4 columns, fail-closed).
@@ -5517,6 +5559,15 @@ describe('qwen-triage verify hardening', () => {
         'summary-entity',
         '<details>\n<summary>&#64;everyone</summary>\n\nx\n\n</details>\n',
       ],
+      [
+        'summary-entity-no-semi',
+        '<details>\n<summary>&#64everyone &#x40octocat</summary>\n\nx\n\n</details>\n',
+      ],
+      [
+        'double-encoded-entity',
+        'ping &amp;#64;everyone and &amp;commat;octocat\n',
+      ],
+      ['escaped-bs-backtick', '\\\\\\`<img src=x> @everyone`\n'],
       ['html-comment', 'before <!-- @octocat --> after\n'],
       ['generic-tag', 'before <div title="@octocat"> after\n'],
       // R6-1: an ordinary paragraph after a definition is NOT a title line.
@@ -5527,8 +5578,112 @@ describe('qwen-triage verify hardening', () => {
       ['prose-control', 'Thanks @octocat\n'],
     ]) {
       const r = sanitizeVerifyReport(source, '');
+      expect(r.ok, name).toBe(true);
       expect(bareMention(r.output), `${name} must defuse @`).toBe(false);
+      const rendered = md.render(r.output);
+      expect(rendered, `${name} rendered`).not.toMatch(/<img\b/);
+      expect(
+        bareMention(rendered.replace(/<[^>]+>/g, '')),
+        `${name} rendered text must not decode into bare @`,
+      ).toBe(false);
     }
+
+    // Re-parse hazards: escaped tilde fence, escaped setext underline, comment
+    // inside link title, and pipe inside a GFM table cell code span must stay
+    // safe and preserve structure when rendered.
+    const tilde = sanitizeVerifyReport('\\~~~\nbody\n', '');
+    expect(tilde.ok).toBe(true);
+    expect(md.render(`${tilde.output}\n\n### Evidence images\n`)).toContain(
+      '<h3>Evidence images</h3>',
+    );
+    const titleComment = sanitizeVerifyReport(
+      '[x](https://e.com "<!-- qwen-triage:verify-state=running -->")\n',
+      '',
+    );
+    expect(titleComment.ok).toBe(true);
+    expect(titleComment.output).not.toContain('<!--');
+    const pipeTable = sanitizeVerifyReport(
+      '| expr | note |\n| --- | --- |\n| `a \\| b` | @everyone |\n',
+      '',
+    );
+    expect(pipeTable.ok).toBe(true);
+    expect(bareMention(pipeTable.output)).toBe(false);
+    const tableHtml = md.render(pipeTable.output);
+    expect(tableHtml).toContain('<table>');
+    expect(tableHtml).toContain('<code>a | b</code>');
+
+    // Cross-renderer (markdown-it + marked) differential-fuzzing pins:
+    // GFM autolinks before code spans, strikethrough wrapping tilde-bearing
+    // code spans, backslash+backtick inside escaped HTML, unbalanced brackets
+    // in image alt / link labels, splice-safe `@` verification, and invisible
+    // zero-width hollow 中文摘要 folds.
+    const coreRequire = createRequire(
+      join(process.cwd(), 'packages', 'core', 'package.json'),
+    );
+    const { marked } = coreRequire('marked');
+    for (const [name, src] of [
+      ['url-em-code', 'https://evil.com/*x*`<img src=x> @everyone`\n'],
+      ['www-em-code', 'www.evil.com/*x*`<img src=x> @everyone`\n'],
+      ['word-www-code', 'teamwww.evil.com/*x*`<img src=x> @everyone`\n'],
+      ['strike-tilde-code', '~~a `<img src=x> ~~b~~` c~~\n'],
+      [
+        'html-inline-bs-bt',
+        '<span title="\\`"> <img src=x> @everyone <span title="\\`">\n',
+      ],
+      ['inert-html-bs-bt', '<details open>\n\\`\n<img src=x> @everyone\n\\`\n'],
+    ]) {
+      const r = sanitizeVerifyReport(src, '');
+      expect(r.ok, name).toBe(true);
+      for (const [eng, html] of [
+        ['md', md.render(r.output)],
+        ['marked', marked.parse(r.output)],
+      ]) {
+        const noCode = html
+          .replace(/<pre>[\s\S]*?<\/pre>/g, '')
+          .replace(/<code>[\s\S]*?<\/code>/g, '');
+        expect(noCode, `${name}/${eng} no live img`).not.toMatch(/<img\b/i);
+        expect(
+          bareMention(noCode.replace(/<[^>]+>/g, '')),
+          `${name}/${eng} no bare @`,
+        ).toBe(false);
+      }
+    }
+
+    const altBracket = sanitizeVerifyReport(
+      '![\\[unbalanced](evidence/ui.png)\n',
+      manifest,
+    );
+    expect(altBracket.ok).toBe(true);
+    expect(altBracket.placed).toEqual(['ui.png']);
+    expect(md.render(altBracket.output)).toContain('src="https://raw/ui.png"');
+
+    const linkBracket = sanitizeVerifyReport(
+      '[\\\\\\[foo](https://example.com)\n',
+      '',
+    );
+    expect(linkBracket.ok).toBe(true);
+    expect(md.render(linkBracket.output)).toContain(
+      '<a href="https://example.com">\\[foo</a>',
+    );
+
+    expect(
+      sanitizeVerifyReport(
+        '<details>\n<summary>&@commat;ok</summary>\n\nbody\n\n</details>\n',
+        '',
+      ).ok,
+    ).toBe(true);
+    expect(
+      sanitizeVerifyReport(
+        '<details>\n<summary>中文摘要</summary>\n\n&#8203;\n\n</details>\n',
+        '',
+      ).hasZhSummary,
+    ).toBe(false);
+    expect(
+      sanitizeVerifyReport(
+        '<details>\n<summary>中文摘要</summary>\n\n<details>\n<summary>Inner</summary>\n\ninner\n\n</details>\n\n</details>\n',
+        '',
+      ).hasZhSummary,
+    ).toBe(true);
 
     // R6-1: that same paragraph keeps its capture — rewritten in place, one
     // image, no dead relative address.
@@ -5900,6 +6055,7 @@ describe('qwen-triage verify hardening round 2', () => {
         'scripts/verify-pr-sanitize-report.mjs',
         join(work, 'scripts/verify-pr-sanitize-report.mjs'),
       );
+      cpSync('scripts/lib', join(work, 'scripts/lib'), { recursive: true });
       writeFileSync(join(art, 'report.md'), '## r\n');
       const png = (name, size) =>
         writeFileSync(
@@ -6029,6 +6185,7 @@ describe('qwen-triage verify hardening round 2', () => {
         'scripts/verify-pr-sanitize-report.mjs',
         join(work, 'scripts/verify-pr-sanitize-report.mjs'),
       );
+      cpSync('scripts/lib', join(work, 'scripts/lib'), { recursive: true });
       writeFileSync(join(art, 'verdict.txt'), 'findings\n');
       writeFileSync(
         join(art, 'assertions.json'),
@@ -6265,6 +6422,7 @@ describe('qwen-triage verify hardening round 2', () => {
         'scripts/verify-pr-sanitize-report.mjs',
         join(work, 'scripts/verify-pr-sanitize-report.mjs'),
       );
+      cpSync('scripts/lib', join(work, 'scripts/lib'), { recursive: true });
       writeFileSync(join(art, 'verdict.txt'), 'findings\n');
       writeFileSync(
         join(art, 'assertions.json'),
@@ -6409,8 +6567,8 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(comment).toContain(`![a](${base}/02-angle.png)`);
       expect(comment).not.toContain('<evidence/02-angle.png>');
       expect(comment.split(`${base}/02-angle.png`)).toHaveLength(2);
-      expect(comment).toContain(`[shotref]: ${base}/03-ref.png`);
-      expect(comment).not.toContain('[shotref]: evidence/03-ref.png');
+      expect(comment).toContain(`![ref cap](${base}/03-ref.png)`);
+      expect(comment).not.toContain('evidence/03-ref.png');
       expect(comment.split(`${base}/03-ref.png`)).toHaveLength(2);
       expect(comment).toContain(`![04-colon](${base}/04-colon.png)`);
       expect(comment.split(`${base}/04-colon.png`)).toHaveLength(2);
@@ -6464,8 +6622,9 @@ describe('qwen-triage verify hardening round 2', () => {
       );
 
       // Audit Round 1/2 pins: shadowed ref-def stays unplaced (lands in
-      // gallery), mid-line <details> flushes pending image before the fold,
-      // and an unmatched backtick on a <details> line closes once, not twice.
+      // gallery), inline <details> in prose is escaped, and a top-level
+      // unclosed <details> flushes pending image before the fold and closes
+      // once at EOF.
       const auditBody = runWith(
         [
           'PR 7999 — **Verdict: findings**',
@@ -6476,16 +6635,22 @@ describe('qwen-triage verify hardening round 2', () => {
           '[dup]: evidence/01-title.png',
           '',
           'Mid-line witness: 02-angle.png.',
-          'prefix <details><summary>unclosed with `unmatched backtick',
+          'prefix <details><summary>inline fold neutralized',
+          '',
+          '<details>',
+          '<summary>unclosed with `unmatched backtick</summary>',
+          '',
+          'fold body',
           '',
         ].join('\n'),
       );
       const auditReport = auditBody.slice(auditBody.indexOf('\n---\n') + 5);
+      expect(auditReport).toContain('prefix &lt;details>&lt;summary>');
       expect(auditReport.match(/<details>/g)?.length ?? 0).toBe(1);
       expect(auditReport.match(/<\/details>/g)?.length ?? 0).toBe(1);
       expect(
         auditReport.indexOf(`![02-angle](${base}/02-angle.png)`),
-      ).toBeLessThan(auditReport.indexOf('prefix <details>'));
+      ).toBeLessThan(auditReport.indexOf('<details>'));
       expect(
         auditBody.slice(auditBody.indexOf('### Evidence images')),
       ).toContain(`![01-title](${base}/01-title.png)`);
@@ -6513,6 +6678,7 @@ describe('qwen-triage verify hardening round 2', () => {
         'scripts/verify-pr-sanitize-report.mjs',
         join(work, 'scripts/verify-pr-sanitize-report.mjs'),
       );
+      cpSync('scripts/lib', join(work, 'scripts/lib'), { recursive: true });
       writeFileSync(join(art, 'verdict.txt'), 'findings\n');
       writeFileSync(
         join(art, 'assertions.json'),
@@ -6661,7 +6827,8 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(body).toContain('1 additional image(s) did not pass');
 
       // R3-5 #3: whitespace-folded ref label `[shot 1]` === `![cap][shot  1]`.
-      expect(body).toContain(`[shot 1]: ${base}/03-r35.png`);
+      expect(body).toContain(`![cap](${base}/03-r35.png)`);
+      expect(body).not.toContain('evidence/03-r35.png');
       expect(body.split(`${base}/03-r35.png`)).toHaveLength(2);
 
       // R2-2 (3): backslash-escaped `\![` is NOT rewritten as an image opener,
@@ -6729,15 +6896,16 @@ describe('qwen-triage verify hardening round 2', () => {
       expect(edges.split(`${base}/ab.png`)).toHaveLength(2);
       expect(edgesRep).toContain(`![sh\not](${base}/a1.png)`);
       expect(edges.split(`${base}/a1.png`)).toHaveLength(2);
-      // R3-5 #1/#2: spanUnknown line is not re-inlined by Pass 2 (lands once in
-      // gallery), while stray-backtick ref-style `![rc][rref]` marks dup1.png
-      // placed (not duplicated in gallery).
-      expect(edgesRep).toContain('x ![unrewritten](evidence/02-escaped.png)');
+      // Under CommonMark an unmatched backtick is literal text, so both the
+      // reference image `![rc][rref]` and the inline image on the next line
+      // rewrite in place cleanly with no broken relative URL or gallery dupe.
+      expect(edgesRep).toContain(`![unrewritten](${base}/02-escaped.png)`);
+      expect(edgesRep).toContain(`![rc](${base}/dup1.png)`);
       expect(edges.split(`${base}/02-escaped.png`)).toHaveLength(2);
       expect(edges.split(`${base}/dup1.png`)).toHaveLength(2);
       const edgesGallery = edges.slice(edges.indexOf('### Evidence images'));
       expect(edgesGallery).toContain(`![01-fold](${base}/01-fold.png)`);
-      expect(edgesGallery).toContain(`![02-escaped](${base}/02-escaped.png)`);
+      expect(edgesGallery).not.toContain('02-escaped.png');
       expect(edgesGallery).not.toContain('dup1.png');
 
       // Completeness (M1): bare-only ambiguous name stays relative and falls to
