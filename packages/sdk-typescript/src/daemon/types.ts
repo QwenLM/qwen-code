@@ -4281,8 +4281,9 @@ export interface DaemonSessionTasksStatus {
 }
 
 /**
- * A `sent` launch whose result the daemon reports back to this session:
- * a person's send from its page, or the model's `create_sub_session`.
+ * A launch this session made that the daemon follows: a person's send from
+ * its page, or the model's `create_sub_session` in `first-turn` mode or in
+ * `sent` mode when the daemon reports it back.
  * Kept in daemon memory, so a daemon restart forgets it.
  */
 export interface DaemonSessionSubSessionTaskStatus {
@@ -4926,6 +4927,8 @@ export interface DaemonSettingUpdateResult {
   scope: 'workspace' | 'user';
   value: unknown;
   requiresRestart: boolean;
+  /** This Generated UI workspace write checked all local workspace runtimes. */
+  restartCheckCoversAllWorkspaces?: boolean;
 }
 
 export interface DaemonModelConfiguration {

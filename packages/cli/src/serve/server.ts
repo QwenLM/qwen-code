@@ -191,6 +191,7 @@ import {
   type ManagedExecutionEngine,
 } from './session-execution-engine-selector.js';
 import {
+  registerScheduledTaskDelivery,
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
@@ -2784,6 +2785,12 @@ export function createServeApp(
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   if (hostedHarness) {
+    const { instanceId } = hostedHarness;
+    const configuredWorkUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
+    const workUrl =
+      configuredWorkUrl !== undefined && instanceId !== undefined
+        ? resolveHostedHarnessWorkUrl(configuredWorkUrl)
+        : undefined;
     const broker =
       opts.managedRuntimeBrokerUrl && opts.managedRuntimeBrokerToken
         ? {
@@ -2796,7 +2803,15 @@ export function createServeApp(
       hostedHarness,
       primaryBoundWorkspace,
       broker,
-      { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
+      {
+        sseAdmissionCaps,
+        daemonLog,
+        maxSessions: hostedHarnessMaxSessions(),
+        // Only the validated work origin may carry both plaintext protocols.
+        ...(workUrl?.protocol === 'http:'
+          ? { insecureSessionStoreOrigin: workUrl.origin }
+          : {}),
+      },
     );
     const preparation = registerHostedPackagePreparation(
       app,
@@ -2805,12 +2820,10 @@ export function createServeApp(
     );
     stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
-    const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
-    const { instanceId } = hostedHarness;
     if (workUrl !== undefined && instanceId !== undefined) {
       const host = formatHostForAuthority(opts.hostname);
       const stop = startHostedHarnessWorkPoll({
-        workUrl: resolveHostedHarnessWorkUrl(workUrl),
+        workUrl,
         selfUrl: () => `http://${host}:${getPort()}`,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
@@ -3605,6 +3618,12 @@ export function createServeApp(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
           { enabled },
         ),
+      // SSH workspaces never run Generated UI.
+      generatedUiRuntimes: (userScope) =>
+        (userScope
+          ? workspaceRegistry.listAll()
+          : [workspaceRegistry.primary]
+        ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;
@@ -4327,16 +4346,7 @@ export function createServeApp(
       const authorizations = deps.channelDeliveryAuthorizations;
       if (!authorizations) return;
       for (const task of tasks) {
-        if (!task.delivery || !task.sessionId) continue;
-        authorizations.registerScheduledTask(workspaceCwd, {
-          sessionId: task.sessionId,
-          taskId: task.id,
-          target: task.delivery.target,
-          recurring: task.recurring,
-          ...(typeof task.lastFiredAt === 'number'
-            ? { lastFiredAt: task.lastFiredAt }
-            : {}),
-        });
+        registerScheduledTaskDelivery(authorizations, workspaceCwd, task);
       }
     };
     // Keepalive: keep task sessions resident so their in-child schedulers keep

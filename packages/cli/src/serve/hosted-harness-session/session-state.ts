@@ -271,6 +271,7 @@ export interface HostedHarnessSessionOptions {
   maxSessions?: number;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
+  insecureSessionStoreOrigin?: string;
 }
 
 export interface HostedSessionOpenings {
@@ -292,4 +293,27 @@ export interface HostedSuspensionStats {
   mcpReadyMs: number;
   /** Per suspension attempt over a waiting Turn that could not park. */
   parkRefusals: Partial<Record<HostedActionParkRefusal, number>>;
+}
+
+export const MAX_HOSTED_ADMISSIONS = 128;
+
+export function rememberHostedAdmission(
+  session: HostedSession,
+  promptId: string,
+  admission: { digest: string; lastEventId: number },
+): void {
+  session.admissions.delete(promptId);
+  session.admissions.set(promptId, admission);
+  if (session.admissions.size <= MAX_HOSTED_ADMISSIONS) return;
+  for (const key of session.admissions.keys()) {
+    if (session.admissions.size <= MAX_HOSTED_ADMISSIONS) break;
+    if (
+      key === promptId ||
+      key === session.active?.promptId ||
+      key === session.recoveredTurn
+    ) {
+      continue;
+    }
+    session.admissions.delete(key);
+  }
 }
