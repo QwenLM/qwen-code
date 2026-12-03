@@ -12,6 +12,24 @@ on:
     branches:
       - 'main'
       - 'feat/e2e/**'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'packages/managed-agent-server/**'
+      - 'packages/sdk-java/**'
+      - 'packages/sdk-python/**'
+      - 'packages/mobile-shell/**'
+      - 'packages/mobile-mcp/**'
+      - 'packages/cua-driver/**'
+      - 'packages/desktop/**'
+      - 'packages/vscode-ide-companion/**'
+      - 'packages/chrome-extension/**'
+      - 'packages/live-host/**'
+      - 'scripts/tests/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - '.github/dependabot.yml'
+      - '.github/pull_request_template.md'
   schedule:
     - cron: '0 4 * * *' # nightly full regression (~04:00 UTC), guaranteed signal
   workflow_dispatch:

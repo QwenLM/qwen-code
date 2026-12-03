@@ -1052,6 +1052,23 @@ describe('e2e workflow', () => {
     );
   });
 
+  it('skips main push E2E for docs and non-CLI packages while keeping web-shell and core covered', () => {
+    const ignored = yml.on.push['paths-ignore'];
+    expect(ignored).toEqual(
+      expect.arrayContaining([
+        'docs/**',
+        '**/*.md',
+        'packages/managed-agent-server/**',
+        'packages/sdk-java/**',
+        'packages/sdk-python/**',
+        'scripts/tests/**',
+      ]),
+    );
+    expect(ignored).not.toContain('packages/core/**');
+    expect(ignored).not.toContain('packages/cli/**');
+    expect(ignored).not.toContain('packages/web-shell/**');
+  });
+
   it('isolates child-process-heavy suites from the three parallel forks', () => {
     const linuxJob = yml.jobs['e2e-test-linux'];
     const runStep = linuxJob.steps.find(
