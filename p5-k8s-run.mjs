@@ -302,13 +302,36 @@ async function loadText(group, width, spacing) {
     mysqlDeadlocks: after.Innodb_deadlocks - before.Innodb_deadlocks};
 }
 async function signals() {
-  const {result} = await request('POST', '/api/agent/web-shell/v1/workspaces/create', {
-    displayName: 'P5 signal fixture', idempotencyKey: randomUUID(),
+  const shared = process.env.P5_SIGNAL_WORKSPACE_MODE !== 'distinct';
+  const commonWorkspace = shared ? await newWorkspace('P5 shared signal workspace') : null;
+  const samples = [];
+  let previousSignature = '';
+  let pending = '';
+  const observer = spawn('kubectl', mysqlArgs, {stdio: ['pipe', 'pipe', 'pipe']});
+  processes.add(observer);
+  observer.once('exit', () => processes.delete(observer));
+  observer.stdin.on('error', () => {});
+  observer.stderr.resume();
+  observer.stdout.on('data', chunk => {
+    pending += chunk;
+    for (let index; (index = pending.indexOf('\n')) >= 0;) {
+      const [at, signature] = pending.slice(0, index).split('\t');
+      pending = pending.slice(index + 1);
+      if (signature !== previousSignature) {
+        samples.push({at: Number(at), bindings: signature ? signature.split(',') : []});
+        previousSignature = signature;
+      }
+    }
   });
-  const workspace = result.workspaceId ?? result.workspace_id;
-  assert(workspace, 'workspace identity missing');
+  const scan = setInterval(() => {
+    if (!observer.stdin.writable || observer.stdin.writableNeedDrain) return;
+    observer.stdin.write('SELECT ' + dbNow + ", COALESCE(GROUP_CONCAT(CONCAT(binding_state,':',binding_id,':',workspace_id,':',"
+      + "COALESCE(isolation_key,''),':',COALESCE(storage_id,'')) ORDER BY binding_id), '') FROM ma_runtime_binding "
+      + "WHERE tenant_id='" + tenant + "' AND binding_state IN ('DRAINING','LOST','RECOVERY_BLOCKED','OPERATOR_RECOVERY','FAILED');\n");
+  }, 35);
   const previous = out.errors.length;
-  await work(40, 4, 0, async function heldSignals() {
+  try { await work(40, 4, 0, async function heldSignals(index) {
+    const workspace = commonWorkspace ?? await newWorkspace('P5 signal workspace ' + index);
     const session = await create(workspace);
     const stream = eventStream(session);
     try {
@@ -345,10 +368,20 @@ async function signals() {
         'queue pickup ' + picked.id);
       add('signals', 'messagePickup', Math.max(0, item.at - queuedAt));
       await complete(stream, picked.id);
-      await close(session);
-    } finally {await stream.close();}
-  });
-  return {errors: out.errors.length - previous};
+    } catch (error) {
+      (out.signalFailures ??= []).push({index, session, workspace, at: Date.now(), error: error.message,
+        sessionBinding: runtimeBindings(session), runtimeSessions: runtimeSessions(session)});
+      throw error;
+    } finally {
+      try { await close(session); } finally { await stream.close(); }
+    }
+  }); } finally {
+    clearInterval(scan);
+    observer.stdin.end();
+    await stop(observer);
+    out.signalBindingTransitions = samples;
+  }
+  return {errors: out.errors.length - previous, sharedWorkspace: shared, bindingTransitions: samples.length};
 }
 
 async function held(type) {
@@ -685,7 +718,7 @@ try {
   if (mode === 'recreate') {
     await phase('recreate', recreate);
   } else {
-    sampler = observeDemand();
+    if (['steady', 'burst', 'capacity'].some(name => phaseSelection.has(name))) sampler = observeDemand();
     if (phaseSelection.has('steady')) await phase('steady', () => loadText('steady', 4, 600));
     if (phaseSelection.has('burst')) await phase('burst', () => loadText('burst', 8, 0));
     if (phaseSelection.has('signals')) await phase('held-signals', signals);

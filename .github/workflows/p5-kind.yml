@@ -19,22 +19,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: poll-stall
+          - arm: shared-workspace-signals
             mode: load
-            phases: stall
-          - arm: clean-drain
+            phases: signals
+            workspace_mode: shared
+          - arm: distinct-workspace-signals
             mode: load
-            phases: drain
-          - arm: server-recreate
-            mode: recreate
-            phases: ''
-          - arm: capacity-cleanup
-            mode: load
-            phases: capacity
+            phases: signals
+            workspace_mode: distinct
     env:
       P5_JAVA_MEMORY: 2Gi
       P5_MEMORY_BYTES: 2147483648
       P5_PHASES: ${{ matrix.phases }}
+      P5_SIGNAL_WORKSPACE_MODE: ${{ matrix.workspace_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
