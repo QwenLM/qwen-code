@@ -161,6 +161,10 @@ import {
   type ThoughtExpandedValue,
 } from './contexts/ThoughtExpandedContext.js';
 import {
+  useToolDetailsExpanded,
+  type ToolDetailsExpandedValue,
+} from './contexts/ToolDetailsExpandedContext.js';
+import {
   type HistoryItem,
   type HistoryItemWithoutId,
   MessageType,
@@ -204,11 +208,13 @@ let capturedUIState: UIState;
 let capturedUIActions: UIActions;
 let capturedRenderMode: RenderMode;
 let capturedThoughtExpanded: ThoughtExpandedValue;
+let capturedToolDetailsExpanded: ToolDetailsExpandedValue;
 function TestContextConsumer() {
   capturedUIState = useContext(UIStateContext)!;
   capturedUIActions = useContext(UIActionsContext)!;
   capturedRenderMode = useRenderMode().renderMode;
   capturedThoughtExpanded = useThoughtExpanded();
+  capturedToolDetailsExpanded = useToolDetailsExpanded();
   return <Box ref={capturedUIState.mainControlsRef} />;
 }
 
@@ -504,6 +510,7 @@ describe('AppContainer State Management', () => {
     capturedUIActions = null!;
     capturedRenderMode = 'render';
     capturedThoughtExpanded = null!;
+    capturedToolDetailsExpanded = null!;
     mockClearPendingState = vi.fn();
 
     // **Provide a default return value for EVERY mocked hook.**
@@ -2128,32 +2135,6 @@ describe('AppContainer State Management', () => {
       ).toEqual(['early warning', 'same warning', 'late memory warning']);
     });
 
-    it('provides UIStateContext with state management', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
-    });
-
-    it('provides UIActionsContext with action handlers', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
-    });
-
     it('refreshStatic clears the terminal before remounting history', () => {
       render(
         <AppContainer
@@ -2647,19 +2628,6 @@ describe('AppContainer State Management', () => {
       expect(mockStdout.write).not.toHaveBeenCalledWith(
         ansiEscapes.clearTerminal,
       );
-    });
-
-    it('provides ConfigContext with config object', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
     });
 
     it('keeps input active while compression is processing', () => {
@@ -5345,7 +5313,11 @@ describe('AppContainer State Management', () => {
         clearQueue: vi.fn(),
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
         removeGoalTurns: vi.fn().mockReturnValue([]),
       });
@@ -5465,7 +5437,11 @@ describe('AppContainer State Management', () => {
         clearQueue: mockClearQueue,
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -6930,7 +6906,11 @@ describe('AppContainer State Management', () => {
         popAllMessages: vi
           .fn()
           .mockReturnValue({ modelText: 'queued follow-up' }),
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -9099,6 +9079,30 @@ describe('AppContainer State Management', () => {
     });
   });
 
+  it('provides tool batch toggling through the shared set helper', () => {
+    render(
+      <AppContainer
+        config={mockConfig}
+        settings={mockSettings}
+        version="1.0.0"
+        initializationResult={mockInitResult}
+      />,
+    );
+
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(
+      new Set(['tool-batch-1']),
+    );
+
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
+  });
+
   describe('Model Dialog Integration', () => {
     it('should provide isModelDialogOpen in the UIStateContext', () => {
       mockedUseModelCommand.mockReturnValue({
@@ -10928,7 +10932,7 @@ describe('AppContainer State Management', () => {
               ...mockSettings.merged.agents,
               crossSessionHeldExpiry: '1m',
             },
-            ui: { ...mockSettings.merged.ui, customWittyPhrases: [version] },
+            ui: { ...mockSettings.merged.ui, theme: version },
           },
         }) as unknown as LoadedSettings;
 

@@ -167,9 +167,37 @@ Chat accepts `openai-effort`, `openai-reasoning`, `deepseek-openai`,
 Responses accepts `openai-reasoning`; Anthropic accepts `anthropic-manual`,
 `anthropic-adaptive` and `deepseek-anthropic`; Gemini/Vertex uses `gemini`.
 The two toggle-only profiles omit `efforts` and `defaultEffort`. Gemini uses
-low/medium/high. An adaptive profile selects adaptive thinking even when a
+`low`/`medium`/`high` (and `xhigh` for models that support it; `max` is not
+supported). An adaptive profile selects adaptive thinking even when a
 legacy manual budget is configured. Existing complete capability declarations
 continue to work.
+
+An undeclared `gemini-4*` model on a `gemini` or `vertex-ai` route inherits the
+Gemini profile defaulting to `high`: `gemini-4-neon` and `gemini-4-hydrogen`
+(including dated, `-preview`, and suffixed aliases) offer `low`, `medium`,
+`high`, and `xhigh`, while other `gemini-4*` models offer `low`, `medium`, and
+`high`. `/effort` and the provider reasoning controls offer only the model's
+supported tiers and allow thinking off. A persisted stronger legacy tier clamps
+to the highest supported tier on the wire (`xhigh` for Neon/Hydrogen, `high` for
+other Gemini 4 models) rather than being offered as a new selection. These
+routes also have built-in fallbacks of 1,000,000 input tokens and 65,536 output
+tokens; an explicit `generationConfig.contextWindowSize` still takes precedence,
+and published model-catalog values retain their normal precedence. The same
+model id on an OpenAI-compatible route does not inherit these Gemini protocol
+defaults.
+
+Undeclared Kimi K3 models on OpenAI-compatible routes inherit mandatory
+thinking with `low`, `high`, and `max` tiers, defaulting to `max`. Recognized
+ids include `kimi-k3`, bare `k3` and `k3.1`, `kimi-k3.1-pro`, bare `k3.1-pro`,
+dotted or dashed sub-versions, and `-pro-highspeed`/`-pro-high-speed` variants. Vendor prefixes
+such as `moonshot/` and normalized version/tag spellings are supported, as are
+the exact 256K aliases `kimi-k3-256k` and `k3-256k`; not every `k3`-prefixed id
+is a recognized K3 model. Other OpenAI-compatible endpoints send the default
+as `reasoning_effort`, while OpenRouter uses the nested
+`reasoning: { "effort": "max" }` shape. An explicit flat OpenRouter effort
+takes precedence over this inferred nested default. Use an explicit
+`capabilities.reasoning` declaration to define exceptions to a custom route's
+inferred tiers, wire format, or disable behavior.
 
 Reasoning changes apply before the next user prompt. Its requests, retries and
 child agents share the captured reasoning configuration. Invalid updates retain
@@ -490,6 +518,74 @@ Things to know about this endpoint:
 - **Nothing to set for `openai/gpt-5-4-nano`.** Its last segment, `gpt-5-4-nano`, is in the lookup, which gives it image input and a window no larger than the 400,000 tokens the catalog reports.
 - **Set `contextWindowSize` and `modalities` for `claude/sonnet-5`.** Its last segment, `sonnet-5`, is not a name the lookup knows (the lookup has `claude-sonnet-5`), so without them the entry gets the generic 200K window and is treated as text-only. The example sets the 1,000,000-token `context_length` and the image input the catalog reports. The default output request stays below the output limit of both models.
 
+### Morse
+
+[Morse](https://trymorse.ai/inference) serves open-weight models (DeepSeek, GLM, Qwen, Kimi and others) through an OpenAI-compatible endpoint at `https://inference.trymorse.ai/v1` and authenticates with an API key sent as a Bearer token, so it works with the `openai` protocol and no extra code. Every model in its catalog is served with zero data retention. Create a key in the [Morse console](https://console.trymorse.ai). Model ids are `lab/model`. The public catalog at `GET https://inference.trymorse.ai/v1/models` needs no key and lists each model's `context_tokens` and `max_output_tokens`, plus `input_modalities` for models that take images. The [docs](https://trymorse.ai/inference/docs) describe the endpoint in full.
+
+```json
+{
+  "env": {
+    "MORSE_API_KEY": "<your Morse API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek/deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash (Morse)",
+        "envKey": "MORSE_API_KEY",
+        "baseUrl": "https://inference.trymorse.ai/v1",
+        "generationConfig": { "modalities": { "image": true } }
+      },
+      {
+        "id": "qwen/qwen3-coder",
+        "name": "Qwen3 Coder (Morse)",
+        "envKey": "MORSE_API_KEY",
+        "baseUrl": "https://inference.trymorse.ai/v1"
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "deepseek/deepseek-v4.1-flash" }
+}
+```
+
+Things to know about this endpoint:
+
+- **Set `modalities` from the catalog, not the model family.** On Morse, `deepseek/deepseek-v4.1-flash` reads images while the built-in model lookup records `deepseek-v4.1-flash` as text-only, so the example sets `image` explicitly. The lookup goes the other way for some ids: it marks `qwen3.6-35b-a3b` and `gpt-oss-120b` as image-capable, while their Morse catalog entries list no `image` input, so give those entries `"modalities": {}`. A model that reads images lists `image` in its `input_modalities`.
+- **No `contextWindowSize` needed for these two.** `deepseek-v4.1-flash` resolves to a 1,000,000-token window, below the 1,048,576 tokens Morse serves, and `qwen3-coder` resolves to 262,144, the same as Morse's window. The default output request stays below both models' output limits. If you add an id whose catalog `context_tokens` is smaller than what the lookup assumes, pin `contextWindowSize` to the catalog value.
+
+### Straitly
+
+[Straitly](https://straitly.ai) is an AI gateway with one OpenAI-compatible API key for 150+ models, including Claude, GPT, Gemini, Grok and DeepSeek. It serves an OpenAI-compatible endpoint at `https://api.straitly.ai/v1` and authenticates with an API key sent as a Bearer token, so it works with the `openai` protocol and no extra code. Create a key on the [API keys page](https://straitly.ai/app/keys); the [quickstart](https://straitly.ai/docs/quickstart) covers account setup. Model ids are lowercase `owner/model`. The catalog at `GET https://api.straitly.ai/v1/models` needs no key and returns the current ids with each model's `context_length`, `top_provider.max_completion_tokens` and input modalities.
+
+```json
+{
+  "env": {
+    "STRAITLY_API_KEY": "<your Straitly API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek/deepseek-v4-1-flash",
+        "name": "DeepSeek V4.1 Flash (Straitly)",
+        "envKey": "STRAITLY_API_KEY",
+        "baseUrl": "https://api.straitly.ai/v1",
+        "generationConfig": {
+          "modalities": { "image": true }
+        }
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "deepseek/deepseek-v4-1-flash" }
+}
+```
+
+Things to know about this endpoint:
+
+- **The built-in model lookup sees only the segment after the last `/`.** `deepseek/deepseek-v4-1-flash` resolves as `deepseek-v4-1-flash`. For any other id, compare what the lookup gives with the catalog and set the fields that differ.
+- **Set `modalities` for `deepseek/deepseek-v4-1-flash`.** The lookup gives it a 1,000,000-token window and a 384,000-token output limit (Straitly's catalog lists 1,048,576 tokens for both), and the default output request stays below that output limit, but the lookup treats it as text-only while the catalog lists text and image input. The example turns image input on.
+
 ### OpenAI Responses API (`openai-responses`)
 
 Use `openai` with `wireApi: "responses"` to target OpenAI's `/v1/responses` endpoint. When the endpoint returns encrypted reasoning with visible thought text, it replays prior-turn reasoning across turns and `--resume` via `reasoning.encrypted_content`. Compatible endpoints that stream `response.reasoning_text.delta` also display their reasoning, but endpoints without `encrypted_content` cannot replay the opaque reasoning state. Use `reasoning.effort` (not `extra_body.enable_thinking`, which the Chat Completions wires use) to control reasoning intensity.
@@ -611,6 +707,8 @@ See [Anthropic's tool-choice restrictions](https://platform.claude.com/docs/en/a
   }
 }
 ```
+
+When overriding `baseUrl`, provide the endpoint prefix without an API-version suffix such as `/v1beta`; the SDK appends the Gemini API version itself. For a third-party Gemini-compatible `baseUrl`, Qwen Code sends the configured API key in both `x-goog-api-key` and `Authorization: Bearer` headers, so no duplicate `customHeaders` credential template is needed. The official Gemini endpoint and Vertex AI do not get this implicit Bearer header. An explicit `authorization` or `x-goog-api-key` entry in `generationConfig.customHeaders` (in any casing) takes precedence over the implicit header. Third-party streams ending with the SSE sentinel `data: [DONE]` are treated as ending normally.
 
 For a vision model that can also follow the normal Qwen Code agent policy and use tools, opt in to full-turn image routing with both capabilities:
 
@@ -1062,7 +1160,7 @@ The optional `reasoning` field under `generationConfig` controls how aggressivel
 | **OpenAI Responses** (`openai-responses`)     | `reasoning: { effort, summary: "auto" }` plus `include: ["reasoning.encrypted_content"]` | Every tier passes through verbatim with no clamping. `extra_body.enable_thinking: true` is translated to `reasoning: { effort: "medium" }` when no explicit `reasoning` is set (and is never itself forwarded — it has no meaning on this wire); prefer setting `reasoning.effort` directly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | **Anthropic** (real `api.anthropic.com`)      | `output_config: { effort }` plus the `effort-2025-11-24` beta header                     | Real Anthropic accepts `'low'`/`'medium'`/`'high'` only. `'max'` is **clamped to `'high'`** with a `debugLogger.warn` line (once per generator); if you want max effort, switch the baseURL to a DeepSeek-compatible endpoint that supports it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Anthropic** (`api.deepseek.com/anthropic`)  | Same `output_config: { effort }` + beta header                                           | `'low'`, `'high'` and `'max'` pass through unchanged; `'medium'`/`'xhigh'` are mapped to `'high'`, matching DeepSeek's server-side mapping.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| **Gemini** (`@google/genai`)                  | `thinkingConfig: { includeThoughts: true, thinkingLevel }`                               | `'low'` → `LOW`, `'high'`/`'max'` → `HIGH`, others → `THINKING_LEVEL_UNSPECIFIED` (Gemini has no `MAX` tier).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Gemini** (`@google/genai`)                  | `thinkingConfig: { includeThoughts: true, thinkingLevel }`                               | `'low'` → `LOW`, `'medium'` → `MEDIUM`, `'high'` → `HIGH`, `'xhigh'` → `XHIGH` on Gemini 4 Neon/Hydrogen (or routes declaring `'xhigh'` in `capabilities.reasoning`) and clamped to `HIGH` otherwise, `'max'` → clamped to the model's ceiling (`XHIGH` or `HIGH`, since Gemini has no `MAX` tier), unset → `THINKING_LEVEL_UNSPECIFIED`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ### qwen4-max specifics
 

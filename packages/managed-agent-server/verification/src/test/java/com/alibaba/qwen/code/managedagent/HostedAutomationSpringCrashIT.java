@@ -119,10 +119,9 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenant = "hosted-automation-spring-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         startModel();
         harnessPort = reservePort();
-        brokerPort = reservePort();
         Path root = Files.createDirectories(
                 temporary.resolve("fixture"));
         startFixture(root, tenant);
@@ -185,8 +184,6 @@ class HostedAutomationSpringCrashIT {
         builder.environment().put("FG11C_MYSQL_USER", required("mysql.user"));
         builder.environment().put("FG11C_MYSQL_PASSWORD",
                 System.getProperty("mysql.password", ""));
-        builder.environment().put("FG11C_HARNESS_URL",
-                "http://127.0.0.1:" + harnessPort);
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
         await("fixture ready", 90, () -> {
@@ -198,7 +195,12 @@ class HostedAutomationSpringCrashIT {
         });
         JsonNode ready = json.readTree(
                 Files.readString(root.resolve("ready.json")));
-        return new Child(process, ready.path("controlUrl").asText(),
+        String childControlUrl = ready.path("controlUrl").asText();
+        if (internalPort != 0 && harness != null && harness.isAlive()) {
+            await("harness contract ready", 30,
+                    () -> harnessContractReady(childControlUrl) ? true : null);
+        }
+        return new Child(process, childControlUrl,
                 ready.path("publicUrl").asText());
     }
 
@@ -207,6 +209,7 @@ class HostedAutomationSpringCrashIT {
             fixtureInternalPort = reservePort();
             fixturePublicPort = reservePort();
         }
+        brokerPort = fixtureInternalPort;
         Child child = startChild(root, tenant, fixtureInternalPort,
                 fixturePublicPort, brokerPort, fixtureInternalPort);
         fixture = child.process();
@@ -291,6 +294,9 @@ class HostedAutomationSpringCrashIT {
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + brokerPort);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -337,6 +343,25 @@ class HostedAutomationSpringCrashIT {
             }
         });
         await("harness ready", 30, () -> harnessReady() ? true : null);
+        await("harness contract ready", 30,
+                () -> harnessContractReady(controlUrl) ? true : null);
+    }
+
+    private boolean harnessContractReady(String base) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) URI.create(base + "/control/harness-ready")
+                    .toURL().openConnection();
+            connection.setConnectTimeout(1000);
+            connection.setReadTimeout(1000);
+            return connection.getResponseCode() == 204;
+        } catch (IOException unavailable) {
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
     }
 
     private boolean harnessReady() {
@@ -412,10 +437,9 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-fire-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
         harnessPort = reservePort();
-        brokerPort = reservePort();
         Path root = Files.createDirectories(temporary.resolve("fire"));
         startFixture(root, tenantName);
         startHarness();
@@ -484,11 +508,9 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-kill-watermark-"
-                + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
         harnessPort = reservePort();
-        brokerPort = reservePort();
         Path root = Files.createDirectories(
                 temporary.resolve("kill-watermark"));
         startFixture(root, tenantName);
@@ -560,10 +582,9 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-kill-answer-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
         harnessPort = reservePort();
-        brokerPort = reservePort();
         Path root = Files.createDirectories(temporary.resolve("kill-answer"));
         startFixture(root, tenantName);
         startHarness();
@@ -686,10 +707,9 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-race-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
         harnessPort = reservePort();
-        brokerPort = reservePort();
         Path rootA = Files.createDirectories(temporary.resolve("race-a"));
         Path rootB = Files.createDirectories(temporary.resolve("race-b"));
         startFixture(rootA, tenantName);

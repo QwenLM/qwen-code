@@ -120,6 +120,16 @@ async function testBootstrapWorkspaceVisibility() {
       'The reduced-motion startup view must keep the logo and status text on the same horizontal center.',
     );
   }
+  assert.match(
+    bootstrapHtml,
+    /#error \{[^}]*max-height:\s*\d+px;[^}]*overflow:\s*auto;/,
+    'The bootstrap error log must scroll in place so long crash output cannot push action buttons off-screen.',
+  );
+  assert.match(
+    bootstrapHtml,
+    /id="download"/,
+    'The bootstrap markup must keep the #download button: bootstrap.js wires its click listener at load time.',
+  );
   const runtimeSource = fs.readFileSync(
     path.join(packageDir, 'src-tauri', 'src', 'runtime.rs'),
     'utf8',
@@ -193,9 +203,262 @@ async function testBootstrapWorkspaceVisibility() {
     cancelled.element('#workspace').textContent,
     '/Users/example/Documents/Qwen',
   );
+
+  // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
+  // bundled runtime fails to start, the bootstrap screen guides the user to
+  // download the native Apple Silicon build — both when failure arrives via an
+  // event before bootstrap_state resolves and when it arrives via the initial
+  // snapshot.
+  const rosettaEarlyFailure = await createBootstrapHarness();
+  rosettaEarlyFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  assert.equal(
+    rosettaEarlyFailure.element('#title').textContent,
+    'Intel version installed on Apple Silicon',
+  );
+  assert.equal(rosettaEarlyFailure.element('#download').hidden, false);
+  rosettaEarlyFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    rosettaEarlyFailure.element('#title').textContent,
+    'Intel version installed on Apple Silicon',
+  );
+  assert.match(
+    rosettaEarlyFailure.element('#detail').textContent,
+    /Rosetta 2.*Apple Silicon \(arm64\)/,
+  );
+  assert.equal(rosettaEarlyFailure.element('#download').hidden, false);
+  assert.equal(rosettaEarlyFailure.element('#choose').hidden, false);
+  assert.equal(rosettaEarlyFailure.element('#retry').hidden, false);
+  assert.equal(
+    rosettaEarlyFailure.element('#error').textContent,
+    'Check failed: 12 == (*__error()).',
+  );
+  await rosettaEarlyFailure.element('#download').listeners.click();
+  assert.equal(rosettaEarlyFailure.commands.at(-1), 'open_download_page');
+
+  const rosettaSnapshotFailure = await createBootstrapHarness();
+  rosettaSnapshotFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'runtime failed',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    rosettaSnapshotFailure.element('#title').textContent,
+    'Intel version installed on Apple Silicon',
+  );
+  assert.equal(rosettaSnapshotFailure.element('#download').hidden, false);
+  assert.equal(rosettaSnapshotFailure.element('#choose').hidden, false);
+  assert.equal(rosettaSnapshotFailure.element('#retry').hidden, false);
+
+  const genericSnapshotFailure = await createBootstrapHarness();
+  genericSnapshotFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'runtime failed',
+    errorKind: 'generic',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    genericSnapshotFailure.element('#title').textContent,
+    'Qwen Code could not start',
+  );
+  assert.equal(genericSnapshotFailure.element('#download').hidden, true);
+  assert.equal(genericSnapshotFailure.element('#choose').hidden, false);
+  assert.equal(genericSnapshotFailure.element('#retry').hidden, false);
+
+  // A generic (e.g. workspace) failure keeps the generic card and the recovery
+  // buttons (R1-1).
+  const genericEventFailure = await createBootstrapHarness();
+  genericEventFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+      kind: 'generic',
+    },
+  });
+  genericEventFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+    errorKind: 'generic',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    genericEventFailure.element('#title').textContent,
+    'Qwen Code could not start',
+  );
+  assert.equal(genericEventFailure.element('#download').hidden, true);
+  assert.equal(genericEventFailure.element('#choose').hidden, false);
+  assert.equal(genericEventFailure.element('#retry').hidden, false);
+
+  // A failed "Open logs" click must keep the download button and recovery
+  // buttons available on the Rosetta card (R1-2).
+  const rosettaLogsFailure = await createBootstrapHarness();
+  rosettaLogsFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  rosettaLogsFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await rosettaLogsFailure.element('#logs').listeners.click();
+  assert.equal(
+    rosettaLogsFailure.element('#title').textContent,
+    'Logs could not open',
+  );
+  assert.match(
+    rosettaLogsFailure.element('#error').textContent,
+    /Check failed: 12 == \(\*__error\(\)\)\./,
+  );
+  assert.match(
+    rosettaLogsFailure.element('#error').textContent,
+    /no file handler/,
+  );
+  assert.equal(rosettaLogsFailure.element('#download').hidden, false);
+  assert.equal(rosettaLogsFailure.element('#retry').hidden, false);
+  assert.equal(rosettaLogsFailure.element('#choose').hidden, false);
+
+  // Cancelling the workspace picker from the Rosetta card clears the prior
+  // error kind so a later failed "Open logs" click does not re-show the
+  // download button (F4).
+  const rosettaCancelThenLogs = await createBootstrapHarness();
+  rosettaCancelThenLogs.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  rosettaCancelThenLogs.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await rosettaCancelThenLogs.element('#choose').listeners.click();
+  assert.equal(rosettaCancelThenLogs.body.dataset.state, 'idle');
+  await rosettaCancelThenLogs.element('#logs').listeners.click();
+  assert.equal(
+    rosettaCancelThenLogs.element('#title').textContent,
+    'Logs could not open',
+  );
+  assert.equal(rosettaCancelThenLogs.element('#download').hidden, true);
+  assert.equal(rosettaCancelThenLogs.element('#retry').hidden, false);
+  assert.equal(rosettaCancelThenLogs.element('#choose').hidden, false);
+
+  // Conversely, when showing a generic failure, a failed "Open logs" click
+  // must NOT switch the card to the download guidance or hide Retry/Choose
+  // (R3-1).
+  const genericLogsFailure = await createBootstrapHarness();
+  genericLogsFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+      kind: 'generic',
+    },
+  });
+  genericLogsFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+    errorKind: 'generic',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await genericLogsFailure.element('#logs').listeners.click();
+  assert.equal(
+    genericLogsFailure.element('#title').textContent,
+    'Logs could not open',
+  );
+  assert.equal(genericLogsFailure.element('#download').hidden, true);
+  assert.equal(genericLogsFailure.element('#retry').hidden, false);
+  assert.equal(genericLogsFailure.element('#choose').hidden, false);
+
+  // A failed download keeps the crash output and shows the release address
+  // instead of repainting them away (R1-4).
+  const rosettaDownloadFailure = await createBootstrapHarness({
+    rejectDownload: true,
+  });
+  rosettaDownloadFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  rosettaDownloadFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await rosettaDownloadFailure.element('#download').listeners.click();
+  assert.match(
+    rosettaDownloadFailure.element('#error').textContent,
+    /Check failed: 12 == \(\*__error\(\)\)\./,
+  );
+  assert.match(
+    rosettaDownloadFailure.element('#error').textContent,
+    /releases\/tag\/desktop-latest/,
+  );
+  assert.equal(rosettaDownloadFailure.element('#download').hidden, false);
+
+  // A pending update must not offer reinstalling the same x64 build on the
+  // Rosetta card, but stays available elsewhere (R1-5).
+  const rosettaUpdate = await createBootstrapHarness();
+  rosettaUpdate.listeners['runtime-failed']({
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
+  });
+  rosettaUpdate.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: 'Check failed: 12 == (*__error()).',
+    errorKind: 'rosetta-mismatch',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  rosettaUpdate.listeners['update-available']({ payload: '0.28.4' });
+  assert.equal(rosettaUpdate.element('#update').hidden, true);
+  const plainUpdate = await createBootstrapHarness();
+  plainUpdate.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'idle',
+    workspace: '/Users/example/Documents/Qwen',
+    error: null,
+    errorKind: null,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  plainUpdate.listeners['update-available']({ payload: '0.28.4' });
+  assert.equal(plainUpdate.element('#update').hidden, false);
 }
 
-async function createBootstrapHarness() {
+async function createBootstrapHarness({ rejectDownload = false } = {}) {
   const elements = {};
   const element = (selector) => {
     elements[selector] ??= {
@@ -219,6 +482,14 @@ async function createBootstrapHarness() {
           return new Promise((resolve) => {
             resolveBootstrapState = resolve;
           });
+        }
+        if (command === 'open_download_page') {
+          if (rejectDownload) {
+            throw new Error(
+              'Failed to open download page: no handler. Open https://github.com/QwenLM/qwen-code/releases/tag/desktop-latest in your browser.',
+            );
+          }
+          return undefined;
         }
         if (command === 'open_logs') throw new Error('no file handler');
         if (command === 'choose_workspace') return null;
@@ -1053,6 +1324,84 @@ function testAppImageDependencyClosure(directory, canSpawnShebang) {
       '',
     );
     verifyAppImageClosure(extractedRoot);
+    // libwayland-client.so.0 is host-baseline, so an image that passes it
+    // through shadows the host copy under the AppImage's LD_LIBRARY_PATH,
+    // breaking the host libEGL_mesa.so.0 (issue #18486). The copy is filed
+    // under the Debian multiarch directory rather than usr/lib, so the error
+    // has to name where it sits: the extraction tree is deleted before anyone
+    // reads the message.
+    writeElf('usr/lib/x86_64-linux-gnu/libwayland-client.so.0');
+    assert.throws(
+      () => verifyAppImageClosure(extractedRoot),
+      /AppImage must not bundle host-baseline libraries: usr\/lib\/x86_64-linux-gnu\/libwayland-client\.so\.0\./,
+    );
+    fs.rmSync(
+      path.join(
+        extractedRoot,
+        'usr/lib/x86_64-linux-gnu/libwayland-client.so.0',
+      ),
+    );
+    fs.rmdirSync(path.join(extractedRoot, 'usr/lib/x86_64-linux-gnu'));
+    // The wayland siblings resolve from the host too, so a GTK or WebKitGTK
+    // library can depend on them without carrying a copy; that image passes
+    // closure only because nothing else is missing.
+    fs.rmSync(bundledLibrary);
+    const gdk = writeElf('usr/lib/libgdk-3.so.0');
+    fs.writeFileSync(
+      fakeReadelf,
+      [
+        '#!/usr/bin/env sh',
+        'case "$2" in',
+        `  ${gdk})`,
+        "    printf '  (NEEDED) Shared library: [libwayland-egl.so.1]\\n'",
+        "    printf '  (NEEDED) Shared library: [libportal.so.0]\\n'",
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    );
+    assert.throws(
+      () => verifyAppImageClosure(extractedRoot),
+      /AppImage dependency closure is incomplete: libportal\.so\.0$/,
+    );
+    fs.writeFileSync(
+      path.join(extractedRoot, 'usr', 'lib', 'libportal.so.0'),
+      '',
+    );
+    verifyAppImageClosure(extractedRoot);
+    // Every sibling must resolve from the host on its own, and a copy inside
+    // the image shadows it just like a bundled libwayland-client.so.0 does.
+    // Listed literally rather than looped over HOST_PROVIDED_SONAMES, so an
+    // entry dropped from that set fails here instead of at release time.
+    fs.rmSync(gdk);
+    for (const soname of [
+      'libwayland-cursor.so.0',
+      'libwayland-egl.so.1',
+      'libwayland-server.so.0',
+    ]) {
+      fs.writeFileSync(
+        fakeReadelf,
+        [
+          '#!/usr/bin/env sh',
+          'case "$2" in',
+          `  ${executable})`,
+          `    printf '  (NEEDED) Shared library: [${soname}]\\\\n'`,
+          '    ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      );
+      verifyAppImageClosure(extractedRoot);
+      const library = writeElf(`usr/lib/${soname}`);
+      assert.throws(
+        () => verifyAppImageClosure(extractedRoot),
+        new RegExp(
+          `AppImage must not bundle host-baseline libraries: usr/lib/${soname.replaceAll('.', '\\.')}\\. ` +
+            'Stop linuxdeploy from copying them at packaging time, e\\.g\\. `linuxdeploy --exclude-library=<soname>`',
+        ),
+      );
+      fs.rmSync(library);
+    }
   } finally {
     process.env.PATH = previousPath;
   }
@@ -1807,6 +2156,7 @@ function testBootstrapBridgeConfiguration() {
     'allow-change-zoom',
     'allow-choose-workspace',
     'allow-install-update',
+    'allow-open-download-page',
     'allow-open-logs',
     'allow-restart-runtime',
   ]);

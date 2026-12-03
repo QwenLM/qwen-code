@@ -687,7 +687,19 @@ function normalizeFollowupSuggestion(
   const sessionId = getString(event.data, 'sessionId');
   const suggestion = getString(event.data, 'suggestion');
   const promptId = getString(event.data, 'promptId');
-  if (!sessionId || !suggestion || !promptId) {
+  if (!sessionId || !promptId || !isRecord(event.data)) {
+    return fallbackDebug(event, base, 'malformed followup_suggestion payload');
+  }
+  const rawList = event.data['suggestions'];
+  const daemonPromptId = getString(event.data, 'daemonPromptId');
+  const suggestions = Array.isArray(rawList)
+    ? rawList
+        .filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        )
+        .slice(0, 3)
+    : undefined;
+  if (!suggestion && !suggestions?.length) {
     return fallbackDebug(event, base, 'malformed followup_suggestion payload');
   }
   return [
@@ -695,8 +707,10 @@ function normalizeFollowupSuggestion(
       ...base,
       type: 'followup.suggestion',
       sessionId,
-      suggestion,
+      suggestion: suggestion ?? '',
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
       promptId,
+      ...(daemonPromptId ? { daemonPromptId } : {}),
     },
   ];
 }
@@ -1059,6 +1073,19 @@ function normalizeSessionUpdate(
       const agent = extractAgentIdentity(update);
       const meta = extractUpdateMeta(update);
       if (
+        meta?.['source'] === 'stop_hook_notice' &&
+        typeof meta['stopReason'] === 'string'
+      ) {
+        return [
+          {
+            ...base,
+            type: 'status',
+            source: meta['source'],
+            text: meta['stopReason'],
+          },
+        ];
+      }
+      if (
         meta?.['source'] === 'background_task_completed' ||
         meta?.['source'] === 'background_notification_turn_started'
       ) {
@@ -1363,6 +1390,7 @@ function normalizeToolUpdate(
     extractToolLifecycle(update)?.toolName;
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
+  const titleIsMachine = metadata?.['titleIsMachine'];
   const title =
     explicitTitle ??
     (getString(update, 'sessionUpdate') === 'tool_call'
@@ -1439,6 +1467,9 @@ function normalizeToolUpdate(
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
+    ...(explicitTitle && typeof titleIsMachine === 'boolean'
+      ? { titleIsMachine }
+      : {}),
     ...(toolName ? { toolName } : {}),
     ...(toolKind ? { toolKind } : {}),
     ...(content !== undefined ? { content } : {}),

@@ -260,6 +260,33 @@ describe('runAgentLoop event-bus parity', () => {
     expect(bus.log).toEqual(procedural.log);
   });
 
+  it('matches when a tool hook ends the turn', async () => {
+    const toolCall = {
+      type: LlmEventType.ToolCallRequest,
+      value: call('c1'),
+    } as ServerLlmStreamEvent;
+    const executor: AgentLoopToolExecutor = {
+      run: async (requests, _signal, hooks) =>
+        requests.map((request) => {
+          hooks.beforeLaunch(request, []);
+          return {
+            request,
+            response: { ...response(request), hookStopReason: 'halt' },
+            status: 'success' as const,
+            recorded: true,
+          };
+        }),
+    };
+    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
+      [[toolCall]],
+      { executor },
+    );
+    expect(busResult).toEqual(proceduralResult);
+    expect(busResult.reason).toBe('hook_stopped');
+    expect(busResult.hookStopReason).toBe('halt');
+    expect(bus.log).toEqual(procedural.log);
+  });
+
   it('matches when a surface callback ends the loop', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
@@ -953,9 +980,13 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
     },
   );
 
-  it.each([false, true])(
-    'bounds cancellation while onRoundEnd is waiting (require tool settlement: %s)',
-    async (withToolSettlement) => {
+  it.each([
+    ['default', {}],
+    ['runtime settlement', { getPendingToolSettlement: () => undefined }],
+    ['tool batch settlement', { waitForCancelledToolBatch: true }],
+  ] as const)(
+    'bounds cancellation while onRoundEnd is waiting (%s)',
+    async (_mode, settlementOptions) => {
       vi.useFakeTimers();
       try {
         const abort = new AbortController();
@@ -978,9 +1009,7 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
             { signal: abort.signal, executor },
           ),
           useEventBus: true,
-          ...(withToolSettlement && {
-            getPendingToolSettlement: () => undefined,
-          }),
+          ...settlementOptions,
         });
         await roundEnded;
         abort.abort();

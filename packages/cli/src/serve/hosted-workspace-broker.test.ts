@@ -10,10 +10,12 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerExecutionUnresolved,
   HostedWorkspaceBrokerRejection,
+  HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
@@ -454,6 +456,39 @@ it('refuses the resident capability with Session isolation', async () => {
   await expect(broker.acquire()).rejects.toThrow('scope');
 });
 
+it('admits the external Shell capability with Session isolation and refuses Workspace isolation', async () => {
+  let isolationClass: 'session' | 'workspace' = 'session';
+  const broker = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await broker.acquire();
+  expect(broker.capabilityDigest).toBe(EXTERNAL_SHELL_CAPABILITY_DIGEST);
+
+  isolationClass = 'workspace';
+  const workspaceIsolated = await fixture(() => ({
+    body: {
+      ...identity,
+      acquired: true,
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        isolationClass,
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+      },
+    },
+  }));
+  await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
+});
+
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {
   const requests: Array<Record<string, unknown>> = [];
   const broker = await fixture((path, body) => {
@@ -726,6 +761,37 @@ it('waits for original terminal evidence after a cancellation request', async ()
   });
   expect(starts).toBe(1);
 });
+
+it.each(['v2', 'v3'] as const)(
+  'marks a dropped execution poll in Tool %s',
+  async (protocol) => {
+    const paths: string[] = [];
+    const broker = await fixture((path) => {
+      paths.push(path);
+      return path.endsWith(':start')
+        ? {
+            body: {
+              ...identity,
+              executionCallId: 'execution',
+              status: { state: 'executing' },
+            },
+          }
+        : { drop: true };
+    });
+    const signal = new AbortController().signal;
+    const result =
+      protocol === 'v2'
+        ? broker.execute('execution', '{}', signal)
+        : broker.executeV3('execution', '{}', 'publication', 'token', signal);
+    await expect(result).rejects.toBeInstanceOf(
+      HostedWorkspaceBrokerTransportError,
+    );
+    expect(paths).toEqual([
+      '/internal/runtime-broker/v1/executions/execution:start',
+      '/internal/runtime-broker/v1/executions/execution',
+    ]);
+  },
+);
 
 it('retries a lost prepare reply with the original reservation', async () => {
   const requests: Array<Record<string, unknown>> = [];
