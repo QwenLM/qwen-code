@@ -186,13 +186,13 @@ exports[`TableRenderer > renders a complex table with mixed content lengths corr
 │ balancing, and              │ integrity even during        │ in the primary data         │ security is integrated into  │     │        │         │       │
 │ inter-service communication │ transient network or service │ warehouse.                  │ the initial design phase.    │     │        │         │       │
 │ via highly efficient        │ failures.                    │                             │                              │     │        │         │       │
-│ protocol buffers.           │                              │ Resource utilization stats  │ The implementation of a      │     │        │         │       │
-│                             │ Horizontal autoscaling is    │ demonstrate that the        │ robust Identity and Access   │     │        │         │       │
-│ Advanced tracing and        │ triggered automatically      │ transition to serverless    │ Management system ensures    │     │        │         │       │
-│ logging integrations allow  │ based on the depth of the    │ compute for intermittent    │ that the principle of least  │     │        │         │       │
-│ for real-time monitoring of │ processing queue, ensuring   │ tasks has resulted in a     │ privilege is strictly        │     │        │         │       │
-│ system health and rapid     │ consistent performance       │ thirty percent cost         │ enforced across all          │     │        │         │       │
-│ identification of           │ during unexpected traffic    │ optimization.               │ environments.                │     │        │         │       │
+│ protocol buffers.           │                              │ Resource utilization        │ The implementation of a      │     │        │         │       │
+│                             │ Horizontal autoscaling is    │ metrics demonstrate that    │ robust Identity and Access   │     │        │         │       │
+│ Advanced telemetry and      │ triggered automatically      │ the transition to           │ Management system ensures    │     │        │         │       │
+│ logging integrations allow  │ based on the depth of the    │ serverless compute for      │ that the principle of least  │     │        │         │       │
+│ for real-time monitoring of │ processing queue, ensuring   │ intermittent tasks has      │ privilege is strictly        │     │        │         │       │
+│ system health and rapid     │ consistent performance       │ resulted in a thirty        │ enforced across all          │     │        │         │       │
+│ identification of           │ during unexpected traffic    │ percent cost optimization.  │ environments.                │     │        │         │       │
 │ bottlenecks within the      │ spikes.                      │                             │                              │     │        │         │       │
 │ service mesh.               │                              │                             │                              │     │        │         │       │
 └─────────────────────────────┴──────────────────────────────┴─────────────────────────────┴──────────────────────────────┴─────┴────────┴─────────┴───────┘

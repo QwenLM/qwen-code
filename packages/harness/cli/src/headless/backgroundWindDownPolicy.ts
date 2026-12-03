@@ -13,7 +13,11 @@ import {
 
 const PRINT_BG_WAIT_CEILING_ENV = `${BRAND_FIXED_ENV_PREFIX.replace(/_$/, '')}CLI_PRINT_BG_WAIT_CEILING_MS`;
 
-/** Explicit print wait limits replace the default hard bound; 0 waits indefinitely. */
+/**
+ * Print uses waitCeilingMs per running agent or main-session background shell execution (default 600s, 0 for unlimited).
+ * The default 10s bound applies during retirement. An explicit wait override
+ * supplies only waitCeilingMs, so retirement has no separate hard bound.
+ */
 export function readPrintBackgroundWindDownPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): BackgroundWindDownPolicy {

@@ -37,6 +37,8 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { UserTurnInput } from '@qwen-code/qwen-code-core/core/client.js';
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
+import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
@@ -135,6 +137,7 @@ import {
 } from './history-replay-page.js';
 import type { DaemonTodoStopGuard } from './daemon-todo-stop-guard.js';
 import { AcpModSession } from './acp-mod-session.js';
+import * as sessionReferences from './session-references.js';
 
 const debugLoggerWarnSpy = vi.hoisted(() => vi.fn());
 const readActualSettingsSnapshot = settingsModule.readSettingsSnapshot;
@@ -716,6 +719,7 @@ describe('Session', () => {
     ensureTool: ReturnType<typeof vi.fn>;
     isDeferredAndHidden: ReturnType<typeof vi.fn>;
     registerTool: ReturnType<typeof vi.fn>;
+    unregisterTool: ReturnType<typeof vi.fn>;
     registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
     revealDeferredTool: ReturnType<typeof vi.fn>;
     unrevealDeferredTool: ReturnType<typeof vi.fn>;
@@ -1098,6 +1102,7 @@ describe('Session', () => {
       ensureTool: vi.fn(async (name: string) => mockToolRegistry.getTool(name)),
       isDeferredAndHidden: vi.fn().mockReturnValue(false),
       registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
@@ -1263,12 +1268,15 @@ describe('Session', () => {
     mockSettings = {
       merged: {},
       isTrusted: false,
-      user: { settings: {} },
-      workspace: { settings: {} },
+      user: { settings: {}, originalSettings: {} },
+      workspace: { settings: {}, originalSettings: {} },
+      recomputeMerged: vi.fn(),
       forScope: vi.fn((scope: SettingScope) =>
         scope === SettingScope.Workspace
           ? mockSettings.workspace
-          : mockSettings.user,
+          : scope === SettingScope.User
+            ? mockSettings.user
+            : { settings: {}, originalSettings: {} },
       ),
       setValue: vi.fn(),
       reloadScopeFromDisk: vi.fn(),
@@ -5992,6 +6000,79 @@ describe('Session', () => {
       ).resolves.toMatchObject({ reason: 'surface_ended' });
     });
 
+    it("lets a cancelled turn's running tools stop before the next prompt's request", async () => {
+      useTool(core.Kind.Edit, 'write_file');
+      const send = useSharedRounds(
+        [
+          toolCall({ id: 'call-write', name: 'write_file', args: {} }),
+          finished(),
+        ],
+        [text('Next.'), finished()],
+      );
+      let stopTool!: () => void;
+      // The tool keeps running after the abort, as a slow one can.
+      const toolStopped = new Promise<void>((resolve) => (stopTool = resolve));
+      const toolStarted = vi.fn();
+      runAcpToolBatchSpy.mockImplementation(
+        async (_host: unknown, { loop }: { loop: SharedLoopRound }) => {
+          const batch = await loop.runBatch({
+            handled: new Map(),
+            responded: new Set(),
+            onToolResult: () => {},
+            executor: {
+              run: async () => {
+                toolStarted();
+                await toolStopped;
+                return [];
+              },
+            },
+          });
+          return {
+            parts: batch.parts,
+            stop: batch.stop,
+            results: [],
+            stopAfterPermissionCancel: false,
+          };
+        },
+      );
+
+      const cancelled = prompt();
+      await vi.waitFor(() => expect(toolStarted).toHaveBeenCalled());
+      vi.useFakeTimers();
+      try {
+        const cancelling = session.cancelPendingPrompt();
+        const next = prompt();
+        await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+        await cancelling;
+        expect(send).toHaveBeenCalledOnce();
+
+        stopTool();
+        await expect(cancelled).resolves.toMatchObject({
+          stopReason: 'cancelled',
+        });
+        await next;
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(runAgentLoop).toHaveBeenCalledWith(
+          expect.objectContaining({ waitForCancelledToolBatch: true }),
+        );
+      } finally {
+        stopTool();
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves a Managed session's cancellation wait to its Runtime", async () => {
+      mockConfig.getSessionExecutionEngine = vi.fn().mockReturnValue('managed');
+      const send = useSharedRounds([text('Hello.'), finished()]);
+
+      await prompt();
+
+      expect(send).toHaveBeenCalledOnce();
+      expect(runAgentLoop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ waitForCancelledToolBatch: false }),
+      );
+    });
+
     it("skips memory extraction on every round of a channel's turn", async () => {
       useTool(core.Kind.Read, 'read_file');
       const send = useSharedRounds(
@@ -7770,6 +7851,37 @@ describe('Session', () => {
           expect(deliveries()[0][1]).toMatchObject({
             deliveryId: 'task-1:1750000000000',
             text: 'cron result',
+          });
+        });
+
+        it('submits one final and the selected destinations for a multi-channel fire', async () => {
+          const { delivery, ...job } = scheduledJob;
+          const second = {
+            kind: 'channel',
+            target: { channelName: 'feishu', type: 'user', id: 'user-2' },
+          };
+          fireCron('nightly report', {
+            ...job,
+            deliveries: [delivery, second],
+          });
+          const sends = automaticRounds((index) =>
+            index === 1
+              ? [text('shared cron result'), finished()]
+              : [finished()],
+          );
+
+          await prompt();
+
+          await vi.waitFor(() => expect(deliveries()).toHaveLength(1));
+          expect(sends).toHaveLength(2); // admission prompt and one scheduled turn
+          expect(deliveries()[0][1]).toEqual({
+            sessionId: 'test-session-id',
+            deliveryId: 'task-1:1750000000000',
+            source: 'scheduled',
+            targets: [delivery.target, second.target],
+            text: 'shared cron result',
+            taskId: job.id,
+            firedAt: job.lastFiredAt,
           });
         });
 
@@ -15384,6 +15496,167 @@ describe('Session', () => {
   });
 
   describe('setModel', () => {
+    it('discovers an explicitly selected subscription model for a normal new session before saving it', async () => {
+      const model = {
+        id: 'new-session-model',
+        label: 'New session model',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+        subscriptionChatModel: true,
+      };
+      let discovered = false;
+      let switched = false;
+      vi.mocked(mockConfig.getAuthType).mockReturnValue(AuthType.USE_OPENAI);
+      vi.mocked(mockConfig.getAllConfiguredModels).mockImplementation(() =>
+        discovered ? [model] : [],
+      );
+      mockConfig.refreshSubscriptionModels = vi.fn(async () => {
+        discovered = true;
+        return { models: [model.id], cached: false };
+      });
+      vi.mocked(mockConfig.switchModel).mockImplementation(async () => {
+        switched = true;
+      });
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockImplementation(
+        () =>
+          ({
+            authType: switched
+              ? AuthType.QWEN_SUBSCRIPTION
+              : AuthType.USE_OPENAI,
+            model: switched ? model.id : 'previous',
+          }) as ReturnType<Config['getContentGeneratorConfig']>,
+      );
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+      });
+      expect(mockConfig.refreshSubscriptionModels).toHaveBeenCalledOnce();
+      expect(mockSettings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'modelProviders.qwen-subscription',
+        [expect.objectContaining({ id: model.id })],
+      );
+    });
+
+    it.each(['default', 'session-only', 'managed'] as const)(
+      'persists selected subscription configuration for %s without changing unrelated defaults',
+      async (mode) => {
+        const model = {
+          id: 'qwen-selected',
+          label: 'Selected',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+          subscriptionChatModel: true,
+          modalities: { image: true },
+          contextWindowSize: 1000000,
+        };
+        vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+        vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          model: model.id,
+        } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'managed') {
+          session.dispose();
+          vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
+            'standalone',
+          );
+          session = new Session(
+            'test-session-id',
+            mockConfig,
+            mockClient,
+            mockSettings,
+          );
+        }
+        await session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: mode === 'default' },
+        );
+        expect(mockSettings.setValue).toHaveBeenCalledWith(
+          SettingScope.User,
+          'modelProviders.qwen-subscription',
+          [
+            expect.objectContaining({
+              id: model.id,
+              subscriptionChatModel: true,
+              generationConfig: {
+                modalities: { image: true },
+                contextWindowSize: 1000000,
+              },
+            }),
+          ],
+        );
+        if (mode !== 'default') {
+          expect(
+            vi.mocked(mockSettings.setValue).mock.calls.map(([, key]) => key),
+          ).toEqual(['modelProviders.qwen-subscription']);
+        }
+      },
+    );
+
+    it('rejects a shadowed definition save before switching a session-only model', async () => {
+      const model = {
+        id: 'qwen-selected',
+        label: 'Selected',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+        baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+      };
+      vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+      vi.mocked(mockSettings.forScope).mockImplementation((scope) =>
+        scope === SettingScope.System
+          ? ({
+              settings: { modelProviders: { 'qwen-subscription': [] } },
+              originalSettings: {},
+              path: '/mock/settings.json',
+            } as ReturnType<LoadedSettings['forScope']>)
+          : mockSettings.user,
+      );
+      await expect(
+        session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: false },
+        ),
+      ).rejects.toThrow('higher-precedence');
+      expect(mockConfig.switchModel).not.toHaveBeenCalled();
+      expect(mockSettings.setValue).not.toHaveBeenCalled();
+      expect(
+        mockChatRecordingService.recordSessionModel,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('restores the previous route if saving a session-only definition fails', async () => {
+      const model = {
+        id: 'qwen-selected',
+        label: 'Selected',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+      };
+      vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([model]);
+      vi.mocked(mockSettings.setValue).mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      await expect(
+        session.setModel(
+          {
+            sessionId: 'test-session-id',
+            modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
+          },
+          { persistDefault: false },
+        ),
+      ).rejects.toThrow('disk full');
+      expect(mockConfig.getAuthType()).toBe(AuthType.USE_OPENAI);
+      expect(mockConfig.getModel()).toBe('qwen3-code-plus');
+      expect(
+        mockChatRecordingService.recordSessionModel,
+      ).not.toHaveBeenCalled();
+    });
+
     function installReasoningPreference(
       selection: 'none' | 'low' | 'max',
       options: {
@@ -19199,6 +19472,53 @@ describe('Session', () => {
           promptText: 'second prompt',
           resultText: 'second answer',
         });
+      });
+
+      it('records a superseded turn as cancelled while resolving a session reference', async () => {
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementationOnce(() => new Promise(() => {}));
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        const text = 'Compare @session:Prior';
+        const first = Promise.allSettled([
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text }],
+            },
+            trustedContext,
+          ),
+        ]);
+        await vi.waitFor(() =>
+          expect(resolveReference).toHaveBeenCalledTimes(1),
+        );
+
+        await expect(
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'second prompt' }],
+            },
+            { ...trustedContext, promptId: 'second-prompt-id' },
+          ),
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
+
+        expect(await first).toEqual([
+          { status: 'fulfilled', value: { stopReason: 'cancelled' } },
+        ]);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
+          expect.objectContaining({
+            promptId: trustedContext.promptId,
+            promptText: text,
+            state: 'cancelled',
+            stopReason: 'cancelled',
+          }),
+          expect.any(String),
+        );
       });
 
       it('records a superseded turn as cancelled when its stream throws the abort', async () => {
@@ -30380,7 +30700,24 @@ describe('Session', () => {
         );
       });
 
-      it('injects drained mid-turn user messages with tool responses', async () => {
+      it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
+        const text = '  please also check @session:Prior  ';
+        const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const references = [{ session_id: referenceId, title: 'Prior' }];
+        let startLookup!: () => void;
+        let finishLookup!: (value: typeof references) => void;
+        const lookupStarted = new Promise<void>((resolve) => {
+          startLookup = resolve;
+        });
+        const unfinishedLookup = new Promise<typeof references>((resolve) => {
+          finishLookup = resolve;
+        });
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementation(async () => {
+            startLookup();
+            return stop ? unfinishedLookup : references;
+          });
         const todoReminder =
           '<system-reminder>unfinished todo: check tests</system-reminder>';
         const activeTodoReminders = new Map<string, string>();
@@ -30414,10 +30751,18 @@ describe('Session', () => {
           }),
         };
 
-        mockToolRegistry.getTool.mockReturnValue(tool);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((value) => {
+          readSessionTool = value;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : tool,
+        );
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
-          messages: ['  please also check tests  '],
+          messages: [text],
         });
         mockChat.sendMessageStream = vi
           .fn()
@@ -30439,13 +30784,29 @@ describe('Session', () => {
           )
           .mockResolvedValueOnce(createEmptyStream());
 
-        await session.prompt(
+        const turn = session.prompt(
           {
             sessionId: 'test-session-id',
             prompt: [{ type: 'text', text: 'read file' }],
           },
           { version: 1, sessionId: 'test-session-id', promptId: 'rpc-drain' },
         );
+        const midTurnPart = {
+          text: `\n[User message received during tool execution]: ${text}`,
+        };
+        if (stop) {
+          await lookupStarted;
+          await session.cancelPendingPrompt();
+          expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+          finishLookup(references);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mockToolRegistry.registerTool).not.toHaveBeenCalled();
+          expect(
+            mockChatRecordingService.recordMidTurnUserMessage,
+          ).toHaveBeenCalledWith([midTurnPart], text);
+          return;
+        }
+        await turn;
 
         expect(mockClient.extMethod).toHaveBeenCalledWith(
           'craft/drainMidTurnQueue',
@@ -30455,9 +30816,6 @@ describe('Session', () => {
           },
         );
         const secondCall = vi.mocked(mockChat.sendMessageStream).mock.calls[1];
-        const midTurnPart = {
-          text: '\n[User message received during tool execution]:   please also check tests  ',
-        };
         const nextMessage = secondCall?.[1].message as Part[];
         const functionResponseIndex = nextMessage.findIndex(
           (part) => part.functionResponse !== undefined,
@@ -30471,9 +30829,21 @@ describe('Session', () => {
         expect(functionResponseIndex).toBeGreaterThanOrEqual(0);
         expect(reminderIndex).toBeGreaterThan(functionResponseIndex);
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
+        const reference = nextMessage[midTurnIndex + 1];
+        expect(reference).toEqual({
+          text: expect.stringContaining(JSON.stringify(references)),
+        });
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
+          'read_session',
+        );
+        expect(resolveReference).toHaveBeenCalledWith(
+          text,
+          mockConfig,
+          expect.any(AbortSignal),
+        );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage,
-        ).toHaveBeenCalledWith([midTurnPart], '  please also check tests  ');
+        ).toHaveBeenCalledWith([midTurnPart, reference], text);
       });
 
       it('injects drained structured mid-turn user messages with images', async () => {
@@ -45571,6 +45941,65 @@ describe('Session', () => {
       expect(sentText).toContain('- Resources: 1');
       expect(sentText).toContain('- Prompts: 1');
     });
+
+    it.each([
+      { channel: false, retry: false },
+      { channel: false, retry: true },
+      { channel: true, retry: false },
+    ])(
+      'keeps the submitted text and resolves only a user session reference (channel=$channel, retry=$retry)',
+      async ({ channel, retry }) => {
+        const id = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockResolvedValue([{ session_id: id, title: 'Prior' }]);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((tool) => {
+          readSessionTool = tool;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : undefined,
+        );
+        const text = 'Compare @session:Prior';
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text }],
+          _meta: {
+            ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+            ...(retry ? { 'qwen.daemon.retry': true } : {}),
+          },
+        });
+
+        expect(textParts(firstSentMessage())).toEqual(
+          channel ? [text] : [expect.stringContaining(id), text],
+        );
+        if (retry) {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).not.toHaveBeenCalled();
+        } else {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).toHaveBeenCalledWith(
+            text,
+            undefined,
+            undefined,
+            expect.any(String),
+            undefined,
+          );
+        }
+        expect(resolveReference).toHaveBeenCalledTimes(channel ? 0 : 1);
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledTimes(
+          channel ? 0 : 1,
+        );
+      },
+    );
 
     it('dedupes repeated extension mentions and skips unknown mentions', async () => {
       const extension = makeExtension();

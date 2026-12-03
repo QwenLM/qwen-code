@@ -97,6 +97,26 @@ describe('<CompactToolGroupDisplay /> — shell timeout plumbing', () => {
     expect(lastFrame()).not.toContain('0s');
   });
 
+  it('keeps the timeout visible when the elapsed label expands', () => {
+    const tool = shellTool({
+      resultDisplay: {
+        ansiOutput: [],
+        totalLines: 0,
+        totalBytes: 0,
+        timeoutMs: 120_000,
+      },
+    });
+    const row = (
+      <CompactToolGroupDisplay toolCalls={[tool]} contentWidth={55} />
+    );
+    const { lastFrame, rerender } = render(row);
+    expect(lastFrame()).toContain('(0s · timeout 2m)');
+    vi.advanceTimersByTime(90_000);
+    rerender(<CompactToolGroupDisplay toolCalls={[tool]} contentWidth={55} />);
+    expect(lastFrame()).toContain('(1m 30s · timeout 2m)');
+    expect(lastFrame()?.split('\n')).toHaveLength(1);
+  });
+
   it('ignores non-ansi resultDisplay shapes', () => {
     const tool = shellTool({
       resultDisplay: 'plain text output',

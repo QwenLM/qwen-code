@@ -13,8 +13,6 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class HarnessRequestStoreTest {
     private static final String TENANT = "tenant";
     private static final String SESSION = "session";
+    private static final String PREPARE = "/internal/hosted-harness/v1/managed-packages/linked/prepare";
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private JdbcHarnessPlacementStore placements;
@@ -181,17 +180,14 @@ public class HarnessRequestStoreTest {
         assertThat(requests.find(TENANT, "third")).isEqualTo(new Outcome(State.EXPIRED, true, null));
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void takeoverExpiresTheOlderHolderItemsAndKeepsTheirDeliveryVisible(boolean claim) {
+    @Test
+    void claimExpiresTheOlderHolderItemsAndKeepsTheirDeliveryVisible() {
         var owner = assign(SESSION, "pod-a", "boot-a");
         tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange("/session/session/decision"), 60_000));
         tx.executeWithoutResult(status -> requests.enqueue(owner, "undelivered", exchange("/session/session/relay"), 60_000));
         assertThat(deliver(requests, "boot-a", 1)).extracting(Request::requestId).containsExactly("delivered");
 
-        var successor = tx.execute(status -> claim
-                ? placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b", false).placement()
-                : placements.takeover(TENANT, SESSION, owner, "pod-b", "boot-b"));
+        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b").placement());
 
         assertThat(requests.find(TENANT, "delivered")).isEqualTo(new Outcome(State.EXPIRED, true, null));
         assertThat(requests.find(TENANT, "undelivered")).isEqualTo(new Outcome(State.EXPIRED, false, null));
@@ -206,13 +202,13 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
-    void anEnqueueRacingATakeoverWaitsForItAndIsRefused() throws Exception {
+    void anEnqueueRacingAClaimWaitsForItAndIsRefused() throws Exception {
         var owner = assign(SESSION, "pod-a", "boot-a");
         var started = new CountDownLatch(1);
         var pending = new AtomicReference<Future<String>>();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             tx.executeWithoutResult(status -> {
-                placements.takeover(TENANT, SESSION, owner, "pod-b", "boot-b");
+                placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b");
                 pending.set(executor.submit(() -> {
                     started.countDown();
                     try {
@@ -246,7 +242,8 @@ public class HarnessRequestStoreTest {
         assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(owner, "request", exchange("/x"), 0)))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        assertThat(Boolean.TRUE.equals(tx.execute(status -> placements.quiesce(TENANT, SESSION, owner)))).isTrue();
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'QUIESCING' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "draining", exchange("/session/session/cancel"), 60_000));
         assertThat(deliver(requests, "boot-a")).extracting(Request::requestId).containsExactly("draining");
 
@@ -259,7 +256,7 @@ public class HarnessRequestStoreTest {
     @Test
     void enqueueRefusesALapsedOrAbandonedClaimReservationAndAdmitsALiveOrConsumedOne() {
         var first = assign(SESSION, "pod-a", "boot-a");
-        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b")).placement();
         tx.executeWithoutResult(status -> requests.enqueue(claim, "live-reservation", exchange("/load"), 60_000));
         assertThat(requests.find(TENANT, "live-reservation")).isEqualTo(new Outcome(State.PENDING, false, null));
 
@@ -269,7 +266,7 @@ public class HarnessRequestStoreTest {
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_released");
         assertThat(requests.find(TENANT, "after-abandon")).isNull();
 
-        var second = tx.execute(status -> placements.claim(TENANT, SESSION, claim, "pod-c", "boot-c", true)).placement();
+        var second = tx.execute(status -> placements.claim(TENANT, SESSION, claim, "pod-c", "boot-c")).placement();
         jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
         assertThatThrownBy(() -> tx.execute(status -> requests.enqueue(second, "lapsed", exchange("/load"), 60_000)))
@@ -286,7 +283,7 @@ public class HarnessRequestStoreTest {
     @Test
     void anEnqueueRacingAnAbandonWaitsForItAndIsRefused() throws Exception {
         var first = assign(SESSION, "pod-a", "boot-a");
-        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b", true)).placement();
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b")).placement();
         var started = new CountDownLatch(1);
         var pending = new AtomicReference<Future<String>>();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -356,6 +353,70 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void unaddressedWorkGoesToOnePollerAndBackToEveryPollerWhenItsReplyNeverLeft() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        tx.execute(status -> requests.enqueue(owner, "addressed", exchange("/session/session/a"), 60_000));
+        var queued = tx.execute(status -> requests.enqueueUnaddressed(TENANT, "prep-1", exchange(PREPARE), 60_000));
+        assertThat(queued.sessionId()).isNull();
+        assertThat(requests.hasPendingUnaddressed()).isTrue();
+        // A holder's own delivery never carries Session-free work, and Session-free work never wakes a holder.
+        assertThat(deliver(requests, "boot-a")).extracting(Request::requestId).containsExactly("addressed");
+        assertThat(requests.findPendingBoots(List.of("boot-b", "boot-c"))).isEmpty();
+
+        List<Request> delivered = deliverUnaddressed(otherReplica, "boot-b");
+        assertThat(delivered).singleElement().satisfies(request -> {
+            assertThat(request.tenantId()).isEqualTo(TENANT);
+            assertThat(request.sessionId()).isNull();
+            assertThat(request.requestId()).isEqualTo("prep-1");
+            assertThat(request.placementEpoch()).isZero();
+            assertThat(request.deadline()).isEqualTo(queued.deadline());
+            assertThat(request.exchange().path()).isEqualTo(PREPARE);
+            assertThat(request.exchange().body()).isEqualTo(bytes("{\"decision\":\"approve\"}"));
+        });
+        assertThat(deliverUnaddressed(requests, "boot-c")).isEmpty();
+        assertThat(requests.hasPendingUnaddressed()).isFalse();
+        assertThat(requests.find(TENANT, "prep-1")).isEqualTo(new Outcome(State.DELIVERED, true, null));
+
+        // The poll that took it ended before replying, so any poller may take it again.
+        tx.executeWithoutResult(status -> requests.undeliver("boot-b", delivered));
+        assertThat(requests.find(TENANT, "prep-1")).isEqualTo(new Outcome(State.PENDING, false, null));
+        assertThat(deliverUnaddressed(requests, "boot-c")).extracting(Request::requestId).containsExactly("prep-1");
+
+        var reply = new Reply(201, Map.of(), bytes("{\"packageDigest\":\"d\"}"));
+        assertThat(reply(requests, "prep-1", "boot-b", reply)).isFalse();
+        assertThat(reply(otherReplica, "prep-1", "boot-c", reply)).isTrue();
+        assertThat(requests.find(TENANT, "prep-1").state()).isEqualTo(State.ANSWERED);
+    }
+
+    @Test
+    void unaddressedWorkPastItsDeadlineOrClosedIsNeverDeliveredAndIsSwept() throws Exception {
+        tx.execute(status -> requests.enqueueUnaddressed(TENANT, "lapsing", exchange(PREPARE), 1));
+        Thread.sleep(20);
+        assertThat(requests.hasPendingUnaddressed()).isFalse();
+        assertThat(deliverUnaddressed(requests, "boot-b")).isEmpty();
+        tx.execute(status -> requests.enqueueUnaddressed(TENANT, "closed", exchange(PREPARE), 60_000));
+        assertThat(close("closed")).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThat(deliverUnaddressed(requests, "boot-b")).isEmpty();
+
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        tx.execute(status -> requests.enqueue(owner, "addressed", exchange("/relay"), 60_000));
+        jdbc.update("UPDATE ma_harness_request SET deadline = ?",
+                JdbcHarnessPlacementStore.now(jdbc) - JdbcHarnessRequestStore.RETENTION_MILLIS - 1_000);
+        assertThat(sweep()).isEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_harness_request", Integer.class)).isZero();
+    }
+
+    @Test
+    void aSessionItemAlwaysNamesItsHolder() {
+        String insert = "INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
+                + " holder_boot_id, method, path, headers_json, state, deadline, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, ?, 1, ?, 'POST', '/relay', '{}', 'PENDING', 1, 1, 1)";
+        assertThatThrownBy(() -> jdbc.update(insert, TENANT, SESSION, "no-holder", null))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(jdbc.update(insert, TENANT, SESSION, "holder", "boot-a")).isEqualTo(1);
+    }
+
+    @Test
     void permanentRetirementDeletesOnlyTheRetiredSessionsItems() {
         var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         for (String session : List.of("retiring", "kept")) {
@@ -384,7 +445,12 @@ public class HarnessRequestStoreTest {
     }
 
     private Placement assign(String session, String instance, String boot) {
-        return tx.execute(status -> placements.assign(TENANT, session, instance, boot));
+        placements.recordDemand(TENANT, session);
+        Placement placement = tx.execute(status -> placements.claim(TENANT, session,
+                new Placement(TENANT, session, null, null, null, 0, "ACTIVE"), instance, boot).placement());
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = NULL WHERE tenant_id = ? AND session_id = ?",
+                TENANT, session);
+        return placement;
     }
 
     private List<Request> deliver(JdbcHarnessRequestStore store, String boot) {
@@ -397,6 +463,10 @@ public class HarnessRequestStoreTest {
 
     private List<Request> deliver(JdbcHarnessRequestStore store, String boot, int limit, long maxBodyBytes) {
         return tx.execute(status -> store.deliver(boot, limit, maxBodyBytes));
+    }
+
+    private List<Request> deliverUnaddressed(JdbcHarnessRequestStore store, String boot) {
+        return tx.execute(status -> store.deliverUnaddressed(boot, 8));
     }
 
     private Outcome close(String requestId) {

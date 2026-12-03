@@ -355,6 +355,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
 
   const approvalModePromptStyle = getApprovalModePromptStyle(agentApprovalMode);
   const approvalModeInInput = useVirtualViewport();
+  const showApprovalModeInInput = approvalModeInInput && !agentShellFocused;
   const statusColor = approvalModePromptStyle.color;
 
   const inputBorderColor =
@@ -405,7 +406,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
           prefixWidth={prefixWidth}
           borderColor={inputBorderColor}
           bottomRightLabel={
-            approvalModeInInput && !agentShellFocused
+            showApprovalModeInInput
               ? `${getApprovalModeLabel(agentApprovalMode)} ${getApprovalModeCycleHint()}`
               : undefined
           }
@@ -418,7 +419,8 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
         {/* Footer: approval mode + context usage */}
         <AgentFooter
           approvalMode={agentApprovalMode}
-          showApprovalMode={!approvalModeInInput && !agentShellFocused}
+          showApprovalMode={!showApprovalModeInInput}
+          showApprovalCycleHint={!agentShellFocused}
           promptTokenCount={lastPromptTokenCount}
           contextWindowSize={getAgentContextWindowSize(
             config,

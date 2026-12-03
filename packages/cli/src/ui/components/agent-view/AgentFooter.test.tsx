@@ -10,6 +10,20 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { AgentFooter } from './AgentFooter.js';
 
 describe('AgentFooter', () => {
+  it('can show the approval mode without the keyboard shortcut hint', () => {
+    const { lastFrame } = render(
+      <AgentFooter
+        approvalMode={ApprovalMode.YOLO}
+        showApprovalCycleHint={false}
+        promptTokenCount={0}
+        contextWindowSize={undefined}
+        terminalWidth={80}
+      />,
+    );
+    expect(lastFrame()).toContain('YOLO mode');
+    expect(lastFrame()).not.toContain('tab to cycle');
+  });
+
   it.each([false, true])(
     'keeps the cycle hint with its mode and preserves context usage (showMode=%s)',
     (showApprovalMode) => {

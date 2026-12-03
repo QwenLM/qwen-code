@@ -568,10 +568,16 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   const secrets = generateSecrets('reference-test');
   assert.match(secrets.digest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(Buffer.from(secrets.credentialKey, 'base64').length, 32);
+  assert.match(secrets.sessionStoreBindingKey, /^[0-9a-f]{64}$/);
   const harness = renderHarnessEnv(secrets);
   assert.ok(harness.includes(secrets.token));
   // The control plane refuses a `;` comment, which a shell stops reading the file at.
   assert.doesNotMatch(harness, /^\s*;/m);
+  assert.match(harness, /^QWEN_HOSTED_HARNESS_INSTANCE_ID=harness$/m);
+  assert.match(
+    harness,
+    /^QWEN_MANAGED_HARNESS_WORK_URL=http:\/\/127\.0\.0\.1:8080$/m,
+  );
   assert.ok(
     harness
       .split('\n')
@@ -583,12 +589,20 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   );
   const paths = {
     databasePassword: secrets.databasePassword,
+    sessionStoreBindingKey: secrets.sessionStoreBindingKey,
     applicationConfigPath: '/tmp/application.yml',
     harnessEnvPath: '/tmp/harness.env',
   };
   const server = renderServerEnv(paths);
   assertReadsHarnessCredentials(server, secrets, '/tmp/harness.env');
   assertDerivesSessionStoreWiring(server);
+  assert.ok(
+    server
+      .split('\n')
+      .includes(
+        `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=${secrets.sessionStoreBindingKey}`,
+      ),
+  );
   assert.ok(
     server
       .split('\n')
@@ -1012,8 +1026,14 @@ test('leaves the Session Store wiring to the server defaults in the env template
 
 // The server derives the store switch, URL and workspace ID; an explicit
 // workspace ID would conflict with the local-process Broker's derived one.
+// Pull scheduling requires the writer-credential binding key.
 function assertDerivesSessionStoreWiring(env) {
-  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_/m);
+  assert.doesNotMatch(
+    env,
+    /^QWEN_MANAGED_AGENT_SESSION_STORE_(ENABLED|BASE_URL)=/m,
+  );
+  assert.match(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=\S+$/m);
+  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_HARNESS_BASE_URL=/m);
   assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_WORKSPACE_ID=/m);
   assert.match(
     env,

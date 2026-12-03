@@ -8,7 +8,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { TodoWriteParams } from './todoWrite.js';
 import { TodoWriteTool, listTodoSessions } from './todoWrite.js';
 import type { ToolResult } from './tools.js';
-import { DefaultHookOutput, HookPhase, type TodoItem } from '../hooks/types.js';
+import { HookSystem } from '../hooks/hookSystem.js';
+import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import {
+  DefaultHookOutput,
+  HookEventName,
+  HookPhase,
+  HookType,
+  type HttpHookConfig,
+  type TodoCreatedInput,
+  type TodoItem,
+} from '../hooks/types.js';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'node:path';
@@ -754,6 +764,139 @@ describe('TodoWriteTool', () => {
       expect(result.llmContent).toContain(message);
       expect(result.returnDisplay).toBe(message);
     }
+
+    async function configureTodoCreatedHooks(
+      userHook?: HttpHookConfig,
+      systemHook?: HttpHookConfig,
+    ): Promise<HookSystem> {
+      setConfig({
+        getHookSystem: () => hookSystem,
+        getAllowedHttpHookUrls: () => undefined,
+        getAllowPrivateNetworkHooks: () => false,
+        getUserHooks: () =>
+          userHook && { TodoCreated: [{ hooks: [{ ...userHook }] }] },
+        getSystemHooks: () =>
+          systemHook && { TodoCreated: [{ hooks: [{ ...systemHook }] }] },
+        getProjectHooks: () => undefined,
+        getExtensions: () => [],
+        getSessionSourceType: () => undefined,
+        getSessionSourceId: () => undefined,
+        getTranscriptPath: () => '/fixture/transcript',
+        getWorkingDir: () => '/fixture',
+        getApprovalMode: () => ApprovalMode.DEFAULT,
+        getUsageStatisticsEnabled: () => false,
+      });
+      const hookSystem = new HookSystem(mockConfig);
+      await hookSystem.initialize({ skipFileWatching: true });
+      return hookSystem;
+    }
+
+    it('does not persist a todo when its only onFailure block hook fails validation', async () => {
+      noTodoFile();
+      writesSucceed();
+      const hookSystem = await configureTodoCreatedHooks({
+        type: HookType.Http,
+        url: 'http://127.0.0.1/validate-todo',
+        onFailure: 'block',
+      });
+      const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+      vi.stubGlobal('fetch', fetch);
+
+      try {
+        const result = await run({ todos: [todo('1', 'Task 1', 'pending')] });
+
+        expectBlocked(
+          result,
+          'Todo creation blocked: HTTP hook failed; blocking because onFailure is "block"',
+        );
+        expect(fetch).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.unstubAllGlobals();
+        await hookSystem.close();
+      }
+    });
+
+    it.each(['settings', 'skill'])(
+      'deduplicates TodoCreated synchronization only after validation (%s)',
+      async (source) => {
+        noTodoFile();
+        writesSucceed();
+        const config: HttpHookConfig = {
+          type: HookType.Http,
+          url: 'http://127.0.0.1/sync-todo',
+        };
+        const blocking = { ...config, onFailure: 'block' } as const;
+        const hookSystem =
+          source === 'settings'
+            ? await configureTodoCreatedHooks(config, blocking)
+            : await configureTodoCreatedHooks();
+        const phases: HookPhase[] = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (_url: string, init: RequestInit) => {
+            const { phase } = JSON.parse(String(init.body)) as TodoCreatedInput;
+            phases.push(phase);
+            return new Response(null, { status: 204 });
+          }),
+        );
+
+        try {
+          if (source === 'skill') {
+            registerSkillHooks(
+              hookSystem.getSessionHooksManager(),
+              mockConfig.getSessionId(),
+              {
+                name: 'sync-todos',
+                description: 'Sync fixture todos',
+                level: 'user',
+                filePath: '/fixture/skill/SKILL.md',
+                skillRoot: '/fixture/skill',
+                body: 'Sync fixture todos.',
+                hooks: { TodoCreated: [{ hooks: [config, blocking] }] },
+              },
+            );
+          }
+          const result = await run({ todos: [todo('1', 'Task 1', 'pending')] });
+
+          expect(result.llmContent).toContain(MODIFIED);
+          expect(mockAtomicWrite).toHaveBeenCalledTimes(1);
+          expect(phases).toEqual([
+            HookPhase.Validation,
+            HookPhase.Validation,
+            HookPhase.PostWrite,
+          ]);
+        } finally {
+          vi.unstubAllGlobals();
+          await hookSystem.close();
+        }
+      },
+    );
+
+    it('keeps distinct function callbacks associated with the same todo skill', async () => {
+      noTodoFile();
+      writesSucceed();
+      const hookSystem = await configureTodoCreatedHooks();
+      const callbacks = [vi.fn(async () => ({})), vi.fn(async () => ({}))];
+      try {
+        for (const callback of callbacks) {
+          hookSystem.addFunctionHook(
+            mockConfig.getSessionId(),
+            HookEventName.TodoCreated,
+            '',
+            callback,
+            'Fixture hook failed',
+            { id: 'todo-callback', skillRoot: '/fixture/skill' },
+          );
+        }
+
+        await run({ todos: [todo('1', 'Task 1', 'pending')] });
+
+        expect(callbacks[0]).toHaveBeenCalledTimes(2);
+        expect(callbacks[1]).toHaveBeenCalledTimes(2);
+      } finally {
+        await hookSystem.close();
+      }
+    });
 
     it('should block todo creation when validation hook returns block', async () => {
       const hooks = withHooks(

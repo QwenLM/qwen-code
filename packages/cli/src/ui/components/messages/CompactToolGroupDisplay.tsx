@@ -93,10 +93,10 @@ function getElapsedTimeReservedWidth(
   const timeoutMs = getShellTimeoutMs(tool);
   let label = EXECUTING_ELAPSED_TIME_RESERVED_LABEL;
   if (timeoutMs != null && timeoutMs > 0) {
-    const maxElapsedStr = formatDuration(timeoutMs, {
+    const timeout = formatDuration(timeoutMs, {
       hideTrailingZeros: true,
     });
-    label = `(${maxElapsedStr} · timeout ${maxElapsedStr})`;
+    label = `(${EXECUTING_ELAPSED_TIME_RESERVED_LABEL} · timeout ${timeout})`;
   }
 
   return ELAPSED_TIME_MARGIN_LEFT + stringWidth(label);

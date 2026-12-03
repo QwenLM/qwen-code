@@ -567,6 +567,7 @@ class HarnessCoordinatorProvisioningTest {
             when(warmer.warm("session")).thenReturn(warming);
             when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
             when(store.requireSession("tenant", "session")).thenAnswer(invocation -> session);
+            when(store.databaseNow()).thenAnswer(invocation -> System.currentTimeMillis());
             when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                     .thenAnswer(invocation -> {
                         currentOwner = invocation.getArgument(3);

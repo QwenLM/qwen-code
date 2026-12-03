@@ -69,15 +69,18 @@ const { agentFooterProps } = vi.hoisted(() => ({
   agentFooterProps: {} as {
     contextWindowSize?: number;
     showApprovalMode?: boolean;
+    showApprovalCycleHint?: boolean;
   },
 }));
 vi.mock('./AgentFooter.js', () => ({
   AgentFooter: (props: {
     contextWindowSize?: number;
     showApprovalMode?: boolean;
+    showApprovalCycleHint?: boolean;
   }) => {
     agentFooterProps.contextWindowSize = props.contextWindowSize;
     agentFooterProps.showApprovalMode = props.showApprovalMode;
+    agentFooterProps.showApprovalCycleHint = props.showApprovalCycleHint;
     return null;
   },
 }));
@@ -323,7 +326,8 @@ describe('AgentComposer', () => {
         </VirtualViewportContext.Provider>,
       );
       expect(baseTextInputProps.bottomRightLabel).toBeUndefined();
-      expect(agentFooterProps.showApprovalMode).toBe(false);
+      expect(agentFooterProps.showApprovalMode).toBe(true);
+      expect(agentFooterProps.showApprovalCycleHint).toBe(false);
       view.unmount();
     },
   );

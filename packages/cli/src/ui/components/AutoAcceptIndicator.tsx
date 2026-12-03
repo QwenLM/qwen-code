@@ -16,10 +16,12 @@ import {
 
 interface AutoAcceptIndicatorProps {
   approvalMode: ApprovalMode;
+  showCycleHint?: boolean;
 }
 
 export const AutoAcceptIndicator: React.FC<AutoAcceptIndicatorProps> = ({
   approvalMode,
+  showCycleHint = true,
 }) => {
   const textColor = getApprovalModeIndicatorColor(approvalMode) ?? '';
   const textContent = getApprovalModeLabel(approvalMode);
@@ -27,10 +29,12 @@ export const AutoAcceptIndicator: React.FC<AutoAcceptIndicatorProps> = ({
   return (
     <Text color={textColor}>
       {textContent}
-      <Text color={theme.text.secondary}>
-        {textContent && ' '}
-        {getApprovalModeCycleHint()}
-      </Text>
+      {showCycleHint && (
+        <Text color={theme.text.secondary}>
+          {textContent && ' '}
+          {getApprovalModeCycleHint()}
+        </Text>
+      )}
     </Text>
   );
 };
