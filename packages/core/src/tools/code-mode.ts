@@ -70,6 +70,9 @@ export interface CodeModeToolBinding {
   jsName: string;
   description: string;
   parametersJsonSchema: unknown;
+  codeModeResultSignature?: string;
+  codeModeResultKind?: AnyDeclarativeTool['codeModeResultKind'];
+  mcpOutput?: { schema: unknown };
   deferred: boolean;
 }
 
@@ -115,6 +118,15 @@ export function planCodeModeBindings(
       jsName,
       description: tool.description,
       parametersJsonSchema: tool.schema.parametersJsonSchema,
+      ...(tool.codeModeResultSignature && {
+        codeModeResultSignature: tool.codeModeResultSignature,
+      }),
+      ...(tool.codeModeResultKind && {
+        codeModeResultKind: tool.codeModeResultKind,
+      }),
+      ...('codeModeOutputSchema' in tool && {
+        mcpOutput: { schema: tool.codeModeOutputSchema },
+      }),
       deferred: isDeferred(tool.name),
     });
   }
@@ -132,17 +144,42 @@ function literal(value: unknown): string {
   return value === undefined ? 'undefined' : JSON.stringify(value);
 }
 
-function schemaToType(schema: unknown): string {
+function schemaToType(
+  schema: unknown,
+  refs = { root: schema, remaining: 32, active: new Set<string>() },
+): string {
   const node = asRecord(schema);
   if (!node) return 'unknown';
 
-  const variants = Array.isArray(node['anyOf'])
-    ? node['anyOf']
-    : Array.isArray(node['oneOf'])
-      ? node['oneOf']
-      : undefined;
-  if (variants) {
-    return variants.map(schemaToType).join(' | ');
+  const nested = (value: unknown) => schemaToType(value, refs);
+  const { $ref, allOf, anyOf, oneOf, ...siblings } = node;
+  if (typeof $ref === 'string' || [allOf, anyOf, oneOf].some(Array.isArray)) {
+    const constraints = [nested(siblings)];
+    if (
+      typeof $ref === 'string' &&
+      $ref.startsWith('#/') &&
+      !refs.active.has($ref) &&
+      refs.remaining-- > 0
+    ) {
+      let target = refs.root;
+      for (const token of $ref.slice(2).split('/')) {
+        const key = token.replaceAll('~1', '/').replaceAll('~0', '~');
+        const record = asRecord(target);
+        target = record && Object.hasOwn(record, key) ? record[key] : undefined;
+      }
+      refs.active.add($ref);
+      constraints.push(nested(target));
+      refs.active.delete($ref);
+    }
+    if (Array.isArray(allOf)) constraints.push(...allOf.map(nested));
+    for (const variants of [anyOf, oneOf]) {
+      if (Array.isArray(variants))
+        constraints.push(variants.map(nested).join(' | '));
+    }
+    const known = constraints.filter((value) => value && value !== 'unknown');
+    return known.length > 1
+      ? known.map((value) => `(${value})`).join(' & ')
+      : (known[0] ?? 'unknown');
   }
   if (Array.isArray(node['enum'])) {
     return node['enum'].map(literal).join(' | ') || 'unknown';
@@ -151,9 +188,7 @@ function schemaToType(schema: unknown): string {
 
   const type = node['type'];
   if (Array.isArray(type)) {
-    return type
-      .map((item) => schemaToType({ ...node, type: item }))
-      .join(' | ');
+    return type.map((item) => nested({ ...node, type: item })).join(' | ');
   }
   if (type === 'string') return 'string';
   if (type === 'number' || type === 'integer') {
@@ -168,7 +203,7 @@ function schemaToType(schema: unknown): string {
   }
   if (type === 'boolean') return 'boolean';
   if (type === 'null') return 'null';
-  if (type === 'array') return `Array<${schemaToType(node['items'])}>`;
+  if (type === 'array') return `Array<${nested(node['items'])}>`;
   if (type === 'object' || node['properties']) {
     const properties = asRecord(node['properties']) ?? {};
     const required = new Set(
@@ -182,15 +217,13 @@ function schemaToType(schema: unknown): string {
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
       .map(
         (name) =>
-          `${JSON.stringify(name)}${required.has(name) ? '' : '?'}: ${schemaToType(properties[name])}`,
+          `${JSON.stringify(name)}${required.has(name) ? '' : '?'}: ${nested(properties[name])}`,
       );
     if (
       node['additionalProperties'] &&
       node['additionalProperties'] !== false
     ) {
-      fields.push(
-        `[key: string]: ${schemaToType(node['additionalProperties'])}`,
-      );
+      fields.push(`[key: string]: ${nested(node['additionalProperties'])}`);
     }
     return `{ ${fields.join('; ')} }`;
   }
@@ -199,7 +232,25 @@ function schemaToType(schema: unknown): string {
 
 export function describeCodeModeBinding(binding: CodeModeToolBinding): string {
   const params = schemaToType(binding.parametersJsonSchema);
-  return `tools.${binding.jsName}(args: ${params}): Promise<CodeModeToolResult>;`;
+  let fields = binding.codeModeResultSignature ?? '';
+  if (binding.mcpOutput) {
+    fields = `structuredContent?: ${schemaToType(binding.mcpOutput.schema)}; truncated?: boolean`;
+  } else if (binding.codeModeResultKind === 'paths') {
+    fields = 'paths: string[]; truncated: boolean';
+  } else if (binding.codeModeResultKind === 'entries') {
+    fields =
+      'entries: Array<{ name: string; isDirectory: boolean }>; truncated: boolean';
+  } else if (binding.codeModeResultKind === 'matches') {
+    fields =
+      'matches: Array<{ path: string; line: number; text: string }>; truncated: boolean';
+  } else if (binding.codeModeResultKind === 'shell') {
+    fields =
+      'exit_code?: number; signal?: number; task_id?: string; output_file?: string; status_file?: string; truncated?: boolean; notices?: string[]';
+  }
+  const result = fields
+    ? `CodeModeToolResult & { ${fields} }`
+    : 'CodeModeToolResult';
+  return `tools.${binding.jsName}(args: ${params}): Promise<${result}>;`;
 }
 
 export function buildExecDescription(plan: CodeModeBindingPlan): string {
@@ -213,6 +264,16 @@ export function buildExecDescription(plan: CodeModeBindingPlan): string {
     }),
   );
   const declarations = visibleBindings.map(describeCodeModeBinding).join('\n');
+  const globExample =
+    visibleBindings.some((binding) => binding.codeModeResultKind === 'paths') &&
+    visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE)
+      ? "Pass a glob path directly to read_file, for example: const files = await tools.glob({ pattern: '*.json' }); if (files.paths.length) text((await tools.read_file({ file_path: files.paths[0] })).output). Check truncated before assuming a search is complete.\n\n"
+      : '';
+  const shellGuidance = visibleBindings.some(
+    (binding) => binding.codeModeResultKind === 'shell',
+  )
+    ? 'For run_shell_command, output is the combined command output. Read exit_code for a completed process, including nonzero exits. Check notices for shell guidance, truncated and output_file for shortened output, and task_id and status_file for a background launch. Permissions, cancellation, timeouts and launch errors can reject the promise. For complete JSON output, use JSON.parse(result.output).\n\n'
+    : '';
 
   return `Execute JavaScript in a fresh isolated runtime and wait for it to finish.
 
@@ -220,7 +281,7 @@ Use async/await and call registered tools through tools.<jsName>(args), using th
 
 To discover a tool whose signature is missing, run a separate exec cell such as text(ALL_TOOLS.filter(t => /search/i.test(t.name + ' ' + t.description)).map(t => t.signature)). Inspect the matching entry's parametersJsonSchema for parameter descriptions and constraints. Use its jsName with tools[jsName](args) in the next cell. Repeat the lookup if the schema is missing after context compression.
 
-Nested tool results stay in JavaScript values and are not automatically added to the exec response. Use text(value) to return text, image(value) or audio(value) to return media, and generatedImage(value) for the result of tools.image_gen(...). Only explicit helper calls are returned; bare return values and successful script completion produce no output. Read loaded skill instructions before taking dependent actions in a later exec call. A terminal update_goal result ends the script and prevents further tool calls. When Omni is enabled, uploaded media and its resource metadata use the native media transport.
+Read the fields declared for each tool. Optional fields can be absent for a different result mode or when a hook or output limit shortens the receipt. Nested tool results stay in JavaScript values and are not automatically added to the exec response. Use text(value) to return text, image(value) or audio(value) to return media, and generatedImage(value) for the result of tools.image_gen(...). Only explicit helper calls are returned; bare return values and successful script completion produce no output. Read loaded skill instructions before taking dependent actions in a later exec call. A terminal update_goal result ends the script and prevents further tool calls. When Omni is enabled, uploaded media and its resource metadata use the native media transport.
 
 Available globals:
 - tools: all registered code-mode-callable tool functions permitted in this context, including deferred tools.
@@ -237,7 +298,7 @@ Media helpers share a limit of ${CODE_MODE_MAX_MEDIA_ITEMS} items and ${CODE_MOD
 
 There is no Node.js, process, require, filesystem, network, import, console, WebAssembly, Atomics, or persistent state. Static and dynamic imports are unsupported. Every exec call gets a new runtime.
 
-type ImageContent = { type: 'image'; data: string; mimeType: string };
+${globExample}${shellGuidance}type ImageContent = { type: 'image'; data: string; mimeType: string };
 type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[]; truncated?: boolean };
 ${declarations || '// Inspect ALL_TOOLS for callable tools.'}
 

@@ -101,13 +101,46 @@ function boundedToolResult(
   id: string,
   result: CodeModeToolResult,
 ): CodeModeToolResult {
-  const bounded = {
+  let noticesTruncated = false;
+  let noticeBudget = CODE_MODE_MAX_OUTPUT_CHARS / 2;
+  const notices = result.notices?.map((notice) => {
+    const bounded = notice.slice(0, noticeBudget);
+    noticesTruncated ||= bounded.length !== notice.length;
+    noticeBudget -= bounded.length;
+    return bounded;
+  });
+  const outputBudget = CODE_MODE_MAX_OUTPUT_CHARS / 2 + noticeBudget;
+  const bounded: CodeModeToolResult = {
     ...result,
-    output: result.output.slice(0, CODE_MODE_MAX_OUTPUT_CHARS),
-    ...(result.output.length > CODE_MODE_MAX_OUTPUT_CHARS && {
+    output: result.output.slice(0, outputBudget),
+    ...((result.output.length > outputBudget || noticesTruncated) && {
       truncated: true,
     }),
+    ...(notices && { notices }),
   };
+  const remaining = Math.max(0, outputBudget - bounded.output.length);
+  function fitEntries<T>(entries: T[]): T[] {
+    // Keep whole rows and paths so remaining entries can be used directly.
+    let size = 2;
+    for (const [index, entry] of entries.entries()) {
+      size += JSON.stringify(entry).length + (index > 0 ? 1 : 0);
+      if (size > remaining) {
+        bounded.truncated = true;
+        return entries.slice(0, index);
+      }
+    }
+    return entries;
+  }
+  if (result.paths) bounded.paths = fitEntries(result.paths);
+  if (result.matches) bounded.matches = fitEntries(result.matches);
+  if (result.entries) bounded.entries = fitEntries(result.entries);
+  if (
+    result.structuredContent !== undefined &&
+    JSON.stringify(result.structuredContent).length > remaining
+  ) {
+    delete bounded.structuredContent;
+    bounded.truncated = true;
+  }
   try {
     encodeFrame({ type: 'tool_result', id, ok: true, result: bounded });
     return bounded;
