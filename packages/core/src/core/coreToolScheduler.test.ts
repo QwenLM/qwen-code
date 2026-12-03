@@ -12531,6 +12531,7 @@ describe('CoreToolScheduler telemetry spans', () => {
       name: ToolNames.READ_FILE,
       execute: vi.fn().mockResolvedValue({
         ...textResult('settled result'),
+        persistedOutputFiles: ['/tmp/producer.txt'],
         resultFilePaths,
       }),
     });
@@ -12546,6 +12547,9 @@ describe('CoreToolScheduler telemetry spans', () => {
         .map(([observation]) => observation.stage)
         .filter((stage) => stage.startsWith('producer_')),
     ).toEqual(['producer_input', 'producer_output']);
+    expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+      { state: 'undecided', kinds: [] },
+    ]);
   });
 
   const OVERSIZED_DISPLAY = 'x'.repeat(
@@ -13015,6 +13019,40 @@ describe('CoreToolScheduler telemetry spans', () => {
       );
     });
   });
+
+  it.each(['success', 'cancelled'] as const)(
+    'reports the producer file after a refused scheduler write on %s',
+    async (status) => {
+      const getToolResultBytesWritten = vi.fn(() => Number.MAX_SAFE_INTEGER);
+      const options = {
+        execute: vi.fn().mockResolvedValue({
+          ...textResult('summary '.repeat(1300)),
+          fallbackPersistedOutputFiles: persistedFiles,
+        }),
+        configOverrides: {
+          getTruncateToolOutputThreshold: () => 128,
+          getToolResultBytesWritten,
+          storage: {
+            getProjectTempDir: () => '/tmp',
+            getToolResultsDir: () => '/tmp/tool-results',
+          },
+        },
+      };
+      const { call } =
+        status === 'cancelled'
+          ? await runAbortedDuringHook('PostToolUse', options)
+          : await runSingleTool(options);
+
+      expect(getToolResultBytesWritten).toHaveBeenCalled();
+      const completed = expectSettled(call, status, 'success');
+      expect(completed.response.persistedOutputFiles).toEqual(
+        status === 'cancelled' ? persistedFiles : [],
+      );
+      expect(stageObservations('producer_output')[0]?.artifacts).toEqual([
+        { state: 'reusable', kinds: ['file'] },
+      ]);
+    },
+  );
 
   function mcpTestTool(callTool = vi.fn()) {
     return new DiscoveredMCPTool(

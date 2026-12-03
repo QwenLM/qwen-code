@@ -6739,6 +6739,18 @@ export class CoreToolScheduler {
         toolResult = await promise;
       }
       producerToolResult = toolResult;
+      const availableOutputFiles = (processedFiles?: string[]) => {
+        // A scheduler write refusal leaves the producer's fallback available.
+        // An explicitly empty producer file list still takes precedence.
+        if (
+          processedFiles &&
+          (processedFiles.length > 0 ||
+            toolResult.persistedOutputFiles !== undefined)
+        ) {
+          return processedFiles;
+        }
+        return toolResult.fallbackPersistedOutputFiles ?? processedFiles;
+      };
       observeProducerOutput = (
         response: CoreToolCallResponseInfo,
         replacement = false,
@@ -6834,8 +6846,7 @@ export class CoreToolScheduler {
             producerToolResult?.artifacts,
           );
           const outputArtifact = toolResultBoundaryArtifact(
-            response.persistedOutputFiles ??
-              producerToolResult?.fallbackPersistedOutputFiles,
+            availableOutputFiles(response.persistedOutputFiles),
             response.artifacts,
           );
           let mutated: boolean | undefined;
@@ -7024,8 +7035,7 @@ export class CoreToolScheduler {
                 cancelledAfterCompletionMessage(signal),
                 executionStatus,
                 artifacts,
-                preserved?.persistedOutputFiles ??
-                  toolResult.fallbackPersistedOutputFiles,
+                availableOutputFiles(preserved?.persistedOutputFiles),
                 preserved?.visionBridgeNotice,
               );
         observeProducerOutput(cancelledResponse, cancelledResponse !== result);
