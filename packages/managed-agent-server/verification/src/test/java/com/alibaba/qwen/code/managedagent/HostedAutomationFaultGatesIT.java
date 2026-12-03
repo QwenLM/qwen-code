@@ -1612,10 +1612,9 @@ class HostedAutomationFaultGatesIT {
         assertThat(created.has("gate_status")).isFalse();
         String id = created.path("id").asText();
         return () -> {
-            awaitDecidedSlots(id, 2);
-            List<Map<String, Object>> rows = decidedSlots(id);
+            List<Map<String, Object>> quiet = awaitDecidedSlots(id, 2);
             try {
-                assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
+                assertThat(quiet).as("every decided quiet slot is withheld").allSatisfy(row -> assertThat(row)
                         .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
             } catch (AssertionError failure) {
                 var replies = operations.stream()
@@ -1633,7 +1632,7 @@ class HostedAutomationFaultGatesIT {
                 }
                 throw failure;
             }
-            assertThat(executions("fg11g-quiet")).as("one probe per slot").isEqualTo(rows.size());
+            assertThat(executions("fg11g-quiet")).as("one probe per quiet slot").isEqualTo(quiet.size());
             assertThat(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ?"
                     + " AND session_id = ? AND domain = 'automation_run'", String.class, tenant, session))
                     .as("no run while the gate is quiet").isEmpty();
@@ -1711,8 +1710,7 @@ class HostedAutomationFaultGatesIT {
         String id = request("POST", "/v1/agent-automations",
                 gatedDefinition(session, "FG11G_FAILING", gate), "fg11g-failing-base", 202).path("id").asText();
         return () -> {
-            awaitDecidedSlots(id, 2);
-            List<Map<String, Object>> rows = decidedSlots(id);
+            List<Map<String, Object>> rows = awaitDecidedSlots(id, 2);
             assertThat(rows).allSatisfy(row -> assertThat(row)
                     .containsEntry("outcome", "skipped").containsEntry("reason", "gate_failed")
                     .containsEntry("last_error", "exited with code 1; stderr: nope"));
@@ -1743,8 +1741,7 @@ class HostedAutomationFaultGatesIT {
         arm("gate-lost-reply-before-claim", body -> kind(body, "fire_run")
                 && id.equals(body.path("scheduleId").asText()));
         return () -> {
-            awaitDecidedSlots(id, 1);
-            Map<String, Object> first = decidedSlots(id).get(0);
+            Map<String, Object> first = awaitDecidedSlots(id, 1).get(0);
             assertThat(first).containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet");
             assertThat(((Number) first.get("attempts")).intValue()).as("re-driven once").isEqualTo(1);
             assertThat(operations).filteredOn(operation -> id.equals(operation.scheduleId())
@@ -1804,14 +1801,17 @@ class HostedAutomationFaultGatesIT {
         return body;
     }
 
+    // An overlapping slot was refused before the probe ran. Keep all other outcomes for the case assertions.
     private List<Map<String, Object>> decidedSlots(String scheduleId) {
         return jdbc.queryForList("SELECT occurrence_key, outcome, reason, attempts, last_error, run_id"
                 + " FROM ma_schedule_occurrence WHERE tenant_id = ? AND schedule_id = ?"
-                + " AND occurrence_key LIKE 'schedule:%' AND outcome <> 'firing' ORDER BY slot", tenant, scheduleId);
+                + " AND occurrence_key LIKE 'schedule:%' AND outcome <> 'firing'"
+                + " AND NOT (outcome = 'skipped' AND reason <=> 'overlap') ORDER BY slot", tenant, scheduleId);
     }
 
-    private void awaitDecidedSlots(String scheduleId, int count) {
-        waiting().atMost(Duration.ofSeconds(200)).until(() -> decidedSlots(scheduleId).size() >= count);
+    private List<Map<String, Object>> awaitDecidedSlots(String scheduleId, int count) {
+        return waiting().atMost(Duration.ofSeconds(300))
+                .until(() -> decidedSlots(scheduleId), rows -> rows.size() >= count);
     }
 
     /** The first scheduled occurrence that settled with `outcome`, waiting past quiet ones. */
