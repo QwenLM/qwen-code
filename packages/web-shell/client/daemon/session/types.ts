@@ -335,6 +335,7 @@ export interface DaemonPromptSettledEvent {
   sessionId: string;
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
+  replay?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission

@@ -1517,11 +1517,13 @@ describe('Hosted real-process gates', () => {
   // HostedEventStreamLivenessIT (-440s) and HostedHarnessPoolMySqlIT (-180s)
   // brings the healthy sum to 10548s. The rolling Harness upgrade case
   // provisionally reserves 200s (141s measured on one macOS host), so it
-  // becomes 10748s until CI measures it. The largest ceiling (900s) plus
-  // that healthy sum still fits the fork. A larger ceiling lets failsafe
-  // kill the fork mid-run, and the classes left unrun never report, failing
-  // the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 10748;
+  // becomes 10748s until CI measures it. The ACP end-to-end fixture
+  // provisionally reserves 180s (its 120s method ceiling plus 60s for
+  // process/context cleanup), so it becomes 10928s until CI measures it. The
+  // largest ceiling (900s) plus that healthy sum still fits the fork. A
+  // larger ceiling lets failsafe kill the fork mid-run, and the classes left
+  // unrun never report, failing the gate undiagnosably (#13780).
+  const hostedForkHealthySeconds = 10928;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1580,6 +1582,7 @@ describe('Hosted real-process gates', () => {
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).
     expect(hostedTestClasses().map(({ name }) => name)).toEqual([
+      'HostedAcpIT',
       'HostedAutomationFaultGatesIT',
       'HostedAutomationSpringCrashIT',
       'HostedChannelFaultGatesIT',
