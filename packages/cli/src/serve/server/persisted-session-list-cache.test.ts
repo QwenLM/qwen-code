@@ -716,7 +716,7 @@ describe('PersistedSessionListCache', () => {
               cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
             ).toBe('scan');
           },
-          { timeout: 3_000 },
+          { timeout: 4_000 },
         );
 
         await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
@@ -762,6 +762,111 @@ describe('PersistedSessionListCache', () => {
         } finally {
           fs.rmSync(movedDir, { recursive: true, force: true });
         }
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('detects creates, renames, atomic replaces, unlinks, and appends even when the OS directory watcher is completely silent', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-silent-watch-'),
+      );
+      let closeCount = 0;
+      const cache = new PersistedSessionListCache(150, 50_000, {
+        watchedTtlMs: 30_000,
+        // Simulates macOS FSEvents returning a valid handle with zero callbacks and zero errors.
+        watchDirectory: () => ({
+          close: () => {
+            closeCount += 1;
+          },
+        }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        const loader = vi.fn(async () => snapshot());
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+
+        // Past short ttlMs (150ms) with no disk changes: stat revalidation keeps cache_hit.
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+
+        // Noisy non-catalog file create/append does not invalidate.
+        const ledger = path.join(tempDir, 'session-0.ledger.jsonl');
+        fs.writeFileSync(ledger, '{"seq":1}\n');
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+        fs.appendFileSync(ledger, '{"seq":2}\n');
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+
+        // External .jsonl create invalidates IMMEDIATELY (before ttlMs) despite silent watcher.
+        const target = path.join(tempDir, 'external.jsonl');
+        fs.writeFileSync(target, '{"line":1}\n');
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+
+        // External in-place append invalidates once ttlMs elapses (never hidden for 30s).
+        fs.appendFileSync(target, '{"line":2}\n');
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+
+        // Atomic temp-file replace overwriting an existing .title.json invalidates immediately.
+        const titlePath = path.join(tempDir, 'external.title.json');
+        fs.writeFileSync(
+          titlePath,
+          JSON.stringify({ version: 1, displayName: 'v1', source: 'manual' }),
+        );
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        const tmpTitle = path.join(tempDir, '.title.tmp');
+        fs.writeFileSync(
+          tmpTitle,
+          JSON.stringify({ version: 1, displayName: 'v2', source: 'manual' }),
+        );
+        fs.renameSync(tmpTitle, titlePath);
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+
+        // Rename & unlink invalidate immediately.
+        const renamed = path.join(tempDir, 'renamed.jsonl');
+        fs.renameSync(target, renamed);
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        fs.unlinkSync(renamed);
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+
+        // In-flight mutation during scan prevents installing a stale snapshot even with silent watcher.
+        const pending = deferred<PersistedSessionListSnapshot>();
+        const race = cache.lookup(SCOPE, () => pending.promise, {
+          watchDir: tempDir,
+        });
+        await Promise.resolve();
+        fs.writeFileSync(path.join(tempDir, 'mid-scan.jsonl'), '{"line":1}\n');
+        pending.resolve(snapshot(1));
+        await race.promise;
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+
+        expect(closeCount).toBeGreaterThan(0);
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });

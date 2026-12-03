@@ -30,6 +30,172 @@ export interface PersistedSessionListCacheOptions {
   shouldInvalidateFilename?: (filename: string | null) => boolean;
   /** Optional seam for deterministic testing; defaults to non-persistent `fs.watch`. */
   watchDirectory?: WatchSessionListDirectory;
+  /**
+   * Enables stat-based directory revalidation alongside `fs.watch` to protect
+   * against silent OS directory watchers (e.g. macOS FSEvents or network FS).
+   * Defaults to `true` when using the built-in `fs.watch`, and `false` when a
+   * custom `watchDirectory` test harness is supplied.
+   */
+  enableDirectoryFingerprint?: boolean;
+}
+
+const MAX_FINGERPRINT_RELEVANT_FILES = 5_000;
+
+interface CatalogDirFileStamp {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+interface CatalogDirFingerprint {
+  dirDev: number;
+  dirIno: number;
+  dirMtimeMs: number;
+  dirCtimeMs: number;
+  allNames: ReadonlySet<string>;
+  relevantFiles: ReadonlyMap<string, CatalogDirFileStamp>;
+}
+
+function captureCatalogDirFingerprint(
+  dir: string,
+  shouldInvalidateFilename: (filename: string | null) => boolean,
+): CatalogDirFingerprint | undefined {
+  let dirStat: fs.Stats;
+  let names: string[];
+  try {
+    dirStat = fs.statSync(dir);
+    if (!dirStat.isDirectory()) return undefined;
+    names = fs.readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+
+  const allNames = new Set(names);
+  const relevantFiles = new Map<string, CatalogDirFileStamp>();
+  for (const name of names) {
+    if (!shouldInvalidateFilename(name)) continue;
+    if (relevantFiles.size >= MAX_FINGERPRINT_RELEVANT_FILES) {
+      return undefined;
+    }
+    try {
+      const st = fs.lstatSync(path.join(dir, name));
+      relevantFiles.set(name, {
+        ino: st.ino,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  return {
+    dirDev: dirStat.dev,
+    dirIno: dirStat.ino,
+    dirMtimeMs: dirStat.mtimeMs,
+    dirCtimeMs: dirStat.ctimeMs,
+    allNames,
+    relevantFiles,
+  };
+}
+
+function fingerprintsMatch(
+  a: CatalogDirFingerprint,
+  b: CatalogDirFingerprint,
+): boolean {
+  if (a.dirDev !== b.dirDev || a.dirIno !== b.dirIno) return false;
+  if (a.relevantFiles.size !== b.relevantFiles.size) return false;
+  for (const [name, stampA] of a.relevantFiles) {
+    const stampB = b.relevantFiles.get(name);
+    if (
+      !stampB ||
+      stampA.ino !== stampB.ino ||
+      stampA.size !== stampB.size ||
+      stampA.mtimeMs !== stampB.mtimeMs ||
+      stampA.ctimeMs !== stampB.ctimeMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Fast directory-entry freshness check that catches external file creates,
+ * deletes, renames, atomic replaces, and directory self-renames even when
+ * `fs.watch(dir)` is silent or two writes land within the same coarse kernel
+ * filesystem clock tick (~4ms on Linux), while ignoring noisy non-catalog files.
+ */
+function checkCatalogDirEntriesFresh(
+  dir: string,
+  fp: CatalogDirFingerprint,
+  shouldInvalidateFilename: (filename: string | null) => boolean,
+  now: number,
+): boolean {
+  let dirStat: fs.Stats;
+  let names: string[];
+  try {
+    dirStat = fs.statSync(dir);
+    if (!dirStat.isDirectory()) return false;
+    names = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+  if (dirStat.dev !== fp.dirDev || dirStat.ino !== fp.dirIno) {
+    return false;
+  }
+
+  const nextNames = new Set(names);
+  let sawNonRelevantChange = false;
+  for (const name of nextNames) {
+    if (!fp.allNames.has(name)) {
+      if (shouldInvalidateFilename(name)) return false;
+      sawNonRelevantChange = true;
+    }
+  }
+  for (const name of fp.allNames) {
+    if (!nextNames.has(name)) {
+      if (shouldInvalidateFilename(name)) return false;
+      sawNonRelevantChange = true;
+    }
+  }
+
+  const dirClockChanged =
+    dirStat.mtimeMs !== fp.dirMtimeMs || dirStat.ctimeMs !== fp.dirCtimeMs;
+  if (dirClockChanged) {
+    // Directory clock changed with zero net filename diff (e.g. atomic temp-file
+    // rename overwriting an existing `.title.json` or `.jsonl`): fail closed.
+    if (!sawNonRelevantChange) return false;
+    fp.dirMtimeMs = dirStat.mtimeMs;
+    fp.dirCtimeMs = dirStat.ctimeMs;
+    fp.allNames = nextNames;
+    return true;
+  }
+
+  // While still within a coarse kernel timestamp tick (~50ms) of the cached
+  // directory mtime, an atomic temp->target rename or in-place write can modify
+  // an existing relevant file without advancing `dirStat.mtimeMs`. Verify
+  // relevant file stamps directly inside that short window.
+  if (Math.abs(now - fp.dirMtimeMs) < 50) {
+    for (const [name, prev] of fp.relevantFiles) {
+      try {
+        const st = fs.lstatSync(path.join(dir, name));
+        if (
+          st.ino !== prev.ino ||
+          st.size !== prev.size ||
+          st.mtimeMs !== prev.mtimeMs ||
+          st.ctimeMs !== prev.ctimeMs
+        ) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function isSessionCatalogRelevantFilename(
@@ -82,7 +248,10 @@ export interface PersistedSessionListLookup {
 interface CachedSnapshot {
   snapshot: PersistedSessionListSnapshot;
   completedAt: number;
+  lastVerifiedAt: number;
   ttlMs: number;
+  watchDir?: string;
+  dirFingerprint?: CatalogDirFingerprint;
   expiryTimer: ReturnType<typeof setTimeout>;
 }
 
@@ -151,6 +320,7 @@ export class PersistedSessionListCache {
     filename: string | null,
   ) => boolean;
   private readonly watchDirectory: WatchSessionListDirectory;
+  private readonly enableDirectoryFingerprint: boolean;
   private retainedSummaries = 0;
 
   constructor(
@@ -162,6 +332,9 @@ export class PersistedSessionListCache {
     this.shouldInvalidateFilename =
       options.shouldInvalidateFilename ?? isSessionCatalogRelevantFilename;
     this.watchDirectory = options.watchDirectory ?? defaultWatchDirectory;
+    this.enableDirectoryFingerprint =
+      options.enableDirectoryFingerprint ??
+      options.watchDirectory === undefined;
   }
 
   lookup(
@@ -180,7 +353,10 @@ export class PersistedSessionListCache {
     const now = Date.now();
     if (slot.value) {
       const cacheAgeMs = Math.max(0, now - slot.value.completedAt);
-      if (cacheAgeMs < slot.value.ttlMs) {
+      if (
+        cacheAgeMs < slot.value.ttlMs &&
+        this.isCachedDirectoryStillFresh(slot.value, now)
+      ) {
         const snapshot = slot.value.snapshot;
         return {
           status: 'cache_hit',
@@ -218,6 +394,7 @@ export class PersistedSessionListCache {
       waiterCount: 0,
       settled: false,
     };
+    let preFingerprint: CatalogDirFingerprint | undefined;
     const managed = Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
@@ -228,6 +405,12 @@ export class PersistedSessionListCache {
           slot.generation === generation
         ) {
           this.ensureWatcher(key, slot, watchDir);
+          if (this.enableDirectoryFingerprint && slot.watcher !== undefined) {
+            preFingerprint = captureCatalogDirFingerprint(
+              watchDir,
+              this.shouldInvalidateFilename,
+            );
+          }
         }
         return loader(controller.signal);
       })
@@ -242,9 +425,48 @@ export class PersistedSessionListCache {
               !controller.signal.aborted &&
               snapshot.sessions.length <= this.maxRetainedSummaries
             ) {
-              const effectiveTtlMs =
-                current.watcher !== undefined ? this.watchedTtlMs : this.ttlMs;
-              this.installValue(key, current, snapshot, effectiveTtlMs);
+              let dirFingerprint: CatalogDirFingerprint | undefined;
+              let mutatedDuringScan = false;
+              if (
+                watchDir &&
+                this.enableDirectoryFingerprint &&
+                preFingerprint !== undefined
+              ) {
+                const postFingerprint = captureCatalogDirFingerprint(
+                  watchDir,
+                  this.shouldInvalidateFilename,
+                );
+                if (
+                  postFingerprint === undefined ||
+                  !fingerprintsMatch(preFingerprint, postFingerprint)
+                ) {
+                  mutatedDuringScan = true;
+                } else {
+                  dirFingerprint = postFingerprint;
+                }
+              }
+              if (mutatedDuringScan) {
+                if (current.value === undefined) {
+                  this.closeWatcher(current);
+                  this.slots.delete(key);
+                }
+              } else {
+                const canExtendTtl =
+                  current.watcher !== undefined &&
+                  (!this.enableDirectoryFingerprint ||
+                    dirFingerprint !== undefined);
+                const effectiveTtlMs = canExtendTtl
+                  ? this.watchedTtlMs
+                  : this.ttlMs;
+                this.installValue(
+                  key,
+                  current,
+                  snapshot,
+                  effectiveTtlMs,
+                  dirFingerprint !== undefined ? watchDir : undefined,
+                  dirFingerprint,
+                );
+              }
             } else if (current.value === undefined) {
               this.closeWatcher(current);
               this.slots.delete(key);
@@ -398,11 +620,41 @@ export class PersistedSessionListCache {
     return expiryTimer;
   }
 
+  private isCachedDirectoryStillFresh(
+    value: CachedSnapshot,
+    now: number,
+  ): boolean {
+    if (!value.watchDir || !value.dirFingerprint) return true;
+    if (
+      now < value.lastVerifiedAt ||
+      now - value.lastVerifiedAt >= this.ttlMs
+    ) {
+      const next = captureCatalogDirFingerprint(
+        value.watchDir,
+        this.shouldInvalidateFilename,
+      );
+      if (!next || !fingerprintsMatch(value.dirFingerprint, next)) {
+        return false;
+      }
+      value.dirFingerprint = next;
+      value.lastVerifiedAt = now;
+      return true;
+    }
+    return checkCatalogDirEntriesFresh(
+      value.watchDir,
+      value.dirFingerprint,
+      this.shouldInvalidateFilename,
+      now,
+    );
+  }
+
   private installValue(
     key: string,
     slot: CacheSlot,
     snapshot: PersistedSessionListSnapshot,
     effectiveTtlMs: number,
+    watchDir?: string,
+    dirFingerprint?: CatalogDirFingerprint,
   ): void {
     const completedAt = Date.now();
     this.evictFor(snapshot.sessions.length);
@@ -414,7 +666,10 @@ export class PersistedSessionListCache {
     const value: CachedSnapshot = {
       snapshot,
       completedAt,
+      lastVerifiedAt: completedAt,
       ttlMs: effectiveTtlMs,
+      ...(watchDir !== undefined ? { watchDir } : {}),
+      ...(dirFingerprint !== undefined ? { dirFingerprint } : {}),
       expiryTimer,
     };
     slot.value = value;

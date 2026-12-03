@@ -44,7 +44,7 @@ In `packages/core/src/services/sessionService.ts`, when `!headComplete && record
 - `this.extractFirstPromptFromRecords(records) !== ''` (first non-empty user prompt found), AND
 - `this.extractCreationMetadataFromRecords(records).sourceType !== undefined` (non-empty `session_source.sourceType` already found).
 
-Rationale: `records[0]` provides `sessionId`/`cwd`/`timestamp`/`gitBranch`; `parent_session` is written at session creation before the first user prompt; `extractCreationMetadataFromRecords` keeps the first `parent_session` and first `session_source`; `extractFirstPromptFromRecords` keeps the first non-empty user prompt; `custom_title` is already scanned from the tail (then head); and `goalObjective` is omitted when `forCatalog: true`. Reading additional lines up to `MAX_PROMPT_SCAN_LINES` cannot change any catalog output field once these conditions hold.
+Rationale: `records[0]` provides `sessionId`/`cwd`/`timestamp`/`gitBranch`; built-in sub-session creation writes `parent_session` at session creation before the first user prompt (note: non-standard transcripts that write `parent_session` _after_ a `> 64 KiB` snapshot following the first user prompt and `session_source` are outside this fast-path assumption); `extractCreationMetadataFromRecords` keeps the first `parent_session` and first `session_source`; `extractFirstPromptFromRecords` keeps the first non-empty user prompt; `custom_title` is already scanned from the tail (then head); and `goalObjective` is omitted when `forCatalog: true`. Reading additional lines up to `MAX_PROMPT_SCAN_LINES` cannot change any catalog output field once these conditions hold.
 
 Files where line 0 exceeds `64 KiB`, where no prompt appears in the `64 KiB` window, where `sourceType` is missing/empty in an incomplete head, or where a line is malformed/glued/managed still fall back cleanly to `readCatalogTranscriptFallback`.
 
@@ -86,7 +86,7 @@ The helper accepts only read-only directory paths and bounded numeric options, w
   - `excludeSourceTypes` filtering
   - `truncateTitleForList` (code-point safe truncation)
   - title sidecar validation (`version === 1`, `MAX_DISPLAY_NAME_CHARS`, allowed sources)
-  - cursor formatting (`formatSessionCursor`) and pagination
+  - cursor formatting (`formatSessionCursor`) and pagination — `listSessionsWithRustCatalog` requests `MAX_FILES_TO_PROCESS + 1` (`10,001`) entries from Rust so it can inspect the boundary pair: if the `10,000`th and `10,001`st entries share the same `mtimeMs` (meaning Rust's byte-order truncation `'B' < 'a'` may split an equal-mtime group differently from JS `localeCompare` `'a' < 'B'`), TypeScript delegates that page cleanly to the JS path so pagination never skips entries; otherwise the top `10,000` set is identical under both orders and stays on the Rust fast path.
   - legacy fallback (`readCatalogTranscriptFallback` / `jsonl.readLines`) for every `"fallback"` entry
 - **Small-directory bypass threshold:** When a directory has fewer than `RUST_SCAN_MIN_FILES` (`32`) session files, stay on the in-process JS fast path to avoid subprocess spawn latency on small workspaces (overrideable via `QWEN_SESSION_SCAN_MIN_FILES` for testing).
 - **Kill-switch & override:** `QWEN_DISABLE_RUST_SESSION_SCAN=1` disables the Rust track; `QWEN_SESSION_SCAN_BIN` overrides binary lookup. Any spawn/exit/JSON validation error returns `undefined` and transparently falls back to JS (caching permanent missing/unexecutable binary failures).
@@ -98,11 +98,13 @@ In `packages/cli/src/serve/server/persisted-session-list-cache.ts` and `session-
 
 - Keep the existing `ttlMs = 2_000 ms` contract unchanged when no `watchDir` is supplied or when watching fails.
 - Add optional `watchedTtlMs` (`30_000 ms` in `session-list.ts`) and optional `watchDir` on `lookup(scope, loader, { signal, watchDir })`.
-- Attach a non-persistent `fs.watch(watchDir, { persistent: false })` **before** starting `loader`:
-  - Only events for relevant filenames (`*.jsonl` excluding `*.ledger.jsonl`, `*.title.json`, or `filename === null`) trigger invalidation; noisy writes to `.ledger.jsonl` or `.prompt-time.json` do not thrash the catalog cache.
-  - Any relevant event arriving while a scan is in flight bumps `slot.generation` (matching `invalidate()`), so current waiters still receive the response while the potentially stale snapshot is NOT installed into the cache.
-  - Any watcher `error` or `fs.watch` failure closes the watcher and fails closed to the `2_000 ms` `ttlMs`.
-  - All watchers are closed cleanly on slot expiry, eviction, or `cache.clear()`.
+- Attach a non-persistent `fs.watch(watchDir, { persistent: false })` **before** starting `loader`, paired with stat-based directory fingerprinting to guard against silent OS watchers (such as macOS FSEvents or network filesystems that return a valid handle without emitting callbacks):
+  - Only events for relevant filenames (`*.jsonl` excluding `*.ledger.jsonl`, `*.title.json`, `path.basename(watchDir)`, or `filename === null`) trigger invalidation; noisy writes to `.ledger.jsonl` or `.prompt-time.json` do not thrash the catalog cache.
+  - Within `ttlMs` (`2_000 ms`) of the last verification, each `cache_hit` performs a fast directory-entry freshness check (`statSync(watchDir)` + `readdirSync(watchDir)` relevant-filename diff plus inode check within the coarse-clock tick window) to immediately catch external creates, deletes, renames, atomic replaces, and directory self-renames even if `fs.watch` is silent.
+  - Once `ttlMs` (`2_000 ms`) elapses while under `watchedTtlMs` (`30_000 ms`), the next lookup runs a full relevant-file stat fingerprint check (`ino`, `size`, `mtimeMs`, `ctimeMs`, capped at `5,000` relevant files; larger directories fail closed to `2_000 ms`), catching external in-place appends without opening or parsing any transcript and refreshing `lastVerifiedAt` when unchanged.
+  - Pre-scan vs post-scan fingerprint comparison and `slot.generation` bumps prevent installing stale snapshots when external changes happen while a scan is in flight.
+  - Row-level sidecar metadata (`PersistedSidecarLoad`: `.artifacts.json`, `.pr.json`, `.goal.json`, `.worktree.json`, `.ledger.jsonl`) keeps an independent `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` TTL so displayed rows refresh external sidecar updates every `2 s` without rescanning transcripts.
+  - Any watcher `error` or `fs.watch` failure closes the watcher and fails closed to the `2_000 ms` `ttlMs`; all watchers close cleanly on slot expiry, eviction, or `cache.clear()`.
 
 ## Design Decisions & Rationale
 

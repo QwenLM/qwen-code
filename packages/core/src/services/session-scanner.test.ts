@@ -755,5 +755,69 @@ describe.skipIf(!hasLocalScanner)(
         rustRes.items.find((i) => i.sessionId === ids.nulAndLineSep)?.prompt,
       ).toBe('hello\u0000world\u2028line\u2029sep');
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'delegates to JS pagination when Rust cap truncation splits an equal-mtime group, but stays on Rust when mtime decreases strictly',
+      async () => {
+        const lowerId = 'a0000000-0000-4000-8000-000000000001';
+        const upperId = 'B0000000-0000-4000-8000-000000000001';
+        const sameMtime = 1_760_500_000_000;
+        writeSession(
+          lowerId,
+          makeLine(lowerId, 'user', {
+            message: { role: 'user', parts: [{ text: 'lower-a' }] },
+          }),
+          sameMtime,
+        );
+        writeSession(
+          upperId,
+          makeLine(upperId, 'user', {
+            message: { role: 'user', parts: [{ text: 'upper-B' }] },
+          }),
+          sameMtime,
+        );
+
+        // Stub binary emitting 10,001 entries where entries[9999] and entries[10000]
+        // share the same mtimeMs (simulating 10,000 uppercase 'B*' + 1 lowercase 'a*').
+        const tieBin = path.join(root, 'stub-tie-cap.mjs');
+        fs.writeFileSync(
+          tieBin,
+          `#!${process.execPath}\nconst entries = [];\nfor (let i = 0; i < 10001; i++) {\n  const id = 'B' + String(i).padStart(7, '0') + '-0000-4000-8000-000000000000';\n  entries.push({ name: id + '.jsonl', mtimeMs: ${sameMtime}, status: 'ok', sessionId: id, cwd: ${JSON.stringify(root)}, startTime: '2026-12-03T00:00:00.000Z', promptText: 'stub-' + i });\n}\nprocess.stdout.write(JSON.stringify({ version: 1, truncated: true, entries }) + '\\n');\n`,
+          { mode: 0o755 },
+        );
+
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', tieBin);
+        const tieRes = await service.listSessions({
+          forCatalog: true,
+          size: 10_000,
+        });
+        // Equal-mtime cap split must fall back to JS, which reads disk in
+        // localeCompare order ('a...' before 'B...'), never dropping lowercase 'a'.
+        expect(tieRes.items.map((i) => i.sessionId)).toEqual([
+          lowerId,
+          upperId,
+        ]);
+
+        // Contrast: when entries[9999].mtimeMs > entries[10000].mtimeMs (strictly
+        // decreasing mtime across the cap boundary), the top 10,000 set is order-invariant
+        // and stays on the Rust fast track with hasMore=true.
+        const strictBin = path.join(root, 'stub-strict-cap.mjs');
+        fs.writeFileSync(
+          strictBin,
+          `#!${process.execPath}\nconst entries = [];\nfor (let i = 0; i < 10001; i++) {\n  const id = 'B' + String(i).padStart(7, '0') + '-0000-4000-8000-000000000000';\n  entries.push({ name: id + '.jsonl', mtimeMs: ${sameMtime} - (i === 10000 ? 1000 : 0), status: 'ok', sessionId: id, cwd: ${JSON.stringify(root)}, startTime: '2026-12-03T00:00:00.000Z', promptText: 'stub-' + i });\n}\nprocess.stdout.write(JSON.stringify({ version: 1, truncated: true, entries }) + '\\n');\n`,
+          { mode: 0o755 },
+        );
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', strictBin);
+        const strictRes = await service.listSessions({
+          forCatalog: true,
+          size: 5,
+        });
+        expect(strictRes.items).toHaveLength(5);
+        expect(strictRes.items[0]?.prompt).toBe('stub-0');
+        expect(strictRes.hasMore).toBe(true);
+      },
+    );
   },
 );

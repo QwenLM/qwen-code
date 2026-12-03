@@ -2049,4 +2049,66 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   });
+
+  it('refreshes row sidecar metadata (.artifacts.json) after 2s without rescanning cached transcripts', async () => {
+    const sessionId = '00000000-0000-4000-8000-000000000201';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sessionId}-user`,
+        parentUuid: null,
+        sessionId,
+        timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'artifact sidecar test' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    const artifactSidecar = path.join(chats, `${sessionId}.artifacts.json`);
+    await fs.writeFile(
+      artifactSidecar,
+      JSON.stringify({ version: 1, artifactCount: 2 }),
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions[0]?.artifactCount).toBe(2);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Update .artifacts.json externally and wait past the 2s sidecar TTL
+      // (still well inside the 30s catalog snapshot watched TTL).
+      await fs.writeFile(
+        artifactSidecar,
+        JSON.stringify({ version: 1, artifactCount: 7 }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions[0]?.artifactCount).toBe(7);
+      // Catalog transcripts were NOT rescanned; only the page's row sidecars refreshed.
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });

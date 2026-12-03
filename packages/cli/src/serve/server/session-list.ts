@@ -69,13 +69,17 @@ const MAX_ORGANIZED_SESSIONS = 50_000;
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
+const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
 const persistedSessionListCache = new PersistedSessionListCache(
   PERSISTED_SESSION_LIST_CACHE_TTL_MS,
   MAX_ORGANIZED_SESSIONS,
   { watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS },
 );
-// Each row is owned by one persisted snapshot. Its sidecars expire with it.
+// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the
+// short 2s TTL even when the parent catalog snapshot stays cached for up to
+// 30s, so updated sidecars refresh without rescanning every transcript.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
+  completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
 }
 
@@ -1170,11 +1174,17 @@ function readPersistedSidecars(
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  let load = cachedLoad;
+  const sidecarExpired =
+    cachedLoad !== undefined &&
+    cachedLoad.settled &&
+    cachedLoad.completedAt !== undefined &&
+    Date.now() - cachedLoad.completedAt >= PERSISTED_SIDECAR_TTL_MS;
+  let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
   const revalidateCachedWorktree =
     revalidateWorktree &&
+    !sidecarExpired &&
     cachedLoad !== undefined &&
     !cachedLoad.controller.signal.aborted &&
     cachedLoad.settled;
@@ -1204,6 +1214,10 @@ function readPersistedSidecars(
       settled: false,
       promise: Promise.resolve()
         .then(read)
+        .then((result) => {
+          started.completedAt = Date.now();
+          return result;
+        })
         .catch((error: unknown) => {
           if (persistedSidecarLoads.get(session) === started) {
             persistedSidecarLoads.delete(session);

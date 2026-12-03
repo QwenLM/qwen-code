@@ -3661,8 +3661,10 @@ export class SessionService {
     const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
       options;
     const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
+    // Request one extra entry beyond MAX_FILES_TO_PROCESS so we can inspect
+    // whether Rust's byte-order truncation split an equal-mtime tie group.
     const rustResult = await scanCatalogWithRust(chatsDir, {
-      maxFiles: MAX_FILES_TO_PROCESS,
+      maxFiles: MAX_FILES_TO_PROCESS + 1,
       ...(bound !== undefined
         ? {
             cursorMtime: bound.mtime,
@@ -3675,6 +3677,33 @@ export class SessionService {
     signal?.throwIfAborted();
 
     let entries: RustCatalogEntry[] = rustResult.entries;
+    let truncatedBeyondCap = rustResult.truncated;
+    if (entries.length > MAX_FILES_TO_PROCESS) {
+      if (bound?.name !== undefined) {
+        // Composite-cursor boundary groups span pre-cursor entries that consume
+        // Rust's cap budget; delegate >10,000-file composite pages to JS so
+        // page size and localeCompare ordering match identically.
+        return undefined;
+      }
+      entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      if (
+        entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
+        entries[MAX_FILES_TO_PROCESS]!.mtimeMs
+      ) {
+        // The cap cut falls inside an equal-mtime tie group where Rust's byte
+        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
+        // and cause cursor pagination to skip entries. Delegate this page to
+        // the authoritative JS path.
+        return undefined;
+      }
+      entries = entries.slice(0, MAX_FILES_TO_PROCESS);
+      truncatedBeyondCap = true;
+    } else if (rustResult.truncated) {
+      // Defensive fail-closed if the helper truncated without returning the
+      // boundary peek entry.
+      return undefined;
+    }
+
     entries.sort(
       (a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name),
     );
@@ -3685,7 +3714,7 @@ export class SessionService {
           ? entry.mtimeMs < bound.mtime
           : entry.name.localeCompare(bound.name) > 0;
       });
-      if (rustResult.truncated && entries.length === 0) {
+      if (truncatedBeyondCap && entries.length === 0) {
         return undefined;
       }
     }
@@ -3850,7 +3879,7 @@ export class SessionService {
       });
     }
     signal?.throwIfAborted();
-    if (rustResult.truncated) {
+    if (truncatedBeyondCap) {
       hasMoreFiles = true;
     }
 
