@@ -92,7 +92,7 @@ export interface WebShellSidebarCustomItem {
 - **无项目特性 / 断连兼容**：与依赖项目能力的内置面板不同，激活中的自定义面板不受 `!projectFeaturesAvailable` 自动清零逻辑影响，确保未启用项目能力的嵌入宿主也能正常使用自定义视图。
 - **错误隔离**：`renderContent` 外层使用 `ErrorBoundary`（`resetKeys={[item.id, item.renderContent]}`）配合 `RootErrorFallback`，自定义页面抛错时仅局部降级，不会导致侧边栏或整页白屏。
 - **返回聊天**：在侧边栏外按 `Escape`、点击首页、打开会话、切换到其他内置面板、调用 `context.close()`，或宿主动态移除当前激活的自定义项（或移除其 `renderContent`），都会平滑退出并返回聊天视图。
-- **URL 导航共存**：若启用了 `urlNavigation`，用户从带 URL 路由的内置页（如 `/plugins`）切到自定义面板时，`App` 会在 `reconcilePage(undefined)` 期间保留该自定义面板，避免路由对齐误将 `activePanel` 清空。
+- **URL 导航共存**：启用 `urlNavigation` 时，从 `/plugins` 等内置页切到自定义面板会立即将 URL 对齐到聊天页。该次导航更新会保留当前选中的自定义面板。即使工作区能力仍在加载，关闭面板或访问其他 URL 也会覆盖当前选择。
 - **焦点管理**：打开自定义面板时焦点移入 `.customPanelBody`（`tabIndex={-1}`）；关闭面板且无待处理审批浮层时，焦点自动回到聊天输入框。
 
 ## 4. 风险与约束

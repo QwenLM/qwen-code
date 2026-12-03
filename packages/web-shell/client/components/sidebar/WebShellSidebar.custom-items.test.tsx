@@ -107,6 +107,16 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar custom items', () => {
+  it('uses the default footer when the host passes null', async () => {
+    renderSidebar({ footer: null as unknown as undefined, layout: 'single' });
+    await flushSidebar();
+    expect(
+      container.querySelector(
+        '[data-web-shell-sidebar-footer] button[aria-label="Settings"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('renders primaryNav.customItems in rail layout with tooltip, active state, disabled state, and deduplicated ids', async () => {
     const onSelectCustomItem = vi.fn();
     const onPrimaryClick = vi.fn();

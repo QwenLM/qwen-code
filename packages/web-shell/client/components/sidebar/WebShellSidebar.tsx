@@ -1636,7 +1636,7 @@ export function WebShellSidebar({
   );
   const footerCustomItems = useMemo(
     () =>
-      footer === false || typeof footer !== 'object'
+      !footer || typeof footer !== 'object'
         ? []
         : normalizeCustomSidebarItems(footer.customItems).filter(
             (item) => !primaryNavCustomItems.some(({ id }) => id === item.id),

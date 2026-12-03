@@ -93,7 +93,7 @@ Consistent with [Minimal embedded WebShell navigation](webshell-minimal-navigati
 - **Projectless / disconnected tolerance**: unlike project-scoped built-in panels, an active custom panel is exempt from the `!projectFeaturesAvailable` panel-clearing effect so embedded hosts without project features can still use custom views.
 - **Error isolation**: `renderContent` is wrapped in `ErrorBoundary` (keyed by `[item.id, item.renderContent]`) using `RootErrorFallback`, so a throw in host content degrades locally without crashing the sidebar or shell.
 - **Returning to chat**: pressing `Escape` outside the sidebar, clicking Home, loading a session, switching to a built-in panel, calling `context.close()`, or dynamically removing the active custom item (or its `renderContent`) returns cleanly to chat.
-- **URL navigation coexistence**: if `urlNavigation` is enabled and the user switches from a URL-routed built-in page (such as `/plugins`) to a custom panel, `App` preserves the custom panel across `reconcilePage(undefined)` rather than clearing `activePanel` during URL reconciliation.
+- **URL navigation coexistence**: with `urlNavigation` enabled, selecting a custom panel from a built-in page such as `/plugins` immediately reconciles the URL to chat. The navigation update preserves the current custom selection for that revision. Closing the panel or visiting another URL supersedes the selection, including while workspace capabilities load.
 - **Focus management**: opening a custom panel moves focus to `.customPanelBody` (`tabIndex={-1}`), and closing returns focus to chat when no approval overlay is active.
 
 ## 4. Risks & Constraints

@@ -12269,6 +12269,7 @@ export function App({
   ]);
   const returnToChat = useCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
+      if (pendingCustomPanelRef.current) closePanel();
       navigationRef.current.returnToChat();
     } else {
       closePanel();
@@ -12492,7 +12493,10 @@ export function App({
   const navigationAppliedRef = useRef<number | undefined>(undefined);
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
-  const pendingCustomPanelRef = useRef<CustomSidebarPageKey | null>(null);
+  const pendingCustomPanelRef = useRef<{
+    panel: CustomSidebarPageKey;
+    revision: number;
+  } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
     activePanel && isWebShellPage(activePanel)
       ? activePanel
@@ -12547,18 +12551,24 @@ export function App({
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
-    const preservedCustomPanel = pendingCustomPanelRef.current;
+    const pendingCustomPanel = pendingCustomPanelRef.current;
     pendingCustomPanelRef.current = null;
-    setActivePanel(
-      preservedCustomPanel ??
-        (nextPage === 'plugins' ||
+    setActivePanel((panel) => {
+      if (
+        page === 'chat' &&
+        pendingCustomPanel?.revision === navigation.revision &&
+        pendingCustomPanel.panel === panel
+      ) {
+        return panel;
+      }
+      return nextPage === 'plugins' ||
         nextPage === 'channels' ||
         nextPage === 'channel-events' ||
         nextPage === 'live' ||
         nextPage === 'settings'
-          ? nextPage
-          : null),
-    );
+        ? nextPage
+        : null;
+    });
     setMainView(
       nextPage === 'scheduled-tasks'
         ? 'scheduledTasks'
@@ -24800,13 +24810,24 @@ export function App({
       closeMobileDrawer();
       if (item.renderContent) {
         const key = toCustomSidebarPageKey(item.id);
-        pendingCustomPanelRef.current =
-          navigationRef.current && navigationRef.current.route.page !== 'chat'
-            ? key
-            : null;
+        const currentNavigation = navigationRef.current;
         splitClassificationGenerationRef.current += 1;
         showChat();
         setActivePanel(key);
+        if (currentNavigation) {
+          const leavesPage = currentNavigation.route.page !== 'chat';
+          if (
+            leavesPage ||
+            navigationAppliedRef.current !== currentNavigation.revision
+          ) {
+            // Preserve only this selection while App catches up to the chat URL.
+            pendingCustomPanelRef.current = {
+              panel: key,
+              revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+            };
+          }
+          if (leavesPage) currentNavigation.reconcilePage(undefined);
+        }
       }
       item.onClick?.();
     },

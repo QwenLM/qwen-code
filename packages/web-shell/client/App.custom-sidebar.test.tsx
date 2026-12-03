@@ -116,14 +116,14 @@ const stableConnection = {
   loadingTranscript: false,
   catchingUp: false,
   goalState: null,
-  capabilities: PROJECT_CAPABILITIES,
+  capabilities: PROJECT_CAPABILITIES as typeof PROJECT_CAPABILITIES | undefined,
 };
 
 const stableWorkspace = {
   ...sidebarMocks.workspace,
   client: workspaceClient,
   status: 'connected' as const,
-  capabilities: PROJECT_CAPABILITIES,
+  capabilities: PROJECT_CAPABILITIES as typeof PROJECT_CAPABILITIES | undefined,
 };
 
 const stableOwnerGuard = {
@@ -341,6 +341,28 @@ let container: HTMLDivElement;
 function renderApp(props?: ComponentProps<typeof App>) {
   act(() => {
     root.render(<App language="en" {...props} />);
+  });
+}
+
+function renderRoutedApp(sidebar: ComponentProps<typeof App>['sidebar']) {
+  act(() => {
+    root.render(
+      <WebShellNavigationBoundary
+        options={{ basePath: '' }}
+        externalTarget={{}}
+      >
+        {(target, onSessionIdChange) => (
+          <App
+            language="en"
+            sessionId={target.sessionId}
+            workspaceId={target.workspaceId}
+            sessionContext={target.sessionContext}
+            onSessionIdChange={onSessionIdChange}
+            sidebar={sidebar}
+          />
+        )}
+      </WebShellNavigationBoundary>,
+    );
   });
 }
 
@@ -575,9 +597,14 @@ describe('App custom left-sidebar entries and main-area views', () => {
     ).not.toBeNull();
   });
 
-  it.each([false, true])(
-    'returns to visible chat when the active item is removed (project features: %s)',
-    async (projectFeatures) => {
+  it.each([
+    [false, 'item'],
+    [true, 'item'],
+    [false, 'renderer'],
+    [true, 'renderer'],
+  ])(
+    'returns to visible chat with project features %s when removing the active %s',
+    async (projectFeatures, removed) => {
       setProjectFeatures(projectFeatures);
       renderSessionsOverview.mockClear();
       const item = {
@@ -606,10 +633,13 @@ describe('App custom left-sidebar entries and main-area views', () => {
         container.querySelector('[data-testid="analytics-view"]'),
       ).not.toBeNull();
 
-      // Dynamically removing the active custom item returns to chat cleanly.
       renderApp({
         sidebar: {
-          primaryNav: { items: ['newTask'], customItems: [] },
+          primaryNav: {
+            items: ['newTask'],
+            customItems:
+              removed === 'item' ? [] : [{ ...item, renderContent: undefined }],
+          },
         },
       });
       await flushSidebar();
@@ -712,32 +742,9 @@ describe('App custom left-sidebar entries and main-area views', () => {
         renderContent: () => <div data-testid="bi-nav-view">BI Nav</div>,
       },
     ];
-    const renderRoutedApp = (items: typeof customItems) =>
-      act(() => {
-        root.render(
-          <WebShellNavigationBoundary
-            options={{ basePath: '' }}
-            externalTarget={{}}
-          >
-            {(target, onSessionIdChange) => (
-              <App
-                language="en"
-                sessionId={target.sessionId}
-                workspaceId={target.workspaceId}
-                sessionContext={target.sessionContext}
-                onSessionIdChange={onSessionIdChange}
-                sidebar={{
-                  primaryNav: {
-                    items: ['newTask', 'plugins'],
-                    customItems: items,
-                  },
-                }}
-              />
-            )}
-          </WebShellNavigationBoundary>,
-        );
-      });
-    renderRoutedApp(customItems);
+    renderRoutedApp({
+      primaryNav: { items: ['newTask', 'plugins'], customItems },
+    });
     await flushSidebar();
 
     const pluginsButton = container.querySelector<HTMLButtonElement>(
@@ -769,7 +776,7 @@ describe('App custom left-sidebar entries and main-area views', () => {
       container.querySelector('[data-web-shell-custom-panel="bi-nav"]'),
     ).not.toBeNull();
 
-    renderRoutedApp([]);
+    renderRoutedApp({ primaryNav: { items: ['newTask', 'plugins'] } });
     await flushSidebar();
     expect(window.location.pathname).toBe('/');
     expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
@@ -777,4 +784,105 @@ describe('App custom left-sidebar entries and main-area views', () => {
     expect(transcript).not.toBeNull();
     expect(transcript?.closest('[aria-hidden="true"]')).toBeNull();
   });
+
+  it.each([
+    'keep open',
+    'open another',
+    'close',
+    'navigate to settings',
+  ] as const)(
+    'honors the request to %s while workspace capabilities load',
+    async (action) => {
+      stableConnection.capabilities = undefined;
+      stableWorkspace.capabilities = undefined;
+      window.history.replaceState(null, '', '/plugins');
+      const sidebar = {
+        primaryNav: {
+          items: ['newTask', 'plugins'] as const,
+          customItems: [
+            {
+              id: 'bi-nav',
+              label: 'BI Nav',
+              icon: <span>B</span>,
+              renderContent: () => <div>BI Nav</div>,
+            },
+            {
+              id: 'reports',
+              label: 'Reports',
+              icon: <span>R</span>,
+              renderContent: () => <div>Reports</div>,
+            },
+          ],
+        },
+      };
+      const customPanel = () =>
+        container.querySelector('[data-web-shell-custom-panel="bi-nav"]');
+      renderRoutedApp(sidebar);
+      await flushSidebar();
+
+      act(() => {
+        clickSidebarElement(
+          container.querySelector<HTMLButtonElement>(
+            '[data-web-shell-sidebar-custom-item="bi-nav"]',
+          )!,
+        );
+      });
+      await flushSidebar();
+      expect(customPanel()).not.toBeNull();
+
+      if (action === 'close') {
+        act(() => {
+          customPanel()!.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        });
+        await flushSidebar();
+        expect(customPanel()).toBeNull();
+      } else if (action === 'navigate to settings') {
+        act(() => {
+          window.history.pushState(null, '', '/settings');
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+      } else if (action === 'open another') {
+        act(() => {
+          clickSidebarElement(
+            container.querySelector<HTMLButtonElement>(
+              '[data-web-shell-sidebar-custom-item="reports"]',
+            )!,
+          );
+        });
+      }
+
+      setProjectFeatures(true);
+      renderRoutedApp(sidebar);
+      await flushSidebar();
+      if (action === 'keep open') {
+        expect(customPanel()).not.toBeNull();
+        expect(window.location.pathname).toBe('/');
+      } else if (action === 'open another') {
+        expect(customPanel()).toBeNull();
+        expect(
+          container.querySelector('[data-web-shell-custom-panel="reports"]'),
+        ).not.toBeNull();
+        expect(window.location.pathname).toBe('/');
+      } else {
+        expect(customPanel()).toBeNull();
+        if (action === 'close') {
+          expect(window.location.pathname).toBe('/');
+          const transcript = container.querySelector(
+            '[data-testid="transcript"]',
+          );
+          expect(transcript).not.toBeNull();
+          expect(transcript?.closest('[aria-hidden="true"]')).toBeNull();
+        } else {
+          expect(window.location.pathname).toBe('/settings');
+          expect(
+            container
+              .querySelector('[data-testid="inline-panel"]')
+              ?.getAttribute('aria-label'),
+          ).toBe('Settings');
+        }
+      }
+    },
+  );
 });
