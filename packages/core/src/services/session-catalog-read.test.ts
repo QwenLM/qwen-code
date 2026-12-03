@@ -304,6 +304,17 @@ describe('SessionService catalog transcript reads', () => {
     );
   });
 
+  it('skips zero-byte transcripts on the fast path without counting a fallback', async () => {
+    fs.writeFileSync(transcript, '');
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({
+      items: [],
+      nextCursor: undefined,
+      hasMore: false,
+      catalogReadFallbacks: 0,
+    });
+  });
+
   it('keeps the single-open fast path when a large memory_catalog_snapshot follows prompt and source', async () => {
     fs.writeFileSync(
       transcript,

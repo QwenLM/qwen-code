@@ -58,6 +58,7 @@ Following the `packages/core/vendor/landlock-run/` layout:
 - Packaging & permissions:
   - `scripts/copy_bundle_assets.js` already copies `packages/core/vendor/` to `dist/vendor/`.
   - `packages/core/scripts/postinstall.js` and `packages/cli/src/utils/managed-npm-update.ts` restore `0o755` executable bits on `vendor/session-scan/*/qwen-session-scan` (and clear macOS quarantine when applicable), with lazy self-healing in `resolveSessionScanner()`, and `scripts/check-release-tarball-exec-bits.mjs` enforces `0111` in packed release tarballs.
+  - `scripts/build_session_scan.mjs` stamps each compiled helper with `QWEN_SESSION_SCAN_SOURCE_SHA256` (printed via `--source-sha256`) and remaps local checkout/home paths via `--remap-path-prefix`. `.github/workflows/verify-session-scan-helper.yml` rebuilds `x64-linux`, `arm64-linux`, and `arm64-darwin`, checks `--source-sha256` against committed `qwen-session-scan.rs`, and verifies committed vs rebuilt behavioral parity on security/edge fixtures.
 
 #### CLI Subcommands & Wire Protocol
 
@@ -73,7 +74,7 @@ The helper accepts only read-only directory paths and bounded numeric options, w
        - Incomplete head (`size > 64 KiB`, `< 10` complete lines) without both non-empty prompt and non-empty `sourceType` -> emits `status: "fallback"`.
      - Reads tail `64 KiB + 1` bytes (when `size > 128 KiB`) to preserve the preceding-byte boundary check.
      - Re-stats open fd (`size`, `mtime` nanos, and Unix `ctime` nanos); any change mid-read -> emits `status: "fallback"`.
-     - Extracts `sessionId`, `cwd`, `startTime`, `gitBranch`, `parentSessionId`, `sourceType`, `sourceId`, `promptText` (matching `displayText` / `message.parts[].text` precedence), `customTitle`, `titleSource`, and optional `.title.json` sidecar fields when `promptText` or `customTitle` is absent.
+     - Extracts `sessionId`, `cwd`, `startTime`, `gitBranch`, `parentSessionId`, `sourceType`, `sourceId`, `promptText` (matching `displayText` / `message.parts[].text` precedence), `customTitle`, `titleSource`, and optional `.title.json` sidecar fields (opened via `open_regular_nofollow` so FIFO/symlink sidecars are refused) when `promptText` or `customTitle` is absent. Missing `timestamp`, non-string `gitBranch`, or lone UTF-16 surrogates in tail `custom_title` escalate to `"fallback"`, and zero-byte transcripts return `null` on JS and `"skip"` on Rust (`catalogReadFallbacks = 0` on both tracks).
    - Emits `{ "version": 1, "truncated": boolean, "entries": [...] }`.
 
 2. `qwen-session-scan scan-project-ids <chats_dir> [--threads N] [--max-files N]`

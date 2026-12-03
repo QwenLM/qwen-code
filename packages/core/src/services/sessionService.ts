@@ -3180,8 +3180,7 @@ export class SessionService {
       handle = await openNoFollow(filePath, { nonBlocking: true });
       signal?.throwIfAborted();
       const initial = await handle.stat();
-      if (!initial.isFile()) return null;
-      if (initial.size === 0) return undefined;
+      if (!initial.isFile() || initial.size === 0) return null;
 
       const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
       const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;

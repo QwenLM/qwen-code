@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -62,20 +64,24 @@ const targetKey = process.argv[2] ?? `${process.arch}-${process.platform}`;
 const spec = TARGETS[targetKey];
 if (!spec) {
   console.error(
-    `usage: node scripts/build_session_scan.mjs <${Object.keys(TARGETS).join('|')}>`,
+    `usage: node scripts/build_session_scan.mjs <${Object.keys(TARGETS).join('|')}> [output_path]`,
   );
   process.exit(2);
 }
 
-const source = path.join(
-  root,
-  'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
-);
-const output = path.join(
-  root,
-  `packages/core/vendor/session-scan/${targetKey}/${spec.binaryName}`,
-);
+const sourceRel = 'packages/core/vendor/session-scan/src/qwen-session-scan.rs';
+const source = path.join(root, sourceRel);
+const output = process.argv[3]
+  ? path.resolve(process.argv[3])
+  : path.join(
+      root,
+      `packages/core/vendor/session-scan/${targetKey}/${spec.binaryName}`,
+    );
 mkdirSync(path.dirname(output), { recursive: true });
+
+const sourceSha256 = createHash('sha256')
+  .update(readFileSync(source))
+  .digest('hex');
 
 const hostKey = `${process.arch}-${process.platform}`;
 const rustc = process.env['RUSTC'] || 'rustc';
@@ -83,16 +89,29 @@ const args = [
   '--edition=2021',
   '-O',
   '-C',
+  'debuginfo=0',
+  '-C',
   'strip=symbols',
+  '--remap-path-prefix',
+  `${homedir()}=/home`,
+  '--remap-path-prefix',
+  `${root}=/src`,
   '-D',
   'warnings',
   ...(targetKey !== hostKey ? ['--target', spec.rustTarget] : []),
   '-o',
   output,
-  source,
+  sourceRel,
 ];
 
-const result = spawnSync(rustc, args, { cwd: root, stdio: 'inherit' });
+const result = spawnSync(rustc, args, {
+  cwd: root,
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    QWEN_SESSION_SCAN_SOURCE_SHA256: sourceSha256,
+  },
+});
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 
@@ -106,4 +125,6 @@ if (!spec.verifyHeader(header)) {
 if (!targetKey.endsWith('-win32')) {
   chmodSync(output, 0o755);
 }
-console.log(`Built ${path.relative(root, output)}`);
+console.log(
+  `Built ${path.relative(root, output)} (source sha256: ${sourceSha256.slice(0, 12)})`,
+);

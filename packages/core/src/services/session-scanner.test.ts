@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,8 @@ import {
   scanCatalogWithRust,
   scanProjectIdsWithRust,
   sessionScannerPath,
+  setSessionScannerExecFileForTesting,
+  type SessionScannerExecFile,
 } from './session-scanner.js';
 import {
   sessionTitleSidecarPath,
@@ -106,7 +109,7 @@ describe('session-scanner helper resolution', () => {
     ).toBeUndefined();
   });
 
-  it('pins Linux x86_64 and aarch64 O_NOFOLLOW constants against kernel headers', () => {
+  it('pins Linux x86_64 and aarch64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '../../vendor/session-scan/src/qwen-session-scan.rs',
@@ -120,27 +123,76 @@ describe('session-scanner helper resolution', () => {
     );
   });
 
+  it.skipIf(!hasLocalScanner)(
+    'stamps the local helper binary with the exact sha256 of qwen-session-scan.rs',
+    () => {
+      const binary = resolveSessionScanner()!;
+      const rsPath = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../vendor/session-scan/src/qwen-session-scan.rs',
+      );
+      const expectedSha = createHash('sha256')
+        .update(fs.readFileSync(rsPath))
+        .digest('hex');
+      const stampedSha = execFileSync(binary, ['--source-sha256'], {
+        encoding: 'utf8',
+      }).trim();
+      expect(stampedSha).toBe(expectedSha);
+    },
+  );
+
   it.skipIf(process.platform === 'win32')(
-    'caches permanent exit-127 failures without poisoning transient exit-1 errors and aborts mid-flight',
+    'caches permanent exit-126, exit-127, and EPERM failures without poisoning transient exit-1 errors and aborts mid-flight',
     async () => {
       const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-life-'));
       try {
-        const count127 = path.join(dir, 'count127');
-        const bin127 = path.join(dir, 'fail127.sh');
-        fs.writeFileSync(
-          bin127,
-          `#!/bin/sh\necho x >> ${JSON.stringify(count127)}\nexit 127\n`,
-          { mode: 0o755 },
-        );
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin127 }),
-        ).toBeUndefined();
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin127 }),
-        ).toBeUndefined();
-        expect(
-          fs.readFileSync(count127, 'utf8').trim().split('\n'),
-        ).toHaveLength(1);
+        for (const exitCode of [126, 127]) {
+          const countFile = path.join(dir, `count${exitCode}`);
+          const bin = path.join(dir, `fail${exitCode}.sh`);
+          fs.writeFileSync(
+            bin,
+            `#!/bin/sh\necho x >> ${JSON.stringify(countFile)}\nexit ${exitCode}\n`,
+            { mode: 0o755 },
+          );
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: bin }),
+          ).toBeUndefined();
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: bin }),
+          ).toBeUndefined();
+          expect(
+            fs.readFileSync(countFile, 'utf8').trim().split('\n'),
+          ).toHaveLength(1);
+        }
+
+        const binEperm = path.join(dir, 'fail-eperm.sh');
+        fs.writeFileSync(binEperm, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        let epermCalls = 0;
+        const fakeExecFile = ((
+          _file: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb: (error: Error | null, stdout: string) => void,
+        ) => {
+          epermCalls += 1;
+          const err = Object.assign(new Error('spawn EPERM'), {
+            code: 'EPERM',
+          });
+          cb(err, '');
+          return undefined as never;
+        }) as unknown as SessionScannerExecFile;
+        setSessionScannerExecFileForTesting(fakeExecFile);
+        try {
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: binEperm }),
+          ).toBeUndefined();
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: binEperm }),
+          ).toBeUndefined();
+          expect(epermCalls).toBe(1);
+        } finally {
+          setSessionScannerExecFileForTesting(undefined);
+        }
 
         const count1 = path.join(dir, 'count1');
         const bin1 = path.join(dir, 'fail1.sh');
@@ -819,5 +871,196 @@ describe.skipIf(!hasLocalScanner)(
         expect(strictRes.hasMore).toBe(true);
       },
     );
+
+    it('matches JS on zero-byte transcripts, tail lone surrogates, missing timestamp, non-string gitBranch, duplicate sidecar versions, and refuses FIFO/symlink title sidecars', async () => {
+      const base = 1_760_200_000_000;
+      const ids = {
+        noTimestamp: '31111111-1111-4111-8111-111111111101',
+        nullBranch: '31111111-1111-4111-8111-111111111102',
+        numBranch: '31111111-1111-4111-8111-111111111103',
+        highSurrogate: '31111111-1111-4111-8111-111111111104',
+        lowSurrogate: '31111111-1111-4111-8111-111111111105',
+        dupVerReject: '31111111-1111-4111-8111-111111111106',
+        dupVerAccept: '31111111-1111-4111-8111-111111111107',
+        fifoSidecar: '31111111-1111-4111-8111-111111111108',
+        symlinkSidecar: '31111111-1111-4111-8111-111111111109',
+      };
+
+      // 50 zero-byte transcripts: both Rust and JS must skip with 0 fallbacks.
+      for (let i = 0; i < 50; i++) {
+        const emptyId = `30000000-0000-4000-8000-00000000${i.toString(16).padStart(4, '0')}`;
+        writeSession(emptyId, '', base + i);
+      }
+
+      // Missing timestamp -> undefined via fallback
+      writeSession(
+        ids.noTimestamp,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.noTimestamp,
+          message: { role: 'user', parts: [{ text: 'no ts' }] },
+        })}\n`,
+        base + 1_000,
+      );
+
+      // Non-string gitBranch: null and numeric 123 -> preserved via fallback
+      writeSession(
+        ids.nullBranch,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u2',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.nullBranch,
+          timestamp: '2026-12-03T00:00:00.000Z',
+          gitBranch: null,
+          message: { role: 'user', parts: [{ text: 'null branch' }] },
+        })}\n`,
+        base + 2_000,
+      );
+      writeSession(
+        ids.numBranch,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u3',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.numBranch,
+          timestamp: '2026-12-03T00:00:00.000Z',
+          gitBranch: 123,
+          message: { role: 'user', parts: [{ text: 'num branch' }] },
+        })}\n`,
+        base + 3_000,
+      );
+
+      // Tail custom_title with lone high (\uD800) and lone low (\uDC00) surrogates
+      writeSession(
+        ids.highSurrogate,
+        `${makeLine(ids.highSurrogate, 'user', {
+          message: { role: 'user', parts: [{ text: 'hi sur' }] },
+        })}\n{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(root)},"sessionId":"${ids.highSurrogate}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uD800title","titleSource":"manual"}}\n`,
+        base + 4_000,
+      );
+      writeSession(
+        ids.lowSurrogate,
+        `${makeLine(ids.lowSurrogate, 'user', {
+          message: { role: 'user', parts: [{ text: 'lo sur' }] },
+        })}\n{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(root)},"sessionId":"${ids.lowSurrogate}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uDC00title","titleSource":"manual"}}\n`,
+        base + 5_000,
+      );
+
+      // Duplicate version keys in .title.json (1,2 rejected; 2,1 accepted)
+      writeSession(
+        ids.dupVerReject,
+        `${makeLine(ids.dupVerReject, 'assistant')}\n`,
+        base + 6_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, ids.dupVerReject),
+        '{"version":1,"version":2,"displayName":"dup rev","source":"manual","updatedAt":"2026-12-03T00:00:00.000Z"}',
+      );
+      writeSession(
+        ids.dupVerAccept,
+        `${makeLine(ids.dupVerAccept, 'assistant')}\n`,
+        base + 7_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, ids.dupVerAccept),
+        '{"version":2,"version":1,"displayName":"dup ok","source":"manual","updatedAt":"2026-12-03T00:00:00.000Z"}',
+      );
+
+      // Rust helper directly refuses FIFO and symlinked .title.json via open_regular_nofollow.
+      if (process.platform !== 'win32') {
+        const outsideTitle = path.join(root, 'outside.title.json');
+        fs.writeFileSync(
+          outsideTitle,
+          JSON.stringify({
+            version: 1,
+            displayName: 'OUTSIDE TITLE',
+            source: 'manual',
+            updatedAt: '2026-12-03T00:00:00.000Z',
+          }),
+        );
+        writeSession(
+          ids.fifoSidecar,
+          `${makeLine(ids.fifoSidecar, 'assistant')}\n`,
+          base + 8_000,
+        );
+        const fifoSidecarPath = sessionTitleSidecarPath(
+          chatsDir,
+          ids.fifoSidecar,
+        );
+        execFileSync('mkfifo', [fifoSidecarPath]);
+
+        writeSession(
+          ids.symlinkSidecar,
+          `${makeLine(ids.symlinkSidecar, 'assistant')}\n`,
+          base + 9_000,
+        );
+        const symSidecarPath = sessionTitleSidecarPath(
+          chatsDir,
+          ids.symlinkSidecar,
+        );
+        fs.symlinkSync(outsideTitle, symSidecarPath);
+
+        const rawRust = await scanCatalogWithRust(chatsDir);
+        expect(rawRust).toBeDefined();
+        const fifoEntry = rawRust!.entries.find(
+          (e) => e.name === `${ids.fifoSidecar}.jsonl`,
+        );
+        const symEntry = rawRust!.entries.find(
+          (e) => e.name === `${ids.symlinkSidecar}.jsonl`,
+        );
+        expect(fifoEntry).toMatchObject({ status: 'ok' });
+        expect(
+          fifoEntry?.status === 'ok' ? fifoEntry.titleSidecar : undefined,
+        ).toBeUndefined();
+        expect(symEntry).toMatchObject({ status: 'ok' });
+        expect(
+          symEntry?.status === 'ok' ? symEntry.titleSidecar : undefined,
+        ).toBeUndefined();
+
+        // Remove the FIFO and symlink sidecars before JS parity check (the legacy TS
+        // sidecar reader uses fs.readFileSync and would block on a FIFO).
+        fs.unlinkSync(fifoSidecarPath);
+        fs.unlinkSync(symSidecarPath);
+      }
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      expect(rustRes.items).toEqual(jsRes.items);
+      // Zero-byte files must contribute 0 fallbacks on BOTH tracks (only the 5
+      // intentionally escalated shapes fall back on Rust).
+      expect(jsRes.catalogReadFallbacks).toBe(0);
+      expect(rustRes.catalogReadFallbacks).toBe(5);
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.noTimestamp)?.startTime,
+      ).toBeUndefined();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.nullBranch)?.gitBranch,
+      ).toBeNull();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.numBranch)?.gitBranch,
+      ).toBe(123);
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.highSurrogate)
+          ?.customTitle,
+      ).toBe('bad\ud800title');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.lowSurrogate)
+          ?.customTitle,
+      ).toBe('bad\udc00title');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.dupVerReject)
+          ?.customTitle,
+      ).toBeUndefined();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.dupVerAccept)
+          ?.customTitle,
+      ).toBe('dup ok');
+    });
   },
 );

@@ -29,6 +29,15 @@ const SUPPORTED_TARGETS: Record<string, string> = {
 
 const failedBinaryPaths = new Set<string>();
 
+export type SessionScannerExecFile = typeof execFile;
+let execFileImpl: SessionScannerExecFile = execFile;
+
+export function setSessionScannerExecFileForTesting(
+  fn: SessionScannerExecFile | undefined,
+): void {
+  execFileImpl = fn ?? execFile;
+}
+
 export interface RustCatalogTitleSidecar {
   displayName: string;
   source: SessionTitleSidecarSource;
@@ -90,6 +99,7 @@ export interface RustProjectIdScanOptions {
 
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
+  execFileImpl = execFile;
 }
 
 export function isRustSessionScanDisabled(): boolean {
@@ -177,7 +187,7 @@ function runSessionScanner(
 ): Promise<string | undefined> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    execFile(
+    execFileImpl(
       binary,
       args,
       {

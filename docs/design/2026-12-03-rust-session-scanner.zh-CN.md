@@ -58,6 +58,7 @@
 - 打包与权限自愈：
   - `scripts/copy_bundle_assets.js` 已自动将整个 `packages/core/vendor/` 复制到 `dist/vendor/`。
   - `packages/core/scripts/postinstall.js` 与 `packages/cli/src/utils/managed-npm-update.ts` 恢复 `vendor/session-scan/*/qwen-session-scan` 的 `0o755` 执行位（macOS 同步清除 quarantine），在 `resolveSessionScanner()` 内提供懒自愈，并通过 `scripts/check-release-tarball-exec-bits.mjs` 在发布 tarball 阶段校验 `0111` 权限位。
+  - `scripts/build_session_scan.mjs` 将 `qwen-session-scan.rs` 的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`arm64-darwin` 三平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
 
 #### CLI 子命令与通信协议
 
@@ -73,7 +74,7 @@
        - 头部不完整（`size > 64 KiB` 且完整行 `< 10`）且未同时拿到非空提问与非空 `sourceType` → 返回 `status: "fallback"`。
      - 当 `size > 128 KiB` 时读取尾部 `64 KiB + 1` 字节，保留前导 1 字节以区分首段是否为半行。
      - 对已打开 fd 执行二次 `fstat`（比对 `size`、纳秒级 `mtime` 及 Unix 纳秒级 `ctime`）；若读期间发生变化 → 返回 `status: "fallback"`。
-     - 提取 `sessionId`、`cwd`、`startTime`、`gitBranch`、`parentSessionId`、`sourceType`、`sourceId`、`promptText`（严格对齐 `displayText` 与 `message.parts[].text` 优先级）、`customTitle`、`titleSource`，以及当 `promptText` 或 `customTitle` 缺失且 `.title.json` 存在时附带读取 sidecar 字段。
+     - 提取 `sessionId`、`cwd`、`startTime`、`gitBranch`、`parentSessionId`、`sourceType`、`sourceId`、`promptText`（严格对齐 `displayText` 与 `message.parts[].text` 优先级）、`customTitle`、`titleSource`，以及当 `promptText` 或 `customTitle` 缺失且 `.title.json` 存在时经 `open_regular_nofollow` 安全读取 sidecar（拒绝 FIFO 与软链）。缺失 `timestamp`、非字符串 `gitBranch` 或尾扫 `custom_title` 孤立 UTF-16 代理对均回退 `"fallback"`；0 字节 transcript 在 JS 返回 `null`、Rust 返回 `"skip"`，双轨 `catalogReadFallbacks` 均为 `0`。
    - 输出 `{ "version": 1, "truncated": boolean, "entries": [...] }`。
 
 2. `qwen-session-scan scan-project-ids <chats_dir> [--threads N] [--max-files N]`

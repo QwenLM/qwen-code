@@ -19,6 +19,10 @@ const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
+const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
+    Some(v) => v,
+    None => "unknown",
+};
 
 // Platform-specific O_NOFOLLOW | O_NONBLOCK constants (verified against OS headers).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -542,6 +546,7 @@ struct ParsedRecord {
     cwd: Option<String>,
     timestamp: Option<String>,
     git_branch: Option<String>,
+    has_non_string_git_branch: bool,
     rec_type: Option<String>,
     has_subtype: bool,
     subtype: Option<String>,
@@ -572,6 +577,7 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 if p.peek() == Some(b'"') {
                     out.parent_session_id = Some(p.parse_string()?);
                 } else {
+                    out.parent_session_id = None;
                     p.skip_value(2)?;
                 }
             }
@@ -579,6 +585,7 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 if p.peek() == Some(b'"') {
                     out.source_type = Some(p.parse_string()?);
                 } else {
+                    out.source_type = None;
                     p.skip_value(2)?;
                 }
             }
@@ -586,6 +593,7 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 if p.peek() == Some(b'"') {
                     out.source_id = Some(p.parse_string()?);
                 } else {
+                    out.source_id = None;
                     p.skip_value(2)?;
                 }
             }
@@ -593,6 +601,7 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 if p.peek() == Some(b'"') {
                     out.engine = Some(p.parse_string()?);
                 } else {
+                    out.engine = None;
                     p.skip_value(2)?;
                 }
             }
@@ -733,6 +742,7 @@ fn parse_record_line(line: &[u8]) -> Result<ParsedRecord, ()> {
                 if p.peek() == Some(b'"') {
                     rec.session_id = Some(p.parse_string()?);
                 } else {
+                    rec.session_id = None;
                     p.skip_value(1)?;
                 }
             }
@@ -740,6 +750,7 @@ fn parse_record_line(line: &[u8]) -> Result<ParsedRecord, ()> {
                 if p.peek() == Some(b'"') {
                     rec.cwd = Some(p.parse_string()?);
                 } else {
+                    rec.cwd = None;
                     p.skip_value(1)?;
                 }
             }
@@ -747,13 +758,17 @@ fn parse_record_line(line: &[u8]) -> Result<ParsedRecord, ()> {
                 if p.peek() == Some(b'"') {
                     rec.timestamp = Some(p.parse_string()?);
                 } else {
+                    rec.timestamp = None;
                     p.skip_value(1)?;
                 }
             }
             "gitBranch" => {
                 if p.peek() == Some(b'"') {
                     rec.git_branch = Some(p.parse_string()?);
+                    rec.has_non_string_git_branch = false;
                 } else {
+                    rec.git_branch = None;
+                    rec.has_non_string_git_branch = true;
                     p.skip_value(1)?;
                 }
             }
@@ -761,6 +776,7 @@ fn parse_record_line(line: &[u8]) -> Result<ParsedRecord, ()> {
                 if p.peek() == Some(b'"') {
                     rec.rec_type = Some(p.parse_string()?);
                 } else {
+                    rec.rec_type = None;
                     p.skip_value(1)?;
                 }
             }
@@ -820,7 +836,7 @@ fn find_substring(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// Scans a single JSONL line (matching `extractLastJsonStringFields` on a line
 /// containing `"subtype":"custom_title"`) for `"customTitle"` and `"titleSource"`.
-fn extract_title_fields_from_line(line: &[u8]) -> Option<(String, Option<String>)> {
+fn extract_title_fields_from_line(line: &[u8]) -> Result<Option<(String, Option<String>)>, ()> {
     let mut custom_title: Option<String> = None;
     let mut title_source: Option<String> = None;
 
@@ -850,30 +866,35 @@ fn extract_title_fields_from_line(line: &[u8]) -> Option<(String, Option<String>
         if p.peek() != Some(b'"') {
             continue;
         }
-        if let Ok(val) = p.parse_string() {
-            if token == "customTitle" {
-                custom_title = Some(val);
-            } else if title_source.is_none() {
-                title_source = Some(val);
+        match p.parse_string() {
+            Ok(val) => {
+                if token == "customTitle" {
+                    custom_title = Some(val);
+                } else if title_source.is_none() {
+                    title_source = Some(val);
+                }
+                i = p.i;
             }
-            i = p.i;
+            Err(()) => return Err(()),
         }
     }
 
-    custom_title.map(|t| (t, title_source))
+    Ok(custom_title.map(|t| (t, title_source)))
 }
 
-fn extract_last_custom_title_from_window(buf: &[u8]) -> Option<(String, Option<String>)> {
+fn extract_last_custom_title_from_window(
+    buf: &[u8],
+) -> Result<Option<(String, Option<String>)>, ()> {
     let marker = b"\"subtype\":\"custom_title\"";
     for line in buf.rsplit(|&c| c == b'\n') {
         if !find_substring(line, marker) {
             continue;
         }
-        if let Some(pair) = extract_title_fields_from_line(line) {
-            return Some(pair);
+        if let Some(pair) = extract_title_fields_from_line(line)? {
+            return Ok(Some(pair));
         }
     }
-    None
+    Ok(None)
 }
 
 fn extract_session_source_from_tail(
@@ -913,7 +934,12 @@ struct TitleSidecar {
 }
 
 fn read_title_sidecar(path: &Path) -> Option<TitleSidecar> {
-    let bytes = fs::read(path).ok()?;
+    let mut file = match open_regular_nofollow(path) {
+        SafeOpen::Opened(f, _) => f,
+        SafeOpen::Skip | SafeOpen::Fallback => return None,
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
     let mut p = JsonParser::new(&bytes);
     p.skip_ws();
     if p.peek() != Some(b'{') {
@@ -935,14 +961,13 @@ fn read_title_sidecar(path: &Path) -> Option<TitleSidecar> {
             "version" => {
                 let start = p.i;
                 p.skip_value(1).ok()?;
-                if trim_ascii(&bytes[start..p.i]) == b"1" {
-                    version_ok = true;
-                }
+                version_ok = trim_ascii(&bytes[start..p.i]) == b"1";
             }
             "displayName" => {
                 if p.peek() == Some(b'"') {
                     display_name = Some(p.parse_string().ok()?);
                 } else {
+                    display_name = None;
                     p.skip_value(1).ok()?;
                 }
             }
@@ -950,6 +975,7 @@ fn read_title_sidecar(path: &Path) -> Option<TitleSidecar> {
                 if p.peek() == Some(b'"') {
                     source = Some(p.parse_string().ok()?);
                 } else {
+                    source = None;
                     p.skip_value(1).ok()?;
                 }
             }
@@ -1181,13 +1207,16 @@ fn scan_one_catalog_entry(
         };
     }
 
-    let (Some(session_id), Some(cwd)) = (
+    let (Some(session_id), Some(cwd), Some(start_time)) = (
         records[0].session_id.clone(),
         records[0].cwd.clone(),
+        records[0].timestamp.clone(),
     ) else {
         return CatalogEntry::status_only(name, mtime_ms, "fallback");
     };
-    let start_time = records[0].timestamp.clone().unwrap_or_default();
+    if records[0].has_non_string_git_branch {
+        return CatalogEntry::status_only(name, mtime_ms, "fallback");
+    }
     let git_branch = records[0].git_branch.clone();
 
     let Ok(prompt_text) = extract_first_prompt(&records) else {
@@ -1241,7 +1270,10 @@ fn scan_one_catalog_entry(
         .map(|p| p + 1)
         .unwrap_or(0);
     let head_title_fallback = if !fits {
-        extract_last_custom_title_from_window(&buf[..head_title_end])
+        match extract_last_custom_title_from_window(&buf[..head_title_end]) {
+            Ok(pair) => pair,
+            Err(()) => return CatalogEntry::status_only(name, mtime_ms, "fallback"),
+        }
     } else {
         None
     };
@@ -1284,10 +1316,16 @@ fn scan_one_catalog_entry(
         }
     }
 
-    let mut title_pair = extract_last_custom_title_from_window(tail_slice);
+    let mut title_pair = match extract_last_custom_title_from_window(tail_slice) {
+        Ok(pair) => pair,
+        Err(()) => return CatalogEntry::status_only(name, mtime_ms, "fallback"),
+    };
     if title_pair.is_none() && !head_complete {
         if fits {
-            title_pair = extract_last_custom_title_from_window(&buf[..head_title_end]);
+            title_pair = match extract_last_custom_title_from_window(&buf[..head_title_end]) {
+                Ok(pair) => pair,
+                Err(()) => return CatalogEntry::status_only(name, mtime_ms, "fallback"),
+            };
         } else {
             title_pair = head_title_fallback;
         }
@@ -1694,8 +1732,12 @@ fn default_threads() -> usize {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--source-sha256") {
+        println!("{}", SOURCE_SHA256);
+        return;
+    }
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids> <chats_dir> [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|--source-sha256> [chats_dir] [options]");
         std::process::exit(2);
     }
 
