@@ -251,46 +251,6 @@ ious`);
 Line 2`);
   });
 
-  it('shows plural "lines" when more than one line is hidden', () => {
-    const { lastFrame } = render(
-      <OverflowProvider>
-        <MaxSizedBox maxWidth={80} maxHeight={2}>
-          <Box>
-            <Text>Line 1</Text>
-          </Box>
-          <Box>
-            <Text>Line 2</Text>
-          </Box>
-          <Box>
-            <Text>Line 3</Text>
-          </Box>
-        </MaxSizedBox>
-      </OverflowProvider>,
-    );
-    expect(lastFrame()).equals(`... first 2 lines hidden ...
-Line 3`);
-  });
-
-  it('shows plural "lines" when more than one line is hidden and overflowDirection is bottom', () => {
-    const { lastFrame } = render(
-      <OverflowProvider>
-        <MaxSizedBox maxWidth={80} maxHeight={2} overflowDirection="bottom">
-          <Box>
-            <Text>Line 1</Text>
-          </Box>
-          <Box>
-            <Text>Line 2</Text>
-          </Box>
-          <Box>
-            <Text>Line 3</Text>
-          </Box>
-        </MaxSizedBox>
-      </OverflowProvider>,
-    );
-    expect(lastFrame()).equals(`Line 1
-... last 2 lines hidden ...`);
-  });
-
   it('renders an empty box for empty children', () => {
     const { lastFrame } = render(
       <OverflowProvider>

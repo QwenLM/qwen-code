@@ -190,6 +190,7 @@ import {
   type ManagedExecutionEngine,
 } from './session-execution-engine-selector.js';
 import {
+  registerScheduledTaskDelivery,
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
@@ -426,6 +427,14 @@ import {
   registerAgentHostTransportRoutes,
 } from './routes/agent-hosts.js';
 import { registerAgentHostRuntimeRoutes } from './routes/agent-host-connection.js';
+import {
+  registerDaemonLinkRoutes,
+  type DaemonLinkWorkspaces,
+} from './routes/daemon-link.js';
+import {
+  createDaemonLinkGrantAuthenticator,
+  daemonLinkGrantsPath,
+} from './daemon-link-grants.js';
 import {
   registerAgentHostRelayRoutes,
   relayBaseUrl,
@@ -698,6 +707,11 @@ export interface ServeAppDeps {
   getChannelWorkerControl?: () => ChannelWorkerControlState;
   isChannelControlDraining?: () => boolean;
   isChannelControlInitializing?: () => boolean;
+  /**
+   * The workspaces another daemon can start sub-sessions in. Absent leaves
+   * the daemon link routes unmounted.
+   */
+  subSessionWorkspaces?: DaemonLinkWorkspaces;
   setChannelWorkerSelection?: (
     selection: ServeChannelSelection,
   ) => Promise<ChannelWorkerSetResult>;
@@ -2534,7 +2548,12 @@ export function createServeApp(
     opts.hostname,
     opts.token ? credentials : undefined,
   );
-  app.use(allowOriginCors(originAllowlist));
+  app.use(
+    allowOriginCors(
+      originAllowlist,
+      deps.managedLocalWeb ? { includeAcpHeaders: true } : undefined,
+    ),
+  );
   if (opts.profile === 'hosted-harness') {
     const poolEnabled =
       process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] !== undefined;
@@ -2725,6 +2744,27 @@ export function createServeApp(
     });
   }
 
+  // Sub-sessions started by another daemon. Before the bearer gate: these
+  // routes accept only a link grant this daemon's operator issued.
+  if (deps.subSessionWorkspaces) {
+    registerDaemonLinkRoutes(app, {
+      authenticator: createDaemonLinkGrantAuthenticator(() =>
+        daemonLinkGrantsPath({
+          port: getPort(),
+          hostname: opts.hostname,
+          primaryWorkspace: boundWorkspace,
+        }),
+      ),
+      workspaces: deps.subSessionWorkspaces,
+      workspaceRegistry,
+      ...(rateLimiter ? { rateLimiter } : {}),
+      sseAdmissionCaps,
+      ...(deps.isChannelControlDraining
+        ? { isDaemonDraining: deps.isChannelControlDraining }
+        : {}),
+    });
+  }
+
   // Credentials are a listener-scoped set, not one token: while Local Control
   // is on, the LAN listener accepts a revocable pairing token and rejects the
   // runtime token, and the primary listener does the reverse. With no Local
@@ -2749,13 +2789,16 @@ export function createServeApp(
   }
 
   if (deps.managedLocalWeb) {
-    app.use(['/managed/boot', '/api/agent', '/v1/agents'], (req, res, next) => {
-      if (listenerIdentityOf(req).kind !== 'primary') {
-        res.status(403).json({ error: 'primary_listener_required' });
-        return;
-      }
-      next();
-    });
+    app.use(
+      ['/managed/boot', '/managed/acp', '/api/agent', '/v1/agents'],
+      (req, res, next) => {
+        if (listenerIdentityOf(req).kind !== 'primary') {
+          res.status(403).json({ error: 'primary_listener_required' });
+          return;
+        }
+        next();
+      },
+    );
     mountManagedLocalWeb(app, deps.managedLocalWeb);
   }
 
@@ -3609,6 +3652,12 @@ export function createServeApp(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
           { enabled },
         ),
+      // SSH workspaces never run Generated UI.
+      generatedUiRuntimes: (userScope) =>
+        (userScope
+          ? workspaceRegistry.listAll()
+          : [workspaceRegistry.primary]
+        ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;
@@ -4331,16 +4380,7 @@ export function createServeApp(
       const authorizations = deps.channelDeliveryAuthorizations;
       if (!authorizations) return;
       for (const task of tasks) {
-        if (!task.delivery || !task.sessionId) continue;
-        authorizations.registerScheduledTask(workspaceCwd, {
-          sessionId: task.sessionId,
-          taskId: task.id,
-          target: task.delivery.target,
-          recurring: task.recurring,
-          ...(typeof task.lastFiredAt === 'number'
-            ? { lastFiredAt: task.lastFiredAt }
-            : {}),
-        });
+        registerScheduledTaskDelivery(authorizations, workspaceCwd, task);
       }
     };
     // Keepalive: keep task sessions resident so their in-child schedulers keep
