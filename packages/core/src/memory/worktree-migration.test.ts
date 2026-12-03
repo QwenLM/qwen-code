@@ -9,7 +9,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
-import { getWorkspaceProjectMemoryRoot } from './paths.js';
+import {
+  getLegacyWorkspaceProjectMemoryRoot,
+  getWorkspaceProjectMemoryRoot,
+} from './paths.js';
 import { prepareWorktreeMemoryMigration } from './worktree-migration.js';
 
 const original =
@@ -102,6 +105,162 @@ describe('worktree memory migration', () => {
       original,
     );
   });
+
+  it('migrates a checkout whose memories only exist under the legacy key', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- old.md\n');
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({
+      source: legacy,
+      topics: [{ filename: topic.filename }],
+    });
+  });
+
+  it('migrates a legacy library whose generated index is missing', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({ source: legacy });
+    expect(generateJson.mock.calls[0][0].contents[0].parts[0].text).toContain(
+      'old.md',
+    );
+  });
+
+  it('feeds the legacy topics of a checkout reused since the upgrade too', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- old.md\n');
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(
+      path.join(source, 'newer.md'),
+      '---\nname: Newer\ndescription: Written after the upgrade\ntype: project\n---\n\nNewer fact.\n',
+    );
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({ source });
+    // The preview must disclose the shared legacy sibling it also reads.
+    expect(plan.sources).toEqual([source, legacy]);
+    const sent = generateJson.mock.calls[0][0].contents[0].parts[0].text;
+    // Reading only the current root silently drops `old.md` from the result.
+    expect(sent).toContain('newer.md');
+    expect(sent).toContain('old.md');
+  });
+
+  it('does not send the legacy generated index as a source topic', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+    await fs.mkdir(legacy, { recursive: true });
+    // The shared legacy index may list a sibling project's memories.
+    await fs.writeFile(
+      path.join(legacy, 'MEMORY.md'),
+      '- [Sibling](sibling.md) — another project\n',
+    );
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    await prepareWorktreeMemoryMigration(config, oldCheckout, signal);
+
+    const sent = generateJson.mock.calls[0][0].contents[0].parts[0].text;
+    expect(sent).toContain('old.md');
+    expect(sent).not.toContain('Sibling');
+  });
+
+  it('keeps the current root body for a filename the legacy root still holds (R4-4)', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), 'Legacy body.\n');
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, 'old.md'), 'Current body.\n');
+
+    await prepareWorktreeMemoryMigration(config, oldCheckout, signal);
+
+    // `readSourceLibrary` iterates `[primary, secondary]`; the current root is
+    // primary here, so a reversal would feed the stale pre-upgrade body.
+    const sent = generateJson.mock.calls[0][0].contents[0].parts[0].text;
+    expect(sent).toContain('Current body.');
+    expect(sent).not.toContain('Legacy body.');
+  });
+
+  it('still refuses a checkout whose memory the upgrade already imported', async () => {
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+
+    // The `current` root exists only as the migration target, empty because
+    // the live checkout has not written memory yet; naming it as the source
+    // must not report the empty target as a migration.
+    const error = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    ).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      'Project memory directory was not found',
+    );
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the live checkout when only its legacy root holds memory (R5-4)', async () => {
+    const cwd = config.getWorkingDir();
+    await fs.mkdir(cwd, { recursive: true });
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(cwd, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'live.md'), original);
+
+    // Right after the upgrade the live current root is empty while the legacy
+    // sibling is populated; the old refusal must survive that widening.
+    const error = await prepareWorktreeMemoryMigration(
+      config,
+      cwd,
+      signal,
+    ).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      'Source and target project memory directories must be different.',
+    );
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'migrates a populated current root past an untrustable legacy sibling (R5-2)',
+    async () => {
+      const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+      await fs.mkdir(path.dirname(legacy), { recursive: true });
+      await fs.symlink(path.join(base, 'outside'), legacy, 'dir');
+
+      // The shared legacy directory must never abort a migration the current
+      // root can serve; the current probe stays strict.
+      const plan = await prepareWorktreeMemoryMigration(
+        config,
+        oldCheckout,
+        signal,
+      );
+
+      expect(plan).toMatchObject({ source, sources: [source] });
+      expect(generateJson).toHaveBeenCalled();
+    },
+  );
 
   it('checks a target topic against its version before model generation', async () => {
     await fs.mkdir(target, { recursive: true });

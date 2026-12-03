@@ -10659,8 +10659,10 @@ export function App({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       expandMobileComposerIfCollapsed();
       editorRef.current?.insertText(suggestion);
@@ -26421,15 +26423,32 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
+      const [text, images, files, commit, metadata] = args;
       if (
         !collaborationAvailable ||
-        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(args[0]))
+        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
       ) {
         return handleEditorSubmit(...args);
+      }
+      // `handleEditorSubmit` already clears follow-up hints via `sendPrompt`;
+      // only an `@agent` mention handled by `submitAgentChat` bypasses
+      // `sendPrompt` and relies on the deferred `commit` callback to clear.
+      if (/^@/.test(text.trim())) {
+        const submitSessionId = connectionRef.current.sessionId;
+        const commitAndClear = commit
+          ? () => {
+              if (connectionRef.current.sessionId === submitSessionId) {
+                clearFollowup();
+              }
+              commit();
+            }
+          : undefined;
+        return submitAgentChat(text, images, files, commitAndClear, metadata);
       }
       return submitAgentChat(...args);
     },
     [
+      clearFollowup,
       collaborationAvailable,
       handleEditorSubmit,
       sendCommandAvailable,
@@ -30929,6 +30948,7 @@ export function App({
                           followupState,
                           onAcceptFollowup,
                           onDismissFollowup,
+                          followupSuggestions,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,

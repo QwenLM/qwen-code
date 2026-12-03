@@ -210,7 +210,7 @@ const ESCALATION_RULES = [
     test: (p) =>
       /^scripts\/(?:verify-pr-|sandbox|lib\/)/i.test(p) ||
       /^\.husky\//i.test(p) ||
-      /(?:^|\/)(?:\.gitmodules|\.gitattributes|Dockerfile(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?\.ya?ml|Makefile|esbuild\.config\.[cm]?js|eslint\.config\.[cm]?js|vitest\.config\.[cm]?[jt]s)$/i.test(
+      /(?:^|\/)(?:\.gitmodules|\.gitattributes|Dockerfile(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?\.ya?ml|Makefile|esbuild\.config\.[cm]?js|eslint\.config\.[cm]?js|\.oxlintrc\.json|vitest\.config\.[cm]?[jt]s)$/i.test(
         p,
       ),
   },
