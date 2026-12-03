@@ -2535,7 +2535,12 @@ export function createServeApp(
     opts.hostname,
     opts.token ? credentials : undefined,
   );
-  app.use(allowOriginCors(originAllowlist));
+  app.use(
+    allowOriginCors(
+      originAllowlist,
+      deps.managedLocalWeb ? { includeAcpHeaders: true } : undefined,
+    ),
+  );
   if (opts.profile === 'hosted-harness') {
     const poolEnabled =
       process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] !== undefined;
@@ -2750,13 +2755,16 @@ export function createServeApp(
   }
 
   if (deps.managedLocalWeb) {
-    app.use(['/managed/boot', '/api/agent', '/v1/agents'], (req, res, next) => {
-      if (listenerIdentityOf(req).kind !== 'primary') {
-        res.status(403).json({ error: 'primary_listener_required' });
-        return;
-      }
-      next();
-    });
+    app.use(
+      ['/managed/boot', '/managed/acp', '/api/agent', '/v1/agents'],
+      (req, res, next) => {
+        if (listenerIdentityOf(req).kind !== 'primary') {
+          res.status(403).json({ error: 'primary_listener_required' });
+          return;
+        }
+        next();
+      },
+    );
     mountManagedLocalWeb(app, deps.managedLocalWeb);
   }
 

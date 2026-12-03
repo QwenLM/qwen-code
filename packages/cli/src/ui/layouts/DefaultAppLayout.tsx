@@ -29,6 +29,8 @@ import { useUIActions } from '../contexts/UIActionsContext.js';
 import { useAgentViewState } from '../contexts/AgentViewContext.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { StreamingState } from '../types.js';
+import { useStatusLinePreviewHeight } from '../hooks/use-status-line-preview-height.js';
+import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import { getStickyTodoMaxVisibleItemsForMode } from '../utils/todoSnapshot.js';
 import {
   getDialogMaxHeight,
@@ -40,7 +42,18 @@ import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 export const DefaultAppLayout: React.FC = () => {
   const uiState = useUIState();
+  const { activeView, agents } = useAgentViewState();
+  const isAgentTab = activeView !== 'main' && agents.has(activeView);
+  const showStatusLinePreview =
+    !isAgentTab && isStatusLineDialogActive(uiState);
   const footerRef = useRef<DOMElement>(null);
+  const composerRef = useRef<DOMElement>(null);
+  const previewHeight = useStatusLinePreviewHeight(showStatusLinePreview);
+  useLayoutEffect(() => {
+    if (showStatusLinePreview && composerRef.current) {
+      previewHeight.measure(measureElement(composerRef.current).height, 0);
+    }
+  });
   const scrollActionsRef = useRef<ScrollActions | null>(null);
   const scrollActions = useMemo<ScrollActions>(
     () => ({
@@ -51,10 +64,8 @@ export const DefaultAppLayout: React.FC = () => {
     [],
   );
   const { refreshStatic } = useUIActions();
-  const { activeView, agents } = useAgentViewState();
   const { columns: terminalWidth } = useTerminalSize();
   const hasAgents = agents.size > 0;
-  const isAgentTab = activeView !== 'main' && agents.has(activeView);
   const stickyTodoWidth = Math.min(uiState.mainAreaWidth, 64);
   const stickyTodoMaxVisibleItems = getStickyTodoMaxVisibleItemsForMode(
     uiState.terminalHeight,
@@ -68,7 +79,9 @@ export const DefaultAppLayout: React.FC = () => {
     uiState.constrainHeight &&
     !uiState.auth.isAuthDialogOpen &&
     !uiState.auth.authError;
-  const dialogHeight = constrainDialogHeight ? dialogMaxHeight : undefined;
+  const dialogHeight = constrainDialogHeight
+    ? Math.max(1, dialogMaxHeight - previewHeight.reservedRows)
+    : undefined;
   const floatingDialogMaxHeight =
     uiState.isSettingsDialogOpen ||
     uiState.isResumeDialogOpen ||
@@ -79,6 +92,7 @@ export const DefaultAppLayout: React.FC = () => {
     constrainDialogHeight &&
     uiState.useTerminalBuffer &&
     uiState.dialogsVisible &&
+    !showStatusLinePreview &&
     !uiState.auth.isAuthDialogOpen &&
     !uiState.auth.authError &&
     !uiState.auth.isAuthenticating;
@@ -181,6 +195,7 @@ export const DefaultAppLayout: React.FC = () => {
                 overflow={constrainDialogHeight ? 'hidden' : undefined}
               >
                 <DialogManager
+                  statusLineReservedRows={0}
                   terminalWidth={uiState.terminalWidth}
                   addItem={uiState.historyManager.addItem}
                 />
@@ -217,6 +232,7 @@ export const DefaultAppLayout: React.FC = () => {
                 overflow={constrainDialogHeight ? 'hidden' : undefined}
               >
                 <DialogManager
+                  statusLineReservedRows={previewHeight.reservedRows}
                   terminalWidth={uiState.terminalWidth}
                   addItem={uiState.historyManager.addItem}
                 />
@@ -239,8 +255,12 @@ export const DefaultAppLayout: React.FC = () => {
                     />
                   </Box>
                 )}
-                <Composer footerRef={footerRef} />
               </>
+            )}
+            {(!uiState.dialogsVisible || showStatusLinePreview) && (
+              <Box flexDirection="column" flexShrink={0} ref={composerRef}>
+                <Composer footerRef={footerRef} />
+              </Box>
             )}
             <ExitWarning />
             {/*
@@ -310,6 +330,7 @@ export const DefaultAppLayout: React.FC = () => {
               <DialogManager
                 terminalWidth={dialogWidth}
                 availableTerminalHeight={floatingDialogMaxHeight}
+                statusLineReservedRows={0}
                 addItem={uiState.historyManager.addItem}
               />
             </DialogSizeProvider>

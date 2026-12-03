@@ -106,6 +106,9 @@ const mockUIActions = {
 } as unknown as UIActions;
 
 const baseUIState: Partial<UIState> = {
+  confirmUpdateExtensionRequests: [],
+  settingInputRequests: [],
+  pluginChoiceRequests: [],
   dialogsVisible: false,
   isFeedbackDialogOpen: false,
   mainControlsRef: { current: null },
@@ -155,8 +158,78 @@ describe('DefaultAppLayout', () => {
     composerMockState.lineCount = 1;
     dialogSizeSpy.mockClear();
     agentComposerSpy.mockClear();
+    mockedUseAgentViewState.mockReturnValue({
+      activeView: 'main',
+      agents: new Map(),
+    });
   });
 
+  it('keeps the composer below the status line picker but not other dialogs', () => {
+    mockedUseAgentViewState.mockReturnValue({
+      activeView: 'main',
+      agents: new Map(),
+    });
+    const { lastFrame } = renderLayout({
+      ...baseUIState,
+      dialogsVisible: true,
+      isStatusLineDialogOpen: true,
+    });
+    const output = lastFrame() ?? '';
+    expect(output).toContain('DialogManager');
+    expect(output).toContain('Composer');
+    expect(output.indexOf('DialogManager')).toBeLessThan(
+      output.indexOf('Composer'),
+    );
+    expect(
+      renderLayout({ ...baseUIState, dialogsVisible: true }).lastFrame(),
+    ).not.toContain('Composer');
+  });
+  it.each([8, 10, 12])(
+    'keeps the picker visible at %i rows',
+    (terminalHeight) => {
+      dialogManagerMockState.lineCount = 20;
+      const { lastFrame, unmount } = renderLayout({
+        ...baseUIState,
+        constrainHeight: true,
+        terminalHeight,
+        staticExtraHeight: 3,
+        dialogsVisible: true,
+        isStatusLineDialogOpen: true,
+      });
+      expect(lastFrame()).toContain('DialogManager 1');
+      expect(lastFrame()).not.toContain('DialogManager 2');
+      expect(lastFrame()).toContain('Composer');
+      unmount();
+    },
+  );
+  it.each([
+    { isStatusLineDialogOpen: true, useTerminalBuffer: false, lastRow: 12 },
+    { isStatusLineDialogOpen: false, useTerminalBuffer: false, lastRow: 19 },
+    { isStatusLineDialogOpen: true, useTerminalBuffer: true, lastRow: 12 },
+  ] as const)(
+    'reserves composer rows for the picker (picker=$isStatusLineDialogOpen, VP=$useTerminalBuffer)',
+    ({ isStatusLineDialogOpen, useTerminalBuffer, lastRow }) => {
+      dialogManagerMockState.lineCount = 20;
+      const { lastFrame, unmount } = renderLayout({
+        ...baseUIState,
+        terminalHeight: 24,
+        staticExtraHeight: 3,
+        constrainHeight: true,
+        dialogsVisible: true,
+        isStatusLineDialogOpen,
+        useTerminalBuffer,
+      });
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain(`DialogManager ${lastRow}`);
+      expect(lastFrame()).not.toContain(`DialogManager ${lastRow + 1}`);
+      if (isStatusLineDialogOpen) {
+        expect(frame.indexOf(`DialogManager ${lastRow}`)).toBeLessThan(
+          frame.indexOf('Composer'),
+        );
+      }
+      unmount();
+    },
+  );
   it('PR17541 R1-4 replaces an inactive composer with a bounded inline dialog outside VP mode', () => {
     mockedUseAgentViewState.mockReturnValue({
       activeView: 'agent-1',

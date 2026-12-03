@@ -157,6 +157,17 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return call(() -> delegate.servesClaim(placement, lifecycle));
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsPackagePreparation(instanceId, bootId));
+    }
+
+    @Override
     public Map<String, Object> claimLoad(String tenantId, String sessionId,
             HarnessPlacementStore.Placement placement) {
         return call(() -> delegate.claimLoad(tenantId, sessionId, placement));

@@ -1163,7 +1163,7 @@ public class HarnessCoordinator {
 
     private CompletableFuture<Void> warmRuntime(SessionRecord session,
             TurnRecord turn) {
-        if (!runtimeWarmer.isEnabled()) {
+        if (session.workspace() == null || !runtimeWarmer.isEnabled()) {
             return null;
         }
         String startKey = "runtime:start:" + turn.turnId();
@@ -1182,10 +1182,12 @@ public class HarnessCoordinator {
 
     private boolean prepareRuntime(SessionRecord session, TurnRecord turn,
             AtomicBoolean leaseLost) {
+        if (session.workspace() == null) {
+            return true;
+        }
         long started = System.nanoTime();
         CompletableFuture<Void> warming = warmRuntime(session, turn);
-        if (warming == null || session.workspace() == null
-                || turn.submissionAttempted()) {
+        if (warming == null || turn.submissionAttempted()) {
             return true;
         }
         long retryAt = 0;

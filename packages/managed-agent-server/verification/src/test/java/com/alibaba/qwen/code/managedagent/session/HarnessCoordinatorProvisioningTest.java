@@ -278,17 +278,41 @@ class HarnessCoordinatorProvisioningTest {
         }
     }
 
-    @Test
-    void unboundTextSessionsDoNotWaitForOptionalWarm() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unboundTextSessionsSkipRuntimeWarmAndProvisioningEvents(boolean workspaceFilesAvailable) throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
             fixture.session = new SessionRecord("tenant", "session", "qwen-code", null,
                     "ACTIVE", null, null, 0, 0, 1, 1, null, 1);
-            when(fixture.harness.isWorkspaceFilesAvailable()).thenReturn(false);
+            when(fixture.harness.isWorkspaceFilesAvailable()).thenReturn(workspaceFilesAvailable);
             fixture.start();
             fixture.join();
 
-            verify(fixture.warmer).warm("session");
+            verify(fixture.warmer, never()).warm(anyString());
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.provisioning"), any(), anyBoolean(), anyString());
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.ready"), any(), anyBoolean(), anyString());
             verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            assertThat(fixture.warming.isDone()).isFalse();
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void submittedUnboundTextTurnsSkipRuntimeWarmDuringRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(0, true, "RUNNING", "epoch");
+            fixture.session = new SessionRecord("tenant", "session", "qwen-code", null,
+                    "ACTIVE", "boot", "epoch", 0, 0, 1, 1, null, 1);
+            fixture.start();
+            fixture.join();
+
+            verify(fixture.warmer, never()).warm(anyString());
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.provisioning"), any(), anyBoolean(), anyString());
+            verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
             assertThat(fixture.warming.isDone()).isFalse();
             assertThat(fixture.failureCode).isNull();
         }
