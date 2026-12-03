@@ -31,7 +31,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -55,7 +54,8 @@ public class ManagedAgentProperties
     @Getter(AccessLevel.NONE)
     private static final Set<String> STRICT_HARNESS_KEYS = Set.of("QWEN_SERVER_TOKEN",
             "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", "QWEN_MANAGED_RUNTIME_BROKER_URL",
-            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN");
+            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN", "QWEN_HOSTED_HARNESS_INSTANCE_ID",
+            "QWEN_MANAGED_HARNESS_WORK_URL");
     // `-` stays last, where it is literal inside the character class.
     private static final String CREDENTIAL_PUNCTUATION = "._:/+=-";
     private static final Pattern PLAIN_CREDENTIAL =
@@ -63,6 +63,8 @@ public class ManagedAgentProperties
     // A URL may also bracket an IPv6 literal; both readers take `[` and `]`
     // literally in a value.
     private static final String BROKER_URL_KEY = "QWEN_MANAGED_RUNTIME_BROKER_URL";
+    @Getter(AccessLevel.NONE)
+    private static final Set<String> URL_HARNESS_KEYS = Set.of(BROKER_URL_KEY, "QWEN_MANAGED_HARNESS_WORK_URL");
     private static final Pattern PLAIN_URL =
             Pattern.compile("[A-Za-z0-9\\[\\]" + CREDENTIAL_PUNCTUATION + "]*");
 
@@ -279,7 +281,7 @@ public class ManagedAgentProperties
             }
             // Both readers take these characters literally anywhere in a
             // value; a shell gives others, such as `;`, `&` or `~`, meaning.
-            boolean url = BROKER_URL_KEY.equals(key);
+            boolean url = URL_HARNESS_KEYS.contains(key);
             if (strict && !(url ? PLAIN_URL : PLAIN_CREDENTIAL).matcher(value).matches()) {
                 throw unsupportedCredentialLine(file, index, "a character other than letters, digits"
                         + (url ? ", `[`, `]`" : "") + " and `" + CREDENTIAL_PUNCTUATION + "` in " + key);
@@ -713,14 +715,11 @@ public class ManagedAgentProperties
     @Setter
     public static class Harness
             implements ManagedAgentSettings.Harness {
-        private final HarnessPool pool = new HarnessPool();
-
         private boolean enabled;
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
         private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
-        private String baseUrl = "http://127.0.0.1:4170";
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -746,29 +745,12 @@ public class ManagedAgentProperties
          */
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration turnDeadline = Duration.ofMinutes(30);
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessPool
-            implements ManagedAgentSettings
-                    .HarnessPool {
-        private boolean enabled;
-        private String discovery = "static";
-        private List<HarnessInstance> instances = new ArrayList<>();
-        private String keyStoreFile = "";
-        private String keyStorePasswordFile = "";
-        private String trustStoreFile = "";
-        private String trustStorePasswordFile = "";
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessInstance
-            implements ManagedAgentSettings
-                    .HarnessInstance {
-        private String instanceId = "";
-        private String baseUrl = "";
+        /**
+         * Maximum time an accepted Turn waits for a Hosted Harness poller to
+         * claim its Session before failing closed.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration claimDeadline = Duration.ofSeconds(120);
     }
 
     @Getter
