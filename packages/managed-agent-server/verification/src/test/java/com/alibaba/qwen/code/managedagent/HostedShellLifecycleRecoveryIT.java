@@ -120,8 +120,8 @@ class HostedShellLifecycleRecoveryIT {
         }
 
         private void run() throws Exception {
-            startHarness();
             startSpring();
+            startHarness();
             WorkspaceTestStorage.prepareNativeRoot(root.resolve("workspace"));
             var storageRegistrationProperties = new com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties();
             storageRegistrationProperties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
@@ -317,8 +317,52 @@ class HostedShellLifecycleRecoveryIT {
         }
 
         private void installFault() {
+            var polledRequests = new java.util.concurrent.ConcurrentHashMap<String, HostedLifecycleRelay.Request>();
             control.fault(new HostedLifecycleRelay.Fault() {
                 public boolean before(HostedLifecycleRelay.Request request) throws Exception {
+                    if ("POST".equals(request.method())
+                            && request.path().startsWith("/internal/managed-harness-work/v1/requests/")
+                            && request.path().endsWith(":reply")) {
+                        String prefix = "/internal/managed-harness-work/v1/requests/";
+                        String id = request.path().substring(prefix.length(), request.path().length() - ":reply".length());
+                        HostedLifecycleRelay.Request logical = polledRequests.remove(id);
+                        if (logical != null) {
+                            int status = JSON.readTree(request.body()).path("status").asInt();
+                            return afterLogical(logical, status);
+                        }
+                    }
+                    return true;
+                }
+
+                public boolean after(HostedLifecycleRelay.Request request, int status, byte[] responseBody) throws Exception {
+                    if (!"POST".equals(request.method())
+                            || !"/internal/managed-harness-work/v1/poll".equals(request.path())
+                            || status != 200 || responseBody.length == 0) {
+                        return true;
+                    }
+                    JsonNode pollReply = JSON.readTree(responseBody);
+                    for (JsonNode item : pollReply.path("requests")) {
+                        String path = item.path("path").asText();
+                        if (!path.endsWith("/lifecycle") && !path.equals("/session/" + session + "/detach")) {
+                            continue;
+                        }
+                        byte[] decoded = item.path("body").isTextual()
+                                ? java.util.Base64.getDecoder().decode(item.path("body").asText())
+                                : new byte[0];
+                        var headers = new LinkedHashMap<String, List<String>>();
+                        item.path("headers").fields().forEachRemaining(entry ->
+                                headers.put(entry.getKey(), List.of(entry.getValue().asText())));
+                        var logical = new HostedLifecycleRelay.Request(
+                                item.path("method").asText(), path, headers, decoded);
+                        polledRequests.put(item.path("requestId").asText(), logical);
+                        if (!beforeLogical(logical)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+
+                private boolean beforeLogical(HostedLifecycleRelay.Request request) throws Exception {
                     if (!phase(request).equals("prepare_resources")) {
                         return true;
                     }
@@ -337,7 +381,7 @@ class HostedShellLifecycleRecoveryIT {
                     return true;
                 }
 
-                public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                private boolean afterLogical(HostedLifecycleRelay.Request request, int status) throws Exception {
                     if (phase(request).equals("prepare_resources") && status == 200) {
                         successfulPrepare.incrementAndGet();
                         if (!cut.equals("detach-ack") || dropped.get() == 0) {
@@ -407,9 +451,10 @@ class HostedShellLifecycleRecoveryIT {
 
         private HttpResponse<String> replay(HostedLifecycleRelay.Request saved) throws Exception {
             var request = HttpRequest.newBuilder(harnessUri.resolve(saved.path())).timeout(Duration.ofSeconds(10))
+                    .header("Authorization", "Bearer " + TOKEN)
                     .method(saved.method(), HttpRequest.BodyPublishers.ofByteArray(saved.body()));
             saved.headers().forEach((name, values) -> {
-                if (name.equalsIgnoreCase("authorization") || name.equalsIgnoreCase("content-type")
+                if (name.equalsIgnoreCase("content-type")
                         || name.toLowerCase(java.util.Locale.ROOT).startsWith("x-qwen-")) {
                     values.forEach(value -> request.header(name, value));
                 }
@@ -508,6 +553,7 @@ class HostedShellLifecycleRecoveryIT {
             String prefix = "qwen.managed-agent.";
             properties.put(prefix + "session-store.enabled", true);
             properties.put(prefix + "session-store.base-url", store.uri());
+            properties.put(prefix + "session-store.binding-key", HostedGateTestSupport.PULL_BINDING_KEY);
             properties.put(prefix + "session-store.workspace-id", "unused-global-workspace");
             properties.put(prefix + "session-store.writer-lease-duration", "8s");
             properties.put(prefix + "dispatch.lease-duration", "5s");
@@ -517,7 +563,7 @@ class HostedShellLifecycleRecoveryIT {
             properties.put(prefix + "harness.enabled", true);
             properties.put(prefix + "harness.workspace-files-enabled", true);
             properties.put(prefix + "harness.workspace-shell-enabled", true);
-            properties.put(prefix + "harness.base-url", control.uri());
+            properties.put(prefix + "harness.request-timeout", "10s");
             properties.put(prefix + "harness.token", TOKEN);
             properties.put(prefix + "harness.capability-digest", DIGEST);
             properties.put(prefix + "harness.approval-mode", "default");
@@ -568,6 +614,17 @@ class HostedShellLifecycleRecoveryIT {
             assertThat(JSON.readTree(Files.readString(ready)).path("pid").asLong()).isEqualTo(process.pid());
             store.backend(URI.create("http://127.0.0.1:" + springPort));
             broker.backend(URI.create("http://127.0.0.1:" + springPort));
+            control.backend(URI.create("http://127.0.0.1:" + springPort));
+            if (harness != null && harness.isAlive()) {
+                awaitSpringHealth();
+            }
+        }
+
+        private void awaitSpringHealth() {
+            await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> assertThat(http.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + springPort + "/actuator/health"))
+                            .timeout(Duration.ofSeconds(2)).build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200));
         }
 
         private void startHarness() throws Exception {
@@ -598,6 +655,8 @@ class HostedShellLifecycleRecoveryIT {
             environment.put("OPENAI_BASE_URL", modelUrl);
             environment.put("QWEN_SERVER_TOKEN", TOKEN);
             environment.put("QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST);
+            environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+            environment.put("QWEN_MANAGED_HARNESS_WORK_URL", control.uri().toString());
             environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", "hosted-workspace-shell/1");
             environment.put("TMPDIR", root.toString());
             for (String name : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
@@ -607,7 +666,7 @@ class HostedShellLifecycleRecoveryIT {
             await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> assertThat(http.send(
                     HttpRequest.newBuilder(harnessUri.resolve("/capabilities")).timeout(Duration.ofSeconds(2))
                             .header("Authorization", "Bearer " + TOKEN).build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200));
-            control.backend(harnessUri);
+            awaitSpringHealth();
         }
 
         private void modelReply(HttpExchange exchange) throws IOException {
