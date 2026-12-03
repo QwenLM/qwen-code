@@ -1505,9 +1505,8 @@ export async function extractCommandRules(command: string): Promise<string[]> {
  *   - a heredoc: its body and closing line become fragments of their own
  *     (`rm -rf build` in a body yields `Bash(rm *)`), and the rule built for
  *     the command does not see the file a heredoc writes.
- * For these, no rule is offered, as Claude Code offers none for a command it
- * cannot describe. A command that does not parse keeps the rules
- * `extractCommandRules` gives it.
+ * For these, no rule is offered. A command that does not parse keeps the
+ * rules `extractCommandRules` gives it.
  */
 export async function rulesCannotDescribe(command: string): Promise<boolean> {
   if (typeof command !== 'string' || !command.trim()) return false;
