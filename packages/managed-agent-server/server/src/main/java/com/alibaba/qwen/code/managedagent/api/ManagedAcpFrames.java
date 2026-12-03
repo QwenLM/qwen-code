@@ -59,6 +59,24 @@ final class ManagedAcpFrames {
         return method("session/request_permission", params).put("id", rpcId);
     }
 
+    static ObjectNode adoptedTurnSettled(String sessionId, String status, String stopReason) {
+        ObjectNode notice = object().put("sessionUpdate", "notice");
+        ObjectNode settled = notice.putObject("_meta").putObject("qwen").putObject("adoptedTurnSettled")
+                .put("status", status);
+        if (stopReason != null) {
+            settled.put("stopReason", stopReason);
+        }
+        return update(sessionId, notice);
+    }
+
+    static ObjectNode loadResult(boolean activeTurn) {
+        ObjectNode result = object();
+        if (activeTurn) {
+            result.putObject("_meta").putObject("qwen").put("activeTurn", true);
+        }
+        return result;
+    }
+
     private static ObjectNode update(String sessionId, ObjectNode update) {
         ObjectNode params = object().put("sessionId", sessionId);
         params.set("update", update);
