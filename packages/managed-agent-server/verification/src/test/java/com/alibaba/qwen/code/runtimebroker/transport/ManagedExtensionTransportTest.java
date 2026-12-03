@@ -255,6 +255,13 @@ class ManagedExtensionTransportTest {
         assertEquals("managed_runtime_unavailable", unavailable.getCode());
         assertTrue(unavailable.isRetryable());
 
+        // Pin the >= 500 boundary: an exact 500 must stay retryable as unavailable.
+        var boundary = uploadFailure(directory, archive, digest, 500, "text/plain", "max-age=60",
+                "gateway unavailable".getBytes(StandardCharsets.UTF_8));
+        assertEquals(500, boundary.getStatusCode());
+        assertEquals("managed_runtime_unavailable", boundary.getCode());
+        assertTrue(boundary.isRetryable());
+
         var malformed = uploadFailure(directory, archive, digest, 200, "application/json", "no-store",
                 JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", "0".repeat(64))));
         assertEquals(400, malformed.getStatusCode());
