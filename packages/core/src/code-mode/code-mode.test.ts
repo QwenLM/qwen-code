@@ -414,6 +414,31 @@ describe('CodeModeOnly exposure', () => {
     }
   });
 
+  it('retains blank receipt fields only for the original text or the scheduler marker', () => {
+    const marker = '(read_file completed with no output)';
+    const fields = { totalLines: 1, totalLinesExact: true, truncated: false };
+    for (const receipt of ['', '  ']) {
+      const project = getCodeModeResultProjection(
+        {
+          llmContent: receipt,
+          returnDisplay: '',
+          codeModeData: { fields },
+        },
+        marker,
+      )!;
+      for (const output of [receipt, marker, marker + '\nnotice']) {
+        expect(project(output)).toEqual({ ...fields, output });
+      }
+      for (const output of [
+        'replacement',
+        '(other completed with no output)',
+        marker + 'changed',
+      ]) {
+        expect(project(output)).toEqual({ output, truncated: true });
+      }
+    }
+  });
+
   it('keeps Direct declarations unchanged', () => {
     const registry = new ToolRegistry(makeFakeConfig());
     for (const name of ['read_file', 'tool_search', 'agent']) {
