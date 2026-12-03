@@ -42,6 +42,8 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/stream-guards.js';
 
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
+import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 
@@ -744,6 +746,79 @@ describe('Session', () => {
       await expect(
         vi.mocked(runAgentLoop).mock.results[0].value,
       ).resolves.toMatchObject({ reason: 'surface_ended' });
+    });
+
+    it("lets a cancelled turn's running tools stop before the next prompt's request", async () => {
+      useTool(core.Kind.Edit, 'write_file');
+      const send = useSharedRounds(
+        [
+          toolCall({ id: 'call-write', name: 'write_file', args: {} }),
+          finished(),
+        ],
+        [text('Next.'), finished()],
+      );
+      let stopTool!: () => void;
+      // The tool keeps running after the abort, as a slow one can.
+      const toolStopped = new Promise<void>((resolve) => (stopTool = resolve));
+      const toolStarted = vi.fn();
+      runAcpToolBatchSpy.mockImplementation(
+        async (_host: unknown, { loop }: { loop: SharedLoopRound }) => {
+          const batch = await loop.runBatch({
+            handled: new Map(),
+            responded: new Set(),
+            onToolResult: () => {},
+            executor: {
+              run: async () => {
+                toolStarted();
+                await toolStopped;
+                return [];
+              },
+            },
+          });
+          return {
+            parts: batch.parts,
+            stop: batch.stop,
+            results: [],
+            stopAfterPermissionCancel: false,
+          };
+        },
+      );
+
+      const cancelled = prompt();
+      await vi.waitFor(() => expect(toolStarted).toHaveBeenCalled());
+      vi.useFakeTimers();
+      try {
+        const cancelling = session.cancelPendingPrompt();
+        const next = prompt();
+        await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+        await cancelling;
+        expect(send).toHaveBeenCalledOnce();
+
+        stopTool();
+        await expect(cancelled).resolves.toMatchObject({
+          stopReason: 'cancelled',
+        });
+        await next;
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(runAgentLoop).toHaveBeenCalledWith(
+          expect.objectContaining({ waitForCancelledToolBatch: true }),
+        );
+      } finally {
+        stopTool();
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves a Managed session's cancellation wait to its Runtime", async () => {
+      mockConfig.getSessionExecutionEngine = vi.fn().mockReturnValue('managed');
+      const send = useSharedRounds([text('Hello.'), finished()]);
+
+      await prompt();
+
+      expect(send).toHaveBeenCalledOnce();
+      expect(runAgentLoop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ waitForCancelledToolBatch: false }),
+      );
     });
 
     it("skips memory extraction on every round of a channel's turn", async () => {
@@ -2521,6 +2596,37 @@ describe('Session', () => {
           expect(deliveries()[0][1]).toMatchObject({
             deliveryId: 'task-1:1750000000000',
             text: 'cron result',
+          });
+        });
+
+        it('submits one final and the selected destinations for a multi-channel fire', async () => {
+          const { delivery, ...job } = scheduledJob;
+          const second = {
+            kind: 'channel',
+            target: { channelName: 'feishu', type: 'user', id: 'user-2' },
+          };
+          fireCron('nightly report', {
+            ...job,
+            deliveries: [delivery, second],
+          });
+          const sends = automaticRounds((index) =>
+            index === 1
+              ? [text('shared cron result'), finished()]
+              : [finished()],
+          );
+
+          await prompt();
+
+          await vi.waitFor(() => expect(deliveries()).toHaveLength(1));
+          expect(sends).toHaveLength(2); // admission prompt and one scheduled turn
+          expect(deliveries()[0][1]).toEqual({
+            sessionId: 'test-session-id',
+            deliveryId: 'task-1:1750000000000',
+            source: 'scheduled',
+            targets: [delivery.target, second.target],
+            text: 'shared cron result',
+            taskId: job.id,
+            firedAt: job.lastFiredAt,
           });
         });
 

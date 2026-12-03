@@ -546,6 +546,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_reload',
       'workspace_model_reload',
       'channel_delivery',
+      'scheduled_task_multi_delivery',
       'channel_control',
       'channel_management',
       'channel_delete_config_loss_convergence',
