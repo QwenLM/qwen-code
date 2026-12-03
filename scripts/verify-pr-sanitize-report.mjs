@@ -24,6 +24,22 @@ const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
 const mdBlockProbe = new MarkdownIt({ html: true, linkify: false });
 mdBlockProbe.disable('reference');
 
+function isGfmTableDelimiterLine(line) {
+  const s = line.trim();
+  return (
+    s.includes('|') &&
+    s.includes('-') &&
+    /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/.test(s)
+  );
+}
+
+function escapeLazyLineForBody(line) {
+  if (/^=[ \t=]*$/.test(line) || isGfmTableDelimiterLine(line)) {
+    return `\\${line}`;
+  }
+  return line;
+}
+
 function parseBlocksOnly(src) {
   const tokens = [];
   mdBlockProbe.block.parse(src, mdBlockProbe, {}, tokens);
@@ -59,7 +75,7 @@ function isStandaloneParagraph(lineText) {
 
 function registerGfmFootnotes(parser) {
   parser.block.ruler.before(
-    'reference',
+    'table',
     'gfm_footnote_def',
     (state, startLine, endLine, silent) => {
       if (state.parentType === 'footnote') return false;
@@ -83,7 +99,6 @@ function registerGfmFootnotes(parser) {
       }
       const firstBody = firstLine.slice(firstContentOffset);
       const hasFirstLineContent = firstBody.length > 0;
-      const bodyIndent = state.blkIndent + 4;
 
       const bodyLines = hasFirstLineContent ? [firstBody] : [];
       let nextLine = startLine + 1;
@@ -112,68 +127,32 @@ function registerGfmFootnotes(parser) {
         if (!inLazyPara && !endsInOpenParagraph(bodyLines)) break;
         if (!isStandaloneParagraph(lt)) break;
         inLazyPara = true;
-        // Record a neutral text placeholder so a lazy `===` or `| --- |` never
-        // turns the preceding line into a setext heading or table when a later
-        // indented line resets `inLazyPara`.
-        bodyLines.push('x');
+        // Neutralize setext (`===`) and GFM table delimiter (`| --- |`) triggers
+        // on lazy continuation lines so BOTH endsInOpenParagraph and the body
+        // tokenize pass parse the exact same lines as plain paragraph text.
+        bodyLines.push(escapeLazyLineForBody(lt));
         nextLine += 1;
       }
       while (nextLine > startLine + 1 && state.isEmpty(nextLine - 1)) {
         nextLine -= 1;
+        bodyLines.pop();
       }
-
-      const oldParentType = state.parentType;
-      const oldLineMax = state.lineMax;
-      const oldBlkIndent = state.blkIndent;
-      const oldBMark = state.bMarks[startLine];
-      const oldTShift = state.tShift[startLine];
-      const oldSCount = state.sCount[startLine];
-      const oldBsCount = state.bsCount[startLine];
-      const savedLines = [];
 
       const openTok = state.push('gfm_footnote_def_open', '', 1);
       openTok.meta = { label };
       openTok.map = [startLine, nextLine];
 
-      if (hasFirstLineContent) {
-        state.bMarks[startLine] = pos + firstContentOffset;
-        state.tShift[startLine] = 0;
-        state.sCount[startLine] = bodyIndent;
-        state.bsCount[startLine] = 0;
+      if (bodyLines.length > 0) {
+        const bodySrc = `${bodyLines.join('\n')}\n`;
+        const subState = new state.md.block.State(
+          bodySrc,
+          state.md,
+          state.env,
+          state.tokens,
+        );
+        subState.parentType = 'footnote';
+        state.md.block.tokenize(subState, 0, subState.lineMax);
       }
-      for (let l = startLine + 1; l < nextLine; l += 1) {
-        savedLines.push([
-          l,
-          state.tShift[l],
-          state.sCount[l],
-          state.bsCount[l],
-        ]);
-        if (!state.isEmpty(l) && state.sCount[l] < bodyIndent) {
-          state.sCount[l] = bodyIndent;
-        }
-      }
-
-      state.parentType = 'footnote';
-      state.blkIndent = bodyIndent;
-      state.lineMax = nextLine;
-      if (hasFirstLineContent) {
-        state.md.block.tokenize(state, startLine, nextLine);
-      } else if (startLine + 1 < nextLine) {
-        state.md.block.tokenize(state, startLine + 1, nextLine);
-      }
-
-      state.bMarks[startLine] = oldBMark;
-      state.tShift[startLine] = oldTShift;
-      state.sCount[startLine] = oldSCount;
-      state.bsCount[startLine] = oldBsCount;
-      for (const [l, ts, sc, bsc] of savedLines) {
-        state.tShift[l] = ts;
-        state.sCount[l] = sc;
-        state.bsCount[l] = bsc;
-      }
-      state.blkIndent = oldBlkIndent;
-      state.lineMax = oldLineMax;
-      state.parentType = oldParentType;
 
       const closeTok = state.push('gfm_footnote_def_close', '', -1);
       closeTok.meta = { label };
@@ -407,6 +386,10 @@ function escapeLineStart(line, nextLine = '') {
     /^( {0,3})(~{3,}|#{1,6}(?=[ \t]|$)|>|[-+*](?=[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/,
   );
   if (m) return `${m[1]}\\${line.slice(m[1].length)}`;
+  if (isGfmTableDelimiterLine(line)) {
+    const lead = line.match(/^( {0,3})/);
+    return `${lead[1]}\\${line.slice(lead[1].length)}`;
+  }
   m = line.match(/^( {0,3})\[(?=[^\]]+\]:)/);
   if (m && isCommonMarkRefDef(line, nextLine)) {
     return `${m[1]}\\${line.slice(m[1].length)}`;

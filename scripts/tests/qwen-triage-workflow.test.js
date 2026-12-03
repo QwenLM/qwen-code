@@ -5956,8 +5956,53 @@ describe('qwen-triage verify hardening', () => {
       '',
     );
     expect(unindentedEq.ok).toBe(true);
+    expect(unindentedEq.output).toContain('\n    \\===\n');
     expect(unindentedEq.output).toContain('\n    Historical result: FAIL\n');
     expect(unindentedEq.output).not.toMatch(/\n\nHistorical result: FAIL\n$/);
+    expect(unindentedEq.output).not.toContain('# Historical run');
+
+    // Review #7369120233: unindented table delimiters (`| --- | --- |`,
+    // `--- | ---`, `:--- | ---:`) and `===` inside a referenced footnote stay
+    // plain paragraph text (preserving `Build result: FAIL` in column 3 and
+    // never promoting `===` to `<h1>`), while genuinely 4-space-indented tables
+    // and setext headings inside a footnote still render as table / heading.
+    for (const [tname, tsrc] of [
+      [
+        'lazy-tbl-pipes',
+        'See test notes[^old].\n\n[^old]: | Platform | Architecture |\n| --- | --- |\nLinux | arm64 | Build result: FAIL\n',
+      ],
+      [
+        'lazy-tbl-no-outer-pipes',
+        'See[^old].\n\n[^old]: Platform | Architecture\n--- | ---\nLinux | arm64 | Build result: FAIL\n',
+      ],
+      [
+        'lazy-tbl-colons',
+        'See[^old].\n\n[^old]: Platform | Architecture\n:--- | ---:\nLinux | arm64 | Build result: FAIL\n',
+      ],
+    ]) {
+      const tr = sanitizeVerifyReport(tsrc, '');
+      expect(tr.ok, tname).toBe(true);
+      expect(tr.output, tname).toContain('[^old]:');
+      expect(tr.output, tname).toContain('Linux | arm64 | Build result: FAIL');
+      expect(md.render(tr.output), tname).not.toContain('<table');
+    }
+
+    const indentedTblFn = sanitizeVerifyReport(
+      'See test notes[^old].\n\n[^old]: | Platform | Architecture |\n    | --- | --- |\n    | Linux | arm64 |\n',
+      '',
+    );
+    expect(indentedTblFn.ok).toBe(true);
+    expect(indentedTblFn.output).toContain(
+      '[^old]:\n    | Platform | Architecture |\n    | --- | --- |\n    | Linux | arm64 |\n',
+    );
+
+    const topEscapedTbl = sanitizeVerifyReport(
+      '| Platform | Architecture |\n\\| --- | --- |\nLinux | arm64 | Build result: FAIL\n',
+      '',
+    );
+    expect(topEscapedTbl.ok).toBe(true);
+    expect(topEscapedTbl.output).toContain('Build result: FAIL');
+    expect(md.render(topEscapedTbl.output)).not.toContain('<table');
 
     // Review #7366660153 (2): a footnote starting with an autolink or inline
     // HTML (`<https://...>`, `<mailto:...>`, `<em>Linux</em> run`,
