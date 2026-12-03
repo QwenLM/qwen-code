@@ -441,14 +441,23 @@ its own atomic sibling-copy replacement.
 
 Layout recognition only accepts width/min-width declarations on the recognized
 sidebar selectors. Conditional current widths come from a root-level pure
-coarse query (including an equivalent single-line block), while unrelated media
-cannot hide a known root-level legacy width. Unrecognized nested contexts and
-unrelated selectors or properties cannot establish compatibility independently.
-Every missing-scenario injection now depends on the same exclusion-aware runtime
-comparison, and a modified or deleted exec scenario retains coupled base inputs.
+coarse query (including an equivalent single-line block with one or more rules),
+while unrelated media cannot hide a known root-level legacy width. Selector
+lists or other unsupported selectors whose subject targets `.sidebar`
+(single- or multi-line), unrecognized nested contexts, `@media` blocks nested
+inside a sidebar rule, and unrelated selectors or properties cannot establish
+compatibility independently; descendant rules targeting child elements under
+`.sidebar` do not falsify sidebar width. The desktop session-title assertion
+keeps `>120` on current/after layouts and applies an explicit `>100`
+compatibility bound only on confirmed `LEGACY_BASE_LAYOUT` captures (historical
+baseline `39f15664e3a` rendered 108px with inline Pin). Every missing-scenario
+injection now depends on the same exclusion-aware runtime comparison, and a
+modified or deleted exec scenario retains coupled base inputs.
 
-The real Git regressions now cover 60 staging invocations, including these
-failure paths, mixed-width and comment-only layouts, the historical 0.7
+The real Git regressions now cover 67 staging invocations, including these
+failure paths, grouped/multiline selectors, compact multi-rule blocks, nested
+media inside sidebar rules, dangling-symlink target rejection, unknown-layout
+injection skipping, mixed-width and comment-only layouts, the historical 0.7
 spelling, supported/unknown helper changes, and the base-before selection with a
 missing output. They verify exact injected scenario/helper contents, the full
 routing/profile matrix, and cleanup and rollback without mixed base fixtures.

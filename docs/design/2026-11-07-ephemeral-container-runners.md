@@ -526,28 +526,37 @@ base, matching main's before-capture command. The compatible path accepts
 that correction alone, or paired with this named new scenario—not other
 coupled e2e changes. A deleted head scenario leaves the historical base fixture
 intact. This is a narrow
-compatibility backport verified with 60 Linux staging cases using independently
+compatibility backport verified with 67 Linux staging cases using independently
 shallow-cloned bases, not a blanket overwrite of historical scenarios or
 removal of layout and interaction assertions. Those cases also make every
 capture-recipe exclusion load-bearing, independently exercise the inline-Pin
 conjunct in a mixed-width fixture, and verify complete spec/helper injection
-and temporary-file cleanup. Additional cases exercise compact current-width syntax, explicit unknown-layout skipping, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target stops its group with one warning and does not
+and temporary-file cleanup. Additional cases exercise compact current-width syntax (including multiple rules in one compact coarse block), grouped or multiline selectors targeting `.sidebar`, nested media inside a sidebar rule, explicit unknown-layout skipping (both preserved and newly injected), dangling-symlink target rejection, compatible additions of known helper files, and both e2e and remaining-runtime comparison failures. An unsuitable scenario target (directory or dangling symlink) stops its group with one warning and does not
 trigger a later backport.
 
 The before arm separately receives the base's layout and touch-menu
 signatures from staging. Width evidence is limited to direct `width` and
 `min-width` declarations on recognized `.sidebar` or `.sidebar.mobileOpen`
 rules. Conditional current width is accepted only from a root-level pure
-`@media(pointer:coarse)` block, in single- or multi-line form. A known 70%
+`@media(pointer:coarse)` block, in single- or multi-line form, with each rule
+evaluated independently even when multiple rules share one line. A known 70%
 width on a root-level selector remains usable when unrelated media rules
-appear elsewhere in the stylesheet. A target selector's width in an
-unrecognized nested context makes the layout unknown. Widths on unrelated
+appear elsewhere in the stylesheet. Selector lists or other unsupported
+selectors whose subject targets `.sidebar` (single- or multi-line), as well as
+a target selector's width in an unrecognized nested context or a `@media` block
+nested inside a sidebar rule, make the layout unknown; descendant rules
+targeting child elements under `.sidebar` do not supply or falsify sidebar
+width. Widths on unrelated
 selectors or in unrelated properties do not supply layout evidence.
 Additional viewport, media, support, container or layer constraints, nested
 pointer queries, and unrecognized width or inline-action combinations also
 remain unknown. A known current layout without inline Pin keeps its 85%
 and action-sheet checks; a confirmed historical 70% layout with inline Pin keeps
-its legacy width and inline-Pin checks. Comments and quoted strings are not
+its legacy width and inline-Pin checks. The desktop session-title width check
+keeps its `>120` threshold on current and after layouts while applying an
+explicit `>100` compatibility bound only on confirmed `LEGACY_BASE_LAYOUT`
+captures (matching historical baseline `39f15664e3a`, whose real rendered
+desktop title measured 108px with inline Pin). Comments and quoted strings are not
 treated as declarations. A current width with ambiguous Pin state, or an
 unrecognized layout, is reported as `unknown` instead of choosing legacy. A base
 with a recognized current layout but without the action sheet retains its legacy

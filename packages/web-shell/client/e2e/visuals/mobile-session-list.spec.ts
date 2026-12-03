@@ -229,7 +229,7 @@ for (const theme of THEMES) {
     const titleBox = await title.boundingBox();
     if (!titleBox)
       throw new Error('The desktop session title is not laid out.');
-    expect(titleBox.width).toBeGreaterThan(120);
+    expect(titleBox.width).toBeGreaterThan(LEGACY_BASE_LAYOUT ? 100 : 120);
     await captureScreenshot(page, `desktop-session-list-${theme}`);
     await expect(prBadge.locator('svg.lucide-git-pull-request')).toBeVisible();
 

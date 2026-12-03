@@ -24,12 +24,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1476,6 +1478,7 @@ describe('credential-free jobs on the disposable pool', () => {
       inlinePin = legacyLayout,
       inlineActionItems = inlinePin ? " ['pin'];" : ' [];',
       directoryTarget = false,
+      danglingSymlinkTarget = false,
       label,
     }) => {
       const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
@@ -1587,8 +1590,8 @@ describe('credential-free jobs on the disposable pool', () => {
             "export const density = 'original density helper';\n",
           );
         }
-        const sidebarWidth = (factor) =>
-          `.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * ${factor}); }`;
+        const sidebarWidth = (factor, selector = '.sidebar.mobileOpen') =>
+          `${selector} { width: calc(var(--web-shell-sidebar-container-width, 100vw) * ${factor}); }`;
         const coarseWidth = (factor) =>
           `@media (pointer: coarse) { ${sidebarWidth(factor)} }`;
         const fineWidth = (factor) =>
@@ -1674,6 +1677,34 @@ describe('credential-free jobs on the disposable pool', () => {
             '}',
           ].join('\n'),
           'compact-coarse': coarseWidth(0.85),
+          'coarse-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            sidebarWidth(0.7, '.sidebar.mobileOpen, .other'),
+            '}',
+          ].join('\n'),
+          'root-grouped-selector': [
+            sidebarWidth(0.7, '.sidebar, .other'),
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'multiline-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '.sidebar.mobileOpen,',
+            '.other { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
+            '}',
+          ].join('\n'),
+          'sidebar-nested-media': [
+            '.sidebar.mobileOpen {',
+            '  width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7);',
+            '  @media (min-width: 1000px) {',
+            '    width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
+            '  }',
+            '}',
+          ].join('\n'),
+          'compact-mixed-widths': `@media (pointer: coarse) { ${sidebarWidth(0.85)} ${sidebarWidth(0.7)} }`,
           'legacy-unrelated-media': [
             sidebarWidth(0.7),
             '@media (prefers-reduced-motion: reduce) {',
@@ -1890,6 +1921,12 @@ describe('credential-free jobs on the disposable pool', () => {
             'legacy nested fixture\n',
           );
         }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          rmSync(target, { recursive: true, force: true });
+          mkdirSync(dirname(target), { recursive: true });
+          symlinkSync(join(root, 'missing-scenario-target.spec.ts'), target);
+        }
         if (fetchFails) {
           renameSync(
             join(head, '.git', 'objects'),
@@ -1972,7 +2009,9 @@ describe('credential-free jobs on the disposable pool', () => {
           !fetchFails &&
           !compareFailure &&
           !copyFailureTarget &&
-          !copyFails;
+          !copyFails &&
+          !directoryTarget &&
+          !danglingSymlinkTarget;
         const expectedCurrentCapability = shouldBackport
           ? scenarioHasBaseProtocol
           : baseHasCurrentContract;
@@ -2158,6 +2197,40 @@ describe('credential-free jobs on the disposable pool', () => {
             `${label}: a failed group must not continue with a backport`,
           );
         }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          assert.equal(lstatSync(target).isSymbolicLink(), true, label);
+          assert.equal(existsSync(target), false, label);
+          for (const relative of [
+            `${fixture}.staging-tmp`,
+            execFixture,
+            `${execFixture}.staging-tmp`,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a dangling symlink target must not stage or leave ${relative}`,
+            );
+          }
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            1,
+            `${label}: a dangling symlink target must stop after one warning`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            !stagingOutput.includes('could not copy the corrected scenario'),
+            `${label}: a dangling symlink failure must not attempt a backport`,
+          );
+        }
         if (copyFails) {
           assert.equal(
             existsSync(join(base, `${fixture}.staging-tmp`)),
@@ -2208,13 +2281,17 @@ describe('credential-free jobs on the disposable pool', () => {
               `${label}: a failed group must not attempt a later backport either`,
             );
           }
-        } else if (hasBaseFixture && !directoryTarget) {
+        } else if (
+          hasBaseFixture &&
+          !directoryTarget &&
+          !danglingSymlinkTarget
+        ) {
           assert.equal(
             stagedContents,
             shouldBackport ? scenarioContents : baseFixtureContents,
             label,
           );
-        } else if (!directoryTarget) {
+        } else if (!directoryTarget && !danglingSymlinkTarget) {
           if (
             usesRealFixture &&
             !hasProductionDelta &&
@@ -2265,6 +2342,11 @@ describe('credential-free jobs on the disposable pool', () => {
               ].length,
               2,
               `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+            );
+            assert.match(
+              stagedContents,
+              /expect\(titleBox\.width\)\.toBeGreaterThan\(LEGACY_BASE_LAYOUT \? 100 : 120\);/,
+              `${label}: injected scenario must keep >120 on current/after while preserving the legacy desktop-title compatibility bound`,
             );
           }
         }
@@ -2621,6 +2703,42 @@ describe('credential-free jobs on the disposable pool', () => {
     runStaging({
       hasActionSheet: true,
       hasTouchHook: true,
+      layoutVariant: 'coarse-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped coarse selectors cannot hide a later legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'root-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped root selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'multiline-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'multiline grouped coarse selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'sidebar-nested-media',
+      expectedBaseLayout: 'unknown',
+      label: 'a media block nested inside a sidebar rule remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-mixed-widths',
+      expectedBaseLayout: 'unknown',
+      label: 'separate widths in a compact coarse block must both be read',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
       layoutVariant: 'compact-fine',
       expectedBaseLayout: 'unknown',
       label: 'compact fine media cannot establish current coarse selection',
@@ -2755,6 +2873,16 @@ describe('credential-free jobs on the disposable pool', () => {
       label: 'the historical 0.7 shorthand keeps its legacy layout and fixture',
     });
     runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an injected scenario on an unknown base keeps its skip guard and stays excluded from before',
+    });
+    runStaging({
       hasActionSheet: false,
       hasTouchHook: false,
       hasProductionDelta: false,
@@ -2766,6 +2894,16 @@ describe('credential-free jobs on the disposable pool', () => {
     });
     // The failure injector uses a POSIX file-size limit.
     if (process.platform !== 'win32') {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        danglingSymlinkTarget: true,
+        label:
+          'a dangling-symlink scenario target fails without replacing the link',
+      });
       runStaging({
         hasActionSheet: true,
         hasTouchHook: true,

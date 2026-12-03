@@ -391,13 +391,13 @@ staging 仅在 base 已具有匹配的布局契约，且本 PR 除 e2e、捕获 
 运行时差异，包括 Web Shell 包外的别名渲染依赖，才把这项修正同步到 base；
 否则仍保留原始 before
 场景。联动 e2e 输入在任何注入之前校验：除移动场景的单点修正（可随新增 exec 场景一同出现）外，其余多文件变化只能新增受支持场景/helper 路径下的文件。修改过的或未知的 e2e 依赖不会把 head 场景注入不匹配的旧 helper 中，即使该场景在 base 中缺失，也会保留原始 base 文件。兼容回填的目标仍限于这一个移动场景；上游新增的 exec-tool-code-view.spec.ts 仅在 base 缺失时注入，配合当前 main 的 before-capture。兼容判断只接受该移动场景的单点修正，或它与这个新增场景的组合，其它 e2e 联动 helper 变更仍保留 base 文件。head 删除该移动场景时仍保留 base 中的历史场景。
-这是经过 60 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
+这是经过 67 个使用独立浅克隆 base 的 Linux 用例验证的定向兼容修正，
 不是全局覆盖历史场景，也没有删除布局或交互断言。这些用例还验证了每项
 capture recipe 排除规则都实际承重，并以“新宽度加旧 inline Pin”的混合夹具
-独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。额外场景覆盖等价紧凑 CSS、未知布局的显式安全跳过、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
-目录等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；目录自身内容不被删除或覆盖，本轮新增文件与暂存文件均会清理。
+独立检查该布局判定。同时验证 spec 与依赖 helper 的完整注入和临时文件清理。额外场景覆盖等价紧凑 CSS（含同一单行 coarse 块内的多条规则）、指向 `.sidebar` 的单行/多行分组选择器、侧栏规则内嵌 `@media`、未知布局的显式安全跳过（涵盖保留基线与新增注入两种形态）、悬空软链目标拒绝、合法成组 helper 注入，以及 e2e 与剩余 runtime 比较失败。
+目录或悬空软链等不适用的注入目标只发出一次告警并停止该组操作，不继续后续回填；既有目录内容与悬空软链本身不被删除或覆盖，本轮新增文件与暂存文件均会清理。
 
-before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度证据只来自识别到的 `.sidebar` 或 `.sidebar.mobileOpen` 的直接 `width`/`min-width` 声明。条件式当前宽度仅取自根层级纯 `@media(pointer:coarse)` 块，合法的单行或多行形式都可识别；其他 selector 或属性中的相同数值不会单独充当布局证据。根级选择器上确认的历史 70% 不再因为样式表其它位置存在无关 media 规则而被隐藏。若目标选择器的宽度处在未知的嵌套查询或条件中，布局保持 unknown。额外的视口或媒体约束、`@supports`、`@container`、`@layer`、pointer 嵌套，以及无法明确的宽度和 inline action 组合，同样保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
+before 捕获分别读取 staging 上报的布局与菜单能力签名。宽度证据只来自识别到的 `.sidebar` 或 `.sidebar.mobileOpen` 的直接 `width`/`min-width` 声明。条件式当前宽度仅取自根层级纯 `@media(pointer:coarse)` 块，合法的单行或多行形式都可识别，同一紧凑行内的多条规则也会分别解析；其他 selector 或属性中的相同数值不会单独充当布局证据。根级选择器上确认的历史 70% 不再因为样式表其它位置存在无关 media 规则而被隐藏。主选择器指向 `.sidebar` 的单行/多行选择器列表或其他未支持选择器形态、目标选择器处在未知嵌套查询或条件中，以及侧栏规则内嵌 `@media` 块，均使布局保持 unknown；指向 `.sidebar` 后代子元素的规则既不提供也不伪造侧栏宽度。额外的视口或媒体约束、`@supports`、`@container`、`@layer`、pointer 嵌套，以及无法明确的宽度和 inline action 组合，同样保持 unknown。确认的当前布局在没有 inline Pin 时保留 85% 与 Action Sheet 检查；确认的历史 70% 加 inline Pin 布局保留旧版宽度和 inline Pin 检查。桌面会话标题宽度断言在 current 和 after 布局上仍保持 `>120`，仅在确认的 `LEGACY_BASE_LAYOUT` 捕获上采用显式的 `>100` 兼容下限（对应带 inline Pin 的历史基线 `39f15664e3a`，其实测桌面标题宽度为 108px）。注释和引号内容不会作为布局声明。当前宽度遇到不确定的 Pin 状态，或者布局无法识别时，一律上报 `unknown`，而不是把它猜成 legacy。具有明确当前布局但未接入触控 Action Sheet 的 base 保留 legacy menu 及当前宽度。
 
 before 命令仅在 `baseIncludeSessionList=1` 时选择移动会话场景：布局必须明确为 `0` 或 `1`，对应场景也必须是已暂存的普通文件。当前布局下，最终暂存的 spec 必须确实声明支持 base 布局能力协议；仅把不支持该协议的版本复制过来并不足够。若降级保留了不支持该协议的旧 spec，仅跳过该场景的 before 捕获，而不运行它不兼容的断言。unknown 或缺少输出只排除这一个 before 场景，包括 base 已带旧 spec 的情况；其它 before 场景和全部 after 捕获继续。选择在 staging 完成后计算，兼容的新增场景能被选中，缺失或已回滚的场景则不会执行。这样即使 base 仍是旧 spec，也不依赖新 spec 内部的跳过守卫先运行。
 
