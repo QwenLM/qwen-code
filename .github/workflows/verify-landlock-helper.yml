@@ -21,6 +21,8 @@ on:
       - 'esbuild.config.js'
       - 'scripts/copy_bundle_assets.js'
       - 'scripts/prepare.js'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '!**/*.md'
       - '!packages/**/*.test.*'
       - '!packages/**/*.spec.*'
@@ -48,6 +50,8 @@ on:
       - 'esbuild.config.js'
       - 'scripts/copy_bundle_assets.js'
       - 'scripts/prepare.js'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '!**/*.md'
       - '!packages/**/*.test.*'
       - '!packages/**/*.spec.*'
@@ -59,7 +63,7 @@ permissions:
   contents: 'read'
 
 concurrency:
-  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
