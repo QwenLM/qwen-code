@@ -363,6 +363,61 @@ class BrokerSecurityTest {
     }
 
     @Test
+    void validatesInternalServerTlsAndSessionStoreSchemeAlignment()
+            throws Exception {
+        ManagedAgentProperties noPort = new ManagedAgentProperties();
+        noPort.getInternalServer().getSsl().setBundle("internal");
+        assertThatThrownBy(() -> security(noPort, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("internal-server.port");
+
+        for (String mode : new String[] {"want", "need"}) {
+            ManagedAgentProperties clientAuthWithoutBundle =
+                    new ManagedAgentProperties();
+            clientAuthWithoutBundle.getInternalServer().setPort(4183);
+            clientAuthWithoutBundle.getInternalServer().getSsl()
+                    .setClientAuth(mode);
+            assertThatThrownBy(() -> security(clientAuthWithoutBundle,
+                    "127.0.0.1"))
+                    .as(mode)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("internal-server.ssl.bundle");
+        }
+
+        ManagedAgentProperties invalidClientAuth = new ManagedAgentProperties();
+        invalidClientAuth.getInternalServer().setPort(4183);
+        invalidClientAuth.getInternalServer().getSsl().setBundle("internal");
+        invalidClientAuth.getInternalServer().getSsl()
+                .setClientAuth("required");
+        assertThatThrownBy(() -> security(invalidClientAuth, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("none, want or need");
+
+        ManagedAgentProperties loopbackHttpOnTls = new ManagedAgentProperties();
+        loopbackHttpOnTls.getInternalServer().setPort(4183);
+        loopbackHttpOnTls.getInternalServer().getSsl().setBundle("internal");
+        loopbackHttpOnTls.getSessionStore().setEnabled(true);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("http://127.0.0.1:4183");
+        assertThatThrownBy(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("plaintext http")
+                .hasMessageContaining("TLS internal listener");
+
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://127.0.0.1:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .doesNotThrowAnyException();
+
+        loopbackHttpOnTls.getInternalServer().setAddress("0.0.0.0");
+        loopbackHttpOnTls.getSessionStore().setBindingKey(KEY);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://managed-agent-internal:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     void refusesAPlaintextNonLoopbackHarnessUrl() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setEnabled(true);

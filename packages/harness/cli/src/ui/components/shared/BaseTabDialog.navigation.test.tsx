@@ -79,8 +79,10 @@ it.each([true, false])(
     const headers = readTerminalHistory(result).filter(
       (line) => line === 'Qwen CLI welcome header',
     );
-    if (equalizeTabHeight) expect(headers).toHaveLength(1);
-    else expect(headers.length).toBeGreaterThan(1);
+    // Since 9b92dabfe0 the renderer keeps the unchanged prefix that already
+    // scrolled into native history, so the header is not redrawn even when
+    // the dialog shrinks.
+    expect(headers).toHaveLength(1);
   },
 );
 

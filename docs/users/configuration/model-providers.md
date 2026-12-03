@@ -518,6 +518,74 @@ Things to know about this endpoint:
 - **Nothing to set for `openai/gpt-5-4-nano`.** Its last segment, `gpt-5-4-nano`, is in the lookup, which gives it image input and a window no larger than the 400,000 tokens the catalog reports.
 - **Set `contextWindowSize` and `modalities` for `claude/sonnet-5`.** Its last segment, `sonnet-5`, is not a name the lookup knows (the lookup has `claude-sonnet-5`), so without them the entry gets the generic 200K window and is treated as text-only. The example sets the 1,000,000-token `context_length` and the image input the catalog reports. The default output request stays below the output limit of both models.
 
+### Morse
+
+[Morse](https://trymorse.ai/inference) serves open-weight models (DeepSeek, GLM, Qwen, Kimi and others) through an OpenAI-compatible endpoint at `https://inference.trymorse.ai/v1` and authenticates with an API key sent as a Bearer token, so it works with the `openai` protocol and no extra code. Every model in its catalog is served with zero data retention. Create a key in the [Morse console](https://console.trymorse.ai). Model ids are `lab/model`. The public catalog at `GET https://inference.trymorse.ai/v1/models` needs no key and lists each model's `context_tokens` and `max_output_tokens`, plus `input_modalities` for models that take images. The [docs](https://trymorse.ai/inference/docs) describe the endpoint in full.
+
+```json
+{
+  "env": {
+    "MORSE_API_KEY": "<your Morse API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek/deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash (Morse)",
+        "envKey": "MORSE_API_KEY",
+        "baseUrl": "https://inference.trymorse.ai/v1",
+        "generationConfig": { "modalities": { "image": true } }
+      },
+      {
+        "id": "qwen/qwen3-coder",
+        "name": "Qwen3 Coder (Morse)",
+        "envKey": "MORSE_API_KEY",
+        "baseUrl": "https://inference.trymorse.ai/v1"
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "deepseek/deepseek-v4.1-flash" }
+}
+```
+
+Things to know about this endpoint:
+
+- **Set `modalities` from the catalog, not the model family.** On Morse, `deepseek/deepseek-v4.1-flash` reads images while the built-in model lookup records `deepseek-v4.1-flash` as text-only, so the example sets `image` explicitly. The lookup goes the other way for some ids: it marks `qwen3.6-35b-a3b` and `gpt-oss-120b` as image-capable, while their Morse catalog entries list no `image` input, so give those entries `"modalities": {}`. A model that reads images lists `image` in its `input_modalities`.
+- **No `contextWindowSize` needed for these two.** `deepseek-v4.1-flash` resolves to a 1,000,000-token window, below the 1,048,576 tokens Morse serves, and `qwen3-coder` resolves to 262,144, the same as Morse's window. The default output request stays below both models' output limits. If you add an id whose catalog `context_tokens` is smaller than what the lookup assumes, pin `contextWindowSize` to the catalog value.
+
+### Straitly
+
+[Straitly](https://straitly.ai) is an AI gateway with one OpenAI-compatible API key for 150+ models, including Claude, GPT, Gemini, Grok and DeepSeek. It serves an OpenAI-compatible endpoint at `https://api.straitly.ai/v1` and authenticates with an API key sent as a Bearer token, so it works with the `openai` protocol and no extra code. Create a key on the [API keys page](https://straitly.ai/app/keys); the [quickstart](https://straitly.ai/docs/quickstart) covers account setup. Model ids are lowercase `owner/model`. The catalog at `GET https://api.straitly.ai/v1/models` needs no key and returns the current ids with each model's `context_length`, `top_provider.max_completion_tokens` and input modalities.
+
+```json
+{
+  "env": {
+    "STRAITLY_API_KEY": "<your Straitly API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek/deepseek-v4-1-flash",
+        "name": "DeepSeek V4.1 Flash (Straitly)",
+        "envKey": "STRAITLY_API_KEY",
+        "baseUrl": "https://api.straitly.ai/v1",
+        "generationConfig": {
+          "modalities": { "image": true }
+        }
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "deepseek/deepseek-v4-1-flash" }
+}
+```
+
+Things to know about this endpoint:
+
+- **The built-in model lookup sees only the segment after the last `/`.** `deepseek/deepseek-v4-1-flash` resolves as `deepseek-v4-1-flash`. For any other id, compare what the lookup gives with the catalog and set the fields that differ.
+- **Set `modalities` for `deepseek/deepseek-v4-1-flash`.** The lookup gives it a 1,000,000-token window and a 384,000-token output limit (Straitly's catalog lists 1,048,576 tokens for both), and the default output request stays below that output limit, but the lookup treats it as text-only while the catalog lists text and image input. The example turns image input on.
+
 ### OpenAI Responses API (`openai-responses`)
 
 Use `openai` with `wireApi: "responses"` to target OpenAI's `/v1/responses` endpoint. When the endpoint returns encrypted reasoning with visible thought text, it replays prior-turn reasoning across turns and `--resume` via `reasoning.encrypted_content`. Compatible endpoints that stream `response.reasoning_text.delta` also display their reasoning, but endpoints without `encrypted_content` cannot replay the opaque reasoning state. Use `reasoning.effort` (not `extra_body.enable_thinking`, which the Chat Completions wires use) to control reasoning intensity.

@@ -53,6 +53,7 @@ afterEach(async () => {
     await new Promise((resolve) => server.close(resolve));
   }
   servers.clear();
+  vi.unstubAllEnvs();
   vi.mocked(writeStderrLineSafe).mockClear();
 });
 
@@ -370,6 +371,144 @@ describe('Hosted Harness work poll', () => {
     });
     // A reply with requests is followed by the next poll at once.
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+  });
+
+  it('takes package preparations with only a preparation slot and asks for more once they are answered', async () => {
+    const preparation = {
+      requestId: 'prep-1',
+      tenantId: 'tenant-a',
+      sessionId: null,
+      placementEpoch: 0,
+      method: 'POST',
+      path: '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      headers: {
+        'content-type': 'application/json',
+        'x-qwen-harness-protocol-version': '1',
+        'X-Qwen-Harness-Boot-Id': BOOT_ID,
+      },
+      body: Buffer.from('{"metadata":{}}').toString('base64'),
+      deadline: 1_764_260_660_000,
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [preparation] } }
+        : undefined,
+    );
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const received: unknown[] = [];
+    const app = express();
+    app.use(express.json());
+    app.post(preparation.path, async (req, res) => {
+      received.push(req.body);
+      await answered;
+      res.status(200).json({ manifest: { name: 'sample' } });
+    });
+    const self = await listen(app);
+    const stopWriterRenewal = vi.fn();
+    stops.add(
+      startHostedHarnessWorkPoll({
+        workUrl: java.url,
+        selfUrl: () => self,
+        token: 'harness-secret',
+        contract,
+        freeSlots: () => 0,
+        preparationSlots: () => 2,
+        owns: () => true,
+        stopWriterRenewal,
+        pauseMs: 10,
+        stallMs: 50,
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toEqual([{ metadata: {} }]));
+    expect(java.polls[0]!.body).toMatchObject({
+      freeSlots: 0,
+      preparationSlots: 2,
+    });
+    // Its preparation takes a slot only once its local request arrives, so
+    // no more is asked for while it is unanswered.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(java.polls).toHaveLength(1);
+    answer();
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+    expect(java.replies[0]).toMatchObject({
+      target: 'prep-1:reply',
+      body: {
+        tenantId: 'tenant-a',
+        bootId: BOOT_ID,
+        status: 200,
+        body: Buffer.from('{"manifest":{"name":"sample"}}').toString('base64'),
+      },
+    });
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    expect(java.polls[1]!.body['preparationSlots']).toBe(2);
+    // Session-free work holds no Session, so a stall stops no writer renewal.
+    expect(stopWriterRenewal).not.toHaveBeenCalled();
+  });
+
+  it('answers a package preparation it cannot run locally at once, even while stopping', async () => {
+    const preparation = (requestId: string) => ({
+      requestId,
+      tenantId: 'tenant-a',
+      sessionId: null,
+      placementEpoch: 0,
+      method: 'POST',
+      path: '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{"metadata":{}}').toString('base64'),
+      deadline: 1_764_260_660_000,
+    });
+    const unavailable = {
+      status: 503,
+      body: Buffer.from(
+        '{"code":"managed_package_preparation_unavailable"}',
+      ).toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll <= 2
+        ? {
+            status: 200,
+            body: { claims: [], requests: [preparation(`prep-${poll}`)] },
+          }
+        : undefined,
+    );
+    let received = 0;
+    const app = express();
+    // The first is lost on the way to its own listener; the second is still
+    // running when the poll stops.
+    app.post(preparation('').path, (req) => {
+      received += 1;
+      if (received === 1) req.socket.destroy();
+    });
+    const self = await listen(app);
+    const stop = startHostedHarnessWorkPoll({
+      workUrl: java.url,
+      selfUrl: () => self,
+      token: 'harness-secret',
+      contract,
+      freeSlots: () => 0,
+      preparationSlots: () => 1,
+      owns: () => true,
+      stopWriterRenewal: () => {},
+      pauseMs: 10,
+    });
+    stops.add(stop);
+
+    await vi.waitFor(() => expect(received).toBe(2));
+    expect(java.replies).toHaveLength(1);
+    expect(java.replies[0]).toMatchObject({
+      target: 'prep-1:reply',
+      body: unavailable,
+    });
+    await stop();
+    expect(java.replies).toHaveLength(2);
+    expect(java.replies[1]).toMatchObject({
+      target: 'prep-2:reply',
+      body: unavailable,
+    });
   });
 
   it('waits for a Session claim load before running its channel requests without blocking other Sessions', async () => {
@@ -726,7 +865,8 @@ describe('Hosted Harness work poll', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  it('accepts only an HTTP(S) origin, with plain HTTP on loopback alone', () => {
+  it('accepts only an HTTP(S) origin, with plain HTTP on loopback by default', () => {
+    vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', undefined);
     expect(resolveHostedHarnessWorkUrl('http://127.0.0.1:8081').href).toBe(
       'http://127.0.0.1:8081/',
     );
@@ -746,5 +886,21 @@ describe('Hosted Harness work poll', () => {
     expect(() =>
       resolveHostedHarnessWorkUrl('http://managed-agent.internal'),
     ).toThrow('must use HTTPS outside the loopback interface');
+  });
+
+  it('allows remote HTTP only with an explicit true opt-in', () => {
+    const origin = 'http://managed-agent.internal:19099';
+    for (const value of ['false', 'TRUE', '1']) {
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', value);
+      expect(() => resolveHostedHarnessWorkUrl(origin)).toThrow(
+        'must use HTTPS',
+      );
+    }
+
+    vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'true');
+    expect(resolveHostedHarnessWorkUrl(origin).origin).toBe(origin);
+    expect(() => resolveHostedHarnessWorkUrl(`${origin}/internal`)).toThrow(
+      'QWEN_MANAGED_HARNESS_WORK_URL must be an HTTP(S) origin.',
+    );
   });
 });

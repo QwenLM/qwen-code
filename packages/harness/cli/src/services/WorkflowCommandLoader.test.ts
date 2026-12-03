@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   Config,
+  WORKFLOWS_DISABLE_ENV,
   ToolRegistry,
   WorkflowTool,
   ActivateSkillTool,
@@ -31,12 +32,13 @@ describe('WorkflowCommandLoader', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     setConfigHomeDirOverride(undefined);
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('loads saved workflows through Skill discovery and records slash usage', async () => {
+  it('loads saved workflows and keeps built-in deep research user-invocable', async () => {
     const projectRoot = path.join(tmpDir, 'project');
     const workflowsDir = path.join(projectRoot, '.qwen', 'workflows');
     await fs.mkdir(workflowsDir, { recursive: true });
@@ -59,7 +61,7 @@ describe('WorkflowCommandLoader', () => {
     registry.registerTool(new ActivateSkillTool(config));
     vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
     const manager = config.getSkillManager();
-    manager.setEnabledBuiltinSkills(['workflow-authoring']);
+    manager.setEnabledBuiltinSkills(['workflow-authoring', 'deep-research']);
     await manager.discoverSkills({ config });
     const loader = new WorkflowCommandLoader(config);
 
@@ -85,8 +87,42 @@ describe('WorkflowCommandLoader', () => {
       content: expect.stringContaining(
         'Invoke: Workflow({ name: "audit", args: "src/core" })',
       ),
+      skillActivation: {
+        skillName: 'audit',
+        activationSource: 'slash_command',
+      },
     });
     expect(manager.getUsageScore('audit')).toBeGreaterThan(0);
+
+    expect(
+      manager.getModelVisibleSkills().map((skill) => skill.name),
+    ).not.toContain('deep-research');
+    const modelActivation = await registry
+      .getTool('Skill')!
+      .build({ skill: 'deep-research' })
+      .execute(new AbortController().signal);
+    expect(modelActivation.error).toMatchObject({
+      type: 'policy_violation',
+      message: expect.stringContaining('disable-model-invocation'),
+    });
+
+    const deepResearch = commands.find((item) => item.name === 'deep-research');
+    expect(await deepResearch?.action?.({} as never, 'Compare sources')).toEqual({
+      type: 'submit_prompt',
+      content: expect.stringContaining(
+        'Invoke: Workflow({ name: "deep-research", args: "Compare sources" })',
+      ),
+      skillActivation: {
+        skillName: 'deep-research',
+        activationSource: 'slash_command',
+      },
+    });
+
+    vi.stubEnv(WORKFLOWS_DISABLE_ENV, 'true');
+    expect(await loader.loadCommands(new AbortController().signal)).toEqual([]);
+    await manager.discoverSkills({ config });
+    expect(manager.getSkill('audit')).toBeNull();
+    expect(manager.getSkill('workflow-authoring')).toBeNull();
   });
 
   it('builds a prompt without args for no-argument invocations', () => {
@@ -117,10 +153,14 @@ describe('WorkflowCommandLoader', () => {
       const pre = vi.fn(async () => ({}));
       const recordUsage = vi.fn(async () => {});
       const config = {
+        waitForSkillState: async () => {},
+        assertSkillStateCurrent: () => {},
+        isSkillsSupportEnabled: () => true,
         getSkillManager: () => ({
           isAdminEnabled: () => true,
           getDisplayableSkills: () => [skill],
           getSkill: () => skill,
+          getSkillState: () => ({ state: 'on' }),
           recordUsage,
         }),
         getHookSystem: () => ({
@@ -194,7 +234,7 @@ describe('WorkflowCommandLoader', () => {
     const commands = await new WorkflowCommandLoader(config).loadCommands(new AbortController().signal);
     const command = commands.find(item => item.name === 'audit')!;
     const entry = { name: 'audit', description: 'Audit', source: 'project' as const };
-    expect(await command.action!({} as never, 'the topic')).toEqual({ type: 'submit_prompt', content: buildWorkflowCommandPrompt(entry, 'the topic', true) });
+    expect(await command.action!({} as never, 'the topic')).toEqual({ type: 'submit_prompt', content: buildWorkflowCommandPrompt(entry, 'the topic', true), skillActivation: { skillName: 'audit', activationSource: 'slash_command' } });
     expect((await new SkillCommandLoader(config).loadCommands(new AbortController().signal)).map(item => item.name)).not.toContain('audit');
     await manager.discoverSkills({ config, resourceSkills: [{ name: 'audit', description: 'File Skill', body: 'Instructions', location: '/tmp/skill/SKILL.md', skillRoot: '/tmp/skill', source: 'user' }] });
     expect((await new WorkflowCommandLoader(config).loadCommands(new AbortController().signal)).map(item => item.name)).not.toContain('audit');
