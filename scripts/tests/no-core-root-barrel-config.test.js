@@ -17,8 +17,10 @@ function isScopedCliProductionFile(file) {
   );
 }
 
-// Mirrors `@typescript-eslint/no-restricted-imports` with `allowTypeImports: true`.
-function hasRestrictedCoreBarrelImport(sourceText, filePath) {
+// Extracts only import/export statements targeting CORE_BARREL_SPECIFIERS so real
+// ESLint can judge every allowlisted file quickly without maintaining a hand-written
+// semantic mirror of `@typescript-eslint/no-restricted-imports`.
+function extractCoreBarrelDeclarations(sourceText, filePath) {
   const scriptKind = filePath.endsWith('.tsx')
     ? ts.ScriptKind.TSX
     : ts.ScriptKind.TS;
@@ -29,67 +31,66 @@ function hasRestrictedCoreBarrelImport(sourceText, filePath) {
     false,
     scriptKind,
   );
-  let found = false;
+  const declarations = [];
 
   function visit(node) {
-    if (found) return;
     if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      CORE_BARREL_SPECIFIERS.has(node.moduleSpecifier.text)
-    ) {
-      const clause = node.importClause;
-      if (!clause) {
-        found = true;
-        return;
-      }
-      if (!clause.isTypeOnly) {
-        if (clause.name) {
-          found = true;
-          return;
-        }
-        const bindings = clause.namedBindings;
-        if (bindings && ts.isNamespaceImport(bindings)) {
-          found = true;
-          return;
-        }
-        if (
-          bindings &&
-          ts.isNamedImports(bindings) &&
-          (bindings.elements.length === 0 ||
-            bindings.elements.some((el) => !el.isTypeOnly))
-        ) {
-          found = true;
-          return;
-        }
-      }
-    } else if (
-      ts.isExportDeclaration(node) &&
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
       CORE_BARREL_SPECIFIERS.has(node.moduleSpecifier.text)
     ) {
-      // Upstream @typescript-eslint/no-restricted-imports always flags ExportAllDeclaration
-      // (`export *` / `export type *` / `export * as ns`) even with `allowTypeImports: true`.
-      if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) {
-        found = true;
-        return;
-      }
-      if (
-        !node.isTypeOnly &&
-        ts.isNamedExports(node.exportClause) &&
-        (node.exportClause.elements.length === 0 ||
-          node.exportClause.elements.some((el) => !el.isTypeOnly))
-      ) {
-        found = true;
-        return;
-      }
+      declarations.push(
+        sourceText.slice(node.getStart(sourceFile), node.getEnd()),
+      );
+      return;
+    }
+    if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteral(node.moduleReference.expression) &&
+      CORE_BARREL_SPECIFIERS.has(node.moduleReference.expression.text)
+    ) {
+      declarations.push(
+        sourceText.slice(node.getStart(sourceFile), node.getEnd()),
+      );
+      return;
     }
     ts.forEachChild(node, visit);
   }
 
   visit(sourceFile);
-  return found;
+  return declarations
+    .map((decl) => (decl.endsWith(';') ? decl : `${decl};`))
+    .join('\n');
+}
+
+// Matches either a directive naming `no-restricted-imports` or a blanket
+// `eslint-disable` / `eslint-disable-next-line` / `eslint-disable-line` without a rule id.
+const MAY_DISABLE_RESTRICTED_IMPORTS_RE =
+  /no-restricted-imports|eslint-disable(?:-(?:next-)?line)?[ \t]*(?:\*\/|\r?\n|$|--)/;
+
+async function hasRestrictedCoreBarrelImport(eslint, sourceText, filePath) {
+  const probeFile = resolve(
+    REPO_ROOT,
+    filePath.endsWith('.tsx')
+      ? 'packages/cli/src/__barrel-freshness-probe__.tsx'
+      : 'packages/cli/src/__barrel-freshness-probe__.ts',
+  );
+  // Fall back to full source when a directive could suppress no-restricted-imports
+  // so inline or file-level disables preserve exact full-file ESLint behavior.
+  const textToLint = MAY_DISABLE_RESTRICTED_IMPORTS_RE.test(sourceText)
+    ? sourceText
+    : extractCoreBarrelDeclarations(sourceText, filePath);
+  if (!textToLint) return false;
+  const results = await eslint.lintText(`${textToLint}\n`, {
+    filePath: probeFile,
+  });
+  return results.some((r) =>
+    r.messages.some(
+      (m) => m.ruleId === '@typescript-eslint/no-restricted-imports',
+    ),
+  );
 }
 
 describe('core root barrel flat-config integration', () => {
@@ -228,7 +229,7 @@ describe('core root barrel flat-config integration', () => {
     expect(duplicates).toEqual([]);
   });
 
-  it('matches real ESLint no-restricted-imports across import and export forms', async () => {
+  it('matches full-file ESLint no-restricted-imports across import and export forms', async () => {
     const eslint = new ESLint({
       cwd: REPO_ROOT,
       overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
@@ -285,9 +286,19 @@ describe('core root barrel flat-config integration', () => {
       ],
       ['export * from', "export * from '@qwen-code/qwen-code-core';\n", true],
       [
+        'export * as ns from',
+        "export * as core from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
         'export type * from',
         "export type * from '@qwen-code/qwen-code-core';\n",
-        true,
+        false,
+      ],
+      [
+        'export type * as ns from',
+        "export type * as core from '@qwen-code/qwen-code-core';\n",
+        false,
       ],
       ['export {} from', "export {} from '@qwen-code/qwen-code-core';\n", true],
       [
@@ -306,6 +317,41 @@ describe('core root barrel flat-config integration', () => {
         false,
       ],
       [
+        'import equals require',
+        "import core = require('@qwen-code/qwen-code-core');\n",
+        true,
+      ],
+      [
+        'import type equals require',
+        "import type core = require('@qwen-code/qwen-code-core');\n",
+        false,
+      ],
+      [
+        'export import equals require',
+        "export import core = require('@qwen-code/qwen-code-core');\n",
+        true,
+      ],
+      [
+        'inline eslint-disable comment',
+        "// eslint-disable-next-line @typescript-eslint/no-restricted-imports\nimport { Storage } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'blanket eslint-disable comment',
+        "/* eslint-disable */\nimport { Storage } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'blanket eslint-disable-next-line with reason',
+        "// eslint-disable-next-line -- intentional\nimport { Storage } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'unrelated eslint-disable-next-line comment',
+        "// eslint-disable-next-line no-console\nimport { Storage } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
         'dynamic import()',
         "export const load = () => import('@qwen-code/qwen-code-core');\n",
         false,
@@ -322,33 +368,43 @@ describe('core root barrel flat-config integration', () => {
       ],
     ];
 
-    const lintResults = await Promise.all(
+    const fullFileResults = await Promise.all(
       samples.map(([, code]) => eslint.lintText(code, { filePath: cliFile })),
     );
 
     for (let i = 0; i < samples.length; i++) {
       const [label, code, expected] = samples[i];
-      const eslintFlagged = lintResults[i].some((r) =>
+      const fullFileFlagged = fullFileResults[i].some((r) =>
         r.messages.some(
           (m) => m.ruleId === '@typescript-eslint/no-restricted-imports',
         ),
       );
-      expect(eslintFlagged, `ESLint verdict for ${label}`).toBe(expected);
+      expect(fullFileFlagged, `ESLint verdict for ${label}`).toBe(expected);
       expect(
-        hasRestrictedCoreBarrelImport(code, cliFile),
-        `AST verdict for ${label}`,
-      ).toBe(eslintFlagged);
+        await hasRestrictedCoreBarrelImport(eslint, code, cliFile),
+        `extractor+ESLint verdict for ${label}`,
+      ).toBe(fullFileFlagged);
     }
   });
 
-  it('drops migrated files from the legacy allowlist once they no longer import core root values', () => {
-    const stale = legacyCoreBarrelImports.filter((file) => {
-      const fullPath = resolve(REPO_ROOT, file);
-      return (
-        existsSync(fullPath) &&
-        !hasRestrictedCoreBarrelImport(readFileSync(fullPath, 'utf8'), fullPath)
-      );
+  it('drops migrated files from the legacy allowlist once they no longer import core root values', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === '@typescript-eslint/no-restricted-imports',
     });
+    const stale = [];
+    for (const file of legacyCoreBarrelImports) {
+      const fullPath = resolve(REPO_ROOT, file);
+      if (!existsSync(fullPath)) continue;
+      const sourceText = readFileSync(fullPath, 'utf8');
+      if (
+        !(await hasRestrictedCoreBarrelImport(eslint, sourceText, fullPath))
+      ) {
+        stale.push(file);
+      }
+    }
     expect(stale).toEqual([]);
   });
 });

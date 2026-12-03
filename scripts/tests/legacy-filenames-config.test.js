@@ -5,7 +5,7 @@
  */
 
 import { readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ESLint } from 'eslint';
@@ -13,22 +13,30 @@ import { legacyFilenames } from '../../eslint.legacy-filenames.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const SCOPED_ROOTS = ['packages/core/src', 'packages/cli/src'];
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'generated', 'locales']);
+// Matches eslint.config.js global ignores that can fall under packages/{core,cli}/src.
+const SKIP_DIR_NAMES = new Set(['node_modules', 'dist']);
+const GLOBALLY_IGNORED_PREFIXES = [
+  'packages/core/src/skills/bundled/browser-use/runtime/',
+];
 const KEBAB_CASE_RE =
   /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
 const FORBIDDEN_ENTRY_CHARS_RE = /[/*?[\]{}\\]/;
 
 function collectTsBasenames(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name)) continue;
+    if (SKIP_DIR_NAMES.has(entry.name)) continue;
     const fullPath = join(dir, entry.name);
+    const relPath = relative(REPO_ROOT, fullPath).split(sep).join('/');
+    if (
+      GLOBALLY_IGNORED_PREFIXES.some((prefix) =>
+        `${relPath}/`.startsWith(prefix),
+      )
+    ) {
+      continue;
+    }
     if (entry.isDirectory()) {
       collectTsBasenames(fullPath, out);
-    } else if (
-      entry.isFile() &&
-      entry.name.endsWith('.ts') &&
-      !entry.name.endsWith('.generated.ts')
-    ) {
+    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
       out.push(entry.name);
     }
   }
