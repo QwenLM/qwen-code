@@ -216,6 +216,7 @@ const selected = () =>
   ({
     workspaceId: 'workspace',
     workspaceCwd: '/selected',
+    sessionRuntimeBaseDir: '/selected-runtime',
     generationGuard: createWorkspaceGenerationGuard(),
   }) as WorkspaceRuntime;
 
@@ -259,6 +260,7 @@ it('connects without a provider and remembers the connection', async () => {
       workspaceId: 'ws_1',
       enrollmentToken: 'fresh-token',
       allowHttp: false,
+      sessionRuntimeBaseDir: '/selected-runtime',
     }),
   );
   expect(saveConnection).toHaveBeenCalledWith({

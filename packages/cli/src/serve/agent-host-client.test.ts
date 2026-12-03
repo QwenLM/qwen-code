@@ -191,6 +191,7 @@ function fakeCoordinator(queue: HostTurnAssignment[]) {
 async function withHost(
   coordinator: ReturnType<typeof fakeCoordinator>,
   body: (workspaceCwd: string) => Promise<void>,
+  options: { sessionRuntimeBaseDir?: string } = {},
 ) {
   const qwenHome = await fs.mkdtemp(path.join(os.tmpdir(), 'host-v2-'));
   vi.stubEnv('QWEN_HOME', qwenHome);
@@ -205,6 +206,9 @@ async function withHost(
       ...target,
       bridge: {} as AcpSessionBridge,
       enrollmentToken: 'join-token',
+      ...(options.sessionRuntimeBaseDir
+        ? { sessionRuntimeBaseDir: options.sessionRuntimeBaseDir }
+        : {}),
     });
     await body(qwenHome);
   } finally {
@@ -476,6 +480,41 @@ it('writes remote Qwen turn bindings under the workspace runtime dir', async () 
     dirDuringWrite = undefined;
     await settleRemoteQwenTurn(workspaceCwd, hostTurn, sessionRuntimeBaseDir);
     expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
+  } finally {
+    writeMock.mockImplementation(
+      async () => ({}) as Awaited<ReturnType<typeof updateSessionAgents>>,
+    );
+  }
+});
+
+it('scopes remote Qwen turn bindings to the runtime dir through the connection', async () => {
+  let dirDuringWrite: string | undefined;
+  const writeMock = vi.mocked(updateSessionAgents);
+  writeMock.mockImplementation(async () => {
+    dirDuringWrite = Storage.getRuntimeBaseDir();
+    return {} as Awaited<ReturnType<typeof updateSessionAgents>>;
+  });
+  try {
+    const sessionRuntimeBaseDir = path.join(os.tmpdir(), 'host-runtime-dir');
+    const coordinator = fakeCoordinator([
+      assignment('run-1', { program: 'qwen' }),
+    ]);
+    getAdapter.mockReturnValue({
+      program: 'qwen',
+      async runTurn() {
+        return { status: 'completed', outputText: 'ok' };
+      },
+    });
+    await withHost(
+      coordinator,
+      async () => {
+        await vi.waitFor(() => expect(coordinator.results).toHaveLength(1), {
+          timeout: 5_000,
+        });
+        expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
+      },
+      { sessionRuntimeBaseDir },
+    );
   } finally {
     writeMock.mockImplementation(
       async () => ({}) as Awaited<ReturnType<typeof updateSessionAgents>>,
