@@ -224,6 +224,24 @@ describe('ChatRecordingService - list title sidecar', () => {
       label: 'Deployment checklist',
     },
     {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: 'deployment-checklist', serialized: tagExpansion },
+      label: 'deployment-checklist',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: 'deployment-checklist', value: tagExpansion },
+      label: 'deployment-checklist',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: '', serialized: tagExpansion },
+      label: tagExpansion,
+    },
+    {
       expansion: sessionReference,
       suffix: '',
       reference: {

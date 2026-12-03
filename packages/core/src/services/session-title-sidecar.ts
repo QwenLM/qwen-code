@@ -75,10 +75,12 @@ export function firstPromptLabelText(record: ChatRecord): string {
     }
     const displayLabel = typeof label === 'string' ? label.trim() : '';
     const displayValue = typeof value === 'string' ? value.trim() : '';
-    parts.push(
-      prompt.slice(cursor, start),
-      displayLabel || (displayValue === text ? '' : displayValue),
-    );
+    const tagTitle =
+      displayLabel ||
+      (displayValue !== text.trim() ? displayValue : '') ||
+      id.trim() ||
+      text;
+    parts.push(prompt.slice(cursor, start), tagTitle);
     cursor = end;
   }
   if (cursor === 0) return prompt;
