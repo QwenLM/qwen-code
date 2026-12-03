@@ -1,0 +1,1117 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CONTEXT,
+  SIGNAL_WORKFLOW,
+  approvers,
+  changesSignal,
+  evaluate,
+  isExcludedBot,
+  parseSignalTitle,
+  readPermission,
+  resolvePrNumber,
+  runGate,
+  runMergeGroup,
+} from './approval-gate.mjs';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const HEAD = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const OLD = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const QUEUE_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
+
+const review = (login, state, commitId = HEAD, type = 'User') => ({
+  user: { login, type },
+  state,
+  commit_id: commitId,
+});
+
+function extractFoldedScalar(yaml, keyRegex) {
+  const lines = yaml.split('\n');
+  const matches = lines
+    .map((line, index) => (keyRegex.test(line) ? index : -1))
+    .filter((index) => index !== -1);
+  assert.equal(
+    matches.length,
+    1,
+    `expected unique folded scalar matching ${keyRegex}, found ${matches.length}`,
+  );
+  const start = matches[0];
+  const keyIndent = lines[start].match(/^ */)[0].length;
+  const body = [];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '') break;
+    const indent = line.match(/^ */)[0].length;
+    if (indent <= keyIndent) break;
+    body.push(line.trim());
+  }
+  return body.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractIndentedMap(yaml, keyRegex) {
+  const lines = yaml.split('\n');
+  const matches = lines
+    .map((line, index) => (keyRegex.test(line) ? index : -1))
+    .filter((index) => index !== -1);
+  assert.equal(
+    matches.length,
+    1,
+    `expected unique map matching ${keyRegex}, found ${matches.length}`,
+  );
+  const start = matches[0];
+  const keyIndent = lines[start].match(/^ */)[0].length;
+  const entries = {};
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const indent = line.match(/^ */)[0].length;
+    if (indent <= keyIndent) break;
+    const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(trimmed);
+    if (match) entries[match[1]] = match[2];
+  }
+  return entries;
+}
+
+describe('isExcludedBot', () => {
+  it('excludes qwen-*-bot accounts and GitHub Bots', () => {
+    for (const user of [
+      { login: 'qwen-code-review-bot', type: 'User' },
+      { login: 'qwen-code-dev-bot', type: 'User' },
+      { login: 'qwen-code-ci-bot', type: 'User' },
+      { login: 'qwen-bot', type: 'User' },
+      { login: 'Qwen-Release-Bot', type: 'User' },
+      { login: 'dependabot[bot]', type: 'Bot' },
+      { login: 'copilot-pull-request-reviewer[bot]', type: 'Bot' },
+      { login: 'some-github-app', type: 'Bot' },
+      { login: 'custom-app[bot]' },
+    ]) {
+      assert.equal(isExcludedBot(user), true, JSON.stringify(user));
+    }
+  });
+
+  it('keeps humans and non-qwen User accounts', () => {
+    for (const user of [
+      { login: 'wenshao', type: 'User' },
+      { login: 'yiliang114', type: 'User' },
+      { login: 'rockybot2026', type: 'User' },
+      { login: 'qwen-developer', type: 'User' },
+      { login: 'my-qwen-code-bot', type: 'User' },
+      null,
+      {},
+    ]) {
+      assert.equal(isExcludedBot(user), false, JSON.stringify(user));
+    }
+  });
+});
+
+describe('resolvePrNumber & parseSignalTitle', () => {
+  it('parses exact signal titles and rejects malformed ones', () => {
+    assert.equal(parseSignalTitle('Approval gate #18864'), '18864');
+    assert.equal(parseSignalTitle('Approval gate #1'), '1');
+    for (const bad of [
+      '',
+      'Approval gate #0',
+      'Approval gate #01',
+      'Approval gate #18864 extra',
+      'prefix Approval gate #18864',
+      'Approval gate #18864\n',
+    ]) {
+      assert.equal(parseSignalTitle(bad), null, bad);
+    }
+  });
+
+  it('resolves PR numbers from CLI arg, workflow events, and legacy workflow_run fallback', () => {
+    assert.equal(resolvePrNumber({ argPr: '42' }), '42');
+    assert.equal(
+      resolvePrNumber({ eventName: 'pull_request_target', eventPr: '101' }),
+      '101',
+    );
+    assert.equal(
+      resolvePrNumber({ eventName: 'workflow_dispatch', dispatchPr: '202' }),
+      '202',
+    );
+    assert.equal(
+      resolvePrNumber({
+        eventName: 'workflow_run',
+        signalTitle: 'Approval gate #303',
+      }),
+      '303',
+    );
+    assert.equal(
+      resolvePrNumber({
+        eventName: 'workflow_run',
+        signalTitle: 'feat: legacy signal branch commit subject',
+        workflowRunPr: '404',
+      }),
+      '404',
+    );
+    assert.throws(() => resolvePrNumber({ argPr: '0' }), /Invalid PR number/);
+    assert.throws(
+      () => resolvePrNumber({ eventName: 'workflow_dispatch', dispatchPr: '' }),
+      /Invalid PR number/,
+    );
+    assert.throws(
+      () =>
+        resolvePrNumber({
+          eventName: 'workflow_run',
+          signalTitle: 'wrong title',
+        }),
+      /Unexpected signal title/,
+    );
+    assert.throws(
+      () => resolvePrNumber({ eventName: 'push' }),
+      /Unsupported event/,
+    );
+  });
+});
+
+describe('approvers', () => {
+  it('uses each reviewer latest decisive review on the current head', () => {
+    const reviews = [
+      review('alice', 'APPROVED', OLD),
+      review('bob', 'CHANGES_REQUESTED', HEAD),
+      review('bob', 'APPROVED', HEAD),
+      review('bob', 'COMMENTED', HEAD),
+      review('bob', 'PENDING', HEAD),
+      review('carol', 'APPROVED', HEAD),
+      review('carol', 'CHANGES_REQUESTED', HEAD),
+      review('dave', 'APPROVED', HEAD),
+      review('dave', 'DISMISSED', HEAD),
+      review('Eve', 'APPROVED', HEAD),
+      review('eve', 'CHANGES_REQUESTED', HEAD),
+      { user: null, state: 'APPROVED', commit_id: HEAD },
+    ];
+    assert.deepEqual(approvers(reviews, HEAD, 'author'), ['bob']);
+    assert.deepEqual(approvers([review('bob', 'APPROVED', '')], ''), []);
+  });
+
+  it('orders decisive reviews by submitted_at when a pending draft finishes after a quick review', () => {
+    const crAfterApprove = [
+      {
+        ...review('alice', 'CHANGES_REQUESTED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('alice', 'APPROVED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(crAfterApprove, HEAD, 'author'), []);
+
+    const approveAfterCr = [
+      {
+        ...review('bob', 'APPROVED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('bob', 'CHANGES_REQUESTED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(approveAfterCr, HEAD, 'author'), ['bob']);
+
+    const dismissedAfterApprove = [
+      {
+        ...review('carol', 'DISMISSED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('carol', 'APPROVED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(dismissedAfterApprove, HEAD, 'author'), []);
+  });
+
+  it('excludes PR author and bots while keeping non-qwen User accounts', () => {
+    const reviews = [
+      review('author', 'APPROVED', HEAD),
+      review('Author', 'APPROVED', HEAD),
+      review('qwen-code-review-bot', 'APPROVED', HEAD),
+      review('qwen-code-dev-bot', 'APPROVED', HEAD),
+      review('qwen-code-ci-bot', 'APPROVED', HEAD),
+      review('dependabot[bot]', 'APPROVED', HEAD, 'Bot'),
+      review('rockybot2026', 'APPROVED', HEAD),
+      review('wenshao', 'APPROVED', HEAD),
+    ];
+    assert.deepEqual(approvers(reviews, HEAD, 'author'), [
+      'rockybot2026',
+      'wenshao',
+    ]);
+  });
+});
+
+describe('evaluate & changesSignal', () => {
+  it('requires at least one non-bot approval', () => {
+    assert.deepEqual(evaluate([]), {
+      ok: false,
+      summary: '0/1 non-bot approvals',
+    });
+    assert.deepEqual(evaluate(['wenshao']), {
+      ok: true,
+      summary: '1/1 non-bot approvals',
+    });
+    assert.deepEqual(evaluate(['wenshao', 'yiliang114']), {
+      ok: true,
+      summary: '2/1 non-bot approvals',
+    });
+  });
+
+  it('flags additions, edits, deletions and renames of the signal workflow only', () => {
+    assert.equal(
+      changesSignal([{ filename: '.github/workflows/ci.yml' }]),
+      false,
+    );
+    assert.equal(
+      changesSignal([
+        { filename: 'packages/qwen/src/main.ts' },
+        { filename: '.github/workflows/approval-gate.yml' },
+      ]),
+      false,
+    );
+    assert.equal(changesSignal([{ filename: SIGNAL_WORKFLOW }]), true);
+    assert.equal(
+      changesSignal([
+        {
+          filename: '.github/workflows/other.yml',
+          previous_filename: SIGNAL_WORKFLOW,
+        },
+      ]),
+      true,
+    );
+  });
+});
+
+describe('readPermission', () => {
+  it('returns none without retrying on HTTP 404', () => {
+    let calls = 0;
+    const perm = readPermission({
+      repo: 'QwenLM/qwen-code',
+      login: 'ghost',
+      permissionToken: 'pat',
+      sleep: () => {
+        throw new Error('must not retry 404');
+      },
+      gh: () => {
+        calls += 1;
+        const err = new Error('Command failed');
+        err.stderr = 'gh: ghost is not a user (HTTP 404)';
+        throw err;
+      },
+    });
+    assert.equal(perm, 'none');
+    assert.equal(calls, 1);
+  });
+
+  it('retries transient failures up to three attempts', () => {
+    let calls = 0;
+    const sleeps = [];
+    const perm = readPermission({
+      repo: 'QwenLM/qwen-code',
+      login: 'wenshao',
+      permissionToken: 'pat',
+      sleep: (ms) => sleeps.push(ms),
+      gh: () => {
+        calls += 1;
+        if (calls < 3) throw new Error('HTTP 502 Bad Gateway');
+        return 'admin';
+      },
+    });
+    assert.equal(perm, 'admin');
+    assert.equal(calls, 3);
+    assert.deepEqual(sleeps, [2000, 2000]);
+  });
+
+  it('throws after three consecutive transient failures', () => {
+    let calls = 0;
+    assert.throws(
+      () =>
+        readPermission({
+          repo: 'QwenLM/qwen-code',
+          login: 'wenshao',
+          permissionToken: 'pat',
+          sleep: () => {},
+          gh: () => {
+            calls += 1;
+            throw new Error('HTTP 503 Service Unavailable');
+          },
+        }),
+      /503/,
+    );
+    assert.equal(calls, 3);
+  });
+});
+
+describe('runMergeGroup', () => {
+  it('posts success on a valid merge_group head SHA, retries transient status errors, and rejects malformed inputs', () => {
+    const calls = [];
+    let attempts = 0;
+    const res = runMergeGroup({
+      repo: 'QwenLM/qwen-code',
+      headSha: HEAD,
+      sleep: () => {},
+      gh: (args, token) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('HTTP 502 Bad Gateway');
+        calls.push({ args, token });
+        return '{}';
+      },
+      log: () => {},
+    });
+    assert.equal(attempts, 2);
+    assert.equal(res.state, 'success');
+    assert.equal(res.description, 'Approved before entering merge queue');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].token, undefined);
+    assert.ok(
+      calls[0].args.includes(`repos/QwenLM/qwen-code/statuses/${HEAD}`),
+    );
+    assert.ok(calls[0].args.includes('state=success'));
+
+    assert.throws(
+      () => runMergeGroup({ repo: 'bad', headSha: HEAD, gh: () => '{}' }),
+      /usage:/,
+    );
+    assert.throws(
+      () =>
+        runMergeGroup({
+          repo: 'QwenLM/qwen-code',
+          headSha: 'short',
+          gh: () => '{}',
+        }),
+      /Invalid merge_group head SHA/,
+    );
+  });
+});
+
+describe('runGate', () => {
+  function makeFixture({
+    pullState = 'open',
+    author = 'contributor',
+    changedFiles,
+    files = [{ filename: 'packages/core/src/index.ts' }],
+    filePages,
+    reviews = [],
+    reviewPages,
+    permissions = {},
+    failOn = null,
+    failPullTimes = 0,
+    failPullStatus = 502,
+    failFilesTimes = 0,
+    failReviewsTimes = 0,
+  } = {}) {
+    const effectiveFilePages = filePages ?? [files];
+    const effectiveReviewPages = reviewPages ?? [reviews];
+    const effectiveChangedFiles =
+      changedFiles ?? effectiveFilePages.flat().length;
+    const statuses = [];
+    const permissionCalls = [];
+    const statusTokens = [];
+    let pullCalls = 0;
+    let filesCalls = 0;
+    let reviewsCalls = 0;
+    const gh = (args, token) => {
+      const endpoint = args.find((a) => a.startsWith('repos/'));
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+        pullCalls += 1;
+        if (pullCalls <= failPullTimes) {
+          const err = new Error(
+            `HTTP ${failPullStatus} on pull attempt ${pullCalls}`,
+          );
+          err.stderr = `gh: pull error (HTTP ${failPullStatus})`;
+          throw err;
+        }
+        return JSON.stringify({
+          state: pullState,
+          head: { sha: HEAD },
+          user: { login: author },
+          changed_files: effectiveChangedFiles,
+        });
+      }
+      if (failOn && endpoint?.includes(failOn)) {
+        throw new Error(`boom on ${endpoint}`);
+      }
+      const statusMatch =
+        /^repos\/QwenLM\/qwen-code\/statuses\/([0-9a-f]{40})$/.exec(
+          endpoint ?? '',
+        );
+      if (statusMatch) {
+        const state = args
+          .find((a) => a.startsWith('state='))
+          .slice('state='.length);
+        const context = args
+          .find((a) => a.startsWith('context='))
+          .slice('context='.length);
+        const description = args
+          .find((a) => a.startsWith('description='))
+          .slice('description='.length);
+        statuses.push({ sha: statusMatch[1], state, context, description });
+        statusTokens.push(token);
+        return '{}';
+      }
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files?per_page=100') {
+        filesCalls += 1;
+        if (filesCalls <= failFilesTimes) {
+          throw new Error(`HTTP 502 on files attempt ${filesCalls}`);
+        }
+        return JSON.stringify(effectiveFilePages);
+      }
+      if (
+        endpoint === 'repos/QwenLM/qwen-code/pulls/123/reviews?per_page=100'
+      ) {
+        reviewsCalls += 1;
+        if (reviewsCalls <= failReviewsTimes) {
+          throw new Error(`HTTP 502 on reviews attempt ${reviewsCalls}`);
+        }
+        return JSON.stringify(effectiveReviewPages);
+      }
+      const permMatch =
+        /^repos\/QwenLM\/qwen-code\/collaborators\/([^/]+)\/permission$/.exec(
+          endpoint ?? '',
+        );
+      if (permMatch) {
+        const login = decodeURIComponent(permMatch[1]);
+        permissionCalls.push({ login, token, args });
+        const value = permissions[login];
+        if (value === 404) {
+          const err = new Error('not found');
+          err.stderr = `gh: ${login} is not a user (HTTP 404)`;
+          throw err;
+        }
+        const role = value ?? 'read';
+        const jqIdx = args.indexOf('--jq');
+        if (jqIdx !== -1 && args[jqIdx + 1] === '.permission') {
+          return role;
+        }
+        return JSON.stringify({ permission: role });
+      }
+      throw new Error(`Unexpected gh call: ${args.join(' ')}`);
+    };
+    return {
+      gh,
+      statuses,
+      permissionCalls,
+      statusTokens,
+      getPullCalls: () => pullCalls,
+      getFilesCalls: () => filesCalls,
+      getReviewsCalls: () => reviewsCalls,
+    };
+  }
+
+  it('rejects malformed repo arguments and invalid head SHAs', () => {
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'not-a-repo',
+          pr: '123',
+          permissionToken: 'pat',
+          gh: () => {
+            throw new Error('should not call gh');
+          },
+          log: () => {},
+        }),
+      /usage:/,
+    );
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          permissionToken: 'pat',
+          gh: () =>
+            JSON.stringify({
+              state: 'open',
+              head: { sha: 'not-a-sha' },
+              user: { login: 'author' },
+              changed_files: 1,
+            }),
+          log: () => {},
+        }),
+      /Invalid PR head SHA/,
+    );
+  });
+
+  it('skips closed PRs without posting a status', () => {
+    const { gh, statuses } = makeFixture({ pullState: 'closed' });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      eventHeadSha: HEAD,
+      permissionToken: 'pat',
+      gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.skipped, true);
+    assert.deepEqual(statuses, []);
+  });
+
+  it('retries transient pull, files, and reviews lookup failures and recovers automatically', () => {
+    const { gh, statuses, getPullCalls, getFilesCalls, getReviewsCalls } =
+      makeFixture({
+        failPullTimes: 2,
+        failFilesTimes: 2,
+        failReviewsTimes: 2,
+        reviews: [review('maintainer', 'APPROVED')],
+        permissions: { maintainer: 'write' },
+      });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      eventHeadSha: OLD,
+      permissionToken: 'pat',
+      gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(getPullCalls(), 3);
+    assert.equal(getFilesCalls(), 3);
+    assert.equal(getReviewsCalls(), 3);
+    assert.equal(res.state, 'success');
+    assert.deepEqual(statuses, [
+      {
+        sha: HEAD,
+        state: 'pending',
+        context: CONTEXT,
+        description: 'Evaluating approvals',
+      },
+      {
+        sha: HEAD,
+        state: 'success',
+        context: CONTEXT,
+        description: '1/1 non-bot approvals',
+      },
+    ]);
+  });
+
+  it('clears stale success on eventHeadSha when the first PR lookup fails all retries, but not on HTTP 404', () => {
+    const serverErr = makeFixture({ failPullTimes: 3, failPullStatus: 502 });
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          eventHeadSha: OLD,
+          permissionToken: 'pat',
+          gh: serverErr.gh,
+          sleep: () => {},
+          log: () => {},
+        }),
+      /HTTP 502 on pull attempt 3/,
+    );
+    assert.equal(serverErr.getPullCalls(), 3);
+    assert.deepEqual(serverErr.statuses, [
+      {
+        sha: OLD,
+        state: 'pending',
+        context: CONTEXT,
+        description: 'Evaluating approvals (PR lookup failed)',
+      },
+    ]);
+
+    const notFound = makeFixture({ failPullTimes: 3, failPullStatus: 404 });
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          eventHeadSha: HEAD,
+          permissionToken: 'pat',
+          gh: notFound.gh,
+          sleep: () => {},
+          log: () => {},
+        }),
+      /HTTP 404 on pull attempt 1/,
+    );
+    assert.equal(notFound.getPullCalls(), 1);
+    assert.deepEqual(notFound.statuses, []);
+  });
+
+  it('posts pending first so a later lookup failure never preserves a stale success', () => {
+    const { gh, statuses } = makeFixture({ failOn: '/reviews' });
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          permissionToken: 'pat',
+          gh,
+          sleep: () => {},
+          log: () => {},
+        }),
+      /boom on/,
+    );
+    assert.deepEqual(statuses, [
+      {
+        sha: HEAD,
+        state: 'pending',
+        context: CONTEXT,
+        description: 'Evaluating approvals',
+      },
+    ]);
+  });
+
+  it('fails closed after posting pending when PERMISSION_TOKEN is empty', () => {
+    const { gh, statuses } = makeFixture();
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          permissionToken: '',
+          gh,
+          sleep: () => {},
+          log: () => {},
+        }),
+      /PERMISSION_TOKEN/,
+    );
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0].state, 'pending');
+  });
+
+  it('passes PR author into approvers so a write-access author cannot self-approve', () => {
+    const { gh, statuses, permissionCalls } = makeFixture({
+      author: 'maintainer',
+      reviews: [review('maintainer', 'APPROVED')],
+      permissions: { maintainer: 'admin' },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat-secret',
+      gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'pending');
+    assert.equal(res.description, '0/1 non-bot approvals');
+    assert.deepEqual(permissionCalls, []);
+    assert.equal(statuses.at(-1).state, 'pending');
+  });
+
+  it('rejects bot-only and read-only approvals without querying bot permissions', () => {
+    const { gh, statuses, permissionCalls } = makeFixture({
+      reviews: [
+        review('qwen-code-review-bot', 'APPROVED'),
+        review('qwen-code-dev-bot', 'APPROVED'),
+        review('qwen-code-ci-bot', 'APPROVED'),
+        review('dependabot[bot]', 'APPROVED', HEAD, 'Bot'),
+        review('external-reader', 'APPROVED'),
+      ],
+      permissions: { 'external-reader': 'read' },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat-secret',
+      gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'pending');
+    assert.equal(res.description, '0/1 non-bot approvals');
+    assert.equal(permissionCalls.length, 1);
+    assert.equal(permissionCalls[0].login, 'external-reader');
+    assert.equal(permissionCalls[0].token, 'pat-secret');
+    assert.ok(permissionCalls[0].args.includes('--jq'));
+    assert.ok(permissionCalls[0].args.includes('.permission'));
+    assert.equal(statuses.at(-1).state, 'pending');
+  });
+
+  it('accepts write, maintain, and admin non-bot approvals on PR head even when eventHeadSha differs', () => {
+    for (const perm of ['write', 'maintain', 'admin']) {
+      const { gh, statuses, permissionCalls, statusTokens } = makeFixture({
+        reviews: [
+          review('ghost', 'APPROVED'),
+          review('qwen-code-review-bot', 'APPROVED'),
+          review('reviewer', 'APPROVED'),
+        ],
+        permissions: { ghost: 404, reviewer: perm },
+      });
+      const res = runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        eventHeadSha: OLD,
+        permissionToken: 'pat-secret',
+        gh,
+        sleep: () => {},
+        log: () => {},
+      });
+      assert.equal(res.state, 'success', perm);
+      assert.equal(res.description, '1/1 non-bot approvals', perm);
+      assert.deepEqual(res.counted, ['reviewer'], perm);
+      assert.deepEqual(
+        permissionCalls.map((c) => c.login),
+        ['ghost', 'reviewer'],
+        perm,
+      );
+      // Status calls use default token (GH_TOKEN), never PERMISSION_TOKEN.
+      assert.deepEqual(statusTokens, [undefined, undefined], perm);
+      assert.deepEqual(statuses, [
+        {
+          sha: HEAD,
+          state: 'pending',
+          context: CONTEXT,
+          description: 'Evaluating approvals',
+        },
+        {
+          sha: HEAD,
+          state: 'success',
+          context: CONTEXT,
+          description: '1/1 non-bot approvals',
+        },
+      ]);
+    }
+  });
+
+  it('flattens multi-page files and reviews responses from --paginate --slurp', () => {
+    // Page 2 revokes Page 1's approval -> must end pending, not success.
+    const revokedOnPage2 = makeFixture({
+      filePages: [[{ filename: 'a.ts' }], [{ filename: 'b.ts' }]],
+      reviewPages: [
+        [review('wenshao', 'APPROVED')],
+        [review('wenshao', 'CHANGES_REQUESTED')],
+      ],
+      permissions: { wenshao: 'admin' },
+    });
+    const revokedRes = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: revokedOnPage2.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(revokedRes.state, 'pending');
+    assert.equal(revokedRes.description, '0/1 non-bot approvals');
+
+    // Page 2 carries the signal workflow edit -> must block even with approval on Page 2.
+    const signalOnPage2 = makeFixture({
+      filePages: [[{ filename: 'a.ts' }], [{ filename: SIGNAL_WORKFLOW }]],
+      reviewPages: [
+        [review('qwen-code-review-bot', 'APPROVED')],
+        [review('wenshao', 'APPROVED')],
+      ],
+      permissions: { wenshao: 'admin' },
+    });
+    const signalRes = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: signalOnPage2.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(signalRes.state, 'pending');
+    assert.equal(
+      signalRes.description,
+      'PR changes the approval-gate signal; needs an admin merge',
+    );
+
+    // Clean 2-page files and 2-page reviews with valid approval on Page 2 -> success.
+    const cleanMultiPage = makeFixture({
+      filePages: [[{ filename: 'a.ts' }], [{ filename: 'b.ts' }]],
+      reviewPages: [
+        [review('qwen-code-review-bot', 'APPROVED')],
+        [review('wenshao', 'APPROVED')],
+      ],
+      permissions: { wenshao: 'admin' },
+    });
+    const cleanRes = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: cleanMultiPage.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(cleanRes.state, 'success');
+    assert.equal(cleanRes.description, '1/1 non-bot approvals');
+  });
+
+  it('reports distinct pending reasons for signal-workflow edits vs truncated file listings', () => {
+    const signalFixture = makeFixture({
+      files: [{ filename: SIGNAL_WORKFLOW }],
+      changedFiles: 1,
+      reviews: [review('wenshao', 'APPROVED')],
+      permissions: { wenshao: 'admin' },
+    });
+    const signalRes = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: signalFixture.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(signalRes.state, 'pending');
+    assert.equal(
+      signalRes.description,
+      'PR changes the approval-gate signal; needs an admin merge',
+    );
+
+    const truncatedFixture = makeFixture({
+      files: [{ filename: 'a.ts' }],
+      changedFiles: 3001,
+      reviews: [review('wenshao', 'APPROVED')],
+      permissions: { wenshao: 'admin' },
+    });
+    const truncatedRes = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: truncatedFixture.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(truncatedRes.state, 'pending');
+    assert.equal(
+      truncatedRes.description,
+      'File listing incomplete (1/3001); needs an admin merge',
+    );
+  });
+});
+
+describe('CLI main() entrypoint', () => {
+  it('executes main() via subprocess for workflow_run and merge_group using workflow env vars', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'approval-gate-cli-'));
+    const logPath = join(dir, 'gh-calls.jsonl');
+    const stubScript = join(dir, 'gh-stub.mjs');
+    const scriptPath = join(repoRoot, '.github/scripts/approval-gate.mjs');
+    writeFileSync(
+      stubScript,
+      `import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, token: process.env.GH_TOKEN }) + '\\n');
+const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
+  console.log(JSON.stringify({ state: 'open', head: { sha: ${JSON.stringify(HEAD)} }, user: { login: 'author' }, changed_files: 1 }));
+} else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877/files?per_page=100') {
+  console.log(JSON.stringify([[{ filename: 'a.ts' }]]));
+} else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877/reviews?per_page=100') {
+  console.log(JSON.stringify([[{ user: { login: 'wenshao', type: 'User' }, state: 'APPROVED', commit_id: ${JSON.stringify(HEAD)} }]]));
+} else if (endpoint === 'repos/QwenLM/qwen-code/collaborators/wenshao/permission') {
+  const jqIdx = args.indexOf('--jq');
+  console.log(jqIdx !== -1 && args[jqIdx + 1] === '.permission' ? 'admin' : JSON.stringify({ permission: 'admin' }));
+} else if (/^repos\\/QwenLM\\/qwen-code\\/statuses\\/[0-9a-f]{40}$/.test(endpoint)) {
+  console.log('{}');
+} else {
+  console.error('unexpected endpoint: ' + endpoint);
+  process.exit(1);
+}
+`,
+    );
+    const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    const ghBin = join(dir, 'gh');
+    writeFileSync(
+      ghBin,
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(stubScript)} "$@"\n`,
+    );
+    chmodSync(ghBin, 0o755);
+    writeFileSync(
+      join(dir, 'gh.cmd'),
+      `@"${process.execPath}" "${stubScript}" %*\r\n`,
+    );
+
+    const runCli = (extraEnv) => {
+      writeFileSync(logPath, '');
+      execFileSync(process.execPath, [scriptPath, 'QwenLM/qwen-code'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${dir}${delimiter}${process.env.PATH ?? ''}`,
+          GH_TOKEN: 'wf-token',
+          PERMISSION_TOKEN: 'pat-token',
+          EVENT_NAME: '',
+          EVENT_PR: '',
+          EVENT_HEAD_SHA: '',
+          EVENT_WORKFLOW_RUN_PR: '',
+          DISPATCH_PR: '',
+          SIGNAL_TITLE: '',
+          ...extraEnv,
+        },
+      });
+      return readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+
+    try {
+      const wfCalls = runCli({
+        EVENT_NAME: 'workflow_run',
+        SIGNAL_TITLE: 'Approval gate #18877',
+        EVENT_HEAD_SHA: OLD,
+      });
+      const statusCalls = wfCalls.filter((c) =>
+        c.args.some((a) => a.startsWith('repos/QwenLM/qwen-code/statuses/')),
+      );
+      assert.equal(statusCalls.length, 2);
+      assert.ok(
+        statusCalls[0].args.includes(`repos/QwenLM/qwen-code/statuses/${HEAD}`),
+      );
+      assert.ok(statusCalls[0].args.includes('state=pending'));
+      assert.equal(statusCalls[0].token, 'wf-token');
+      assert.ok(
+        statusCalls[1].args.includes(`repos/QwenLM/qwen-code/statuses/${HEAD}`),
+      );
+      assert.ok(statusCalls[1].args.includes('state=success'));
+      assert.equal(statusCalls[1].token, 'wf-token');
+      const permCalls = wfCalls.filter((c) =>
+        c.args.some((a) => a.includes('/collaborators/wenshao/permission')),
+      );
+      assert.equal(permCalls.length, 1);
+      assert.equal(permCalls[0].token, 'pat-token');
+
+      const prTargetCalls = runCli({
+        EVENT_NAME: 'pull_request_target',
+        EVENT_PR: '18877',
+        EVENT_HEAD_SHA: HEAD,
+      });
+      const prStatusCalls = prTargetCalls.filter((c) =>
+        c.args.some((a) => a.startsWith('repos/QwenLM/qwen-code/statuses/')),
+      );
+      assert.equal(prStatusCalls.length, 2);
+      assert.ok(prStatusCalls[1].args.includes('state=success'));
+
+      const mgCalls = runCli({
+        EVENT_NAME: 'merge_group',
+        EVENT_HEAD_SHA: QUEUE_SHA,
+      });
+      assert.equal(mgCalls.length, 1);
+      assert.equal(mgCalls[0].token, 'wf-token');
+      assert.ok(
+        mgCalls[0].args.includes(
+          `repos/QwenLM/qwen-code/statuses/${QUEUE_SHA}`,
+        ),
+      );
+      assert.ok(mgCalls[0].args.includes('state=success'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('workflow wiring', () => {
+  const scriptSrc = readFileSync(
+    join(repoRoot, '.github/scripts/approval-gate.mjs'),
+    'utf8',
+  );
+  const signalYml = readFileSync(
+    join(repoRoot, '.github/workflows/approval-gate-signal.yml'),
+    'utf8',
+  );
+  const gateYml = readFileSync(
+    join(repoRoot, '.github/workflows/approval-gate.yml'),
+    'utf8',
+  );
+  const ciYml = readFileSync(
+    join(repoRoot, '.github/workflows/ci.yml'),
+    'utf8',
+  );
+
+  it('pins the signal run-name, permissions, and whole job if expression', () => {
+    const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
+    assert.equal(
+      runName,
+      'Approval gate #${{ github.event.pull_request.number }}',
+    );
+    assert.equal(
+      parseSignalTitle(
+        runName.replace('${{ github.event.pull_request.number }}', '18864'),
+      ),
+      '18864',
+    );
+    assert.match(signalYml, /^permissions:\s*\{\}$/m);
+    assert.match(signalYml, /^\s*runs-on:\s*'ubuntu-latest'$/m);
+    assert.equal(
+      extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
+      `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
+    );
+  });
+
+  it('pins approval-gate.yml permissions, concurrency structure, job if, checkout, and env contract', () => {
+    assert.match(gateYml, /- 'Approval gate signal'/);
+    assert.match(gateYml, /^\s*merge_group:\s*$/m);
+    assert.deepEqual(extractIndentedMap(gateYml, /^permissions:\s*$/), {
+      contents: "'read'",
+      'pull-requests': "'read'",
+      statuses: "'write'",
+    });
+    assert.match(
+      gateYml,
+      /ref: '\$\{\{ github\.event\.repository\.default_branch \}\}'/,
+    );
+    assert.match(gateYml, /sparse-checkout: '\.github\/scripts'/);
+    assert.match(gateYml, /persist-credentials: false/);
+    assert.match(gateYml, /runs-on: 'ubuntu-latest'/);
+    assert.match(gateYml, /cancel-in-progress: false/);
+
+    assert.equal(
+      extractFoldedScalar(gateYml, /^ {2}group:\s*>-\s*$/),
+      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('Approval gate #{0}', github.event.inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
+    );
+    assert.equal(
+      extractFoldedScalar(gateYml, /^ {4}if:\s*>-\s*$/),
+      `\${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') || github.event.workflow_run.pull_requests[0].number != null)) }}`,
+    );
+
+    const stepEnv = extractIndentedMap(gateYml, /^ {8}env:\s*$/);
+    const scriptEnvReads = [
+      ...new Set(
+        [...scriptSrc.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)].map(
+          (m) => m[1],
+        ),
+      ),
+    ].sort();
+    assert.deepEqual(Object.keys(stepEnv).sort(), scriptEnvReads);
+    assert.equal(stepEnv.GH_TOKEN, "'${{ github.token }}'");
+    assert.equal(stepEnv.PERMISSION_TOKEN, "'${{ secrets.CI_BOT_PAT }}'");
+    assert.equal(stepEnv.EVENT_NAME, "'${{ github.event_name }}'");
+    assert.equal(stepEnv.EVENT_PR, "'${{ github.event.pull_request.number }}'");
+    assert.equal(
+      stepEnv.EVENT_HEAD_SHA,
+      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'",
+    );
+    assert.equal(
+      stepEnv.EVENT_WORKFLOW_RUN_PR,
+      "'${{ github.event.workflow_run.pull_requests[0].number }}'",
+    );
+    assert.equal(stepEnv.DISPATCH_PR, "'${{ github.event.inputs.pr }}'");
+    assert.equal(
+      stepEnv.SIGNAL_TITLE,
+      "'${{ github.event.workflow_run.display_title }}'",
+    );
+  });
+
+  it('registers approval-gate.test.mjs in both HELPER_TESTS lists in ci.yml', () => {
+    for (const key of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+      const line = new RegExp(`^  ${key}:\\s*'([^']+)'$`, 'm').exec(ciYml)?.[1];
+      assert.ok(line, `missing ${key} in ci.yml`);
+      assert.ok(
+        line.split(/\s+/).includes('.github/scripts/approval-gate.test.mjs'),
+        `${key} must include .github/scripts/approval-gate.test.mjs`,
+      );
+    }
+  });
+});

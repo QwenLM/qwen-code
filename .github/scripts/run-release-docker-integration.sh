@@ -3,6 +3,8 @@ set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/apt-mirror-probe.sh"
+# shellcheck source=.github/scripts/docker-build-network.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/docker-build-network.sh"
 
 cleanup_release_containers() {
   if ! container_ids="$(timeout 30 docker ps -aq --filter "label=org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}" 2>/dev/null)"; then
@@ -159,6 +161,7 @@ if [ "$image_inspect_status" -ne 0 ]; then
   # uses (#16214) so a host whose default is throttled builds against a faster
   # endpoint; the always-cold builder cache is unchanged here (#16271).
   apply_apt_mirror
+  apply_docker_build_network
   # See e2e.yml: closing the lock descriptors in the child keeps a descendant
   # that outlives this job from holding the lock.
   if ! npm run build:sandbox -- -s --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-; then

@@ -1930,6 +1930,18 @@ describe('DaemonClient', () => {
   });
 
   describe('model configuration', () => {
+    it('requests image catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.imageModelConfigurations();
+      await client.workspaceById('secondary').imageModelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/image-models',
+        'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),
@@ -2892,6 +2904,47 @@ describe('DaemonClient', () => {
         [
           'GET',
           'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/42/files?cwd=%2Fwork%2Fsecondary&sessionId=sess-1',
+        ],
+      ]);
+    });
+
+    it('resolves a single PR reference over REST with optional worktree cwd and sessionId', async () => {
+      const resolved = {
+        v: 1 as const,
+        workspaceCwd: '/work/secondary',
+        status: 'pr' as const,
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'merged' as const,
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, resolved),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest(
+            '42',
+            '/work/secondary/.qwen/worktrees/wt-1',
+            'sess-1',
+          ),
+      ).resolves.toEqual(resolved);
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest('https://github.com/o/r/pull/42'),
+      ).resolves.toEqual(resolved);
+
+      expect(calls.map((call) => [call.method, call.url])).toEqual([
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=42&cwd=%2Fwork%2Fsecondary%2F.qwen%2Fworktrees%2Fwt-1&sessionId=sess-1',
+        ],
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42',
         ],
       ]);
     });
@@ -6661,6 +6714,44 @@ describe('DaemonClient', () => {
 
       expect(calls).toHaveLength(2);
       expect(calls[1]?.signal).toBeNull();
+    });
+  });
+
+  it('moves a session over REST when an ACP transport is configured', async () => {
+    const result = { sessionId: 'id/with/slash', workspaceCwd: '/work/target' };
+    const { fetch: restFetch, calls } = recordingFetch(() =>
+      jsonResponse(200, result),
+    );
+    const transport = new AcpHttpTransport(
+      'http://daemon',
+      'secret',
+      restFetch,
+    );
+    const transportFetch = vi
+      .spyOn(transport, 'fetch')
+      .mockResolvedValue(jsonResponse(404, { error: 'No ACP mapping' }));
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      transport,
+    });
+
+    await expect(
+      client.moveSession('id/with/slash', {
+        workspaceCwd: '/work/source',
+        targetCwd: '/work/target',
+      }),
+    ).resolves.toEqual(result);
+    expect(transportFetch).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/id%2Fwith%2Fslash/move',
+      headers: {
+        authorization: 'Bearer secret',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetCwd: '/work/target', cwd: '/work/source' }),
     });
   });
 
@@ -12555,7 +12646,7 @@ describe('DaemonClient', () => {
     });
 
     it('streams stateless workspace generation with the session envelope', async () => {
-      const { fetch } = recordingFetch(() =>
+      const { fetch, calls } = recordingFetch(() =>
         sseResponse(
           `data: ${JSON.stringify({ v: 1, type: 'started', requestId: 'request-1', model: 'qwen-plus', modelSource: 'fast' })}\n\n` +
             `data: ${JSON.stringify({ v: 1, type: 'delta', requestId: 'request-1', seq: 0, text: 'hello' })}\n\n` +
@@ -12592,7 +12683,68 @@ describe('DaemonClient', () => {
           modelSource: 'fast',
         },
       ]);
+      expect(calls.map(({ url, body }) => ({ url, body }))).toEqual([
+        {
+          url: 'http://daemon/workspace/generate',
+          body: JSON.stringify({ prompt: 'say hello' }),
+        },
+      ]);
     });
+
+    it('negotiates workspace generation options before sending them', async () => {
+      const { fetch, calls } = recordingFetch(({ url }) =>
+        url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: ['workspace_generation_options'] })
+          : sseResponse(
+              'data: {"v":1,"type":"done","requestId":"r","model":"fast","modelSource":"fast"}\n\n',
+            ),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const events = client.generateWorkspaceContent('say hello', {
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+        clientId: 'host',
+      });
+      await expect(events.next()).resolves.toMatchObject({
+        value: { type: 'done', modelSource: 'fast' },
+      });
+      await events.next();
+      expect(calls.map(({ url }) => url)).toEqual([
+        'http://daemon/capabilities',
+        'http://daemon/workspace/generate',
+      ]);
+      expect(calls[1]?.headers['x-qwen-client-id']).toBe('host');
+      expect(JSON.parse(calls[1]!.body!)).toEqual({
+        prompt: 'say hello',
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+      });
+    });
+
+    it.each([
+      { workspaceId: 'secondary' },
+      { modelPolicy: 'fast-only' as const },
+      { reasoningEffort: 'low' as const },
+    ])(
+      'refuses workspace generation options on older daemons',
+      async (options) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: ['workspace_generation'] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.generateWorkspaceContent('say hello', options).next(),
+        ).rejects.toMatchObject({
+          name: 'DaemonCapabilityMissingError',
+          capability: 'workspace_generation_options',
+        });
+        expect(calls.map(({ url }) => url)).toEqual([
+          'http://daemon/capabilities',
+        ]);
+      },
+    );
 
     it('keeps structured workspace agent generation compatible', async () => {
       const generated = {
@@ -12765,6 +12917,22 @@ describe('DaemonClient', () => {
       );
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    });
+
+    it('requests fresh model discovery only when explicitly requested', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { status: 'applied' }),
+      );
+      const workspace = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+      }).workspaceByCwd('/work');
+      await workspace.reloadModelProviders();
+      await workspace.reloadModelProviders({ refreshModels: true });
+      expect(JSON.parse(calls[0]!.body as string)).toEqual({});
+      expect(JSON.parse(calls[1]!.body as string)).toEqual({
+        refreshModels: true,
+      });
     });
 
     it('workspaceById and workspaceByCwd call workspace-qualified agents routes', async () => {

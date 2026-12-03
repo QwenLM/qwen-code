@@ -26,11 +26,16 @@ import { requireSettingsDefinition } from '../../../config/settings-validation.j
 import {
   buildSdkCommandSnapshot,
   buildSdkSkillSnapshot,
+  buildSkillManagementSnapshot,
+  readStableSkillCatalog,
+  withSkillCatalogDeadline,
 } from '../../../sdkCommandCatalog.js';
 import { normalizeProtocolError } from '../../support/protocolError.js';
 import type { ThreadCallContext } from '../contract/hostContext.js';
 import type {
   ThreadAppliedFlagSettings,
+  ThreadReloadSkillsResult,
+  ThreadSkillsDialog,
   ThreadProxyResult,
 } from '../contract/threadSessionTypes.js';
 import {
@@ -138,7 +143,7 @@ export async function applyFlagSettings(
       loadedSettings.setFlagSettings(refreshed.flag, refreshed.errors);
       const reloadResults = await Promise.allSettled([
         config.reloadHooks('settings-event'),
-        config.reloadSkills(),
+        config.reloadSkills('settings-event'),
       ]);
       const reloadLabels = ['hooks', 'skills'];
       for (const [index, result] of reloadResults.entries()) {
@@ -151,6 +156,10 @@ export async function applyFlagSettings(
             }`,
           );
         }
+      }
+      const skillsReload = reloadResults[1];
+      if (skillsReload.status === 'rejected') {
+        throw skillsReload.reason;
       }
     }
 
@@ -285,12 +294,40 @@ export async function reloadPlugins(
  */
 export async function reloadSkills(
   session: ThreadSessionInternals,
-  _ctx: ThreadCallContext,
-): Promise<Record<string, unknown>> {
+  ctx: ThreadCallContext,
+): Promise<ThreadReloadSkillsResult> {
   const config = session.requireConfig();
   try {
-    await config.reloadSkills();
-    return { skills: buildSdkSkillSnapshot(config) };
+    return await withSkillCatalogDeadline(ctx.signal, async (signal) => {
+      await config.reloadSkills();
+      return readStableSkillCatalog(signal, async () => {
+        await config.waitForSkillState();
+        signal.throwIfAborted();
+        const revision = config.getSkillStateRevision();
+        await session.flushCommandCatalog(signal);
+        signal.throwIfAborted();
+        await config.waitForSkillState();
+        if (config.getSkillStateRevision() !== revision) return undefined;
+        return { skills: buildSdkSkillSnapshot(config) };
+      });
+    });
+  } catch (err) {
+    const normalized = normalizeProtocolError(err);
+    throw new ThreadCapabilityError(normalized.error, normalized.code);
+  }
+}
+
+export async function getSkillsDialog(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext,
+): Promise<ThreadSkillsDialog> {
+  try {
+    return {
+      skills: await buildSkillManagementSnapshot(
+        session.requireConfig(),
+        ctx.signal,
+      ),
+    };
   } catch (err) {
     const normalized = normalizeProtocolError(err);
     throw new ThreadCapabilityError(normalized.error, normalized.code);

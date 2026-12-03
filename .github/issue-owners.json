@@ -84,6 +84,12 @@
         "packages/core/src/utils/"
       ],
       "owners": ["yiliang114"]
+    },
+    {
+      "name": "harness",
+      "labels": ["scope/core"],
+      "paths": ["packages/harness/", "packages/qwen/"],
+      "owners": ["sorrycc", "luoxuanzao"]
     }
   ]
 }

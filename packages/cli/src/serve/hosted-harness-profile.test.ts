@@ -3,8 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  hostedHarnessMaxSessions,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 
 const options = {
   port: 0,
@@ -99,11 +102,29 @@ describe('Hosted Harness profile', () => {
       serveWebShell: false,
       hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
     };
+    beforeEach(() =>
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', undefined),
+    );
     afterEach(() => vi.unstubAllEnvs());
 
     it('accepts a pool member with a work URL', () => {
       vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_URL', 'http://127.0.0.1:8081');
       vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+    });
+
+    it('accepts a remote HTTP work URL only with the explicit opt-in', () => {
+      vi.stubEnv(
+        'QWEN_MANAGED_HARNESS_WORK_URL',
+        'http://managed-agent.internal:19099',
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'TRUE');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'HTTPS outside the loopback interface',
+      );
+
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'true');
       expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
     });
 
@@ -130,6 +151,22 @@ describe('Hosted Harness profile', () => {
         validateHostedHarnessProfile({ ...hosted, tlsCert }),
       ).toThrow(error);
     });
+
+    it('accepts a positive resident Session limit', () => {
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', '200');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxSessions()).toBe(200);
+    });
+
+    it.each(['', '0', '-1', '1.5', '01', 'ten', '1000000000'])(
+      'rejects the resident Session limit %j',
+      (value) => {
+        vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', value);
+        expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+          'QWEN_HOSTED_HARNESS_MAX_SESSIONS must be a positive integer',
+        );
+      },
+    );
   });
 
   it('rejects broker options outside hosted mode', () => {

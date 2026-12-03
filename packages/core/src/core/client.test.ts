@@ -13377,6 +13377,55 @@ Other open files:
         },
       );
 
+      it.each([false, true])(
+        'continues with a Stop hook additionalContext, unless continue: false (goal permit: %s)',
+        async (withGoal) => {
+          const goal = withGoal ? installGoalRuntime() : undefined;
+          const contextOutput = {
+            hookSpecificOutput: {
+              hookEventName: 'Stop',
+              additionalContext: 'Run the tests before finishing.',
+            },
+          };
+          const fire = vi
+            .fn()
+            .mockResolvedValueOnce({ output: contextOutput, stopHookCount: 1 })
+            .mockResolvedValueOnce({
+              output: { ...contextOutput, continue: false },
+              stopHookCount: 1,
+            });
+          installMessageBus(fire, 'Stop');
+          notDoneChat();
+          mockTurnRunFn.mockImplementation(() => textTurn('not done'));
+
+          const events = await run(
+            [{ text: 'Hi' }],
+            'prompt-stop-context',
+            goal
+              ? {
+                  type: SendMessageType.UserQuery,
+                  goalPermit: goal.permit,
+                  goalTurnKey: 'goal-runtime:turn-1',
+                }
+              : undefined,
+          );
+
+          expect(fire).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn.mock.calls[1][1]).toContainEqual({
+            text: 'Run the tests before finishing.',
+          });
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: LlmEventType.StopHookLoop,
+              value: expect.objectContaining({
+                reasons: ['Run the tests before finishing.'],
+              }),
+            }),
+          );
+        },
+      );
+
       it('gives a blocking Stop hook continuation a fresh per-turn tool-call budget', async () => {
         // First Stop check blocks (like a /goal "not met" verdict); the
         // second allows the loop to end.

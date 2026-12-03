@@ -12,6 +12,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import { SessionPrBadge } from '../SessionPrBadge';
+import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { Button } from '../ui/button';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
@@ -21,6 +23,21 @@ import {
 } from '../autofixPr/AutofixPrContext';
 import styles from '../SessionPrStateIcon.module.css';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+
+const openerState = vi.hoisted(() => ({ handle: false, callOnOpened: false }));
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
 
 const popoverContentProps = vi.hoisted(() => vi.fn());
 vi.mock('../ui/popover', async (importOriginal) => {
@@ -200,6 +217,100 @@ describe('SessionDetailsTooltip', () => {
   );
 
   it.each([
+    [{ hasActivePrompt: true }, false, 'Running', 'sessionStatusDotRunning'],
+    [
+      { hasRunningBackgroundTasks: true },
+      false,
+      'Background tasks running',
+      'sessionBackgroundRunning',
+    ],
+    // A turn in flight hides the row's background dot, so the combined
+    // label still carries the green running dot, not the amber one.
+    [
+      { hasActivePrompt: true, hasRunningBackgroundTasks: true },
+      false,
+      'Running · Background tasks running',
+      'sessionStatusDotRunning',
+    ],
+    [
+      { hasActivePrompt: true, isWaitingForPermission: true },
+      false,
+      'Needs approval',
+      null,
+    ],
+    [
+      { hasRunningBackgroundTasks: true, isWaitingForUserQuestion: true },
+      false,
+      'User input needed · Background tasks running',
+      null,
+    ],
+    [{}, false, 'Idle', null],
+    // The unread dot outranks the running dot on the row; the popover keeps
+    // the tower there instead of claiming a running turn.
+    [{ hasActivePrompt: true }, true, 'Finished', null],
+    // The background dot outranks the unread dot, in the popover as on the row.
+    [
+      { hasRunningBackgroundTasks: true },
+      true,
+      'Background tasks running',
+      'sessionBackgroundRunning',
+    ],
+  ])(
+    'mirrors the sidebar row status dot: %s',
+    async (flags, unread, expected, dotClass) => {
+      vi.useFakeTimers();
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        act(() =>
+          root.render(
+            <I18nProvider language="en">
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'status-dot',
+                  workspaceCwd: '/workspace',
+                  ...flags,
+                }}
+                label="Session"
+                time=""
+                completedUnread={unread}
+              >
+                <button type="button">Session</button>
+              </SessionDetailsTooltip>
+            </I18nProvider>,
+          ),
+        );
+        await openDetails(container);
+        const details = document.querySelector('[role="dialog"]');
+        expect(details?.textContent).toContain(expected);
+        const dot = details?.querySelector(
+          '[class*="sessionDetailsStatusDot"]',
+        );
+        if (dotClass) {
+          expect(dot).not.toBeNull();
+          expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
+          // The two dot colors are mutually exclusive: a mutant emitting both
+          // classes must fail here, not only in the browser capture.
+          const otherClass =
+            dotClass === 'sessionStatusDotRunning'
+              ? 'sessionBackgroundRunning'
+              : 'sessionStatusDotRunning';
+          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
+          expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
+        } else {
+          expect(dot).toBeNull();
+          expect(
+            details?.querySelector('svg.lucide-radio-tower'),
+          ).not.toBeNull();
+        }
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
+
+  it.each([
     [true, 'Custom · Background tasks running'],
     [false, 'Custom'],
   ])(
@@ -241,6 +352,309 @@ describe('SessionDetailsTooltip', () => {
       }
     },
   );
+
+  it('renders shared PR attention signals in session details rows (R1-8)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:05:00Z',
+                      commentsObservedAt: '2026-12-01T10:05:00Z',
+                      headSha: 'a'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(details.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
+        '6',
+      );
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+      const link = details.querySelector(
+        'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+      );
+      expect(link?.getAttribute('title')).toContain('Synced 2 min ago');
+
+      // Re-render with newer headSha and latestComment, then click the details anchor to acknowledge (R2-8).
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:00Z',
+                      commentsObservedAt: '2026-12-01T10:06:00Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                      latestComment: {
+                        id: 'IC_details_new',
+                        createdAt: '2026-12-01T10:05:30Z',
+                        author: 'octocat',
+                      },
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      expect(details.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+
+      act(() => {
+        link?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+      expect(details.querySelector('[data-pr-signal="remote"]')).toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the details signal when the desktop opener fails, clears it once opened (F3)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const base = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const active = {
+      ...base,
+      activity: {
+        ...base.activity,
+        observedAt: '2026-12-01T10:06:00Z',
+        commentsObservedAt: '2026-12-01T10:06:00Z',
+        latestComment: {
+          id: 'IC_f3',
+          createdAt: '2026-12-01T10:05:30Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const render = (sessionId: string, pr: typeof base) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{ sessionId, workspaceCwd: '/workspace', prs: [pr] }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+    try {
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      render('f3-fail', base);
+      await openDetails(container);
+      let details = document.querySelector('[role="dialog"]')!;
+      render('f3-fail', active);
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      // The opener took over but never opened: the signal must survive.
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      render('f3-ok', base);
+      await openDetails(container);
+      details = document.querySelector('[role="dialog"]')!;
+      render('f3-ok', active);
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it('baselines non-latest PRs on badge render so a comment before first tooltip open still alerts (R3-14)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prA = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const prB = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    try {
+      // Initial sidebar render displays SessionPrBadge without opening the tooltip.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge sessionId="r3-14-session" prs={[prA, prB]} />
+          </I18nProvider>,
+        ),
+      );
+
+      // PR A (non-latest) receives a new comment before the user ever opens the tooltip.
+      const prAWithComment = {
+        ...prA,
+        activity: {
+          ...prA.activity,
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          latestComment: {
+            id: 'IC_prA_new',
+            createdAt: '2026-12-01T10:04:00Z',
+            author: 'reviewer',
+          },
+        },
+      };
+
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'r3-14-session',
+                workspaceCwd: '/workspace',
+                prs: [prAWithComment, prB],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      const prALink = details.querySelector(
+        'a[href="https://github.com/QwenLM/qwen-code/pull/101"]',
+      );
+      expect(prALink).not.toBeNull();
+      expect(
+        prALink!.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
 
   it('names the background-only arm exactly once', async () => {
     vi.useFakeTimers();
@@ -1431,6 +1845,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch,
     };
 
@@ -1558,6 +1973,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     const container = document.createElement('div');

@@ -24,6 +24,12 @@ import type {
   HostedSession,
 } from './session-state.js';
 
+/**
+ * How long a status read waits for a finished Turn's cleanup; a longer
+ * cleanup is still reported busy.
+ */
+const HOSTED_SETTLING_WAIT_MS = 2_000;
+
 export async function eventEnvelope(
   session: HostedSession,
   event: ManagedSessionEvent,
@@ -312,21 +318,19 @@ export function registerHostedObservationRoutes({
     let busy = false;
     // Seeded once per stream, then updated as deltas flow: a committed
     // message whose text streamed must not project a second chunk.
-    const streamedDeltaIds = new Set(
-      session.managed.authority
-        .eventsInSequenceRange(1, after)
-        .filter((event) => event.kind === 'message.delta')
-        .map((event) => event.payload['messageId'] as string),
-    );
+    const streamedDeltaIds =
+      session.managed.authority.streamedDeltaMessageIds(after);
     const pump = async (): Promise<void> => {
       if (busy || res.destroyed || res.writableEnded) return;
       if (cursor >= session.managed.authority.committedSequence) return;
       busy = true;
       try {
-        for (const event of session.managed.authority.readEvents({
-          afterSequence: cursor,
-          limit: 256,
-        })) {
+        for (const event of await session.managed.authority.readCommittedEvents(
+          {
+            afterSequence: cursor,
+            limit: 256,
+          },
+        )) {
           const envelope = await eventEnvelope(
             session,
             event,
@@ -394,6 +398,25 @@ export function registerHostedObservationRoutes({
       (typeof promptId !== 'string' || !HOSTED_UUID.test(promptId))
     )
       return error(res, 400, 'invalid_managed_runtime_recovery');
+    // A Turn whose result is written still runs its cleanup before the
+    // Session takes another prompt. The attached client that learned the
+    // Turn ended asks next, before its next prompt, so it waits that out
+    // briefly instead of reading a busy Session and backing off. An
+    // unattached read keeps its own short bound and answers at once.
+    const settling =
+      promptId === undefined && !unattached
+        ? session.active?.settling
+        : undefined;
+    if (settling) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        settling,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
     const recovery = await inspectHostedRecovery(session, promptId);
     if (identity(req, sessions, unattached) !== session)
       return error(res, 404, 'hosted_session_not_found');
@@ -485,17 +508,13 @@ export function registerHostedObservationRoutes({
     void (async () => {
       try {
         const events: unknown[] = [];
-        const page = session.managed.authority.readEvents({
+        const page = await session.managed.authority.readCommittedEvents({
           afterSequence: cursor,
           limit,
         });
         const last = page.at(-1)?.sequence ?? cursor;
-        const streamedDeltaIds = new Set(
-          session.managed.authority
-            .eventsInSequenceRange(1, last)
-            .filter((event) => event.kind === 'message.delta')
-            .map((event) => event.payload['messageId'] as string),
-        );
+        const streamedDeltaIds =
+          session.managed.authority.streamedDeltaMessageIds(last);
         for (const event of page)
           events.push(await eventEnvelope(session, event, streamedDeltaIds));
         res.json({

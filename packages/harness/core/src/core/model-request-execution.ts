@@ -73,9 +73,7 @@ export function taskIdForQuerySource(
 /** Request observation context shared by the agent loop and single-request forks. */
 interface ModelRequestExecutionContext {
   readonly onMainPromptTokenCount?: (inputTokens: number) => void;
-  readonly diagnostic?: ModelRequestDiagnostic & {
-    requestMessagesBuildDurationMs?: number;
-  };
+  readonly diagnostic?: Omit<ModelRequestDiagnostic, 'telemetryConfig'>;
 }
 
 /**
@@ -244,6 +242,12 @@ export async function* streamProviderRequest(
     let next = await events.next();
     while (!next.done) {
       firstEventAt ??= Date.now();
+      if (
+        next.value.type === 'stream_event' &&
+        next.value.event.type === 'message_delta'
+      ) {
+        next.value.contextWindow = contextWindow;
+      }
       yield next.value;
       next = await events.next();
     }
