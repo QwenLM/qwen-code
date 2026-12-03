@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { execFile, spawnSync } from 'node:child_process';
@@ -385,6 +386,7 @@ describe('TUI product evidence', () => {
   const runAcceptance = (step, outputs, failLeg = '') => {
     const root = mkdtempSync(join(tmpdir(), 'tui-workflow-test-'));
     mkdirSync(join(root, 'integration-tests'));
+    symlinkSync(join(process.cwd(), '.github'), join(root, '.github'));
     try {
       const env = { ...process.env, RUNNER_TEMP: root, FAIL_LEG: failLeg };
       delete env.QWEN_E2E_RUNTIME;
@@ -399,7 +401,7 @@ describe('TUI product evidence', () => {
         'bash',
         [
           '-c',
-          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\n${step.run}`,
+          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\nexport -f npx\n${step.run}`,
         ],
         { cwd: root, env, encoding: 'utf8' },
       );
@@ -626,11 +628,16 @@ describe('TUI product evidence', () => {
         entry.name ===
         'Three-leg product acceptance (Node+Ink, Bun+Ink, Bun+OpenTUI)',
     );
-    expect(step.run).toContain('node:ink bun:ink bun:opentui');
-    expect(step.run).toContain('interactive/tui-foreground-shell.test.ts');
-    expect(step.run).toContain('--retry=0');
-    expect(step.run).toContain('--dangerouslyIgnoreUnhandledErrors=false');
-    expect(step.run).not.toContain(' -t ');
+    expect(step.run).toBe('bash .github/scripts/tui-parity-acceptance.sh full');
+    const script = readFileSync(
+      '.github/scripts/tui-parity-acceptance.sh',
+      'utf8',
+    );
+    expect(script).toContain('node:ink bun:ink bun:opentui');
+    expect(script).toContain('interactive/tui-foreground-shell.test.ts');
+    expect(script).toContain('--retry=0');
+    expect(script).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(script).not.toContain(' -t ');
   });
 
   it('cancels superseded PRs while keeping dispatches independent', () => {
@@ -997,12 +1004,14 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    const commands = product.run
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(2);
-    for (const command of commands) {
-      expect(command).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(product.run).toBe(
+      'bash .github/scripts/tui-parity-acceptance.sh full',
+    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call).toContain('--dangerouslyIgnoreUnhandledErrors=false');
     }
   });
 
@@ -1010,24 +1019,21 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    expect(product.run).toMatch(/for leg in node:ink bun:ink bun:opentui; do/);
-    const runtimeLoop = product.run.match(
-      /for leg[^\n]*; do([\s\S]*?)\n\s*done/,
-    );
-    expect(runtimeLoop).not.toBeNull();
-    const commands = runtimeLoop[1]
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(1);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-session-recovery.test.ts',
-    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    const legCalls = calls.slice(1);
+    expect(legCalls.map((call) => call[0])).toEqual([
+      'node:ink',
+      'bun:ink',
+      'bun:opentui',
+    ]);
+    for (const call of legCalls) {
+      expect(call).toContain('interactive/tui-session-recovery.test.ts');
+      expect(call).toContain('interactive/tui-extension-acquisition.test.ts');
+    }
     expect(
       existsSync('integration-tests/interactive/tui-session-recovery.test.ts'),
     ).toBe(true);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-extension-acquisition.test.ts',
-    );
     expect(
       existsSync(
         'integration-tests/interactive/tui-extension-acquisition.test.ts',
