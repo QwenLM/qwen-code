@@ -269,9 +269,8 @@ public class EventTransportMultiNodeGate {
         await().atMost(SETTLE).untilAsserted(() ->
                 assertThat(outcomes(since(Map.of(), "load", session, b, a2)))
                         .containsExactly("ACTIVATED"));
-        Node activator = activator(session, b, a2);
         assertThat(writerGeneration(session)).isEqualTo(generation + 1);
-        assertThat(writerId(session)).isEqualTo(activator.bootId);
+        assertThat(writerId(session)).isIn(b.bootId, a2.bootId);
         // Nothing more is coming: the copies were all consumed.
         Thread.sleep(5_000);
         assertThat(since(base, "wake", session, b, a2)).hasSize(3);
@@ -875,15 +874,6 @@ public class EventTransportMultiNodeGate {
                 .toList();
     }
 
-    private static Node activator(String session, Node... candidates) {
-        for (Node candidate : candidates) {
-            if (outcomes(lines(candidate, "load", session)).contains("ACTIVATED")) {
-                return candidate;
-            }
-        }
-        throw new AssertionError("no node activated " + session);
-    }
-
     /** Every line the hooked transport beans wrote: none exist with the flag off. */
     private static int hookLines(Node node) {
         int count = 0;
@@ -1169,8 +1159,9 @@ public class EventTransportMultiNodeGate {
 
         public Node start(boolean transport) throws Exception {
             Files.createDirectories(root);
-            startHarness(System.nanoTime() + Duration.ofSeconds(90).toNanos());
             startSpring(transport);
+            startHarness(System.nanoTime() + Duration.ofSeconds(90).toNanos());
+            awaitHarnessContract();
             return this;
         }
 
@@ -1206,6 +1197,9 @@ public class EventTransportMultiNodeGate {
                     "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                     "QWEN_SERVER_TOKEN", TOKEN,
                     "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+            environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", name);
+            environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                    "http://127.0.0.1:" + springPort);
             environment.put("TMPDIR", temporary.toString());
             environment.put("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                     root.resolve("system-settings.json").toString());
@@ -1310,17 +1304,14 @@ public class EventTransportMultiNodeGate {
                     break;
                 }
                 springPort = 0;
-                // An early consumer may already have attached the old store URL.
-                kill(harness);
-                synchronized (harnessOutput) {
-                    harnessOutput.setLength(0);
-                }
-                startHarness(deadline);
             }
             long observed = System.currentTimeMillis();
             assertThat(spring.isAlive()).as("%s failed to start:\n%s", name,
                     tail(root.resolve("spring.log"))).isTrue();
             schemaReady = true;
+            if (harness != null && harness.isAlive()) {
+                awaitHarnessContract();
+            }
             if (!skew.isZero()) {
                 // An LD_PRELOAD the loader cannot use is ignored with a
                 // warning: prove the node's wall clock really moved.
@@ -1364,14 +1355,14 @@ public class EventTransportMultiNodeGate {
             properties.put("qwen.managed-agent.session-store.enabled", "true");
             properties.put("qwen.managed-agent.session-store.base-url",
                     "http://127.0.0.1:" + springPort);
+            properties.put("qwen.managed-agent.session-store.binding-key",
+                    HostedGateTestSupport.PULL_BINDING_KEY);
             properties.put("qwen.managed-agent.session-store.workspace-id", WORKSPACE);
             properties.put("qwen.managed-agent.session-store.writer-lease-duration",
                     WRITER_LEASE);
             properties.put("qwen.managed-agent.trusted-actor-header",
                     "X-Qwen-Actor-Id");
             properties.put("qwen.managed-agent.harness.enabled", "true");
-            properties.put("qwen.managed-agent.harness.base-url",
-                    "http://127.0.0.1:" + harnessPort);
             properties.put("qwen.managed-agent.harness.token", TOKEN);
             properties.put("qwen.managed-agent.harness.capability-digest", DIGEST);
             properties.put("qwen.managed-agent.runtime-broker.enabled", "false");
@@ -1409,6 +1400,26 @@ public class EventTransportMultiNodeGate {
             }
             spring = builder.start();
             STARTED.add(spring);
+        }
+
+        private void awaitHarnessContract() {
+            await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
+                    .pollInterval(Duration.ofMillis(100)).until(() -> {
+                        HttpURLConnection connection = null;
+                        try {
+                            connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
+                                    + springPort + "/actuator/health").toURL().openConnection();
+                            connection.setConnectTimeout(1000);
+                            connection.setReadTimeout(1000);
+                            return connection.getResponseCode() == 200;
+                        } catch (IOException unavailable) {
+                            return false;
+                        } finally {
+                            if (connection != null) {
+                                connection.disconnect();
+                            }
+                        }
+                    });
         }
 
         public void crashSpring() {

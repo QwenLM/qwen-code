@@ -290,6 +290,11 @@ import {
 import { ChatContextHeader } from './components/ChatContextHeader';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
+  useWelcomeSuggestions,
+  WelcomeSuggestions,
+} from './components/WelcomeSuggestions';
+import type { WebShellWelcomeSuggestionsOptions } from './welcome-suggestions';
+import {
   nextApprovalMode,
   parsePlanCommand,
   type WebShellApprovalMode,
@@ -1859,6 +1864,8 @@ export interface WebShellProps {
   renderWelcomeHeader?: WelcomeHeaderRenderer;
   /** Custom renderer shown below the chat composer in the empty welcome state. */
   renderWelcomeFooter?: WelcomeFooterRenderer;
+  /** Host-driven task suggestions for the workspace bound to the welcome editor. */
+  welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -4043,6 +4050,7 @@ export function App({
 
   renderWelcomeHeader,
   renderWelcomeFooter,
+  welcomeSuggestions,
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -25887,6 +25895,33 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const welcomeComposerVersion = composerSourceVersionRef.current;
+  const welcomeSuggestionList = useWelcomeSuggestions(
+    welcomeSuggestions,
+    workspace,
+    isChatEmptyState && mainView === 'chat' && !activePanel
+      ? composerWorkspaceCwd
+      : undefined,
+    (prompt) => {
+      const editor = editorRef.current;
+      if (
+        !editor ||
+        isDisabled ||
+        interactionBlocked ||
+        approvalOverlayActive ||
+        connectionRef.current.sessionId ||
+        welcomeComposerVersion !== composerSourceVersionRef.current
+      ) {
+        return;
+      }
+      if (editor.isShellMode()) {
+        pushToast('info', t('welcome.exitShellForSuggestion'));
+        return;
+      }
+      editor.saveCurrentDraftToHistory();
+      editor.setText(prompt);
+    },
+  );
   const hasCollapsibleChatContent =
     displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage);
   const canCollapseMobileComposer =
@@ -28989,6 +29024,9 @@ export function App({
                       deliveryAvailable={workspace.capabilities?.features?.includes(
                         'channel_delivery',
                       )}
+                      multiDeliveryAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_multi_delivery',
+                      )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
                       )}
@@ -30420,6 +30458,13 @@ export function App({
                                   }
                                 : undefined
                             }
+                          />
+                        )}
+                        {welcomeSuggestionList && (
+                          <WelcomeSuggestions
+                            {...welcomeSuggestionList}
+                            label={t('welcome.taskSuggestions')}
+                            render={welcomeSuggestions?.render}
                           />
                         )}
                         {CustomComposerHeader && (

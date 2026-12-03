@@ -82,7 +82,7 @@ describe('MID_TURN_MESSAGE_INJECTED_EVENT (shared wire constant)', () => {
 
 describe('daemon event schema', () => {
   it('recognizes sanitized channel delivery result events', () => {
-    const delivered: DaemonEvent = {
+    const delivered = {
       id: 1,
       v: 1,
       type: 'channel_delivery_result',
@@ -94,8 +94,8 @@ describe('daemon event schema', () => {
         status: 'delivered',
         promptId: 'prompt-1',
       },
-    };
-    const failed: DaemonEvent = {
+    } satisfies DaemonEvent;
+    const failed = {
       id: 2,
       v: 1,
       type: 'channel_delivery_result',
@@ -109,7 +109,7 @@ describe('daemon event schema', () => {
         code: 'channel_delivery_rejected',
         error: 'Recipient rejected.',
       },
-    };
+    } satisfies DaemonEvent;
     const skipped: DaemonEvent = {
       id: 3,
       v: 1,
@@ -127,6 +127,23 @@ describe('daemon event schema', () => {
     expect(asKnownDaemonEvent(delivered)).toBe(delivered);
     expect(asKnownDaemonEvent(failed)).toBe(failed);
     expect(asKnownDaemonEvent(skipped)).toBe(skipped);
+    const perChannel = {
+      ...failed,
+      data: { ...failed.data, deliveryId: 'attempt-1', channelName: 'oncall' },
+    };
+    expect(asKnownDaemonEvent(perChannel)).toBe(perChannel);
+    expect(
+      asKnownDaemonEvent({
+        ...perChannel,
+        data: { ...perChannel.data, channelName: 42 },
+      }),
+    ).toBeUndefined();
+    expect(
+      asKnownDaemonEvent({
+        ...delivered,
+        data: { ...delivered.data, channelName: 'oncall' },
+      }),
+    ).toBeUndefined();
     expect(DAEMON_KNOWN_EVENT_TYPE_VALUES).toContain('channel_delivery_result');
   });
 
