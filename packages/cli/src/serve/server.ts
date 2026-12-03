@@ -428,6 +428,14 @@ import {
 } from './routes/agent-hosts.js';
 import { registerAgentHostRuntimeRoutes } from './routes/agent-host-connection.js';
 import {
+  registerDaemonLinkRoutes,
+  type DaemonLinkWorkspaces,
+} from './routes/daemon-link.js';
+import {
+  createDaemonLinkGrantAuthenticator,
+  daemonLinkGrantsPath,
+} from './daemon-link-grants.js';
+import {
   registerAgentHostRelayRoutes,
   relayBaseUrl,
 } from './agent-host-relay.js';
@@ -699,6 +707,11 @@ export interface ServeAppDeps {
   getChannelWorkerControl?: () => ChannelWorkerControlState;
   isChannelControlDraining?: () => boolean;
   isChannelControlInitializing?: () => boolean;
+  /**
+   * The workspaces another daemon can start sub-sessions in. Absent leaves
+   * the daemon link routes unmounted.
+   */
+  subSessionWorkspaces?: DaemonLinkWorkspaces;
   setChannelWorkerSelection?: (
     selection: ServeChannelSelection,
   ) => Promise<ChannelWorkerSetResult>;
@@ -2728,6 +2741,27 @@ export function createServeApp(
       workspaceRegistry,
       isAgentCollaborationEnabledFor,
       ...(rateLimiter ? { rateLimiter } : {}),
+    });
+  }
+
+  // Sub-sessions started by another daemon. Before the bearer gate: these
+  // routes accept only a link grant this daemon's operator issued.
+  if (deps.subSessionWorkspaces) {
+    registerDaemonLinkRoutes(app, {
+      authenticator: createDaemonLinkGrantAuthenticator(() =>
+        daemonLinkGrantsPath({
+          port: getPort(),
+          hostname: opts.hostname,
+          primaryWorkspace: boundWorkspace,
+        }),
+      ),
+      workspaces: deps.subSessionWorkspaces,
+      workspaceRegistry,
+      ...(rateLimiter ? { rateLimiter } : {}),
+      sseAdmissionCaps,
+      ...(deps.isChannelControlDraining
+        ? { isDaemonDraining: deps.isChannelControlDraining }
+        : {}),
     });
   }
 

@@ -2092,18 +2092,30 @@ describe('ReadFileTool', () => {
         expect(repeat.llmContent).toMatch(PLACEHOLDER);
       });
 
-      it('does not dedup a ranged Read past EOF that produced no content', async () => {
-        const filePath = await put('past-eof.txt', numberedLines(20));
+      it.each([20, 1000])(
+        'reports zero lines on repeated reads at offset %i beyond the last line',
+        async (offset) => {
+          const filePath = await put('past-eof.txt', numberedLines(20));
+          for (let i = 0; i < 2; i++) {
+            const result = await read({
+              file_path: filePath,
+              offset,
+              limit: 3,
+            });
+            const message = `Read 0 lines at offset ${offset} (EOF, 20 total lines).`;
+            expect(result.llmContent).toBe(message);
+            expect(result.returnDisplay).toBe(message);
+          }
+        },
+      );
 
-        for (let i = 0; i < 2; i++) {
-          const result = await read({
-            file_path: filePath,
-            offset: 1000,
-            limit: 3,
-          });
-          expect(result.llmContent).toMatch(/of 20 total lines/);
-          expect(result.llmContent).not.toMatch(PLACEHOLDER);
-        }
+      it('reports an actual blank line within the file as a one-line range', async () => {
+        const filePath = await put('blank.txt', 'first\n\nlast');
+        const result = await read({ file_path: filePath, offset: 1, limit: 1 });
+        expect(result.llmContent).toContain(
+          'Showing lines 2-2 of 3 total lines.',
+        );
+        expect(result.returnDisplay).toBe('Read lines 2-2 of 3 from blank.txt');
       });
 
       it('escapes a ranged placeholder only via a different offset/limit', async () => {

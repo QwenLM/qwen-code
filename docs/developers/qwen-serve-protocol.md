@@ -990,7 +990,8 @@ Response shape:
           "artifactLibrary": 0,
           "hostedEvents": 0,
           "acpSse": 0,
-          "acpWs": 0
+          "acpWs": 0,
+          "daemonLink": 0
         },
         "byListener": {
           "primary": 0,
