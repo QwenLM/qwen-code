@@ -3656,6 +3656,25 @@ describe('Session', () => {
       expect(guardAttempts).toEqual([1, 1, 2, 2]);
     });
 
+    it('ignores background tasks that predate the work chain', async () => {
+      mockBackgroundTaskRegistry.getAll.mockReturnValue([
+        {
+          id: 'old-agent',
+          description: 'old-agent',
+          isBackgrounded: true,
+          status: 'running',
+          notified: false,
+        },
+      ]);
+      rebuildSessionWithGuard();
+      installPendingTodoTool();
+      queuePendingTodoThenNaturalStops();
+
+      await runGuardPrompt();
+
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
+    });
+
     it('classifies monitor notifications by their owner agent lineage', () => {
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
