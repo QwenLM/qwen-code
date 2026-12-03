@@ -1045,7 +1045,7 @@ describe('local container recipe pins', () => {
         // coordinates, the reviewed repo, a per-round prefix, and the evidence
         // files as positionals, so the documented call is pinned to that shape.
         return exact(
-          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file> \.\.\.`,
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file.png> \.\.\.`,
         ).test(text);
       }
       if (kind === 'credential-scan') return text === '/work';
@@ -6813,6 +6813,16 @@ describe('local container recipe pins', () => {
             const helper = (family) =>
               typeof modulePath === 'string' &&
               modulePath.endsWith(`verify-pr-${family}.mjs`);
+            if (
+              [
+                '<owner/repo',
+                '> --prefix verify/pr<n>/<unique-round-id>',
+                '<evidence-file.png',
+                '> ...',
+              ].includes(raw) &&
+              helper('assets')
+            )
+              return true;
             if (raw === '2>/dev/null') {
               return name === 'kill' || modulePath === '-e';
             }
@@ -7655,12 +7665,46 @@ describe('local container recipe pins', () => {
       );
     };
     expect(await onlyDocumentedPrepareCalls(skill)).toBe(true);
+    for (const [label, mutated] of [
+      [
+        'assets publication escapes its per-round prefix',
+        skill.replace(
+          '--prefix verify/pr<n>/<unique-round-id>',
+          '--prefix ../escape',
+        ),
+      ],
+      [
+        'assets publication accepts a non-PNG evidence file',
+        skill.replace('<evidence-file.png>', '<secret.txt>'),
+      ],
+      [
+        'assets publication accepts zero evidence files',
+        skill.replace('  <evidence-file.png> ...', ''),
+      ],
+      [
+        'assets publication accepts nine evidence files',
+        skill.replace(
+          '<evidence-file.png> ...',
+          Array.from(
+            { length: 9 },
+            (_, index) => `<evidence-${index}.png>`,
+          ).join(' '),
+        ),
+      ],
+      [
+        'standalone endpoint-less gh api --input - block is rejected',
+        `${skill}\n\n\`\`\`bash\ngh api --input -\n\`\`\`\n`,
+      ],
+    ]) {
+      expect(mutated, label).not.toBe(skill);
+      expect(await onlyDocumentedPrepareCalls(mutated), label).toBe(false);
+    }
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
       [
         'assets call with a filename in place of the literal ellipsis',
-        skill.replace('<evidence-file> ...', '<evidence-file> abc'),
+        skill.replace('<evidence-file.png> ...', '<evidence-file.png> abc'),
       ],
       [
         'guard start from untrusted PR clone',

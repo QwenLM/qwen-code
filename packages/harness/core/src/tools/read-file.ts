@@ -17,18 +17,20 @@ import {
 } from '../utils/readFileExecution.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import {
   resolveReadPartialGate,
+  type ReadPartialDecision,
 } from '../config-service/features/readPartial.js';
-
-
-
-
-import { makeRelative, shortenPath, expandPath } from '../utils/paths.js';
+import { inferEntrySurface } from '../config/entry-surface.js';
+import { isLocalCliHost } from '../config/native-cli-source.js';
+import { buildToolObservationDetails } from '../tool-executor/tool-observation-details.js';
 import {
-  inferEntrySurface,
-  isLocalCliHost,
-} from '../utils/entry-surface.js';
+  mergeToolObservation,
+  outputObservation,
+  type ObservationNamespaces,
+} from '../tool-executor/tool-observation-runtime.js';
+import { makeRelative, shortenPath, expandPath } from '../utils/paths.js';
 import { getSessionCwd } from '../utils/Shell.js';
 import {
   BaseDeclarativeTool,
@@ -44,6 +46,7 @@ import { readContract } from '../codemode/contracts.js';
 import { ToolErrorType } from './tool-error.js';
 
 import type { PartListUnion, PartUnion } from '@google/genai';
+
 import type { Config } from '../config/config.js';
 
 import {
@@ -59,10 +62,7 @@ import {
   getAlternateScreenshotPath,
   FILE_NOT_FOUND_CWD_NOTE,
 } from '../utils/fileSuggestions.js';
-import {
-  readImageWithMediaLimits,
-  maybeResizeAndDownsampleImageBuffer,
-} from '../utils/imageReader.js';
+import { readImageWithMediaLimits } from '../utils/imageReader.js';
 import {
   ASCII_TOKENS_PER_CHAR,
   estimateTextTokens,
@@ -78,7 +78,6 @@ import {
   MAX_OUTPUT_SIZE,
   MAX_READ_TOKENS,
   PDF_MAX_PAGES_PER_READ,
-  PDF_AT_MENTION_INLINE_THRESHOLD,
 } from '../utils/constants.js';
 import { isNodeError } from '../utils/errors.js';
 import {
@@ -88,7 +87,7 @@ import {
   getNotebookImageParts,
 } from '../utils/notebook.js';
 import { parsePDFPageRange } from '../utils/pdfUtils.js';
-import { getPDFPageCount, extractPDFPages } from '../utils/pdf.js';
+import { readPDF, takePDFPageImages } from '../utils/pdf.js';
 import {
   activateConditionalSkillsForPath,
   discoverJitContext,
@@ -195,6 +194,15 @@ export class MaxFileReadTokenExceededError extends Error {
 }
 
 const READ_TOKEN_TRUNCATION_MARGIN = 0.85;
+interface ReadPartialObservation {
+  details?: ObservationNamespaces;
+  gate: ReadPartialDecision;
+  text?: boolean;
+  partial?: boolean;
+  sizeExceeded?: boolean;
+  tokenExceeded?: boolean | 'unknown';
+  range?: Record<string, number | string>;
+}
 
 /**
  * Trim text to complete lines below the token budget. The margin leaves room
@@ -251,9 +259,10 @@ export async function readTextFileWithLimits(
     wholeFile?: boolean;
     maxTokens?: number;
     allowAutoPartial?: boolean;
+    observation?: ReadPartialObservation;
   } = {},
 ) {
-  const { signal } = options;
+  const { signal, observation } = options;
   const maxTokens =
     options.maxTokens !== undefined &&
     Number.isFinite(options.maxTokens) &&
@@ -277,6 +286,10 @@ export async function readTextFileWithLimits(
   const { totalBytes, truncatedByBytes } = rangeResult;
   const originalTokens = Math.ceil(estimateTextTokens(content));
   const retainedBytesBeforeTokens = Buffer.byteLength(content);
+  if (observation) {
+    observation.sizeExceeded = Boolean(truncatedByBytes);
+    observation.tokenExceeded = truncatedByBytes ? 'unknown' : false;
+  }
   if (truncatedByBytes && (!allowAutoPartial || lineCount === 0)) {
     throw new FileTooLargeError(totalBytes, MAX_OUTPUT_SIZE);
   }
@@ -286,6 +299,8 @@ export async function readTextFileWithLimits(
       checkReadTokenBudget(originalTokens, maxTokens),
     );
   } catch (error) {
+    if (observation && error instanceof MaxFileReadTokenExceededError)
+      observation.tokenExceeded = true;
     if (
       !allowAutoPartial ||
       !(error instanceof MaxFileReadTokenExceededError)
@@ -416,12 +431,13 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     dedupUnchangedReads = false,
     modelEntry?: import('../provider/model/model.js').Model,
   ): Promise<ToolResult> {
-    // Partial reads are only auto-truncated for local TUI model-facing reads.
-    const allowAutoPartialRead = resolveReadPartialGate(
-      mainAgent &&
-        inferEntrySurface(this.config) === 'tui' &&
-        isLocalCliHost(),
-    ).enabled;
+    const observation: ReadPartialObservation = {
+      gate: resolveReadPartialGate(
+        mainAgent &&
+          inferEntrySurface(this.config) === 'tui' &&
+          isLocalCliHost(),
+      ),
+    };
     let result: ToolResult;
     try {
       result = await runReadFileExecution(
@@ -437,7 +453,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
             readSignal,
             modelKey,
             pendingState,
-            allowAutoPartialRead,
+            observation,
             dedupUnchangedReads ? fileReadState : undefined,
             modelEntry,
           );
@@ -467,6 +483,63 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         ),
       };
     }
+    if (observation.text) {
+      const firstUnbounded =
+        (this.params.offset ?? 1) <= 1 && this.params.limit === undefined;
+      const json = buildToolObservationDetails({
+        toolName: READ_FILE_TOOL_NAME,
+        args: this.params,
+        result: result.toolUseResult,
+        errorType: result.error?.type,
+        errorMessage: result.error?.message,
+      });
+      const details = JSON.parse(
+        json ?? '{"schema_version":1,"namespaces":{}}',
+      );
+      details.namespaces.read_partial = {
+        ...observation.gate,
+        candidate:
+          firstUnbounded &&
+          (observation.sizeExceeded === true ||
+            observation.tokenExceeded === true),
+        result: result.error
+          ? 'error'
+          : observation.partial
+            ? 'partial'
+            : 'full',
+        size_exceeded: observation.sizeExceeded ?? 'unknown',
+        token_exceeded: observation.tokenExceeded ?? 'unknown',
+        shape:
+          this.params.limit !== undefined
+            ? this.params.offset !== undefined
+              ? 'offset_limit'
+              : 'limit_only'
+            : firstUnbounded
+              ? 'first_unbounded'
+              : 'offset_only',
+      };
+      details.namespaces.read_partial_range = {
+        requested_offset: Math.max(this.params.offset ?? 1, 1),
+        ...(this.params.limit !== undefined && {
+          requested_limit: this.params.limit,
+        }),
+        ...observation.range,
+      };
+      // Mutate rather than copy: the file-state baseline is bound to this result object.
+      result.data = {
+        ...result.data,
+        tool_observation_json: JSON.stringify(details),
+      };
+    }
+    if (observation.details) {
+      result.data = {
+        ...result.data,
+        tool_observation_json: mergeToolObservation(
+          result.data?.['tool_observation_json'],
+          observation.details,
+        ),
+      };
+    }
     return result;
   }
 
@@ -474,11 +547,11 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     modelKey = this.config.getModel?.(),
     fileReadState = this.config.fileReadState,
-    allowAutoPartialRead = false,
+    observation?: ReadPartialObservation,
     previousReadState?: FileStateCache,
     modelEntry?: import('../provider/model/model.js').Model,
   ): Promise<ToolResult> {
-    const { offset = 1, limit, pages } = this.params;
+    const { offset = 1, limit } = this.params;
     const fullFilePath = this.resolvedPath;
 
     // --- Dispatch by file type ---
@@ -492,6 +565,17 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
             readNotebook(fullFilePath),
           );
           const cellsJson = JSON.stringify(cells);
+          if (observation)
+            observation.details = {
+              read_notebook: {
+                total_cells: cells.length,
+                code_cells: cells.filter((cell) => cell.cellType === 'code')
+                  .length,
+                markdown_cells: cells.filter(
+                  (cell) => cell.cellType === 'markdown',
+                ).length,
+              },
+            };
 
           const cellsJsonBytes = Buffer.byteLength(cellsJson);
           if (cellsJsonBytes > MAX_OUTPUT_SIZE) {
@@ -636,200 +720,15 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         }
       }
 
-      // PDF: all PDFs go through page extraction (pdftoppm → JPEG images).
-      //
-      // NOTE: Native PDF reading via application/pdf inlineData is disabled.
-      // model API's functionResponse does not reliably handle PDF document
-      // blocks — inlineData becomes a detached sibling part and the model only
-      // sees "Binary content provided" instead of the actual content.
-      // All PDF reads use pdftoppm to convert pages to JPEG images.
-      //
-      // TODO: Re-enable native PDF path when model API supports PDF in
-      // functionResponse. See isPDFSupported() in pdfUtils.ts.
       if (ext === 'pdf') {
-        const visionGate = await this.visionGateOrNull(
-          'read',
-          'pdf',
+        return await this.readPDFFile(
+          fullFilePath,
+          signal,
           modelKey,
+          fileReadState,
+          observation,
           modelEntry,
         );
-        if (visionGate) return visionGate;
-        try {
-          // If pages parameter is provided, extract specific pages as images
-          if (pages) {
-            const parsedRange = parsePDFPageRange(pages);
-            const extractResult = await readFileStage(
-              'content_processing',
-              () => extractPDFPages(fullFilePath, parsedRange ?? undefined),
-            );
-            if (!extractResult.success) {
-              const msg = extractResult.error.message;
-              return {
-                llmContent: msg,
-                returnDisplay: msg,
-                error: {
-                  message: msg,
-                  type: ToolErrorType.READ_CONTENT_FAILURE,
-                },
-              };
-            }
-
-            // Read extracted JPEG images, resize, and build inline data parts
-            const entries = await readFileStage('read_file', () =>
-              fs.promises.readdir(extractResult.data.file.outputDir),
-            );
-            const imageFiles = entries.filter((f) => f.endsWith('.jpg')).sort();
-            const imageParts: PartUnion[] = await Promise.all(
-              imageFiles.map(async (f) => {
-                const imgPath = path.join(extractResult.data.file.outputDir, f);
-                const imgBuffer = await readFileStage('read_file', () =>
-                  fs.promises.readFile(imgPath),
-                );
-                const resized = await readFileStage('content_processing', () =>
-                  maybeResizeAndDownsampleImageBuffer(
-                    imgBuffer,
-                    imgBuffer.length,
-                    'jpeg',
-                  ),
-                );
-                return {
-                  inlineData: {
-                    data: resized.buffer.toString('base64'),
-                    mimeType: `image/${resized.mediaType}`,
-                  },
-                };
-              }),
-            );
-
-            const pdfRelativePath = makeRelative(
-              fullFilePath,
-              this.config.getTargetDir(),
-            );
-            const pdfStats = await readFileStage('stat', () =>
-              fs.promises.stat(fullFilePath),
-            );
-            const llmContent: PartListUnion =
-              imageParts.length > 0
-                ? imageParts
-                : `PDF pages ${pages} from ${pdfRelativePath} did not produce page images.`;
-
-            return {
-              llmContent,
-              returnDisplay: `Read PDF pages ${pages} (${imageFiles.length} pages)`,
-              toolUseResult: {
-                type: 'parts',
-                file: {
-                  filePath: pdfRelativePath,
-                  originalSize: pdfStats.size,
-                  count: imageFiles.length,
-                  outputDir: extractResult.data.file.outputDir,
-                },
-              } satisfies FileReadResult,
-            };
-          }
-
-          // No pages parameter: check page count threshold
-          const pageCount = await readFileStage('content_processing', () =>
-            getPDFPageCount(fullFilePath),
-          );
-          if (
-            pageCount !== null &&
-            pageCount > PDF_AT_MENTION_INLINE_THRESHOLD
-          ) {
-            const msg =
-              `This PDF has ${pageCount} pages, which is too many to read at once. ` +
-              `Use the pages parameter to read specific page ranges (e.g., pages: "1-5"). ` +
-              `Maximum ${PDF_MAX_PAGES_PER_READ} pages per request.`;
-            return {
-              llmContent: msg,
-              returnDisplay: 'PDF too large.',
-              error: { message: msg, type: ToolErrorType.FILE_TOO_LARGE },
-            };
-          }
-
-          // Extract all pages as JPEG images via pdftoppm.
-          // The original conditional logic is:
-          //   shouldExtractPages = !isPDFSupported() || stats.size > <inline size threshold>
-          // Currently isPDFSupported() always returns false, so all PDFs
-          // go through extraction. When native PDF is re-enabled, restore
-          // the conditional logic here.
-          const extractResult = await readFileStage('content_processing', () =>
-            extractPDFPages(fullFilePath),
-          );
-          if (extractResult.success) {
-            const entries = await readFileStage('read_file', () =>
-              fs.promises.readdir(extractResult.data.file.outputDir),
-            );
-            const imageFiles = entries.filter((f) => f.endsWith('.jpg')).sort();
-            const extractedImageParts: PartUnion[] = await Promise.all(
-              imageFiles.map(async (f) => {
-                const imgPath = path.join(extractResult.data.file.outputDir, f);
-                const imgBuffer = await readFileStage('read_file', () =>
-                  fs.promises.readFile(imgPath),
-                );
-                const resized = await readFileStage('content_processing', () =>
-                  maybeResizeAndDownsampleImageBuffer(
-                    imgBuffer,
-                    imgBuffer.length,
-                    'jpeg',
-                  ),
-                );
-                return {
-                  inlineData: {
-                    data: resized.buffer.toString('base64'),
-                    mimeType: `image/${resized.mediaType}`,
-                  },
-                };
-              }),
-            );
-            const pdfStats = await readFileStage('stat', () =>
-              fs.promises.stat(fullFilePath),
-            );
-            const extractRelativePath = makeRelative(
-              fullFilePath,
-              this.config.getTargetDir(),
-            );
-            const llmContent: PartListUnion =
-              extractedImageParts.length > 0
-                ? extractedImageParts
-                : `PDF ${extractRelativePath} (${Math.round(pdfStats.size / 1024)}KB) did not produce page images.`;
-
-            return {
-              llmContent,
-              returnDisplay: `Read PDF as images (${imageFiles.length} pages, ${Math.round(pdfStats.size / 1024)}KB)`,
-              toolUseResult: {
-                type: 'parts',
-                file: {
-                  filePath: extractRelativePath,
-                  originalSize: pdfStats.size,
-                  count: imageFiles.length,
-                  outputDir: extractResult.data.file.outputDir,
-                },
-              } satisfies FileReadResult,
-            };
-          }
-
-          // Extraction failed (e.g. poppler-utils not installed).
-          const msg =
-            'Reading full PDFs is not supported with the current configuration. ' +
-            `Use the pages parameter to read specific page ranges (e.g., pages: "1-5", maximum ${PDF_MAX_PAGES_PER_READ} pages per request). ` +
-            'Page extraction requires poppler-utils: install with `brew install poppler` on macOS or `apt-get install poppler-utils` on Debian/Ubuntu.';
-          return {
-            llmContent: msg,
-            returnDisplay: 'PDF extraction failed.',
-            error: { message: msg, type: ToolErrorType.READ_CONTENT_FAILURE },
-          };
-        } catch (e) {
-          if (isNodeError(e) && e.code === 'ENOENT') {
-            throw e;
-          }
-          const msg = e instanceof Error ? e.message : String(e);
-          return {
-            llmContent: msg,
-            returnDisplay: msg,
-            error: { message: msg, type: ToolErrorType.READ_CONTENT_FAILURE },
-          };
-        }
       }
 
       // --- Text file (and other types via processSingleFileContent) ---
@@ -841,10 +740,18 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
           ext,
           signal,
           fileReadState,
-          allowAutoPartialRead,
+          observation,
           previousReadState,
         );
       } catch (error) {
+        if (observation) {
+          if (error instanceof FileTooLargeError) {
+            observation.sizeExceeded = true;
+            observation.tokenExceeded ??= 'unknown';
+          } else if (error instanceof MaxFileReadTokenExceededError) {
+            observation.tokenExceeded = true;
+          }
+        }
         // File size / token limit exceeded
         if (
           error instanceof FileTooLargeError ||
@@ -899,7 +806,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
                 ext,
                 signal,
                 fileReadState,
-                allowAutoPartialRead,
+                observation,
               );
             }
           } catch (altError) {
@@ -939,6 +846,120 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     }
   }
 
+  private async readPDFFile(
+    filePath: string,
+    signal: AbortSignal,
+    modelKey: string | undefined,
+    fileReadState: Config['fileReadState'],
+    observation: ReadPartialObservation | undefined,
+    modelEntry?: import('../provider/model/model.js').Model,
+  ): Promise<ToolResult> {
+    const model =
+      modelEntry ??
+      (modelKey
+        ? await this.config.getModelProviderManager().getModel(modelKey)
+        : undefined);
+    const mode =
+      (modelEntry === undefined && modelKey === undefined) ||
+      isVisionSupportedModel(model)
+        ? 'images'
+        : 'text';
+    if (observation) observation.details = { read_pdf: {
+      installation_attempted: false,
+      operation: mode,
+      extraction_result: 'failed',
+    } };
+    const result = await readFileStage('content_processing', () =>
+      readPDF(
+        {
+          filePath,
+          mode,
+          range: this.params.pages
+            ? (parsePDFPageRange(this.params.pages) ?? undefined)
+            : undefined,
+          maxTokens: this.maxReadTokens,
+        },
+        signal,
+        { source: 'read', config: this.config },
+      ),
+    );
+    if (observation)
+      observation.details = {
+        read_pdf: {
+          installation_attempted: false,
+          backend: result.backend,
+          operation: mode,
+          dependency_status:
+            result.backend === 'native' ? 'available' : 'unavailable',
+          extraction_result:
+            result.type === 'reference' ? 'not_attempted' : 'success',
+          page_count: result.pageCount,
+        },
+      };
+    if (result.type === 'reference') {
+      const message = `This PDF has ${result.pageCount} pages. Use pages to read a range of at most ${PDF_MAX_PAGES_PER_READ} pages.`;
+      return {
+        llmContent: message,
+        returnDisplay: 'PDF requires a page range.',
+        error: { message, type: ToolErrorType.FILE_TOO_LARGE },
+      };
+    }
+    const llmContent: PartListUnion =
+      result.type === 'text'
+        ? result.content
+        : (await takePDFPageImages(result, signal)).map((page) => ({
+            inlineData: {
+              data: page.buffer.toString('base64'),
+              mimeType: `image/${page.mediaType}`,
+            },
+          }));
+    const stat = await readFileStage('stat', () => fs.promises.stat(filePath));
+    signal.throwIfAborted();
+    fileReadState.set(filePath, {
+      content: result.type === 'text' ? result.content : '',
+      timestamp: Math.floor(stat.mtimeMs),
+      offset: undefined,
+      limit: undefined,
+      isPartialView:
+        Boolean(this.params.pages) ||
+        (result.type === 'text' && result.truncated),
+    });
+    const relativePath = makeRelative(filePath, this.config.getTargetDir());
+    return {
+      llmContent,
+      returnDisplay: `Read PDF pages ${result.firstPage}-${result.lastPage} as ${mode}.`,
+      toolUseResult:
+        result.type === 'text'
+          ? {
+              type: 'text',
+              file: {
+                filePath: relativePath,
+                content: result.content,
+                numLines: result.content.split('\n').length,
+                startLine: 1,
+                totalLines: result.content.split('\n').length,
+                pdf: {
+                  firstPage: result.firstPage,
+                  lastPage: result.lastPage,
+                  lastCompletePage: result.lastCompletePage,
+                  truncated: result.truncated,
+                  partialPage: result.partialPage,
+                  nextPage: result.nextPage,
+                },
+              },
+            }
+          : {
+              type: 'parts',
+              file: {
+                filePath: relativePath,
+                originalSize: result.originalSize,
+                count: result.lastPage - result.firstPage + 1,
+                outputDir: result.outputDir,
+              },
+            },
+    };
+  }
+
   /**
    * Returns an informational `ToolResult` (not an error) when the active
    * model lacks the `is_vl` capability, or `null` when the read may proceed.
@@ -973,12 +994,9 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         : await this.config.getModelProviderManager().getModel(currentModel));
     if (isVisionSupportedModel(model)) return null;
     const msg =
-      ext === 'pdf'
-        ? `This file is a PDF document. The current model does not support processing PDF page images. ` +
-          `You can suggest the user switch to a vision-capable model, or try extracting text content using other tools.`
-        : `This file is an image (${ext}). The current model does not support reading image files. ` +
-          `You can describe what you need from this image, and the user can switch to a vision-capable model, ` +
-          `or you can suggest an alternative approach.`;
+      `This file is an image (${ext}). The current model does not support reading image files. ` +
+      `You can describe what you need from this image, and the user can switch to a vision-capable model, ` +
+      `or you can suggest an alternative approach.`;
     return {
       llmContent: msg,
       returnDisplay: msg,
@@ -1009,6 +1027,11 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     return {
       llmContent: imageParts,
       returnDisplay: `Read image (${sizeKB}KB)`,
+      data: {
+        tool_observation_json: mergeToolObservation(undefined, {
+          read_image: imageResult.observation ?? {},
+        }),
+      },
       toolUseResult: {
         type: 'image',
         file: {
@@ -1031,7 +1054,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
     ext: string,
     signal?: AbortSignal,
     fileReadState = this.config.fileReadState,
-    allowAutoPartialRead = false,
+    observation?: ReadPartialObservation,
     previousReadState?: FileStateCache,
   ): Promise<ToolResult> {
     const startLine = Math.max(offset, 1);
@@ -1046,6 +1069,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       (await getFileMtimeMs(filePath)) === previousRead.readMtimeMs
     ) {
       signal?.throwIfAborted();
+      if (observation) observation.details = { read_dedup: { hit: true } };
       return {
         llmContent:
           'Wasted call — file unchanged since your last Read. Refer to that earlier tool_result instead.',
@@ -1056,18 +1080,24 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
         } satisfies FileReadResult,
       };
     }
+    if (observation) observation.text = true;
     const lineOffset = startLine - 1;
     const allowAutoPartial =
-      allowAutoPartialRead && startLine === 1 && limit === undefined;
+      observation?.gate.enabled === true &&
+      startLine === 1 &&
+      limit === undefined;
 
     const {
       content,
       lineCount,
       totalLines,
+      totalBytes,
       mtimeMs,
       truncatedByBytes,
-      truncatedByTokens,
       notText,
+      originalTokens,
+      retainedBytesBeforeTokens,
+      truncatedByTokens,
       isAutoPartial,
     } = await readTextFileWithLimits(filePath, ext, {
       offset: startLine,
@@ -1076,7 +1106,66 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       maxTokens: this.maxReadTokens,
       signal,
       allowAutoPartial,
+      observation,
     });
+    if (observation) {
+      const tokenOutput = {
+        ...outputObservation(
+          originalTokens,
+          Math.ceil(estimateTextTokens(content)),
+          'tokens',
+          this.maxReadTokens,
+          'read_token_budget',
+        ),
+        estimated: true,
+      };
+      const byteOutput = {
+        ...outputObservation(
+          totalBytes,
+          retainedBytesBeforeTokens,
+          'bytes',
+          MAX_OUTPUT_SIZE,
+          'read_byte_budget',
+        ),
+        truncated: Boolean(truncatedByBytes),
+      };
+      observation.details = {
+        ...observation.details,
+        output: truncatedByTokens
+          ? tokenOutput
+          : truncatedByBytes
+            ? byteOutput
+            : {
+                ...outputObservation(
+                  totalLines,
+                  lineCount,
+                  'lines',
+                  effectiveLimit ?? totalLines,
+                  'read_line_range',
+                ),
+                limit: effectiveLimit,
+              },
+        output_read_tokens: tokenOutput,
+        ...(startLine === 1 &&
+          limit === undefined && { output_read_bytes: byteOutput }),
+      };
+      observation.partial = isAutoPartial;
+      observation.range = {
+        start_line: startLine,
+        returned_lines: lineCount,
+        end_line: startLine + lineCount - 1,
+        returned_chars: content.length,
+        ...(lineCount > 0 &&
+          lineOffset + lineCount < totalLines && {
+            next_offset: startLine + lineCount,
+          }),
+        file_version: createHash('sha256')
+          .update(`${mtimeMs}:${totalBytes}`)
+          .digest('hex')
+          .slice(0, 16),
+      };
+    }
+
     const defaultPageTruncated =
       limit === undefined && lineOffset + lineCount < totalLines;
     const isPartialView = isAutoPartial || defaultPageTruncated;

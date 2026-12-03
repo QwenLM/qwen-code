@@ -242,6 +242,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
+ 'scheduled_task_multi_delivery',
  'multi_workspace_sessions', 'multi_workspace_session_rewind',
  'multi_workspace_session_shell', 'persistent_workspace_registration',
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
@@ -690,6 +691,7 @@ nothing.
 | `session_btw_stream`                     | Every registered runtime bridge supports resumable BTW streaming. Clients must check this flag before calling `/session/:id/btw/stream`; otherwise use the existing JSON BTW interface.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scheduled_task_session_reuse`           | durable scheduled-task session management is active and every managed daemon runtime has installed the callback that lets a task explicitly bind to its current existing session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_generation`                   | workspace-scoped generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `workspace_generation_options`           | Accepts workspace selection, fast-only routing, and per-request reasoning in `POST /workspace/generate`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `rate_limit`                             | `--rate-limit` / `QWEN_SERVE_RATE_LIMIT=1` / `ServeOptions.rateLimit` is enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_reload`                       | workspace reload support is available in the embedded route configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_trust_grant`                  | Trust hot-reload is wired (same condition as `workspace_trust_hot_reload`). Both grant routes trust only the bound folder, retaining an existing `TRUST_FOLDER` or `TRUST_PARENT` rule. After persistence, `200` returns v1 status only if host policy and reported status are trusted; otherwise `409 { error, code: "trust_grant_ineffective" }` names the checked state/source in `error`, including policy-load or IDE/file refusal. Trust-file persistence failures return `500 trusted_folders_invalid` for `FatalConfigError`, otherwise `500 internal_error`. Trust-file reads accept the JSONC writer's comments and trailing commas. Routes are served without hot reload too: the daemon's own API grant updates cached v1 status immediately, but startup-bound gates require restart (`requiresDaemonRestartForChanges: true`). External terminal/file edits need a daemon restart to update that cached status.                                                                                                                                  |
@@ -1651,6 +1653,40 @@ levels may include additive `daemon.runId`, `daemon.logMode`, and
 `full` may include `logPath`, `logIssues`, `logDroppedRecords`, and
 `logDroppedBytes` for authenticated operators. Degraded file logging adds the
 path-free `daemon_log_degraded` warning to the normal status rollup.
+
+#### Scheduled-task delivery
+
+`scheduled_task_multi_delivery` advertises `deliveries` on the primary
+`/scheduled-tasks` routes and the qualified
+`/workspaces/:workspace/scheduled-tasks` routes. Every task view includes the
+`deliveries` array. An empty array (`deliveries: []`) means delivery is off.
+A task with exactly one destination also includes the legacy `delivery` object.
+Check the capability before sending `deliveries` because older daemons ignore
+the field.
+
+POST and PATCH accept `deliveries` as an array of zero to 16 `delivery`
+objects, with at most one destination per Channel instance in the task's
+workspace. Passing both fields or an invalid list returns HTTP 400 with
+`channel_delivery_invalid`. A non-empty list requires a persistent session.
+On PATCH, omitting both fields preserves the saved destinations and
+`deliveries: []` clears them. The legacy `delivery` object and PATCH
+`delivery: null` remain usable for tasks with at most one destination. A
+legacy delivery write to a task with multiple destinations returns HTTP 409
+with `scheduled_task_multi_delivery_required`.
+
+When cron runs a task with multiple destinations, the daemon authorizes
+the complete saved set once and attempts each send independently in the
+task's workspace. The daemon submits one worker request at a time per batch.
+Each request has its own 30-second IPC timeout. Once the last attempt
+settles, an authorized multi-destination run emits a
+`channel_delivery_result` event per destination with its own `deliveryId`
+and `channelName`, and the same `taskId` and `firedAt` across the events.
+If the final text is empty, each result is `skipped` and no worker is called.
+A failed send leaves the other attempts and the agent run result independent.
+Use `channelName` when present to associate a result with a Channel. Older
+daemons, single-destination deliveries, and run-level failures can omit it.
+When a batch fails authorization, the daemon warning omits the structured
+`taskId`, `firedAt`, and `channelName` fields.
 
 ### `GET /capabilities`
 
@@ -2949,15 +2985,20 @@ optional and fall back to a flat list when they are absent.
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
-model's `create_sub_session`. Each is `{ kind: "session", id, sessionId,
+model's `create_sub_session`, and the model's `first-turn` launches. A
+`first-turn` record can stay `running` after the tool's five-minute wait,
+until the target's turn ends or the observation limit expires.
+Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
-permission request or question in the target. The daemon keeps at most 20
-records per caller in memory and refuses another send while all 20 slots are
-active. A restart forgets them. When one starts, settles, or starts or stops
+permission request or question in the target. The daemon keeps records in
+memory and refuses another reported send while 20 are active. `first-turn`
+records count apart and never refuse a launch: past 20 running, a
+`first-turn` launch runs unlisted. Settled records are dropped, oldest first,
+once a caller has more than 20. A restart forgets them. When one starts, settles, or starts or stops
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.
@@ -4372,8 +4413,13 @@ the quarantined record. A retry alone does not establish that the Store is
 consistent.
 
 Every participating local Store writer checks live readers under the artifact
-commit lock. An install, removal or activation change against a held Store
-fails with `extension_store_in_use` by default. On a global managed mutation
+commit lock. An install, removal, or Store-wide policy change against a held
+Store fails with `extension_store_in_use` by default. Setting or clearing the
+override for one installed extension through the workspace-qualified activation
+endpoint may proceed alongside readers from other workspaces. Readers in the
+target workspace and older readers without a workspace scope still block it.
+These activation edits still share the Store revision and persist under the
+same commit lock. On a global managed mutation
 such as `POST /extensions/:extensionId/update?waitForTurnDrainMs=30000`, the
 original operation waits for the turn and its dependent work to drain and
 rechecks before its first transaction. Poll its original operation ID.
@@ -4771,6 +4817,19 @@ or more `delta` events, and `done`. The `thinking` event carries no reasoning
 content. A model failure after streaming starts produces an `error` event; it
 does not retry with another model. Prompts are limited to 32 KiB of UTF-8 text.
 Disconnecting the HTTP client cancels the generation request.
+
+### `POST /workspace/generate`
+
+The `workspace_generation` capability supports stateless generation in the
+primary workspace with a `prompt` body field. When the daemon advertises
+`workspace_generation_options`, callers can also provide `workspaceId`,
+`modelPolicy: "fast-only"`, and `reasoningEffort` for a trusted workspace.
+These capabilities are independent. If only a trusted secondary workspace
+supports generation, only the options capability is advertised and the caller
+selects that workspace by ID.
+The route uses that workspace's models, returns the same SSE envelope as
+session generation, and requires no chat session. See the full request and
+error contract in the [Workspace Generation design](../design/workspace-generation.md).
 
 ### `POST /session/:id/btw/stream`
 

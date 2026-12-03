@@ -135,8 +135,6 @@ public final class JdbcToolExecutionRepository
     @Override
     public ToolExecutionRecord findOrCreate(ToolExecutionRecord candidate) {
         requireCandidate(candidate);
-        BrokerValues.requireIdempotencyKey(candidate.getIdempotencyKey(),
-                "idempotencyKey");
         ToolExecutionRecord existing = findByIdempotencyKey(
                 candidate.getIdempotencyKey());
         if (existing != null) {
@@ -196,13 +194,10 @@ public final class JdbcToolExecutionRepository
     public ToolExecutionRecord findByIdempotencyKey(String idempotencyKey) {
         String key;
         try {
-            key = BrokerValues.requireIdempotencyKey(idempotencyKey,
-                    "idempotencyKey");
+            key = BrokerValues.requireExecutionIdempotencyKey(idempotencyKey);
         } catch (IllegalArgumentException malformed) {
             // A malformed key can never equal a stored well-formed key; treat
-            // the read-only lookup as a miss. The write path (findOrCreate)
-            // re-validates the key at entry, so a forbidden key is refused
-            // there rather than written unvalidated.
+            // the read-only lookup as a miss. Both admission paths check the candidate before insertion.
             return null;
         }
         return JdbcRepositorySupport.read(dataSource,

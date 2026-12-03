@@ -117,6 +117,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
   upsertSessionPr,
@@ -735,6 +736,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_side_task',
   'session_sub_session_send',
   'session_prompt',
+  'session_references',
   'session_turn_status',
   'session_turn_feedback',
   'session_attachments',
@@ -873,6 +875,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_branch_worktree',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'workspace_channel_observed_contacts',
   'workspace_display_name',
   'workspace_qualified_rest_core',
@@ -990,6 +993,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
       f !== 'workspace_generation' &&
+      f !== 'workspace_generation_options' &&
       f !== 'session_btw' &&
       f !== 'session_btw_stream' &&
       f !== 'auth_device_flow' &&
@@ -1005,6 +1009,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_branch_worktree' &&
       f !== 'workspace_model_reload' &&
       f !== 'channel_delivery' &&
+      f !== 'scheduled_task_multi_delivery' &&
       f !== 'workspace_channel_observed_contacts' &&
       f !== 'workspace_display_name' &&
       f !== 'workspace_qualified_rest_core' &&
@@ -1052,6 +1057,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_mod_rows',
   'session_generation',
   'workspace_generation',
+  'workspace_generation_options',
   'session_btw',
   'session_btw_stream',
   'session_shell_command',
@@ -1077,6 +1083,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_reload',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'channel_reload',
   'channel_control',
   'channel_management',
@@ -3498,6 +3505,62 @@ describe('detectFromLoopback (#4335 / 3272581557)', () => {
 });
 
 describe('createServeApp', () => {
+  it('restores multi-channel scheduled delivery authorization on server boot', async () => {
+    const workspace = await fsp.realpath(
+      await fsp.mkdtemp(path.join(serverTestEnvironmentRoot, 'scheduled-')),
+    );
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+    const taskId = 'report';
+    const targets = [
+      { channelName: 'team-a', type: 'chat', id: 'default' },
+      { channelName: 'team-b', type: 'chat', id: 'default' },
+    ] as const;
+    const firedAt = Date.now();
+    await updateCronTasks(workspace, () => [
+      {
+        id: taskId,
+        sessionId,
+        cron: '0 9 * * *',
+        prompt: 'Send the report',
+        recurring: true,
+        createdAt: firedAt - 60_000,
+        lastFiredAt: null,
+        deliveries: targets.map((target) => ({ kind: 'channel', target })),
+      },
+    ]);
+
+    const bridge = fakeBridge();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    const app = createServeApp({ ...baseOpts, workspace }, undefined, {
+      bridge,
+      manageScheduledTaskSessions: true,
+      primaryWorkspaceTrusted: true,
+      channelDeliveryAuthorizations: authorizations,
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(bridge.resumeCalls).toContainEqual(
+          expect.objectContaining({ sessionId }),
+        ),
+      );
+      const fire = {
+        source: 'scheduled' as const,
+        sessionId,
+        taskId,
+        deliveryId: `${taskId}:${firedAt}`,
+        firedAt,
+        targets,
+      };
+      expect(
+        authorizations.consume(workspace, { ...fire, targets: [targets[0]] }),
+      ).toBe(false);
+      expect(authorizations.consume(workspace, fire)).toBe(true);
+      expect(authorizations.consume(workspace, fire)).toBe(false);
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+
   it.each([
     'managed',
     'unowned',
@@ -4052,16 +4115,19 @@ describe('createServeApp', () => {
           );
           continue;
         }
-        if (feature === 'workspace_generation') {
-          expect(predicate({ workspaceGenerationAvailable: true })).toBe(true);
-          expect(predicate({ workspaceGenerationAvailable: false })).toBe(
-            false,
-          );
+        if (
+          feature === 'workspace_generation' ||
+          feature === 'workspace_generation_options'
+        ) {
+          const key =
+            feature === 'workspace_generation'
+              ? 'workspaceGenerationAvailable'
+              : 'workspaceGenerationOptionsAvailable';
+          expect(predicate({ [key]: true })).toBe(true);
+          expect(predicate({ [key]: false })).toBe(false);
           expect(predicate({})).toBe(false);
           expect(
-            getAdvertisedServeFeatures(undefined, {
-              workspaceGenerationAvailable: true,
-            }),
+            getAdvertisedServeFeatures(undefined, { [key]: true }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
@@ -6344,24 +6410,81 @@ describe('createServeApp', () => {
       ).toThrow('cannot manage scheduled task sessions');
     });
 
-    it('advertises workspace generation only when the primary bridge supports it', async () => {
-      const supportedBridge = fakeBridge();
-      supportedBridge.generateWorkspaceContent = async function* () {};
-      const supported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(supported.body.features).toContain('workspace_generation');
+    it.each([true, false])(
+      'advertises prompt-only generation for an open primary bridge with trusted=%s',
+      async (trusted) => {
+        const bridge = fakeBridge();
+        const generationGuard = createWorkspaceGenerationGuard();
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge,
+            trusted,
+            generationGuard,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
+          bridge,
+          workspaceRegistry: registry,
+        });
+        const generationFeatures = async () => {
+          const response = await request(app)
+            .get('/capabilities')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+          return response.body.features.filter((feature: string) =>
+            feature.startsWith('workspace_generation'),
+          );
+        };
+        expect(await generationFeatures()).toEqual([]);
 
-      delete supportedBridge.generateWorkspaceContent;
-      const unsupported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(unsupported.body.features).not.toContain('workspace_generation');
-    });
+        bridge.generateWorkspaceContent = async function* () {};
+        expect(await generationFeatures()).toEqual(
+          trusted
+            ? ['workspace_generation', 'workspace_generation_options']
+            : ['workspace_generation'],
+        );
+
+        generationGuard.close();
+        expect(await generationFeatures()).toEqual([]);
+      },
+    );
+
+    it.each([true, false])(
+      'advertises generation options for a secondary-only bridge with trusted=%s',
+      async (trusted) => {
+        const primaryBridge = fakeBridge();
+        const secondaryBridge = fakeBridge();
+        secondaryBridge.generateWorkspaceContent = async function* () {};
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge: primaryBridge,
+          }),
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'secondary-id',
+            workspaceCwd: '/work/secondary',
+            primary: false,
+            bridge: secondaryBridge,
+            trusted,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
+          bridge: primaryBridge,
+          workspaceRegistry: registry,
+        });
+        const response = await request(app)
+          .get('/capabilities')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(response.body.features).not.toContain('workspace_generation');
+        expect(
+          response.body.features.includes('workspace_generation_options'),
+        ).toBe(trusted);
+      },
+    );
 
     it('returns the v1 envelope', async () => {
       const previousQwenHome = process.env['QWEN_HOME'];
@@ -6546,6 +6669,46 @@ describe('createServeApp', () => {
       expect(after.status).toBe(200);
       expect(after.body.features).toContain('multi_workspace_sessions');
       expect(after.body.workspaces).toHaveLength(2);
+    });
+
+    it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
+      const invokeWorkspaceCommand = vi
+        .fn()
+        .mockResolvedValueOnce({ restartRequired: true })
+        .mockResolvedValueOnce({ restartRequired: false });
+      const bridge = {
+        ...fakeBridge({ knownClientIds: ['client-1'] }),
+        invokeWorkspaceCommand,
+        publishWorkspaceEvent: vi.fn(),
+      } as unknown as AcpSessionBridge;
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp({ ...baseOpts, token: 'secret' }, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        persistSetting: vi.fn(async () => undefined),
+      });
+      const save = (scope: 'user' | 'workspace', value: boolean) =>
+        request(app)
+          .post('/workspace/settings')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer secret')
+          .set('X-Qwen-Client-Id', 'client-1')
+          .send({ scope, key: 'experimental.generatedUi', value });
+
+      const user = await save('user', true).expect(200);
+      expect(user.body.requiresRestart).toBe(true);
+      const workspace = await save('workspace', false).expect(200);
+      expect(workspace.body).toMatchObject({
+        requiresRestart: false,
+        restartCheckCoversAllWorkspaces: true,
+      });
     });
 
     it('fans a user-scope Session Workflow write out to sibling workspace bridges (R6-4)', async () => {
@@ -7044,6 +7207,9 @@ describe('createServeApp', () => {
           'workspace_voice_transcription',
         );
         expect(applying.body.features).not.toContain('workspace_generation');
+        expect(applying.body.features).not.toContain(
+          'workspace_generation_options',
+        );
       } finally {
         await fsp.rm(tempHome, { recursive: true, force: true });
         restoreEnv('QWEN_HOME', previousQwenHome);

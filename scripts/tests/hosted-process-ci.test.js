@@ -1513,11 +1513,13 @@ describe('Hosted real-process gates', () => {
   // ceiling plus 60s for process/context cleanup), so it becomes 10964s until
   // CI measures it. The client-files relay joint fixture adds 204s (2x its
   // measured 101.6s for the registration-loop and turn cases), so it becomes
-  // 11168s until CI measures it. The largest ceiling (600s) plus
+  // 11168s until CI measures it. Removing the push-only
+  // HostedEventStreamLivenessIT (-440s) and HostedHarnessPoolMySqlIT (-180s)
+  // brings the healthy sum to 10548s. The largest ceiling (600s) plus
   // that healthy sum still fits the fork. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 11168;
+  const hostedForkHealthySeconds = 10548;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1584,10 +1586,8 @@ describe('Hosted real-process gates', () => {
       'HostedClientFilesRelayIT',
       'HostedCommittedEventLineReplayIT',
       'HostedConcurrentTurnBurstMySqlIT',
-      'HostedEventStreamLivenessIT',
       'HostedExtensionsIT',
       'HostedHarnessMySqlIT',
-      'HostedHarnessPoolMySqlIT',
       'HostedHookCancelFaultGatesIT',
       'HostedHookFaultGatesIT',
       'HostedHookMessageDisplayReloadIT',

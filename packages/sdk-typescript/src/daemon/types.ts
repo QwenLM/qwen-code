@@ -3622,6 +3622,14 @@ export interface DaemonGeneratedAgentContent {
 /** Stateless generation events emitted by the resolved workspace runtime. */
 export type DaemonWorkspaceGenerationEvent = DaemonSessionGenerationEvent;
 
+export interface DaemonWorkspaceGenerationOptions {
+  workspaceId?: string;
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<ReasoningSelection, 'default'>;
+  signal?: AbortSignal;
+  clientId?: string;
+}
+
 /**
  * Body of `POST /workspace/agents/:agentType`. `name` / `level` /
  * `filePath` / `isBuiltin` are intentionally omitted — agent type
@@ -4244,8 +4252,9 @@ export interface DaemonSessionTasksStatus {
 }
 
 /**
- * A `sent` launch whose result the daemon reports back to this session:
- * a person's send from its page, or the model's `create_sub_session`.
+ * A launch this session made that the daemon follows: a person's send from
+ * its page, or the model's `create_sub_session` in `first-turn` mode or in
+ * `sent` mode when the daemon reports it back.
  * Kept in daemon memory, so a daemon restart forgets it.
  */
 export interface DaemonSessionSubSessionTaskStatus {
@@ -4889,6 +4898,8 @@ export interface DaemonSettingUpdateResult {
   scope: 'workspace' | 'user';
   value: unknown;
   requiresRestart: boolean;
+  /** This Generated UI workspace write checked all local workspace runtimes. */
+  restartCheckCoversAllWorkspaces?: boolean;
 }
 
 export interface DaemonModelConfiguration {
@@ -4983,6 +4994,7 @@ export interface DaemonModelDeleteRequest {
 
 export interface DaemonModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonModelDeleteResult {
@@ -5005,6 +5017,7 @@ export interface DaemonVoiceModelDescriptor {
   baseUrl?: string;
   contextWindow?: number;
   id: string;
+  authType?: string;
   transport: DaemonVoiceTransport;
 }
 
@@ -5016,6 +5029,7 @@ export interface DaemonWorkspaceVoiceStatus {
   language: string;
   voiceModel: string | null;
   availableVoiceModels: DaemonVoiceModelDescriptor[];
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonWorkspaceVoiceUpdate {

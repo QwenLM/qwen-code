@@ -45,11 +45,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> drainInstance(String instanceId, String operationId) {
-        return call(() -> delegate.drainInstance(instanceId, operationId));
-    }
-
-    @Override
     public Map<String, Object> releaseOwnership(String tenantId, String sessionId,
             String operationId, long expectedPlacementEpoch) {
         return call(() -> delegate.releaseOwnership(tenantId, sessionId, operationId, expectedPlacementEpoch));
@@ -142,8 +137,8 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
-        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities, placesNew));
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities));
     }
 
     @Override
@@ -152,8 +147,8 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public boolean pullOnly() {
-        return call(delegate::pullOnly);
+    public Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return call(() -> delegate.unclaimedDemandAgeMillis(tenantId, sessionId));
     }
 
     @Override

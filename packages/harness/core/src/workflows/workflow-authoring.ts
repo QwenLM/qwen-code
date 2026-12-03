@@ -6,6 +6,7 @@
  */
 
 import type { Config } from '../config/config.js';
+import { resolveWorkflowsEnabled } from '../config/feature-flags.js';
 import { SKILL_TOOL_NAME } from '../tools/tool-names.js';
 import { WORKFLOW_AUTHORING_SKILL_NAME } from './workflow-prompts.js';
 
@@ -14,6 +15,7 @@ export function isWorkflowAuthoringAvailable(
   config: Config,
   toolNames: Iterable<string>,
 ): boolean {
+  if (!resolveWorkflowsEnabled()) return false;
   const names = new Set(toolNames);
   if (!names.has(SKILL_TOOL_NAME)) {
     return false;

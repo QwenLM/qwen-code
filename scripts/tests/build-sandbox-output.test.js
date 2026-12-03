@@ -5,7 +5,13 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,6 +149,36 @@ describe.skipIf(os.platform() === 'win32')(
       expect(status).not.toBe(0);
       expect(combined).toContain(FAILURE_MARKER);
       expect(combined).not.toContain('end of build output');
+    });
+
+    it('forwards BUILD_SANDBOX_FLAGS (including quoted IPv6 build args) to docker build', () => {
+      const argvLog = path.join(fakeBinDir, 'docker-argv.log');
+      const fakeDocker = path.join(fakeBinDir, 'docker');
+      writeFileSync(
+        fakeDocker,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "build" ]; then',
+          `  printf '%s\\n' "$@" > "${argvLog}"`,
+          'fi',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(fakeDocker, 0o755);
+
+      const { status, stderr } = runBuildSandbox({
+        BUILD_SANDBOX_FLAGS:
+          "--label org.qwen-code.ci.sandbox=true --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128' --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],[fd00::1]'",
+      });
+      expect(status, stderr).toBe(0);
+      const argv = readFileSync(argvLog, 'utf8').trim().split('\n');
+      expect(argv).toContain('org.qwen-code.ci.sandbox=true');
+      expect(argv).toContain(
+        'NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+      );
+      expect(argv).toContain('HTTPS_PROXY=http://[fd00::10]:3128');
+      expect(argv).toContain('NO_PROXY=localhost,127.0.0.1,[::1],[fd00::1]');
     });
   },
 );

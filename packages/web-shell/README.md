@@ -673,6 +673,18 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount` | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                              |
 | `modelPicker`                  | `WebShellModelPickerOptions`           | 可选。挂载模型列表头部和按模型 id 定制的行内容；见 [模型选择器自定义内容](#模型选择器自定义内容)。                                             |
 
+### 欢迎页任务建议
+
+`WebShell` 和 `WebShellWithProviders` 的可选 `welcomeSuggestions` 配置为
+当前可信工作区显示任务建议。传入区分账号与业务上下文的 `contextKey`，
+通过 `onScopeChange` 保存作用域，再在宿主决定的时机调用
+`scope.refreshIfStale()`。首次打开只读取当前标签页缓存。
+
+宿主可用 `getContext(workspace, signal)` 提供用于生成建议的文本事实，
+并用 `render({ workspace, suggestions, onSelect })` 替换默认列表。
+自定义列表调用 `onSelect(index)` 后，Web Shell 会保存原草稿，再填入可编辑的
+Prompt。用户可从输入历史找回原文本。详见[工作区任务建议设计](../../docs/design/web-shell-welcome-suggestions.zh-CN.md)。
+
 ### 宿主目录选择
 
 `WebShell` 和 `WebShellWithProviders` 均接受可选的
