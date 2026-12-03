@@ -667,7 +667,7 @@ describe('isolated code mode host', () => {
   it('bounds return values and oversized nested tool content', async () => {
     const result = await runWith(
       `const nested = await tools.large({});
-      text(typeof nested.content);
+      text([nested.output, typeof nested.content, nested.truncated]);
       try { await tools.fail({}); } catch (error) { text(error.message.length); }
       return 'v'.repeat(1000);`,
       plan('large', 'fail'),
@@ -687,7 +687,7 @@ describe('isolated code mode host', () => {
       { maxOutputChars: 100 },
     );
 
-    expect(result.output).toBe('undefined\n100000');
+    expect(result.output).toBe('["ok","undefined",true]\n100000');
     expect(result.value).toMatch(/^\[Code mode value truncated\]/);
     expect((result.value as string).length).toBeLessThanOrEqual(100);
   });

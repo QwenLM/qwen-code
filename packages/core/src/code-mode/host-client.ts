@@ -111,7 +111,7 @@ function boundedToolResult(
   } catch {
     // Fall through to the text-only representation.
   }
-  return { ...bounded, content: undefined };
+  return { ...bounded, content: undefined, truncated: true };
 }
 
 function abortReason(signal: AbortSignal): unknown {
