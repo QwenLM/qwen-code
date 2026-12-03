@@ -7791,7 +7791,7 @@ describe('ChatEditor mobile composer actions', () => {
 
   it('hoists follow-up chips outside the inputRow grid in the simple composer variant', () => {
     const container = renderChatEditor({
-      composerVariant: 'simple',
+      customization: { composerVariant: 'simple' },
       followupSuggestions: ['Show totals', 'Compare by quarter'],
     });
     const chips = container.querySelector('[data-web-shell-followup-chips]');
