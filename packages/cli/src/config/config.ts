@@ -1720,6 +1720,8 @@ export async function loadCliConfig(
   hostPolicy?: {
     modelConfiguration?: ContentGeneratorConfig & { authType: AuthType };
     modelPreferences?: ConfigParameters['modelPreferences'];
+    workspaceModelPreferences?: boolean;
+    readGeneratedUiStartupSetting?: (workspaceTrusted: boolean) => unknown;
     toolInvocationGuard?: ToolInvocationGuard;
     workflowAncestorTrustProvider?: ConfigParameters['workflowAncestorTrustProvider'];
     shellExecutionSandbox?: ConfigParameters['shellExecutionSandbox'];
@@ -2325,7 +2327,9 @@ export async function loadCliConfig(
           },
           settings,
           selectedAuthType,
-          deferReasoningEffort: modelPreferences !== undefined,
+          deferReasoningEffort:
+            modelPreferences !== undefined &&
+            !hostPolicy?.workspaceModelPreferences,
           env: process.env as Record<string, string | undefined>,
         });
 
@@ -2648,9 +2652,22 @@ export async function loadCliConfig(
     !(argv.inputFile ?? settings.dualOutput?.inputFile) &&
     inputFormat !== InputFormat.STREAM_JSON;
 
+  const supportsBundledGeneratedUi =
+    !bareMode &&
+    !safeMode &&
+    !sshWorkspace &&
+    !agentHostReadOnly &&
+    !provisionalWorkspace &&
+    !sandboxEnabled &&
+    !sandboxConfig &&
+    hostPolicy?.executionEngine !== 'managed';
+  const readGeneratedUiStartupSetting =
+    hostPolicy?.readGeneratedUiStartupSetting;
   const configParams: ConfigParameters = {
     sessionId,
     modelPreferences,
+    workspaceModelPreferences:
+      modelPreferences !== undefined && hostPolicy?.workspaceModelPreferences,
     modelPreferenceDefaultEffort:
       modelPreferences === undefined
         ? undefined
@@ -2781,17 +2798,17 @@ export async function loadCliConfig(
     mcpToolIdleTimeoutMs: settings.mcp?.toolIdleTimeoutMs,
     mcpServers,
     topTierMcpServers,
-    bundledGeneratedUi: prepareBundledGeneratedUi(
-      settings.experimental?.generatedUi,
-      !bareMode &&
-        !safeMode &&
-        !sshWorkspace &&
-        !agentHostReadOnly &&
-        !provisionalWorkspace &&
-        !sandboxEnabled &&
-        !sandboxConfig &&
-        hostPolicy?.executionEngine !== 'managed',
-    ),
+    bundledGeneratedUi:
+      supportsBundledGeneratedUi && readGeneratedUiStartupSetting
+        ? (workspaceTrusted) =>
+            prepareBundledGeneratedUi(
+              readGeneratedUiStartupSetting(workspaceTrusted),
+              true,
+            )
+        : prepareBundledGeneratedUi(
+            settings.experimental?.generatedUi,
+            supportsBundledGeneratedUi,
+          ),
     pendingMcpServers,
     projectHooksPendingApproval,
     projectHooksRejected: projectHooksState === 'rejected',

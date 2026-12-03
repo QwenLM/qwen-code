@@ -22,16 +22,13 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsPublicChildAgents() { return false; }
 
+    /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
         return closeSession(operation.tenantId(), operation.sessionId());
     }
 
     public default void runLifecycleChildOperation(OperationRecord operation, Map<String, Object> body) {
         runChildOperation(operation.tenantId(), operation.sessionId(), body);
-    }
-
-    public default Map<String, Object> drainInstance(String instanceId, String operationId) {
-        throw new UnsupportedOperationException("Harness drain is unavailable");
     }
 
     public default Map<String, Object> releaseOwnership(String tenantId, String sessionId,
@@ -64,8 +61,29 @@ public interface HarnessConnector extends AutoCloseable {
     /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
     public default boolean supportsEventIngest() { return false; }
 
-    /** Whether a work-pull poller with this instance and boot may claim; P1.1 admits negotiated pool members only. */
+    /**
+     * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
+     * {@link #recordHolderPoller} whose capabilities match this server's feature contract.
+     */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
+
+    /**
+     * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
+     * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     */
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+    }
+
+    /** Whether the connector still waits for the first poller's feature contract; readiness stays down until then. */
+    public default boolean awaitsContract() { return false; }
+
+    /**
+     * Database-time age of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when no demand is recorded or a live pull holder holds the Session.
+     */
+    public default Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return null;
+    }
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
@@ -79,8 +97,27 @@ public interface HarnessConnector extends AutoCloseable {
     public default void onClaimDemand(Runnable listener) {
     }
 
-    /** Selects an instance without acquiring or changing Session placement. */
-    public default SideQueryTarget prepareSideQuery() {
+    /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
+    public default void requestAnswered(String tenantId, String requestId) {
+    }
+
+    /**
+     * The boot of the live work poller that holds the Session, which is reached only through that poller's own
+     * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
+     * is unreachable either way, and its Session waits for a claim.
+     */
+    public default String pullHolderBoot(String tenantId, String sessionId) {
+        return null;
+    }
+
+    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
+    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        throw new UnsupportedOperationException("Hosted event push is unavailable");
+    }
+
+    /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
+    public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         throw new UnsupportedOperationException("Side queries are unavailable");
     }
 

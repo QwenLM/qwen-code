@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -221,22 +222,21 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 || row.readDeadline() <= now()) {
             throw error(409, "side_query_claim_conflict");
         }
-        String token = UUID.randomUUID() + ":" + UUID.randomUUID();
         long generation = row.generation() + 1;
+        String token = credentials.sideQueryClaim(tenant, id, instance, boot, generation);
         jdbc.update("UPDATE ma_side_query SET claim_instance_id=?,claim_boot_id=?,claim_generation=?,claim_token_hash=?"
                 + " WHERE tenant_id=? AND query_id=?", instance, boot, generation, ManagedSchemaKeys.key(token), tenant, id);
         return new Claim(instance, boot, generation, token);
     }
 
     private JdbcJournalPacks packs;
+    private WriterCredentialPolicy credentials = WriterCredentialPolicy.unbound();
 
     @Autowired(required = false)
-    void setSessionResources(
-            ManagedAgentSettings settings,
-            ObjectProvider<
-                    ToolPublicationObjectStore> objects) {
+    void setSessionResources(ManagedAgentSettings settings, ObjectProvider<ToolPublicationObjectStore> objects) {
         if (settings != null) {
             this.packs = new JdbcJournalPacks(jdbc, objects.getIfAvailable(), settings);
+            this.credentials = new WriterCredentialPolicy(settings);
         }
     }
 

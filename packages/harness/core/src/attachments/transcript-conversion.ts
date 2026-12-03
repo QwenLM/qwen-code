@@ -15,6 +15,7 @@ import {
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 import {
   AutoModeAttachment,
@@ -50,6 +51,7 @@ import {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 import {
   McpInstructionsDeltaAttachment,
@@ -76,10 +78,12 @@ import {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
 import {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
@@ -130,18 +134,21 @@ const attachmentClasses: AttachmentClasses = {
   date_change: DateChangeAttachment,
   critical_system_reminder: CriticalSystemReminderAttachment,
   stream_interruption: StreamInterruptionAttachment,
+  code_mode_receipt: CodeModeReceiptAttachment,
   token_usage: TokenUsageAttachment,
   compaction_reminder: CompactionReminderAttachment,
   workflow_keyword_request: WorkflowKeywordRequestAttachment,
   ultra_effort_enter: UltraEffortEnterAttachment,
   ultra_effort_exit: UltraEffortExitAttachment,
   queued_command: QueuedCommandAttachment,
+  background_task_status: BackgroundTaskStatusAttachment,
   task_reminder: TaskReminderAttachment,
   todo_reminder: TodoReminderAttachment,
   agent_mention: AgentMentionAttachment,
   peer_mention: PeerMentionAttachment,
   agent_listing_delta: AgentListingDeltaAttachment,
   team_context: TeamContextAttachment,
+  teammate_mailbox: TeammateMailboxAttachment,
   hook_output: HookOutputAttachment,
   hook_blocking_error: HookBlockingErrorAttachment,
   hook_non_blocking_error: HookNonBlockingErrorAttachment,
@@ -151,6 +158,7 @@ const attachmentClasses: AttachmentClasses = {
   hook_stopped_continuation: HookStoppedContinuationAttachment,
   hook_system_message: HookSystemMessageAttachment,
   hook_permission_decision: HookPermissionDecisionAttachment,
+  async_hook_response: AsyncHookResponseAttachment,
   mcp_instructions_delta: McpInstructionsDeltaAttachment,
   mcp_lazy_tools_delta: McpLazyToolsDeltaAttachment,
   mcp_resource: McpResourceAttachment,

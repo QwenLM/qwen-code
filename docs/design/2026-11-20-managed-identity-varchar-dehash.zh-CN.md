@@ -510,6 +510,8 @@ pending CI）、完整 H2 套件（本地 10 分钟预算内未跑完）、SQL �
   action/run/channel/route/artifact/publication/capture/task/stream/instance/creation/worker-owner
   `VARCHAR(128)`；`memory_id` `VARCHAR(256)`；`slot_key`/`occurrence_key` `VARCHAR(144)`；
   workspace/storage/extension 按 registry 128 / runtime 512 / storage 256。
+- `ma_tool_execution.idempotency_key` 为 `VARCHAR(257)`。Hosted Harness 用冒号连接
+  Runtime Session ID 和工具调用 ID（各最多 128 个字符），重试时用完整的键找到原执行记录。
 - canonical ref、摘要、密文、对象键、`source_key` 等保留 `VARBINARY`。
 
 ### 跨引擎注意
