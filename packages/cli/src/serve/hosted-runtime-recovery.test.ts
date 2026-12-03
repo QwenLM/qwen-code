@@ -3512,6 +3512,74 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
+  it('settles a settled read_file even when the guidance lookup rejects (R4-1)', async () => {
+    await parkAtAwaitRuntime(
+      'read_file',
+      false,
+      false,
+      true,
+      undefined,
+      PROMPT_ID,
+      { file_path: '0.pdf', pages: '1-3' },
+    );
+    const limit = HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'settled',
+      executionStatus: 'success',
+      settled: {
+        executionStatus: 'success',
+        responseParts: [{ text: 'x'.repeat(limit + 1024) }],
+      },
+    });
+    // A settled record outlives the Runtime that produced it: its status read
+    // is answered from the durable ledger, while `/runtimes:capabilities` goes
+    // through the Workspace resolver and refuses when the mount is gone. The
+    // range guidance is cosmetic, so that refusal must not abort the settle —
+    // and the fallback must not read the still-unresolved capability getter.
+    const capabilities = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Workspace execution was refused.'));
+    const replacement = await open('boot-2', false);
+    try {
+      const stopped = await stopParkedRuntimeExecutions({
+        session: replacement,
+        promptId: PROMPT_ID,
+        brokerOptions,
+      });
+      expect([...stopped.settledResults.keys()]).toEqual([EXECUTION_ID]);
+      expect(
+        await settleParkedTurnCancelled({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          unobserved: stopped.unobserved,
+          settledResults: stopped.settledResults,
+          broker: stopped.broker,
+        }),
+      ).toBe('settled');
+      expect(capabilities).toHaveBeenCalledOnce();
+      const journaled = (await replacement.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+      );
+      expect(journaled).toHaveLength(1);
+      const response = journaled[0]?.message?.parts?.[0]?.functionResponse
+        ?.response as Record<string, unknown> | undefined;
+      expect(response?.['executionStatus']).toBe('success');
+      expect(response?.['outputOmitted']).toBe(true);
+      // The fallback wording is the non-resident one.
+      expect(String(response?.['error'])).toContain('offset/limit range');
+      expect(String(response?.['error'])).toContain('pages range for PDFs');
+      const settled = await replacement.authority.harnessRunAuthorization();
+      expect(settled.status).toBe('runnable');
+      if (settled.status === 'runnable')
+        expect(settled.checkpoint.continuation.phase).not.toBe('await_runtime');
+    } finally {
+      await replacement.close();
+    }
+  });
+
   it('breaks the terminal poll when an execution is fenced abandoned after the cancel', async () => {
     await parkAtAwaitRuntime();
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status')

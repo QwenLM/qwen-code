@@ -446,17 +446,31 @@ async function settledToolRecord(
       // the range guidance needs it: a settled payload can only have come
       // from a live Runtime, whereas resolving it up front would break the
       // parked-executions-over-a-lost-Runtime settle (R1-1).
-      if (item.toolName === 'read_file') await broker.resolveCapabilities();
+      //
+      // That lookup is a live `/runtimes:capabilities` request through the
+      // Workspace resolver, while a settled record outlives the Runtime that
+      // produced it (its status read answers from the durable ledger). The
+      // guidance is cosmetic, so a failed lookup must not abort the settle:
+      // fall back to the non-resident wording, and never read the
+      // still-unresolved getter on that path (R4-1).
+      const resident =
+        item.toolName === 'read_file'
+          ? await broker
+              .resolveCapabilities()
+              .then(
+                () =>
+                  broker.capabilityDigest ===
+                  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+              )
+              .catch(() => false)
+          : false;
       record.message.parts = convertToFunctionErrorResponse(
         item.toolName,
         item.functionCallId,
         [],
         `Tool execution settled as ${result.executionStatus}, but its output exceeds the ${limit}-byte durable Session limit and was omitted.` +
           (item.toolName === 'read_file'
-            ? hostedReadRangeGuidance(
-                broker.capabilityDigest ===
-                  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
-              )
+            ? hostedReadRangeGuidance(resident)
             : ''),
       );
       const response = record.message.parts[0]?.functionResponse;
