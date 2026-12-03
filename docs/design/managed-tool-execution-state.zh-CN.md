@@ -42,8 +42,7 @@ binding generation、Harness Session、Runtime Session、Turn、Tool call、请�
 ## 生命周期与 fencing
 
 记录提供 `PREPARED`、`DISPATCHING`、`EXECUTING`、`CANCEL_REQUESTED`、
-`SETTLED` 和 `UNKNOWN` 状态。Repository 更新分为三种形态：受隔离的派发
-路径、开放的取消路径，以及不需要 claim 的恢复路径。
+`SETTLED` 和 `UNKNOWN` 状态。派发写入需要 claim。取消和凭证据恢复各有独立的操作，均不需要 claim。
 
 受隔离路径是 `compareAndSet`。调用方在 `expected` 快照之外，还必须出示
 自己的派发 owner 与 generation；只有当存储记录与该快照在不可变身份、
@@ -62,8 +61,8 @@ owner 无法结算或修改执行。
 （dispatcher 在 Runtime 可能物理启动 Tool 调用之前先标记记录——正是这个
 顺序使接管后的 `DISPATCHING` 记录可以安全地重新派发）、`EXECUTING` →
 `CANCEL_REQUESTED`、`DISPATCHING` / `EXECUTING` / `CANCEL_REQUESTED` →
-`SETTLED` 或 `UNKNOWN`，以及 `UNKNOWN` → `SETTLED`（恢复）。其余迁移一律
-被 Repository 拒绝。
+`SETTLED` 或 `UNKNOWN`。凭证据恢复时，`EXECUTING`、`CANCEL_REQUESTED` 或
+`UNKNOWN` 均可直接转为 `SETTLED`。
 
 派发所有权只能通过 `claimDispatch` 和 `renewDispatch` 转移。有效 claim 排斥
 其他 owner；过期后新 owner 递增 generation，使旧 owner 的更新失效；该接管
@@ -129,8 +128,8 @@ workspace 值。调用引用与结果属于 Broker 私有载荷；若没有独�
 - 不能使用过期 generation 续租或修改派发所有权。
 - 在受隔离路径上，不出示存储的派发 owner 与 generation 的调用方不能结算或修改
   execution。
-- 对已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 重试派发会转为 `UNKNOWN`，而不是新的
-  派发。
+- 对已过期的 `EXECUTING` 或 `CANCEL_REQUESTED` claim 重试派发会将记录隔离到
+  `UNKNOWN`，且不会重放调用。
 - 不持有派发 claim 也能记录取消意图，且意图在所有权接管后保留。
 - 不可变 execution 身份不能通过 compare-and-set 被替换。
 - 已结算 execution 不能再被修改或重新激活。

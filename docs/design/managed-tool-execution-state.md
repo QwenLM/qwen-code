@@ -47,9 +47,8 @@ reused `executionCallId` with a different idempotency key is rejected.
 ## Lifecycle and fencing
 
 The record exposes `PREPARED`, `DISPATCHING`, `EXECUTING`,
-`CANCEL_REQUESTED`, `SETTLED`, and `UNKNOWN` states. Repository mutations
-split into three shapes: a fenced dispatch path, an open cancellation path,
-and a claim-less recovery path.
+`CANCEL_REQUESTED`, `SETTLED`, and `UNKNOWN` states. Dispatch writes require a claim. Cancellation and evidence-based recovery
+use separate operations that do not require one.
 
 The fenced path is `compareAndSet`. The caller presents its own dispatch
 owner and generation alongside the `expected` snapshot; the write succeeds
@@ -72,8 +71,8 @@ re-written as `DISPATCHING`. The legal transitions are `PREPARED` →
 record before the Runtime may physically start the Tool call — this ordering
 is what makes re-dispatching a taken-over `DISPATCHING` record safe),
 `EXECUTING` → `CANCEL_REQUESTED`, `DISPATCHING` / `EXECUTING` /
-`CANCEL_REQUESTED` → `SETTLED` or `UNKNOWN`, and `UNKNOWN` → `SETTLED`
-(recovery). The repository rejects every other move.
+`CANCEL_REQUESTED` → `SETTLED` or `UNKNOWN`. Evidence-based recovery can also
+move `EXECUTING`, `CANCEL_REQUESTED`, or `UNKNOWN` directly to `SETTLED`.
 
 Dispatch ownership moves only through `claimDispatch` and `renewDispatch`. A
 live claim blocks another owner. After expiry, a new owner increments the
