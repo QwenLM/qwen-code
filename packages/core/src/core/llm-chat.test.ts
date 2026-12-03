@@ -5246,6 +5246,75 @@ describe('LlmChat', async () => {
       },
     );
 
+    it.each([
+      ['reports no usage', undefined],
+      ['reports usage', 30_000],
+    ] as const)(
+      'keeps the pending message in the count after a compaction send whose reply %s (#15486)',
+      async (_reply, promptTokenCount) => {
+        // The compacted count leaves the pending message out, since this
+        // send's estimates add it back. A reply without usage leaves that
+        // count as the next send's base, which would then be short by the
+        // message; a reply with usage replaces it.
+        mockGeneratorConfig({ contextWindowSize: 64_000 });
+        const pending: Part = {
+          functionResponse: {
+            id: 'read-1',
+            name: 'read_file',
+            response: { output: 'y'.repeat(80_000) },
+          },
+        };
+        chat.setHistory([
+          userText('x'.repeat(80_000)),
+          {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'read-1',
+                  name: 'read_file',
+                  args: { file_path: 'big.txt' },
+                },
+              },
+            ],
+          },
+        ]);
+        chat.setLastPromptTokenCount(22_000);
+        withBaseLlmClient(
+          vi.fn().mockResolvedValue({
+            text: '<state_snapshot>compressed</state_snapshot>',
+          }),
+        );
+        mockStream(
+          textStream(
+            'done',
+            promptTokenCount === undefined
+              ? undefined
+              : {
+                  promptTokenCount,
+                  candidatesTokenCount: 10,
+                  totalTokenCount: promptTokenCount + 10,
+                },
+          ),
+        );
+
+        const events = await sendCollect([pending], 'prompt-15486-no-usage');
+
+        expectCompressedEvent(events);
+        const sent = chat
+          .getHistory()
+          .find((entry) =>
+            entry.parts?.some((part) => part.functionResponse?.id === 'read-1'),
+          );
+        expect(sent).toBeDefined();
+        expect(chat.getLastPromptTokenCount()).toBe(
+          promptTokenCount ??
+            infoOf(compressedEvent(events)).newTokenCount +
+              estimateContentTokens([{ role: 'user', parts: sent!.parts }]),
+        );
+      },
+    );
+
     it.each(['without', 'with'] as const)(
       'leaves a pending tool result out of the cold compacted count %s a retained tail (#15486)',
       async (tail) => {
@@ -5315,7 +5384,11 @@ describe('LlmChat', async () => {
         expect(info.newTokenCount).toBe(
           25_000 - summarizedHistoryTokens + 1_500 + tailNoteTokens,
         );
-        expect(chat.getLastPromptTokenCount()).toBe(info.newTokenCount);
+        // The reply reports no usage, so the count adds the tool result the
+        // request carried.
+        expect(chat.getLastPromptTokenCount()).toBe(
+          info.newTokenCount + pendingTokens,
+        );
         expectStreamCalls(1);
       },
     );
@@ -6661,14 +6734,15 @@ describe('LlmChat', async () => {
         );
         expect(payload.info.originalTokenCount).toBe(seed + pendingTokens);
         expect(payload.info.newTokenCount).toBe(20_000 + pendingTokens);
-        // Only the record adds the message back. The adopted count and the
-        // live COMPRESSED event keep the compacted count, or the next
-        // estimate counts the message twice again.
+        // Only the record adds the message back at compaction. The live
+        // COMPRESSED event keeps the compacted count, or this send's
+        // estimates count the message twice again. The reply reports no
+        // usage, so the message joins the count when the reply ends.
         const compressedEvent = events.find(
           (event) => event.type === StreamEventType.COMPRESSED,
         ) as { info: ChatCompressionInfo } | undefined;
         expect(compressedEvent?.info.newTokenCount).toBe(20_000);
-        expect(target.getLastPromptTokenCount()).toBe(20_000);
+        expect(target.getLastPromptTokenCount()).toBe(20_000 + pendingTokens);
       },
     );
 
@@ -6818,7 +6892,11 @@ describe('LlmChat', async () => {
       expect(compressSpy.mock.calls[0][1].force).toBe(true);
       expectStreamCalls(1);
       expect(recordChatCompression).toHaveBeenCalledTimes(1);
-      expect(target.getLastPromptTokenCount()).toBe(176_000);
+      // The compacted count plus the message, which the reply (no usage)
+      // leaves uncounted; no image estimate.
+      expect(target.getLastPromptTokenCount()).toBe(
+        176_000 + estimateContentTokens([userText('x'.repeat(3_000))]),
+      );
     });
 
     // From a 50K seed, a first send primes the counters with `usage`, then a
@@ -19660,10 +19738,13 @@ describe('LlmChat', async () => {
         'prompt-compression-stamps-request-route',
       );
 
+      // The reply reports no usage, so the request route's count adds the
+      // message the send carried (#15486).
       expect(stampChat.getLastPromptTokenCount('override-model@route')).toBe(
-        60_000,
+        60_000 + estimateContentTokens([userText('continue')]),
       );
-      // The compressed history is shared by every route.
+      // The compressed history is shared by every route; the active route
+      // keeps the count it retained, as when the reply reports usage.
       expect(stampChat.getLastPromptTokenCount('active@route')).toBe(60_000);
     });
 

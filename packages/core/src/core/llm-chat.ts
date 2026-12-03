@@ -2615,7 +2615,11 @@ export class LlmChat {
    * still make compaction decisions based on their *own* context size.
    */
   private memorySnapshotsVisible: boolean | undefined;
-  private unaccountedContextSnapshots = new WeakSet<Part>();
+  // History parts the prompt count does not cover yet: context snapshots sent
+  // since the last usage report, and the message a compaction send carried,
+  // since that compaction's count leaves it out (#15486). A reply without
+  // usage adds them to the count.
+  private unaccountedParts = new WeakSet<Part>();
   private permissionContextEnabled = false;
   private lastPromptTokenCount = 0;
   private lastPromptTokenCountIsEstimated = false;
@@ -3192,6 +3196,22 @@ export class LlmChat {
     );
   }
 
+  /**
+   * The unaccounted history parts the request carries: a memory snapshot is
+   * stripped from it while the memory catalog is hidden.
+   */
+  private unaccountedPartsSent(): Part[] {
+    const catalogVisible = Boolean(this.config.getAutoMemoryContext?.());
+    return this.history.flatMap((entry) =>
+      (entry.parts ?? []).filter(
+        (part) =>
+          this.unaccountedParts.has(part) &&
+          (catalogVisible ||
+            part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true),
+      ),
+    );
+  }
+
   private getRequestHistoryForRoute(
     currentUserContent: Content | undefined,
     supportedModalities: InputModalities,
@@ -3227,12 +3247,12 @@ export class LlmChat {
       this.chatRecordingService?.recordPermissionContextSnapshot(
         permissionSnapshot,
       );
-      this.unaccountedContextSnapshots.add(permissionSnapshot);
+      this.unaccountedParts.add(permissionSnapshot);
     }
     if (snapshot && retainMemorySnapshot) {
       this.history = history;
       this.chatRecordingService?.recordMemoryCatalogSnapshot(snapshot);
-      this.unaccountedContextSnapshots.add(snapshot);
+      this.unaccountedParts.add(snapshot);
     }
     // Recovery controls are removed after continuation and cannot own a durable snapshot.
     const withCatalog =
@@ -3259,7 +3279,7 @@ export class LlmChat {
    */
   setLastPromptTokenCount(count: number, isEstimated = false): void {
     this.toolBudgetUsageAnchor = undefined;
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
     this.lastPromptTokenCount = count;
     this.lastPromptTokenCountIsEstimated = isEstimated;
@@ -3297,7 +3317,7 @@ export class LlmChat {
     isEstimated = false,
   ): void {
     this.toolBudgetUsageAnchor = undefined;
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     // Usage saved with legacy memory on already counts visible snapshots. The
     // rare suppressed-at-save resume relies on the pad and reactive recovery.
     this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
@@ -3987,22 +4007,12 @@ export class LlmChat {
             ? []
             : this.getHistoryShallow(true),
         ): number => {
-          const catalog = this.config.getAutoMemoryContext?.() ?? '';
           const visiblePendingContent = this.pendingContentAsSent(
             pending,
             this.history,
           );
-          const unaccountedSnapshots =
-            this.lastPromptTokenCount > 0
-              ? this.history.flatMap((entry) =>
-                  (entry.parts ?? []).filter(
-                    (part) =>
-                      this.unaccountedContextSnapshots.has(part) &&
-                      (catalog ||
-                        part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
-                  ),
-                )
-              : [];
+          const unaccountedParts =
+            this.lastPromptTokenCount > 0 ? this.unaccountedPartsSent() : [];
           return estimatePromptTokens(
             historyWalk,
             withPendingContent
@@ -4010,7 +4020,7 @@ export class LlmChat {
               : { ...visiblePendingContent, parts: [] },
             this.lastPromptTokenCount +
               estimateContentTokens([
-                { role: 'user', parts: unaccountedSnapshots },
+                { role: 'user', parts: unaccountedParts },
               ]),
             this.lastOutputTokenCount,
             imageTokenEstimate,
@@ -4301,12 +4311,10 @@ export class LlmChat {
           : undefined;
         const completedToolCallIdsBeforeHardRescue = this.completedToolCallIds;
         // The rollback history copies Part objects; preserve ownership on those copies.
-        const unaccountedContextSnapshotsBeforeHardRescue = new WeakSet<Part>(
+        const unaccountedPartsBeforeHardRescue = new WeakSet<Part>(
           historyBeforeHardRescue?.flatMap((entry, index) =>
             (entry.parts ?? []).filter((_, partIndex) =>
-              this.unaccountedContextSnapshots.has(
-                this.history[index].parts![partIndex],
-              ),
+              this.unaccountedParts.has(this.history[index].parts![partIndex]),
             ),
           ) ?? [],
         );
@@ -4446,8 +4454,7 @@ export class LlmChat {
             );
             // setHistory conservatively cleared loaded-skill tracking; the
             // restored bodies re-arm it on their next invoke.
-            this.unaccountedContextSnapshots =
-              unaccountedContextSnapshotsBeforeHardRescue;
+            this.unaccountedParts = unaccountedPartsBeforeHardRescue;
             this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
             this.lastPromptTokenCountIsEstimated =
               lastPromptTokenCountWasEstimatedBeforeHardRescue;
@@ -4557,13 +4564,18 @@ export class LlmChat {
         // Add user content to history ONCE before any attempts. Later object
         // spreads preserve the identity marked before compression.
         this.history.push(userContent);
-        // Interrupted-prompt replay can carry detached snapshot parts itself.
+        // A compaction on this send sized the count without this message, so
+        // all of it is unaccounted (#15486). Otherwise only snapshot parts an
+        // interrupted-prompt replay carries are.
+        const compactionLeftMessageOut =
+          compressionInfo.compressionStatus === CompressionStatus.COMPRESSED;
         for (const part of userContent.parts ?? []) {
           if (
+            compactionLeftMessageOut ||
             part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true ||
             typeof part.partMetadata?.[PERMISSION_CONTEXT_METADATA] === 'string'
           ) {
-            this.unaccountedContextSnapshots.add(part);
+            this.unaccountedParts.add(part);
           }
         }
         this.syncReviewedSchemasForContent(userContent);
@@ -6889,8 +6901,8 @@ export class LlmChat {
       const copied = copyContentContainer(content);
       // Startup restoration and microcompaction reinstall these defensive copies.
       content.parts?.forEach((part, index) => {
-        if (this.unaccountedContextSnapshots.has(part)) {
-          this.unaccountedContextSnapshots.add(copied.parts![index]);
+        if (this.unaccountedParts.has(part)) {
+          this.unaccountedParts.add(copied.parts![index]);
         }
       });
       return copied;
@@ -7864,7 +7876,7 @@ export class LlmChat {
             ) {
               this.retainCurrentTokenCounts();
             }
-            this.unaccountedContextSnapshots = new WeakSet<Part>();
+            this.unaccountedParts = new WeakSet<Part>();
             this.lastPromptTokenCount = lastPromptTokenCount;
             this.lastPromptTokenCountIsEstimated = false;
             this.lastOutputTokenCount = hasUsablePromptTokenCount
@@ -8501,27 +8513,20 @@ export class LlmChat {
       throw streamError;
     }
 
-    // 只对仍可见且尚未被提供方 usage 覆盖的上下文快照计费。
+    // A reply without usage leaves the count short by the parts it does not
+    // cover; add the ones the request carried.
     if (this.lastPromptTokenCount > 0) {
-      const catalogVisible = !!this.config.getAutoMemoryContext?.();
-      const snapshots = this.history.flatMap((entry) =>
-        (entry.parts ?? []).filter(
-          (part) =>
-            this.unaccountedContextSnapshots.has(part) &&
-            (catalogVisible ||
-              part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
-        ),
-      );
-      if (snapshots.length > 0) {
+      const unaccounted = this.unaccountedPartsSent();
+      if (unaccounted.length > 0) {
         this.lastPromptTokenCount += estimateContentTokens([
-          { role: 'user', parts: snapshots },
+          { role: 'user', parts: unaccounted },
         ]);
         this.telemetryService?.setLastPromptTokenCount(
           this.lastPromptTokenCount,
         );
       }
     }
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     this.history.push({
       role: 'model',
       parts: acceptedTurnParts,
