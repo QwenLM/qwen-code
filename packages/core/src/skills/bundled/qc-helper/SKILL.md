@@ -119,9 +119,13 @@ When the user asks about configuration, the primary reference is `docs/configura
 
 ### Config File Locations & Priority
 
+The effective user settings file is the following JSON-encoded absolute path.
+
+{{userSettingsPath}}
+
 | Level   | Path                                                                                                                                                       | Description                            |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| User    | `~/.qwen/settings.json`                                                                                                                                    | Personal global config                 |
+| User    | Effective user settings file above                                                                                                                         | Personal global config                 |
 | Project | `<project>/.qwen/settings.json`                                                                                                                            | Project-specific, overrides user level |
 | System  | Linux: `/etc/qwen-code/settings.json`<br>Windows: `C:\ProgramData\qwen-code\settings.json`<br>macOS: `/Library/Application Support/QwenCode/settings.json` | Admin-level config                     |
 
@@ -158,7 +162,7 @@ When the user asks about configuration, the primary reference is `docs/configura
 When the user wants to modify their configuration:
 
 1. **Read the relevant doc** to understand the config key, its type, allowed values, and defaults
-2. **Ask which config level** to modify if not specified: user (`~/.qwen/settings.json`) or project (`.qwen/settings.json`)
+2. **Ask which config level** to modify if not specified. For user settings, use the effective user settings path above. For project settings, use `.qwen/settings.json` in the project.
 3. **Use `read_file`** to check the current content of the target settings file
 4. **Use `edit_file`** to apply the change with correct JSON syntax
 5. **After every configuration change**, explain when the documented setting takes effect. For `mcpServers`, a running interactive session picks up edits automatically. Check `docs/features/mcp.md` for project approval and mode restrictions. For settings that require a restart, tell the user to exit with `/exit` and relaunch Qwen Code.

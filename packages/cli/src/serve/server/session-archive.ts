@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
 import {
+  readCronTasks,
   SessionIdCaseConflictError,
+  SessionMoveError,
   SessionService,
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
+  updateCronTasks,
+  type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -33,6 +36,7 @@ import {
 } from '../scheduled-task-session-lifecycle.js';
 import {
   acquireWorktreeCleanupLock,
+  areWorktreeSidecarsAbsent,
   executeWorktreeCleanup,
   logWorktreeCleanupPreserve,
   preclassifyWorktreeCleanup,
@@ -223,7 +227,7 @@ export class SessionArchiveCoordinator {
   }
 }
 
-type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive';
+type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive' | 'move';
 
 interface LeaseMutationResult<T> {
   value?: T;
@@ -422,6 +426,7 @@ async function reconcileSessionArchiveState(params: {
       sessionId,
       action === 'archive' ? 'archived' : 'active',
       isSessionLive,
+      service.getWorktreeRoot?.(),
     );
   } catch (error) {
     errors.push(error);
@@ -577,26 +582,6 @@ export function sessionLiveOnBridge(
   return false;
 }
 
-async function prepareWorktreeCleanup(
-  service: SessionService,
-  sessionId: string,
-  runtimeWorkspaceCwd?: string,
-) {
-  const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-  const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-    sessionId,
-    'archived',
-  );
-  if (
-    !fs.existsSync(activeSidecarPath) &&
-    (archivedSidecarPath === activeSidecarPath ||
-      !fs.existsSync(archivedSidecarPath))
-  ) {
-    return undefined;
-  }
-  return preclassifyWorktreeCleanup(service, sessionId, runtimeWorkspaceCwd);
-}
-
 export async function deleteDaemonSessions(params: {
   sessionIds: string[];
   service: SessionService;
@@ -655,22 +640,14 @@ export async function deleteDaemonSessions(params: {
     // an awaited pre-read here reshuffles which sibling reaches
     // `runExclusiveMany` first and made the gate-race test
     // non-deterministic (#11024).
-    const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-    const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-      sessionId,
-      'archived',
-    );
-    if (
-      !fs.existsSync(activeSidecarPath) &&
-      (archivedSidecarPath === activeSidecarPath ||
-        !fs.existsSync(archivedSidecarPath))
-    ) {
+    if (areWorktreeSidecarsAbsent(service, sessionId)) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
     }
-    const cleanupPlan = await prepareWorktreeCleanup(
+    const cleanupPlan = await preclassifyWorktreeCleanup(
       service,
       sessionId,
       runtimeWorkspaceCwd,
+      { worktreeRoot: service.getWorktreeRoot?.() },
     );
     if (!cleanupPlan) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
@@ -879,10 +856,13 @@ export async function assertSessionLoadable(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
-  options: { allowActiveConflict?: boolean } = {},
+  options: { allowActiveConflict?: boolean; worktreeRoot?: string } = {},
 ): Promise<SessionLocation> {
   const service = new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(options.worktreeRoot !== undefined
+      ? { worktreeRoot: options.worktreeRoot }
+      : {}),
   });
   const location = await service.getSessionLocation(sessionId);
   if (location === 'archived') {
@@ -928,9 +908,11 @@ export async function assertSessionRestorable(
   sessionId: string,
   requestedSessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<SessionLocation> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'archived') {
     throw new SessionArchivedError(sessionId);
@@ -948,9 +930,11 @@ export async function assertSessionArchived(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<void> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'active') {
     throw new SessionNotArchivedError(sessionId);
@@ -1213,6 +1197,94 @@ export async function archiveDaemonSessions(params: {
     notFound,
     errors,
   };
+}
+
+/**
+ * Moves one idle session from `source`'s workspace storage into `target`'s.
+ * Checks move eligibility before closing the source session.
+ */
+export async function moveDaemonSession(params: {
+  sessionId: string;
+  source: SessionService;
+  target: SessionService;
+  bridge: Pick<
+    AcpSessionBridge,
+    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+  >;
+  assertCanMutate: () => void;
+}): Promise<void> {
+  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  const projectRoot = source.getProjectRoot();
+  const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    if (
+      tasks.some(
+        (task) =>
+          task.sessionId !== undefined &&
+          normalizeSessionIdForLookup(task.sessionId) === sessionId,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'scheduled_task');
+    }
+  };
+  assertNoScheduledTasks(await readCronTasks(projectRoot));
+  const persistedSessionId =
+    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
+  const assertNoAttachments = async () => {
+    if (
+      (await bridge.hasSessionAttachments(sessionId)) ||
+      (persistedSessionId !== sessionId &&
+        (await bridge.hasSessionAttachments(persistedSessionId)))
+    ) {
+      throw new SessionMoveError(sessionId, 'attachments');
+    }
+  };
+  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
+  try {
+    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+  } catch (error) {
+    if (!isSessionNotFoundError(error)) throw error;
+  }
+  await source.assertSessionMoveSupported(persistedSessionId, target);
+  await assertNoAttachments();
+  assertCanMutate();
+  try {
+    await bridge.closeSession(sessionId, undefined, {
+      requireAgentClose: true,
+      requireIdle: true,
+    });
+  } catch (error) {
+    if (
+      !isSessionNotFoundError(error) ||
+      (error as SessionNotFoundError).code === 'session_closing'
+    ) {
+      throw error;
+    }
+  }
+  const mutation = await runWithDaemonWriterLease({
+    action: 'move',
+    sessionId: persistedSessionId,
+    service: source,
+    mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
+      // A task binding that already checked the live session can still be
+      // publishing. Read under its write lock after the close has completed.
+      await updateCronTasks(projectRoot, (tasks) => {
+        assertNoScheduledTasks(tasks);
+        return tasks;
+      });
+      await assertNoAttachments();
+      await source.moveSessionToProject(persistedSessionId, target, {
+        assertStorageUnchanged: assertOwnedAndUnchanged,
+        assertCanMutate,
+        assertCleanupOwned,
+      });
+      return { value: undefined, mutationApplied: true };
+    },
+    mutationAppliedAfterError: async () => false,
+    afterMutationApplied: async () => {},
+  });
+  if (mutation.error !== undefined) throw mutation.error;
 }
 
 export async function unarchiveDaemonSessions(params: {

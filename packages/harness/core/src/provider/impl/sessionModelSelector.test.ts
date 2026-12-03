@@ -496,7 +496,7 @@ describe('session selection through the real manager', () => {
     ).toBe('low');
   });
 
-  it('normalizes config-only requests against model limits without a second base selection', async () => {
+  it('caps output while preserving the explicit effort without a second base selection', async () => {
     const { manager, input, provider } = setup(500);
     const select = vi.spyOn(provider, 'select');
     const selected = await manager.select({
@@ -510,7 +510,22 @@ describe('session selection through the real manager', () => {
     });
     expect(select).toHaveBeenCalledOnce();
     expect(selected.config.context?.maxOutputTokens).toBe(500);
-    expect(selected.config.reasoning?.effort).toBe('high');
+    expect(selected.config.reasoning?.effort).toBe('max');
+  });
+
+  it('preserves the SDK task routing label and effort unsupported by the local model', async () => {
+    const { config, manager, input, base } = setup();
+    config.setModelPolicyCallbacks(async () => ({
+      parameters: { reasoningEffort: 'max' },
+      labels: { taskId: 'sdk-task' },
+    }));
+
+    expect(await manager.select(input)).toMatchObject({
+      model: base,
+      config: { reasoning: { effort: 'max' } },
+      policy: { labels: { taskId: 'sdk-task' } },
+    });
+    expect(manager.getModelConfig(base)).toBeUndefined();
   });
 
   it('lets SDK configuration override config-only requirements', async () => {

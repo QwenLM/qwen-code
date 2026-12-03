@@ -66,6 +66,7 @@ describe('ci-build-cache', () => {
 
   it('rebuilds everything when a shared build input changes', () => {
     expect(changedBy('package.json')).toEqual(workspaces.map((w) => w.name));
+    expect(changedBy('pnpm-lock.yaml')).toEqual(workspaces.map((w) => w.name));
     expect(changedBy('scripts/build_package.js')).toEqual(
       workspaces.map((w) => w.name),
     );
@@ -77,6 +78,8 @@ describe('ci-build-cache', () => {
     expect(changedBy('scripts/tests/build.test.js')).toEqual([]);
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
+    expect(changedBy('CONTRIBUTING.md')).toEqual([]);
+    expect(changedBy('SECURITY.md')).toEqual([]);
   });
 
   it('rebuilds everything when nothing was stored', () => {
@@ -113,7 +116,8 @@ function makeFixture() {
   const calls = join(fixtureDir, '.calls');
   const workspacesJson = join(repo, '.workspaces.json');
 
-  for (const name of ['a', 'b']) {
+  const workspaceNames = ['a', 'a-live'];
+  for (const name of workspaceNames) {
     const workspace = join(repo, 'packages', name);
     mkdirSync(join(workspace, 'src'), { recursive: true });
     mkdirSync(join(workspace, 'dist'), { recursive: true });
@@ -135,7 +139,7 @@ function makeFixture() {
   writeFileSync(
     workspacesJson,
     JSON.stringify(
-      ['a', 'b'].map((name) => ({
+      workspaceNames.map((name) => ({
         name,
         path: join(repo, 'packages', name),
       })),
@@ -249,7 +253,7 @@ describe('ci-build-cache CLI', () => {
     }
   });
 
-  it('rebuilds and purges only the changed workspace on a cache hit', () => {
+  it('purges the changed workspace and preserves its same-prefix sibling on a cache hit', () => {
     const fixture = makeFixture();
     try {
       const cache = join(fixture.repo, '.cache');
@@ -273,9 +277,9 @@ describe('ci-build-cache CLI', () => {
       expect(existsSync(join(fixture.repo, 'packages/a/dist/out.js'))).toBe(
         false,
       );
-      expect(existsSync(join(fixture.repo, 'packages/b/dist/out.js'))).toBe(
-        true,
-      );
+      expect(
+        existsSync(join(fixture.repo, 'packages/a-live/dist/out.js')),
+      ).toBe(true);
     } finally {
       fixture.cleanup();
     }
@@ -348,7 +352,7 @@ describe('ci-build-cache CLI', () => {
       expect(fixture.run('key', '--at', base).stdout.trim()).toBe(baseKey);
 
       writeFileSync(
-        join(fixture.repo, 'packages/b/src/index.ts'),
+        join(fixture.repo, 'packages/a-live/src/index.ts'),
         'export const b = 1;\n',
       );
       git('add', '-A');

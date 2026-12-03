@@ -6,7 +6,6 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -1389,9 +1388,8 @@ class HostedWorkflowRelayFaultGatesIT {
                     temporary.resolve("workspace-" + i));
             Files.createDirectory(workspace.resolve("child"));
         }
-        // Spring and the embedded broker bind ephemeral ports read back
-        // after boot; the Harness port is picked ahead because Spring's
-        // connector is configured with it.
+        // Spring binds an ephemeral port read back after boot; the Harness
+        // port is picked ahead because Spring's connector is configured with it.
         harnessPort = reservePort();
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelThreads = Executors.newCachedThreadPool();
@@ -1417,8 +1415,7 @@ class HostedWorkflowRelayFaultGatesIT {
                 casesRoot.resolve("public-proxy.log"));
         startSpring(cli, node, caseCount, letter);
         port = spring.getWebServer().getPort();
-        brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                .getPort();
+        brokerPort = port;
         storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         startHarness();
@@ -1476,16 +1473,15 @@ class HostedWorkflowRelayFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + storeProxy.baseUrl(),
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url="
-                        + "http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -1573,6 +1569,9 @@ class HostedWorkflowRelayFaultGatesIT {
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -1603,6 +1602,7 @@ class HostedWorkflowRelayFaultGatesIT {
             }
             assertThat(status).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private JsonNode request(String method, String path, Object body,

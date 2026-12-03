@@ -10963,7 +10963,7 @@ describe('AppContainer State Management', () => {
               ...mockSettings.merged.agents,
               crossSessionHeldExpiry: '1m',
             },
-            ui: { ...mockSettings.merged.ui, customWittyPhrases: [version] },
+            ui: { ...mockSettings.merged.ui, theme: version },
           },
         }) as unknown as LoadedSettings;
 

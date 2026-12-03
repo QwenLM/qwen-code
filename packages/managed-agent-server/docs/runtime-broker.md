@@ -188,12 +188,14 @@ Each such Session holds a remote worker that runs no tool calls until its TTL
 expires. Workspace-backed remote tools require the extension described in the
 design; do not enable this provisioner for production tool use yet.
 
-Placement retry state is bounded at 1024 retained seeds per Broker process and is
-never evicted: a provider-conflict outcome frees its own entry, but a merely
-idle or closed Session keeps holding one, and at capacity new seeds fail with the
-retryable `runtime_external_capacity`. Plan a Broker restart or a capacity change
-before that many distinct Sessions, and budget provider-side resource retention
-separately.
+Placement state is bounded at 1024 active retained seeds per Broker process.
+A provider-conflict outcome, a confirmed drained stop (`stopDrained`), or a
+binding reaching a terminal state (`RELEASED` or `FAILED`) frees its local slot;
+when another replica or out-of-band SQL retirement retires bindings in the
+shared catalog, reaching capacity reclaims those terminal slots before refusing
+new seeds with the retryable `runtime_external_capacity`. Active bindings whose
+Sessions remain unretired still hold a slot until released or retired, and
+provider-side resource retention must still be budgeted separately.
 
 ## External Workspace storage registration
 

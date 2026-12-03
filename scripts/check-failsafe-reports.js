@@ -23,23 +23,23 @@ import path from 'node:path';
 const isHosted = (className) => /^Hosted.*IT$/.test(className);
 const isGate = (className) => /^Hosted.*Gate$/.test(className);
 const [family, ...modules] = process.argv.slice(2);
-const optIn =
-  family === 'o4-mysql' ||
-  family === 'o4-oss' ||
-  family === 'event-transport' ||
-  family === 'event-transport-multi-node';
-const inFamily = new Map([
-  ['hosted', isHosted],
-  ['non-hosted', (className) => /IT$/.test(className) && !isHosted(className)],
-  ['hosted-gates', isGate],
-  ['o4-mysql', (className) => className === 'O4MySqlGate'],
-  ['o4-oss', (className) => className === 'O4OssGate'],
-  ['event-transport', (className) => className === 'EventTransportBrokerGate'],
-  [
-    'event-transport-multi-node',
-    (className) => className === 'EventTransportMultiNodeGate',
-  ],
+const gcMqClass = 'SessionResourceCollectionMySqlIT';
+const optIn = new Map([
+  ['o4-mysql', ['O4MySqlGate']],
+  ['o4-oss', ['O4OssGate']],
+  ['event-transport', ['EventTransportBrokerGate']],
+  ['event-transport-multi-node', ['EventTransportMultiNodeGate', gcMqClass]],
 ]).get(family);
+const inFamily = optIn
+  ? (className) => optIn.includes(className)
+  : new Map([
+      ['hosted', isHosted],
+      [
+        'non-hosted',
+        (className) => /IT$/.test(className) && !isHosted(className),
+      ],
+      ['hosted-gates', isGate],
+    ]).get(family);
 if (!inFamily || modules.length === 0) {
   console.error(
     'usage: node scripts/check-failsafe-reports.js hosted|non-hosted|hosted-gates|o4-mysql|o4-oss|event-transport|event-transport-multi-node <maven-module-dir>...',
@@ -59,15 +59,29 @@ const SUREFIRE_BOUND = new Map([
   ['packages/managed-agent-server/verification', ['ManagedAgentPackagingIT']],
 ]);
 
+// A class gated by `@EnabledIfSystemProperty` runs only when an operator asks
+// for it, so the mysql-integration job can never report it while the class
+// still matches the non-hosted roster. Name each such class with the property
+// that enables it, and keep the annotation in agreement: the check below fails
+// when the source loses it, so a class that became unconditional is spotted
+// instead of silently skipped.
+const OPT_IN = new Map([
+  [
+    'packages/managed-agent-server/verification',
+    { ManagedSqlPerformanceMySqlIT: 'sqlperf.enabled' },
+  ],
+]);
+
 // The module argument is whatever the job passed to Maven: relative on CI,
 // absolute in the meta-tests, so match its trailing segments.
-const boundNames = (module) => {
+const moduleValue = (table, module) => {
   const normalized = path.normalize(module).split(path.sep).join('/');
-  for (const [dir, names] of SUREFIRE_BOUND) {
-    if (normalized === dir || normalized.endsWith(`/${dir}`)) return names;
+  for (const [dir, value] of table) {
+    if (normalized === dir || normalized.endsWith(`/${dir}`)) return value;
   }
-  return [];
+  return undefined;
 };
+const boundNames = (module) => moduleValue(SUREFIRE_BOUND, module) ?? [];
 
 const rosterExempt = (module, name) => boundNames(module).includes(name);
 
@@ -103,6 +117,31 @@ for (const requestedModule of modules) {
       if (!rosterExempt(module, name)) return true;
       console.log(`${module}: ${name} runs under surefire, not failsafe`);
       return false;
+    })
+    .filter((className) => {
+      const name = simpleName(className);
+      const property = (moduleValue(OPT_IN, module) ?? {})[name];
+      if (property === undefined) return true;
+      const annotation = `@EnabledIfSystemProperty(named = "${property}", matches = "true")`;
+      const source = readFileSync(
+        `${path.join(module, 'src', 'test', 'java', ...className.split('.'))}.java`,
+        'utf8',
+      );
+      const header = source
+        .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+        .split('{', 1)[0];
+      const gate = header.match(
+        /^\s*@EnabledIfSystemProperty\s*\(\s*named\s*=\s*"([^"]+)"\s*,\s*matches\s*=\s*"true"\s*\)/m,
+      );
+      if (gate?.[1] !== property) {
+        failed = true;
+        console.error(
+          `::error::${module}: ${name} is listed as opt-in but no longer carries ${annotation}`,
+        );
+        return true;
+      }
+      console.log(`${module}: ${name} runs only with -D${property}=true`);
+      return false;
     });
   for (const name of boundNames(module)) {
     if (!pomBindsBoth(module, name)) {
@@ -116,11 +155,14 @@ for (const requestedModule of modules) {
     failed = true;
     console.error(`::error::${module}: no ${family} test sources found`);
   }
-  if (optIn && expected.length !== 1) {
-    failed = true;
-    console.error(
-      `::error::${module}: expected exactly one ${family} gate source`,
-    );
+  for (const gate of optIn ?? []) {
+    if (
+      expected.filter((className) => simpleName(className) === gate).length !==
+      1
+    ) {
+      failed = true;
+      console.error(`::error::${module}: expected exactly one ${gate} source`);
+    }
   }
   const reports = path.join(module, 'target', 'failsafe-reports');
   const ran = new Map();
@@ -145,6 +187,19 @@ for (const requestedModule of modules) {
       failed = true;
       console.error(
         `::error::${module}: ${file} contains a skipped or failed gate case`,
+      );
+    }
+    if (
+      family === 'event-transport-multi-node' &&
+      simpleName(className) === gcMqClass &&
+      (count('testcase') !== 1 ||
+        !/<testcase\b[^>]*\sname="rocketMqWakeupsAndPolling(?:\([^"]*\))?"/.test(
+          report,
+        ))
+    ) {
+      failed = true;
+      console.error(
+        `::error::${module}: ${file} must report exactly the rocketMqWakeupsAndPolling case`,
       );
     }
     ran.set(

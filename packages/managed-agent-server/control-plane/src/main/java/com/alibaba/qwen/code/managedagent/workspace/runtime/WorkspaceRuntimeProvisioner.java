@@ -70,6 +70,12 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        // The Broker already holds the drain fence and uses the saved boot identity.
+        return delegate.drainProvisioner(binding);
+    }
+
+    @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
         requireReady(request);
         return delegate.provision(request);
@@ -166,6 +172,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public CompletionStage<Void> release(RuntimeProvisionRequest request, RuntimeLease lease) {
         return delegate.release(request, lease);
+    }
+
+    @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        delegate.forgetPlacement(binding);
     }
 
     @Override

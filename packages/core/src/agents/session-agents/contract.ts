@@ -251,6 +251,8 @@ export interface SessionAgentRunFrame {
   sessionId: string;
   runId: string;
   author: SessionAgentAuthor;
+  /** Available for managed-host runs even before a Host claims the run. */
+  executionMode?: 'managed-host';
   status: SessionAgentRunStatus;
   /** 1-based position among this agent's queued runs, when queued. */
   queuePosition?: number;

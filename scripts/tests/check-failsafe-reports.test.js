@@ -87,7 +87,6 @@ describe('check-failsafe-reports', () => {
     ['o4-mysql', 'O4MySqlGate'],
     ['o4-oss', 'O4OssGate'],
     ['event-transport', 'EventTransportBrokerGate'],
-    ['event-transport-multi-node', 'EventTransportMultiNodeGate'],
   ])(
     'requires complete opt-in %s evidence without changing the ordinary family',
     (family, gate) => {
@@ -125,6 +124,27 @@ describe('check-failsafe-reports', () => {
       expect(check(family, absent).status).toBe(1);
     },
   );
+
+  it.each([
+    ['passes', 'rocketMqWakeupsAndPolling(Path)', '', 0],
+    ['skipped', 'rocketMqWakeupsAndPolling(Path)', '<skipped/>', 1],
+    ['failed', 'rocketMqWakeupsAndPolling(Path)', '<failure/>', 1],
+    ['errored', 'rocketMqWakeupsAndPolling(Path)', '<error/>', 1],
+    ['wrong method', 'rowCountPageBoundariesAndResumeAcrossOwners', '', 1],
+    ['missing report', null, '', 1],
+  ])('checks the GC MQ case when it is %s', (label, method, result, status) => {
+    const eventGate = 'com.example.EventTransportMultiNodeGate';
+    const gcGate = 'com.example.SessionResourceCollectionMySqlIT';
+    const dir = module(label, [eventGate, gcGate], { [eventGate]: [1, 0] });
+    if (method !== null) {
+      writeFileSync(
+        join(dir, 'target', 'failsafe-reports', `TEST-${gcGate}.xml`),
+        `<testsuite name="${gcGate}"><properties/><testcase name="${method}" classname="${gcGate}">${result}</testcase></testsuite>`,
+      );
+    }
+    const checked = check('event-transport-multi-node', dir);
+    expect(checked.status, checked.output).toBe(status);
+  });
 
   it('passes when every integration test of the family ran, whatever the other family did', () => {
     const sources = [
@@ -176,6 +196,61 @@ describe('check-failsafe-reports', () => {
     const drifted = check('non-hosted', bound);
     expect(drifted.output).toContain(
       'no longer binds it to a surefire include',
+    );
+    expect(drifted.status).toBe(1);
+  });
+
+  it('exempts an opt-in class only while it still carries its enabling annotation', () => {
+    // The real module name, because the exemption is keyed on it: the MySQL job
+    // never passes -Dsqlperf.enabled, so the class can never satisfy the roster.
+    const name = 'packages/managed-agent-server/verification';
+    const dir = module(
+      name,
+      ['com.example.ManagedSqlPerformanceMySqlIT', 'com.example.OrdersIT'],
+      { 'com.example.OrdersIT': [1, 0] },
+    );
+    const java = join(
+      dir,
+      'src',
+      'test',
+      'java',
+      'com',
+      'example',
+      'ManagedSqlPerformanceMySqlIT.java',
+    );
+    // The module key also carries the surefire-bound exemption, whose drift
+    // guard requires the pom binding.
+    writeFileSync(
+      join(dir, 'pom.xml'),
+      '<project><plugin><configuration><includes><include>**/ManagedAgentPackagingIT.java</include></includes></configuration></plugin><plugin><configuration><excludes><exclude>**/ManagedAgentPackagingIT.java</exclude></excludes></configuration></plugin></project>',
+    );
+    writeFileSync(
+      java,
+      '@EnabledIfSystemProperty(\n    named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+    );
+    const exempt = check('non-hosted', dir);
+    expect(exempt.output).toContain(
+      'ManagedSqlPerformanceMySqlIT runs only with -Dsqlperf.enabled=true',
+    );
+    expect(exempt.status).toBe(0);
+
+    // A passing report leaves annotation drift as the only reason to fail.
+    writeFileSync(
+      join(
+        dir,
+        'target',
+        'failsafe-reports',
+        'TEST-com.example.ManagedSqlPerformanceMySqlIT.xml',
+      ),
+      '<testsuite><properties/><testcase name="passes"/></testsuite>',
+    );
+    writeFileSync(
+      java,
+      '// @EnabledIfSystemProperty(named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+    );
+    const drifted = check('non-hosted', dir);
+    expect(drifted.output).toContain(
+      'is listed as opt-in but no longer carries',
     );
     expect(drifted.status).toBe(1);
   });

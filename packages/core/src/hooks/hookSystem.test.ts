@@ -1056,9 +1056,10 @@ describe('HookSystem', () => {
         PermissionMode.Yolo,
         signal,
         'call-pre',
+        vi.fn(),
       ],
       required: ['Bash', input, 'toolu-default', PermissionMode.Default],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'firePostToolUseEvent',
@@ -1138,9 +1139,9 @@ describe('HookSystem', () => {
       method: 'firePermissionRequestEvent',
       event: HookEventName.PermissionRequest,
       outputType: PermissionRequestHookOutput,
-      args: ['Bash', input, PermissionMode.Yolo, suggestions, signal],
+      args: ['Bash', input, PermissionMode.Yolo, suggestions, signal, vi.fn()],
       required: ['ReadFile', { file_path: '/test.txt' }, PermissionMode.Plan],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'firePermissionDeniedEvent',

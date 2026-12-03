@@ -229,13 +229,7 @@ export interface ServeOptions {
    */
   workspace?: string;
   /**
-   * Project-memory partitioning for every runtime owned by `runQwenServe`.
-   * `workspace` keys memory by the exact registered workspace; `git-root`
-   * preserves the legacy behavior that shares memory among workspaces
-   * resolved to the same Git root. When omitted,
-   * `QWEN_CODE_MEMORY_PROJECT_SCOPE` is read from the environment before
-   * defaulting to `workspace`. Direct `createServeApp` callers must instead
-   * provide the scope through `deps.daemonEnv`.
+   * @deprecated Project memory uses the registered workspace path.
    */
   memoryProjectScope?: MemoryProjectScope;
   /**
@@ -699,6 +693,7 @@ export interface ServeAuthProviderInstallResult {
 
 export interface ServeModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export const CAPABILITIES_SCHEMA_VERSION = 1 as const;
