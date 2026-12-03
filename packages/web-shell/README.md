@@ -1056,6 +1056,50 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 
 宿主现有 `sidebar` 配置保持有效：`false` 同时隐藏两栏，`primaryNav.items` 和
 `footer.items` 继续控制内置入口；自定义品牌、导航及底部 renderer 保留在首页的宽区域。
+
+如需在一级图标栏或底部／「更多」菜单中加入自定义入口，并在右侧主内容区直接承载业务工作台，可配置 `primaryNav.customItems` 与 `footer.customItems`：
+
+```tsx
+<WebShellWithProviders
+  sidebar={{
+    primaryNav: {
+      items: ['newTask', 'plugins'],
+      customItems: [
+        {
+          id: 'release-board',
+          label: '发布看板',
+          icon: <KanbanIcon size={16} />,
+          renderContent: ({ close }) => (
+            <ReleaseDashboard onBackToChat={close} />
+          ),
+        },
+      ],
+    },
+    footer: {
+      items: ['settings', 'sessionsOverview', 'collapse'],
+      customItems: [
+        {
+          id: 'bi-workbench',
+          label: 'BI 报表',
+          icon: <BarChart3Icon size={16} />,
+          renderContent: () => <BiWorkbench />,
+        },
+        {
+          id: 'docs',
+          label: '使用文档',
+          icon: <BookOpenIcon size={16} />,
+          onClick: () => window.open('https://example.com/docs', '_blank'),
+        },
+      ],
+    },
+  }}
+/>
+```
+
+- `primaryNav.customItems` 非空时自动启用双栏（56px 一级图标栏 + 300px 首页栏）；仅配置 `footer.customItems` 时保持单栏并将条目渲染在底部工具栏，在双栏模式下则收进「更多」菜单并与「会话总览」同级展示。
+- 提供 `renderContent` 时，点击入口会在保留左侧边栏的前提下于主内容区渲染该视图，支持按 `Escape`、点击首页／会话或调用 `close()` 返回聊天；仅提供 `onClick` 时作为动作入口，可通过 `active` 控制高亮态。
+- 自定义视图使用可滚动的主区容器，标题栏与内边距由宿主按需设置。两个区域的条目 ID 相同时，侧边栏只显示一级导航的条目。
+
 仅首页时收起保留原有窄条与悬浮会话面板。Live 在嵌入模式默认关闭。双栏默认二级栏 300px，加一级图标栏 56px，总宽 356px；
 单栏默认 300px。已有保存宽度优先，保存值仍表示侧栏总宽度，展开时至少为单栏 220px、双栏 276px；不对已有值直接增加 56px。分屏入口和分屏自动折叠使用容器宽度 1024px，分屏侧栏空间阈值为容器 1200px。
 环境面板的停靠断点不计入图标栏的 56px（由消息区让出这部分宽度），因此面板停靠的窗口宽度阈值与仅首页侧栏一致——例如 1440px 窗口仍可停靠。

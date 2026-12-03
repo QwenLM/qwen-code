@@ -333,6 +333,8 @@ class HostedChannelFaultGatesIT {
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", brokerUrl);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -382,6 +384,7 @@ class HostedChannelFaultGatesIT {
             }
         });
         await("harness ready", 30, () -> harnessReady() ? true : null);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private boolean harnessReady() {
@@ -432,9 +435,9 @@ class HostedChannelFaultGatesIT {
                 "--spring.datasource.druid.max-active=8",
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + internal,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=workspace-0",
                 "--qwen.managed-agent.harness.enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",

@@ -25,6 +25,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1295,6 +1296,8 @@ export const ZH: Messages = {
   'at.category.extensions.description': '引用已启用扩展',
   'at.category.files': '文件',
   'at.category.files.description': '引用工作区文件',
+  'at.category.sessions': '会话',
+  'at.category.sessions.description': '引用工作区历史会话',
   'at.files.upload': '上传文件',
   'at.files.upload.description': '上传文件到此文件夹',
   'composer.upload.pending': '等待中',
@@ -1508,6 +1511,7 @@ export const ZH: Messages = {
   'chat.promptNotConfirmed': '提示词未确认',
   'chat.promptNotAdmitted': '提示词未被接受',
   'chat.failedToSend': '发送消息失败',
+  'chat.followupSuggestions': '你还可以继续问',
   'chat.approvalNotAccepted': '审批未被接受',
   'chat.acknowledgeUnknown': '我已检查会话',
   'chat.stopNotConfirmed': '停止请求未确认',
@@ -5349,4 +5353,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_FILTER_MESSAGES_ZH,
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
+  ...PR_ATTENTION_MESSAGES_ZH,
 };

@@ -31,6 +31,11 @@ defaults:
 
 jobs:
   save:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     name: 'Save pnpm store'
     # Share the verify/tmux consumers' runs-on + container (qwen-triage.yml).
     # actions/cache scopes an entry by a hash of the literal cache path plus
@@ -50,6 +55,14 @@ jobs:
     # min and five more hit the old 15-minute cap; 30 covers the ~4x factor.
     timeout-minutes: 30
     steps:
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           fetch-depth: 1
@@ -92,6 +105,8 @@ jobs:
       # writes to it.
       - name: 'Populate pnpm store'
         if: "steps.lookup.outputs.cache-hit != 'true'"
+        env:
+          NODE_USE_ENV_PROXY: '1'
         run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
 
       - name: 'Save pnpm store'

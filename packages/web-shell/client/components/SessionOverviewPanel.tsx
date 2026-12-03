@@ -1763,7 +1763,10 @@ function SessionOverviewPanelInner({
                     </Button>
                   </span>
                 )}
-                <SessionPrBadge prs={card.prs ?? []} />
+                <SessionPrBadge
+                  prs={card.prs ?? []}
+                  sessionId={card.sessionId}
+                />
               </div>
             </div>
           );

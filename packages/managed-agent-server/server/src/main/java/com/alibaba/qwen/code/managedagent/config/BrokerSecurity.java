@@ -209,7 +209,7 @@ public class BrokerSecurity {
                     internal.getPort(), internal.isTlsEnabled());
         }
         checkStoreBaseUrlTransport(properties.getSessionStore());
-        checkHarnessTransport(properties, skippedGuards);
+        checkHarnessTransport(properties);
         checkPublicationTransport(properties, skippedGuards);
         this.maxSignedBodyBytes = auth.getMaxSignedBodyBytes();
         if (mode == Mode.SIGNED && maxSignedBodyBytes < 1) {
@@ -322,46 +322,14 @@ public class BrokerSecurity {
         }
     }
 
-    // The broker→harness attach leg carries the issued writer credential.
-    static void checkHarnessTransport(ManagedAgentProperties properties,
-            List<String> skippedGuards) {
+    // Pull-only Harness scheduling binds every placement with a writer credential.
+    static void checkHarnessTransport(ManagedAgentProperties properties) {
         if (!properties.getHarness().isEnabled()) {
             return;
         }
-        if (properties.getHarness().getPool().isEnabled()) {
-            if (!properties.getSessionStore().isEnabled() || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
-                throw new IllegalStateException("Harness pool requires an enabled Session Store and binding key");
-            }
-            for (var instance : properties.getHarness().getPool().getInstances()) {
-                URI endpoint = URI.create(instance.getBaseUrl());
-                if (!"https".equals(endpoint.getScheme())
-                        && !("http".equals(endpoint.getScheme()) && isLoopback(hostOf(endpoint)))) {
-                    throw new IllegalStateException("Harness pool requires TLS for remote endpoints");
-                }
-            }
-            return;
-        }
-        String baseUrl = properties.getHarness().getBaseUrl();
-        if (StringUtils.isBlank(baseUrl)) {
-            return;
-        }
-        URI uri;
-        try {
-            uri = URI.create(baseUrl);
-        } catch (IllegalArgumentException error) {
-            return;
-        }
-        if ("http".equalsIgnoreCase(uri.getScheme())
-                && !isLoopback(hostOf(uri))) {
-            if (!properties.getAuth().isAllowInsecureBind()) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.harness.base-url uses plaintext"
-                                + " http on a non-loopback host, exposing"
-                                + " provisioned writer credentials; use https"
-                                + " or set auth.allow-insecure-bind=true to"
-                                + " override.");
-            }
-            skippedGuards.add("harness-transport");
+        if (!properties.getSessionStore().isEnabled()
+                || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
+            throw new IllegalStateException("Hosted Harness requires an enabled Session Store and binding key");
         }
     }
 
