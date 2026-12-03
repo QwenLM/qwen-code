@@ -6,6 +6,7 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import {
   chmodSync,
   cpSync,
@@ -116,6 +117,77 @@ function job(name) {
   return nextJob === -1
     ? workflow.slice(start)
     : workflow.slice(start, start + 1 + nextJob);
+}
+
+function ecsProxyEnv() {
+  return {
+    HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+    NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}',
+  };
+}
+
+// `triage` shares its runs-on kill-switch with the proxy: under
+// MAINTAINER_ECS_RUNNER_DISABLED it runs on ubuntu-latest, which has no host
+// bridge, so the endpoint must collapse to empty rather than refuse.
+function ecsProxyEnvOnKillSwitch() {
+  const gate = (name) =>
+    `\${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.${name} || '' }}`;
+  return {
+    HTTP_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    HTTPS_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    ALL_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    NO_PROXY: gate('QWEN_ECS_CONTAINER_NO_PROXY'),
+  };
+}
+
+// The alias step uses `${name^^}`, so executing the body verbatim needs bash 4,
+// which the macOS scripts lane installs. Only that execution is gated; the
+// wiring assertions above it stay unconditional.
+function bashMajorVersion() {
+  const major = spawnSync('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"'], {
+    encoding: 'utf8',
+  });
+  return Number.parseInt(major.stdout, 10) || 0;
+}
+
+function expectLowercaseProxyBootstrap(configuredJob) {
+  const bootstrap = configuredJob.steps.find(
+    (candidate) => candidate.name === 'Configure lowercase proxy aliases',
+  );
+  expect(bootstrap).toBeDefined();
+  expect(configuredJob.steps[0]).toBe(bootstrap);
+  expect(bootstrap.run).toContain('for name in http https all no; do');
+  expect(bootstrap.run).toContain('upper="${name^^}_PROXY"');
+  return bootstrap.run;
+}
+
+function publishLowercaseProxyBootstrap(bootstrapRun) {
+  const temp = mkdtempSync(join(tmpdir(), 'qwen-proxy-aliases-'));
+  const githubEnv = join(temp, 'github-env');
+  try {
+    execFileSync('bash', ['-euo', 'pipefail', '-c', bootstrapRun], {
+      env: {
+        ...process.env,
+        GITHUB_ENV: githubEnv,
+        HTTP_PROXY: 'http://bridge.invalid:3128',
+        HTTPS_PROXY: 'http://bridge.invalid:3128',
+        ALL_PROXY: 'http://bridge.invalid:3128',
+        NO_PROXY: 'localhost,127.0.0.1',
+      },
+      stdio: 'pipe',
+    });
+    const entries = readFileSync(githubEnv, 'utf8').trim().split('\n');
+    expect(entries).toEqual([
+      'http_proxy=http://bridge.invalid:3128',
+      'https_proxy=http://bridge.invalid:3128',
+      'all_proxy=http://bridge.invalid:3128',
+      'no_proxy=localhost,127.0.0.1',
+    ]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 // Executed-harness factory shared by the claim and finalize lifecycle tests
@@ -8887,16 +8959,30 @@ describe('qwen-triage verify publish fidelity', () => {
       reviewStateStub,
       [
         "import { createHash } from 'node:crypto';",
-        "import { mkdirSync, writeFileSync } from 'node:fs';",
-        'const [outDir, repo, pr, head] = process.argv.slice(2);',
+        "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        'if (process.argv[2] === "--classify-refusal") {',
+        '  try {',
+        '    for (const l of readFileSync(process.argv[4], "utf8").split("\\n").filter((x) => x.startsWith("  error ")).slice(0, 20)) {',
+        '      process.stderr.write(`${l.slice(0, 300)}\\n`);',
+        '    }',
+        '  } catch {}',
+        '  process.stdout.write("refused");',
+        '  process.exit(0);',
+        '}',
+        'const isPrep = process.argv[2] === "--prepare-check";',
+        'const [outDir, repo, pr, head] = process.argv.slice(isPrep ? 3 : 2);',
         'mkdirSync(outDir, { recursive: true });',
         "const rev = JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] }, null, 2) + '\\n';",
         "const revSha = createHash('sha256').update(rev).digest('hex');",
         'writeFileSync(`${outDir}/review-threads.json`, rev);',
         "writeFileSync(`${outDir}/review-threads.sha256`, revSha + '\\n');",
         'const ctx = JSON.stringify({ repo, pr: Number(pr), headRefOid: head, reviewSha256: revSha, fidelityTriggerPaths: [] }, null, 2) + String.fromCharCode(10);',
+        'const ctxSha = createHash("sha256").update(ctx).digest("hex");',
         'writeFileSync(`${outDir}/pr.json`, ctx);',
-        "writeFileSync(`${outDir}/pr.sha256`, createHash('sha256').update(ctx).digest('hex') + '\\n');",
+        "writeFileSync(`${outDir}/pr.sha256`, ctxSha + '\\n');",
+        'if (isPrep) {',
+        '  process.stdout.write(["--context", `${outDir}/pr.json`, "--context-sha256", ctxSha, "--review-threads", `${outDir}/review-threads.json`, "--review-threads-sha256", revSha].join("\\n") + "\\n");',
+        '}',
       ].join('\n'),
     );
     const res = spawnSync('bash', ['-c', publishScript()], {
@@ -9055,10 +9141,10 @@ describe('qwen-triage verify publish fidelity', () => {
       // (--context + --review-threads) when VERIFY_HEAD_OID is pinned (R2-3 / F1).
       expect(script).toContain('--publish-lane "$dir"');
       expect(script).toContain(
-        'check_extra_args+=(--context "$pub_ctx_dir/pr.json" --context-sha256 "$pub_ctx_sha")',
+        'node "$rev_helper" --prepare-check "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID"',
       );
       expect(script).toContain(
-        'check_extra_args+=(--review-threads "$pub_ctx_dir/review-threads.json" --review-threads-sha256 "$pub_rev_sha")',
+        'node "$rev_helper" --classify-refusal "$dir" "$check_log" "$pub_ctx_dir" "${VERIFY_REVIEW_SHA256:-}"',
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -9232,17 +9318,13 @@ describe('qwen-triage verify publish fidelity', () => {
     //    directly under `set -euo pipefail` against >128KB of mixed error lines
     //    (which triggers SIGPIPE 141 inversion on `! grep | grep -vq`) and
     //    against a spoofed substring line, asserting both return `refused`.
-    const awkMatch = readFileSync(
-      '.github/workflows/qwen-triage.yml',
-      'utf8',
-    ).match(/awk 'BEGIN \{[^']+\}' "\$check_log"/);
-    expect(awkMatch).not.toBeNull();
-    const awkDir = mkdtempSync(join(tmpdir(), 'qwen-triage-awk-'));
+    const classifyDir = mkdtempSync(join(tmpdir(), 'qwen-triage-classify-'));
     try {
-      const hugeMixed = join(awkDir, 'huge-mixed.log');
-      const spoofed = join(awkDir, 'spoofed.log');
-      const pureNull = join(awkDir, 'pure-null.log');
+      const hugeMixed = join(classifyDir, 'huge-mixed.log');
+      const spoofed = join(classifyDir, 'spoofed.log');
+      const pureNull = join(classifyDir, 'pure-null.log');
       const pad = 'x'.repeat(200);
+      writeFileSync(join(classifyDir, 'fetch-failed'), '1\n');
       writeFileSync(
         hugeMixed,
         `  error merge-ready is not allowed when host --context recorded reviewSha256=null\n${`  error unrelated artifact defect ${pad}\n`.repeat(800)}`,
@@ -9255,24 +9337,24 @@ describe('qwen-triage verify publish fidelity', () => {
         pureNull,
         '  error merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed)\n',
       );
-      const evalAwk = (logFile) =>
+      const evalClassify = (logFile) =>
         spawnSync(
-          'bash',
+          process.execPath,
           [
-            '-euo',
-            'pipefail',
-            '-c',
-            `check_log=$1; if ${awkMatch[0]}; then printf error; else printf refused; fi`,
-            '--',
+            'scripts/lib/verify-pr-review-state.js',
+            '--classify-refusal',
+            classifyDir,
             logFile,
+            classifyDir,
+            '',
           ],
           { encoding: 'utf8' },
         );
-      expect(evalAwk(pureNull).stdout).toBe('error');
-      expect(evalAwk(hugeMixed).stdout).toBe('refused');
-      expect(evalAwk(spoofed).stdout).toBe('refused');
+      expect(evalClassify(pureNull).stdout).toBe('error');
+      expect(evalClassify(hugeMixed).stdout).toBe('refused');
+      expect(evalClassify(spoofed).stdout).toBe('refused');
     } finally {
-      rmSync(awkDir, { recursive: true, force: true });
+      rmSync(classifyDir, { recursive: true, force: true });
     }
 
     // 5. Covered + cited blocking item passes merge-ready cleanly.
@@ -9458,59 +9540,62 @@ describe('qwen-triage verify publish fidelity', () => {
     expect(wfSource).not.toContain(
       'echo "container_uid=$(id -u)" >> "$GITHUB_OUTPUT"',
     );
-    // 7d. R11-3 / C3: publish-verify forwards host-bound fidelity-probe + sha256
-    //     when present in $pub_ctx_dir.
-    expect(wfSource).toContain(
-      'check_extra_args+=(--fidelity-probe "$pub_ctx_dir/fidelity-probe.json" --fidelity-probe-sha256 "$pub_probe_sha")',
-    );
-
-    // 8. Verify M21: execute the exact workflow `(sha256sum ... || shasum -a 256 ...)`
-    //    line with `sha256sum` hidden from PATH and a `shasum` shim on PATH
-    //    (proving macOS portability and killing removal of the shasum fallback).
-    const shaLineMatch = readFileSync(
-      '.github/workflows/qwen-triage.yml',
-      'utf8',
-    ).match(
-      /\(sha256sum "\$pub_ctx_dir\/pr\.json" 2>\/dev\/null \|\| shasum -a 256 "\$pub_ctx_dir\/pr\.json"\) \| awk '\{print \$1\}' > "\$pub_ctx_dir\/pr\.sha256"/,
-    );
-    expect(shaLineMatch).not.toBeNull();
-    const shaTmp = mkdtempSync(join(tmpdir(), 'qwen-triage-shasum-'));
+    // 7d. R11-3 / C3 + M21: preparePublishCheckArgs forwards a host-staged
+    //     fidelity-probe.json + .sha256 inside $pub_ctx_dir (preserving it
+    //     across runs), writes a Node-crypto SHA-256 fallback pr.json without
+    //     depending on sha256sum/shasum binaries, and a crashing review-state
+    //     helper fails closed as `error` rather than running check without context.
+    const probeCtxTmp = mkdtempSync(join(tmpdir(), 'qwen-triage-prep-'));
     try {
-      const binDir = join(shaTmp, 'bin');
-      mkdirSync(binDir);
-      const prJson = join(shaTmp, 'pr.json');
-      writeFileSync(prJson, '{"pr":1}\n');
-      const expectedHex = createHash('sha256')
-        .update('{"pr":1}\n')
-        .digest('hex');
-      // Provide awk + shasum shim ONLY (no sha256sum in binDir).
-      const awkPath = execFileSync('which', ['awk'], {
-        encoding: 'utf8',
-      }).trim();
-      symlinkSync(awkPath, join(binDir, 'awk'));
+      const probeJson = '{"schema":"verify-pr-fidelity-probe/v1"}\n';
+      const probeSha = createHash('sha256').update(probeJson).digest('hex');
+      writeFileSync(join(probeCtxTmp, 'fidelity-probe.json'), probeJson);
       writeFileSync(
-        join(binDir, 'shasum'),
-        `#!/bin/sh\nprintf '%s  %s\\n' "${expectedHex}" "$3"\n`,
-        { mode: 0o755 },
+        join(probeCtxTmp, 'fidelity-probe.sha256'),
+        `${probeSha}\n`,
       );
-      const bashPath = execFileSync('which', ['bash'], {
-        encoding: 'utf8',
-      }).trim();
-      const shaRes = spawnSync(
-        bashPath,
-        ['-euo', 'pipefail', '-c', shaLineMatch[0]],
-        {
-          encoding: 'utf8',
-          env: { PATH: binDir, pub_ctx_dir: shaTmp },
-        },
+      const prepProbeRes = spawnSync(
+        process.execPath,
+        [
+          'scripts/lib/verify-pr-review-state.js',
+          '--prepare-check',
+          probeCtxTmp,
+          'QwenLM/qwen-code',
+          '18609',
+          HEAD40,
+        ],
+        { encoding: 'utf8', env: { PATH: '' } },
       );
-      expect(shaRes.status, shaRes.stderr).toBe(0);
-      expect(readFileSync(join(shaTmp, 'pr.sha256'), 'utf8').trim()).toBe(
-        expectedHex,
+      expect(prepProbeRes.status, prepProbeRes.stderr).toBe(0);
+      expect(prepProbeRes.stderr).toMatch(
+        /publish-verify review-state helper failed/,
+      );
+      const prepArgs = prepProbeRes.stdout.trim().split('\n');
+      expect(prepArgs).toContain('--context');
+      expect(prepArgs).toContain('--fidelity-probe');
+      expect(prepArgs).toContain('--fidelity-probe-sha256');
+      expect(prepArgs).toContain(probeSha);
+      expect(existsSync(join(probeCtxTmp, 'fetch-failed'))).toBe(true);
+      const fallbackPr = readFileSync(join(probeCtxTmp, 'pr.json'), 'utf8');
+      expect(readFileSync(join(probeCtxTmp, 'pr.sha256'), 'utf8').trim()).toBe(
+        createHash('sha256').update(fallbackPr).digest('hex'),
       );
     } finally {
-      rmSync(shaTmp, { recursive: true, force: true });
+      rmSync(probeCtxTmp, { recursive: true, force: true });
     }
+    const helperCrash = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+      extraEnv: { VERIFY_PR_REVIEW_STATE: '/nonexistent/review-state.js' },
+    });
+    expect(helperCrash.body).not.toContain('merge-ready (agent verdict)');
+    expect(helperCrash.body).toContain('could not run on its artifacts');
   });
 
   // The artifact tree is PR-writable: a boundary.json symlink planted there
@@ -13303,6 +13388,238 @@ describe('qwen-triage tmux lane parity', () => {
 });
 
 describe('qwen-triage pnpm store producer', () => {
+  it('resumes a partial JDK download in a new curl process', async () => {
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    let requests = [];
+    const payload = Buffer.alloc(256 * 1024, 7);
+    const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
+      if (requests.length === 1) {
+        response.writeHead(200, {
+          'content-length': payload.length,
+          'accept-ranges': 'bytes',
+        });
+        response.write(payload.subarray(0, 128 * 1024));
+        setTimeout(() => response.destroy(), 2500).unref();
+        return;
+      }
+      const offset = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1]);
+      if (offset !== 128 * 1024) {
+        response.writeHead(416).end();
+        return;
+      }
+      response.writeHead(206, {
+        'content-length': payload.length - offset,
+        'content-range': `bytes ${offset}-${payload.length - 1}/${payload.length}`,
+      });
+      response.end(payload.subarray(offset));
+    });
+    const temp = mkdtempSync(join(tmpdir(), 'qwen-jdk-resume-'));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      for (const installStep of [producerStep, verifyStep]) {
+        requests = [];
+        rmSync(join(temp, 'jdk.tar.gz'), { force: true });
+        const start = installStep.run.indexOf('jdk_downloaded=false\n');
+        const end = installStep.run.includes('if "$jdk_downloaded" \\\n')
+          ? installStep.run.indexOf('if "$jdk_downloaded" \\\n', start)
+          : installStep.run.includes('[ "$jdk_downloaded" = true ]\n')
+            ? installStep.run.indexOf('[ "$jdk_downloaded" = true ]\n', start)
+            : installStep.run.indexOf('"$jdk_downloaded" || exit 1\n', start);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const script = installStep.run
+          .slice(start, end)
+          .replace(/--max-time (300|120)/, '--max-time 1')
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n"$jdk_downloaded"');
+        await new Promise((resolve, reject) => {
+          const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
+            env: {
+              ...process.env,
+              work: temp,
+              temurin_url: `http://127.0.0.1:${port}/jdk.tar.gz`,
+              PATH: '/usr/bin:/bin',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('error', reject);
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`JDK download failed (${code}): ${stderr}`));
+          });
+        });
+        expect(requests.length).toBeGreaterThanOrEqual(2);
+        expect(requests[0]).toBeNull();
+        expect(requests).toContain('bytes=131072-');
+        expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to a full download when a hop answers a ranged request with 200', async () => {
+    // A hop that ignores Range answers 200 with the whole body; curl reports
+    // 33 ("server does not seem to support byte ranges") and resume can never
+    // make progress. The loop has to drop the partial and restart from zero,
+    // which is what the `curl --retry` it replaced did — otherwise all four
+    // attempts replay the same failure and the toolchain is lost.
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    let requests = [];
+    const payload = Buffer.alloc(256 * 1024, 7);
+    const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
+      // No accept-ranges, no 206: every request gets the full body.
+      response.writeHead(200, { 'content-length': payload.length });
+      response.end(payload);
+    });
+    const temp = mkdtempSync(join(tmpdir(), 'qwen-jdk-range-'));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      for (const installStep of [producerStep, verifyStep]) {
+        requests = [];
+        // A leftover partial makes the first attempt send Range: bytes=N-.
+        writeFileSync(join(temp, 'jdk.tar.gz'), Buffer.alloc(128 * 1024, 1));
+        const marker = '[ "$jdk_downloaded" = true ]\n';
+        const start = installStep.run.indexOf('jdk_downloaded=false\n');
+        expect(start).toBeGreaterThanOrEqual(0);
+        const end = installStep.run.indexOf(marker, start);
+        expect(end).toBeGreaterThan(start);
+        const script = installStep.run
+          .slice(start, end)
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n' + marker);
+        await new Promise((resolve, reject) => {
+          const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
+            env: {
+              ...process.env,
+              work: temp,
+              temurin_url: `http://127.0.0.1:${port}/jdk.tar.gz`,
+              PATH: '/usr/bin:/bin',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+          });
+          child.on('error', reject);
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`JDK download failed (${code}): ${stderr}`));
+          });
+        });
+        // The first attempt resumed the planted partial; the retry started from
+        // zero, so it carried no Range and the file is the full payload.
+        expect(requests[0]).toBe('bytes=131072-');
+        expect(requests[1]).toBeNull();
+        expect(readFileSync(join(temp, 'jdk.tar.gz'))).toEqual(payload);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  // An unset variable stays empty so existing directly connected runners
+  // retain their behavior; protected hosts opt in with these repo vars.
+  // `triage` is the only lane with the kill-switch fallback, so it is the
+  // only one whose proxy must collapse on the hosted arm.
+  it('passes the optional host proxy into every shared ECS container', () => {
+    const workflows = parse(workflow);
+    const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
+      (text) => parse(text),
+    );
+    const bootstraps = [];
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      expect(workflows.jobs[jobName].env).toEqual(
+        jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
+      );
+      expect(workflows.jobs[jobName].container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(workflows.jobs[jobName]));
+    }
+    for (const producer of producers) {
+      expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
+      expect(producer.jobs.save.container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(producer.jobs.save));
+    }
+    // `container.env` stays clear above, so the aliases have to reach the step
+    // environment file; a bootstrap that writes nothing leaves apt unproxied.
+    // Only this half needs bash 4, so only this half is gated.
+    if (bashMajorVersion() < 4) return;
+    for (const bootstrap of bootstraps) {
+      publishLowercaseProxyBootstrap(bootstrap);
+    }
+  });
+
+  it('keeps the container bridge out of model traffic and PR test workloads', () => {
+    const workflows = parse(workflow);
+    const resolve = workflows.jobs.verify.steps.find(
+      (candidate) => candidate.id === 'pr',
+    );
+    expect(resolve.run).toContain(
+      'env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file"',
+    );
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      const agent = workflows.jobs[jobName].steps.find((candidate) =>
+        candidate.run?.includes('configure_qwen_network() {'),
+      );
+      const configure = agent.run.slice(
+        agent.run.indexOf('configure_qwen_network() {'),
+        agent.run.indexOf(
+          'configure_qwen_network',
+          agent.run.indexOf('configure_qwen_network() {') + 1,
+        ),
+      );
+      expect(configure).toContain(
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+      );
+      const preserveProxy = configure.indexOf('export QWEN_CI_HTTP_PROXY=');
+      const scrub = configure.indexOf('unset HTTPS_PROXY');
+      expect(preserveProxy).toBeGreaterThanOrEqual(0);
+      expect(scrub).toBeGreaterThan(preserveProxy);
+    }
+  });
+
+  it('lets the isolated corepack fetch use the configured proxy', () => {
+    const cache = parse(cacheProducerWorkflow);
+    const populate = cache.jobs.save.steps.find(
+      (candidate) => candidate.name === 'Populate pnpm store',
+    );
+    expect(populate.run).toContain('corepack pnpm install');
+    expect(populate.env.NODE_USE_ENV_PROXY).toBe('1');
+  });
+
   it('saves with the same key and path the triage lanes restore', () => {
     expect(cacheProducerWorkflow).toContain('actions/cache/save@');
     // Prettier may choose single or double quotes depending on inner
@@ -13721,11 +14038,10 @@ describe('qwen-triage verify Java toolchain', () => {
   it('bounds the browser and Java prepare downloads at their ceilings', () => {
     const toolchain = stepIn('verify', 'Install Java toolchain');
     // Both downloads: the outer timeout binds the whole retry loop (305s).
-    expect(
-      toolchain.match(
-        /timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120/g,
-      ),
-    ).toHaveLength(2);
+    expect(toolchain).toMatch(
+      /timeout -k 5 300 bash -c '\s+jdk_downloaded=false/,
+    );
+    expect(toolchain).toContain('timeout -k 5 300 curl -fsSL --retry 2');
     const tools = stepIn('verify', 'Install verify runner tools');
     expect(tools).toContain(
       'timeout -k 30 300 npx --yes playwright install-deps chromium',
@@ -13755,11 +14071,6 @@ describe('qwen-triage verify Java toolchain', () => {
     if (!existsSync(GNU_TIMEOUT)) return; // Linux-only behavioral arm.
     const source = stepIn('verify', 'Install Java toolchain');
     const downloads = [
-      {
-        path: '/JDK',
-        pattern:
-          /(timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120) -o "\$work\/jdk\.tar\.gz"/,
-      },
       {
         path: '/Maven',
         pattern:
@@ -16404,14 +16715,16 @@ describe('qwen-triage workflow-command containment', () => {
     expect(wf.slice(zhStart, zhEnd)).not.toContain(
       'The PR gained blocking review items',
     );
-    // Normal success path must also wire --advanced and review-state-advanced.
+    // Shared run_artifact_check wires --classify-refusal (which delegates to
+    // reviewStateAdvanced) and both recovery + normal paths handle
+    // review-state-advanced directly.
     const mainStart = wf.indexOf("ARTIFACT_CHECK=''");
     const mainEnd = wf.indexOf('MISSING_REPORT_NOTE=', mainStart);
     expect(mainStart).toBeGreaterThan(-1);
     expect(mainEnd).toBeGreaterThan(mainStart);
     const mainSlice = wf.slice(mainStart, mainEnd);
-    expect(mainSlice).toContain('--advanced');
-    expect(mainSlice).toContain("ARTIFACT_CHECK='review-state-advanced'");
+    expect(wf).toContain('--classify-refusal');
+    expect(mainSlice).toContain('run_artifact_check');
     expect(mainSlice).toContain('review-state-advanced)');
 
     const { reviewState, reviewStateAdvanced } = await import(

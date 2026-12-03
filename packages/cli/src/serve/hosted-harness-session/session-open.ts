@@ -717,7 +717,8 @@ export function registerHostedSessionOpenRoutes({
         if (
           placement.instanceId !== contract.instanceId ||
           placement.bootId !== contract.bootId ||
-          store.allowInsecureHttp === true ||
+          (store.allowInsecureHttp === true &&
+            store.baseUrl !== options?.insecureSessionStoreOrigin) ||
           !store.writerToken
         )
           throw new Error('Harness placement does not name this owner.');

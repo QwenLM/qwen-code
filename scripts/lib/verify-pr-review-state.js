@@ -6,7 +6,13 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { isEntryPoint } from './entry-point.js';
 
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -349,7 +355,154 @@ export function reviewStateAdvanced(
   }
 }
 
+const REVIEW_FETCH_NULL_ERROR_PREFIX =
+  '  error merge-ready is not allowed when host --context recorded reviewSha256=null';
+
+export function preparePublishCheckArgs(outDir, repo, prStr, headOid) {
+  mkdirSync(outDir, { recursive: true });
+  // Clear stale review/context outputs while preserving any host-staged
+  // fidelity-probe.json + .sha256 already placed in outDir.
+  for (const name of [
+    'pr.json',
+    'pr.sha256',
+    'review-threads.json',
+    'review-threads.sha256',
+    'fetch-failed',
+  ]) {
+    rmSync(`${outDir}/${name}`, { force: true });
+  }
+  let fetchFailed = false;
+  try {
+    const { reviewSha256 } = writePublishReviewContext(
+      outDir,
+      repo,
+      prStr,
+      headOid,
+    );
+    if (reviewSha256 === null) {
+      fetchFailed = true;
+      process.stderr.write(
+        'verify-pr review-state: failed to fetch live review snapshot (wrote reviewSha256=null)\n',
+      );
+    }
+  } catch (err) {
+    fetchFailed = true;
+    const msg = String(err?.message ?? err ?? 'unknown error').slice(0, 300);
+    process.stderr.write(`${msg}\n`);
+  }
+  if (fetchFailed) {
+    process.stderr.write(
+      '::warning::publish-verify review-state helper failed; refusing merge-ready fail-closed.\n',
+    );
+    writeFileSync(`${outDir}/fetch-failed`, '1\n');
+    if (
+      !existsSync(`${outDir}/pr.json`) ||
+      !existsSync(`${outDir}/pr.sha256`)
+    ) {
+      const fallback = `${JSON.stringify({ repo, pr: Number(prStr), headRefOid: headOid, reviewSha256: null, fidelityTriggerPaths: null })}\n`;
+      const sha = createHash('sha256').update(fallback, 'utf8').digest('hex');
+      writeFileSync(`${outDir}/pr.json`, fallback);
+      writeFileSync(`${outDir}/pr.sha256`, `${sha}\n`);
+    }
+  }
+  const readSha = (name) => {
+    try {
+      const v = readFileSync(`${outDir}/${name}`, 'utf8').trim();
+      return /^[0-9a-f]{64}$/.test(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const args = [];
+  const ctxSha = readSha('pr.sha256');
+  if (ctxSha !== null && existsSync(`${outDir}/pr.json`)) {
+    args.push('--context', `${outDir}/pr.json`, '--context-sha256', ctxSha);
+    const revSha = readSha('review-threads.sha256');
+    if (revSha !== null && existsSync(`${outDir}/review-threads.json`)) {
+      args.push(
+        '--review-threads',
+        `${outDir}/review-threads.json`,
+        '--review-threads-sha256',
+        revSha,
+      );
+    }
+    const probeSha = readSha('fidelity-probe.sha256');
+    if (probeSha !== null && existsSync(`${outDir}/fidelity-probe.json`)) {
+      args.push(
+        '--fidelity-probe',
+        `${outDir}/fidelity-probe.json`,
+        '--fidelity-probe-sha256',
+        probeSha,
+      );
+    }
+  }
+  return { args, fetchFailed };
+}
+
+export function classifyPublishRefusal({
+  roundDir,
+  checkLogPath,
+  pubCtxDir = '',
+  recordedSha = '',
+} = {}) {
+  let errorLines = [];
+  try {
+    errorLines = readFileSync(checkLogPath, 'utf8')
+      .split('\n')
+      .filter((line) => line.startsWith('  error '));
+  } catch {
+    return 'error';
+  }
+  for (const line of errorLines.slice(0, 20)) {
+    process.stderr.write(`${line.slice(0, 300)}\n`);
+  }
+  const fetchFailed =
+    pubCtxDir !== '' && existsSync(`${pubCtxDir}/fetch-failed`);
+  if (
+    fetchFailed &&
+    errorLines.length > 0 &&
+    errorLines.every((line) => line.startsWith(REVIEW_FETCH_NULL_ERROR_PREFIX))
+  ) {
+    return 'error';
+  }
+  if (
+    pubCtxDir !== '' &&
+    reviewStateAdvanced(roundDir, `${pubCtxDir}/review-threads.sha256`, {
+      recordedSha,
+      checkLogPath,
+    })
+  ) {
+    return 'review-state-advanced';
+  }
+  return 'refused';
+}
+
 if (isEntryPoint(import.meta.url, process.argv[1])) {
+  if (process.argv[2] === '--prepare-check') {
+    const [outDir, repo, prStr, headOid] = process.argv.slice(3);
+    if (!outDir || !repo || !prStr || !headOid) {
+      process.stderr.write(
+        'usage: verify-pr-review-state.js --prepare-check <outDir> <owner/repo> <pr> <headOid>\n',
+      );
+      process.exit(2);
+    }
+    const { args } = preparePublishCheckArgs(outDir, repo, prStr, headOid);
+    if (args.length > 0) process.stdout.write(`${args.join('\n')}\n`);
+    process.exit(0);
+  }
+  if (process.argv[2] === '--classify-refusal') {
+    const [roundDir, checkLogPath, pubCtxDir = '', recordedSha = ''] =
+      process.argv.slice(3);
+    process.stdout.write(
+      classifyPublishRefusal({
+        roundDir,
+        checkLogPath,
+        pubCtxDir,
+        recordedSha,
+      }),
+    );
+    process.exit(0);
+  }
   if (process.argv[2] === '--advanced') {
     process.stdout.write(
       reviewStateAdvanced(process.argv[3], process.argv[4], {

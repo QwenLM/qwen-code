@@ -569,6 +569,14 @@ jobs:
             echo "Failed to post disabled-lane notice; continuing." >&2
 
   triage:
+    # Only the ECS pool has the host bridge; on the ubuntu-latest fallback a
+    # dead 172.17.0.1:7890 would turn a direct connection into a refusal on
+    # the emergency path.
+    env:
+      HTTP_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      HTTPS_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      ALL_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      NO_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_NO_PROXY || '' }}"
     needs: ['authorize']
     # TUNABLE WITHOUT A CODE CHANGE: set the repository variable in
     # Settings → Variables. Why the fallback is 60: the fixed 30 was
@@ -689,6 +697,14 @@ jobs:
     steps:
       # The job runs in a bare node container; gh/jq/git are not in the image.
       # Same toolchain step as the tmux lane.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install triage tools'
         run: |-
           set -euo pipefail
@@ -1199,7 +1215,7 @@ jobs:
               chmod +x "$proxy_bin/git"
             fi
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
           }
           configure_qwen_network
 
@@ -1939,6 +1955,11 @@ jobs:
   # AUTHOR (whose code runs) having write via the authorize job, runs read-only
   # with NO GitHub token in the agent env, and keeps credentials out of .git.
   tmux-testing:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
     if: >-
       always() &&
@@ -1996,6 +2017,14 @@ jobs:
       verdict: '${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict || steps.pr.outputs.verdict }}'
       failure_phase: '${{ steps.prepare.outputs.failure_phase }}'
     steps:
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
         run: |-
           set -euo pipefail
@@ -2351,7 +2380,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -2972,6 +3001,11 @@ jobs:
   # (and its check-runs ride the issue_comment event, which the finalize
   # workflow's `event == "pull_request"` universe structurally excludes).
   verify:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
     # Two trigger shapes, ONE authorization source. `verify_lane` is emitted by
     # authorize only after the gate for that shape passed: commenter write for
@@ -3147,6 +3181,17 @@ jobs:
       flake_summary: '${{ steps.flake.outputs.flake_summary }}'
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
     steps:
+      # Actions rejects case-insensitively duplicate job env keys. Write
+      # lowercase aliases through the environment file for apt and npm:
+      # available to every later step, but not to this bootstrap itself.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
         timeout-minutes: 10
         run: |-
@@ -3184,8 +3229,6 @@ jobs:
         run: |-
           set -euo pipefail
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
-          # Record the UID of the non-root `node` user that actually runs the
-          # verify battery (`runuser -u node --`), not the root setup step.
           echo "container_uid=$(runuser -u node -- id -u)" >> "$GITHUB_OUTPUT"
           # The 👀 acknowledgement lives in the authorize gate job, so the
           # requester gets a receipt ahead of this sandbox lane (for comment
@@ -3428,7 +3471,7 @@ jobs:
               if [ -z "${REVIEW_OPENAI_API_KEY:-}" ] || [ -z "${REVIEW_OPENAI_BASE_URL:-}" ] || [ -z "${OPENAI_MODEL:-}" ]; then
                 add_reason 'the model risk screen is not configured on this repository'
               else
-                screen_verdict="$(node - "$diff_file" <<'SCREEN' || echo error
+                screen_verdict="$(env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file" <<'SCREEN' || echo error
           const fs = require('node:fs');
           (async () => {
             const diff = fs.readFileSync(process.argv[2], 'utf8').slice(0, 200_000);
@@ -3520,29 +3563,8 @@ jobs:
             rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
             echo "::warning::Could not snapshot the PR's review threads; the round reports them as not covered."
           else
-            # Canonicalize through Node JSON.stringify + JS trim() so the hash
-            # is byte-identical to publish-verify's verify-pr-review-state.js
-            # even on U+007F DEL or Unicode-whitespace-only (e.g. U+FEFF) bodies.
-            review_sha256="$(node - "$RUNNER_TEMP/verify-context/review-threads.json" <<'REVHASH' || true
-          const fs = require('node:fs');
-          const crypto = require('node:crypto');
-          const p = process.argv[2];
-          const s = JSON.parse(fs.readFileSync(p, 'utf8'));
-          if (Array.isArray(s.reviewBodies)) {
-            s.reviewBodies = s.reviewBodies.filter(
-              (r) => typeof r?.body === 'string' && r.body.trim() !== '',
-            );
-          }
-          const canonical = `${JSON.stringify(s, null, 2)}\n`;
-          fs.writeFileSync(p, canonical);
-          process.stdout.write(
-            crypto.createHash('sha256').update(canonical, 'utf8').digest('hex'),
-          );
-          REVHASH
-            )"
-            if [[ "$review_sha256" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "review_sha256=${review_sha256}" >> "$GITHUB_OUTPUT"
-            fi
+            review_sha256="$(node -e 'const f=require("node:fs"),c=require("node:crypto"),p=process.argv[1],s=JSON.parse(f.readFileSync(p,"utf8"));if(Array.isArray(s.reviewBodies))s.reviewBodies=s.reviewBodies.filter(r=>typeof r?.body==="string"&&r.body.trim()!=="");const o=JSON.stringify(s,null,2)+"\n";f.writeFileSync(p,o);process.stdout.write(c.createHash("sha256").update(o,"utf8").digest("hex"))' "$RUNNER_TEMP/verify-context/review-threads.json" || true)"
+            [[ "$review_sha256" =~ ^[0-9a-f]{64}$ ]] && echo "review_sha256=${review_sha256}" >> "$GITHUB_OUTPUT"
           fi
           # How far back 'Deepen history for the verify round' fetches: the
           # oldest date among the PR's commits AND their parents. A fetch cut
@@ -3811,7 +3833,29 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/jdk.tar.gz" "$temurin_url" \
+          export work temurin_url
+          if timeout -k 5 300 bash -c '
+            jdk_downloaded=false
+            for attempt in 1 2 3 4; do
+              rc=0
+              curl -fsSL --max-time 120 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                jdk_downloaded=true
+                break
+              fi
+              # 33: a hop answered the ranged request with 200, which resume can never
+              # make progress against. Drop the partial so the next attempt starts from
+              # zero — what the --retry this loop replaced did — instead of replaying the
+              # same failure four times.
+              if [ "$rc" -eq 33 ]; then
+                rm -f -- "$work/jdk.tar.gz"
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                sleep 2
+              fi
+            done
+            [ "$jdk_downloaded" = true ]
+          ' \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
             && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
@@ -5584,7 +5628,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -7013,8 +7057,9 @@ jobs:
           # Writes the lane's own boundary declaration and gate record, then
           # runs the consistency checker. Echoes ok | refused | error.
           run_artifact_check() {
-            local dir="$1" word="$2" check_log check_status=0
-            local pub_ctx_dir pub_ctx_sha pub_rev_sha review_fetch_failed=0
+            local dir="$1" word="$2" check_log check_status=0 prep_out=''
+            local pub_ctx_dir="${RUNNER_TEMP:-/tmp}/verify-publish-context"
+            local rev_helper="${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}"
             local -a check_extra_args=()
             check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
             rm -rf -- "$dir/boundary.json"
@@ -7025,48 +7070,18 @@ jobs:
             else
               printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$dir/boundary-gate.json"
             fi
-            # Fetch and digest-bind the PR's live review snapshot via the
-            # sparse-checkout module under scripts/lib/ (zero transitive deps);
-            # failure writes reviewSha256=null so merge-ready fails closed.
             if [[ "${VERIFY_HEAD_OID:-}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${PR_NUMBER:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
-              pub_ctx_dir="${RUNNER_TEMP:-/tmp}/verify-publish-context"
-              rm -rf -- "$pub_ctx_dir"
-              mkdir -p "$pub_ctx_dir"
-              if ! node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID" 2>"$pub_ctx_dir/fetch.err"; then
-                review_fetch_failed=1
-                echo "::warning::publish-verify review-state helper failed; refusing merge-ready fail-closed." >&2
-                head -n 8 "$pub_ctx_dir/fetch.err" 2>/dev/null | cut -c1-300 >&2 || true
-                printf '{"repo":"%s","pr":%s,"headRefOid":"%s","reviewSha256":null}\n' "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID" > "$pub_ctx_dir/pr.json"
-                (sha256sum "$pub_ctx_dir/pr.json" 2>/dev/null || shasum -a 256 "$pub_ctx_dir/pr.json") | awk '{print $1}' > "$pub_ctx_dir/pr.sha256"
+              if ! prep_out="$(node "$rev_helper" --prepare-check "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID")" || [ -z "$prep_out" ]; then
+                printf 'error'
+                return 0
               fi
-              pub_ctx_sha="$(cat "$pub_ctx_dir/pr.sha256" 2>/dev/null || true)"
-              if [[ "$pub_ctx_sha" =~ ^[0-9a-f]{64}$ ]]; then
-                check_extra_args+=(--context "$pub_ctx_dir/pr.json" --context-sha256 "$pub_ctx_sha")
-                pub_rev_sha="$(cat "$pub_ctx_dir/review-threads.sha256" 2>/dev/null || true)"
-                if [ -f "$pub_ctx_dir/review-threads.json" ] && [[ "$pub_rev_sha" =~ ^[0-9a-f]{64}$ ]]; then
-                  check_extra_args+=(--review-threads "$pub_ctx_dir/review-threads.json" --review-threads-sha256 "$pub_rev_sha")
-                fi
-                pub_probe_sha="$(cat "$pub_ctx_dir/fidelity-probe.sha256" 2>/dev/null || true)"
-                if [ -f "$pub_ctx_dir/fidelity-probe.json" ] && [[ "$pub_probe_sha" =~ ^[0-9a-f]{64}$ ]]; then
-                  check_extra_args+=(--fidelity-probe "$pub_ctx_dir/fidelity-probe.json" --fidelity-probe-sha256 "$pub_probe_sha")
-                fi
-              fi
+              mapfile -t check_extra_args <<< "$prep_out"
             fi
             node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" ${check_extra_args[@]+"${check_extra_args[@]}"} --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
             case "${check_status}:$(tail -n 1 "$check_log")" in
               "0:  ok: verdict=${word} ("*) printf 'ok' ;;
               '1:  failed: verdict='*)
-                grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
-                # When publish-time review-state fetch failed and EVERY error
-                # line is the resulting reviewSha256=null refusal (single awk,
-                # no pipe -> no SIGPIPE 141 under pipefail, exact prefix match
-                # prevents substring spoofing), classify as `error` rather than
-                # falsely blaming the round's own artifacts.
-                if [ "$review_fetch_failed" = '1' ] && awk 'BEGIN { found=0; bad=0 } /^  error / { found=1; if (index($0, "  error merge-ready is not allowed when host --context recorded reviewSha256=null") != 1) { bad=1; exit 1 } } END { exit (found && !bad) ? 0 : 1 }' "$check_log"; then
-                  printf 'error'
-                else
-                  printf 'refused'
-                fi
+                node "$rev_helper" --classify-refusal "$dir" "$check_log" "$pub_ctx_dir" "${VERIFY_REVIEW_SHA256:-}" || printf 'error'
                 ;;
               *)
                 printf 'error'
@@ -7106,13 +7121,10 @@ jobs:
                 [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; }; then
               ROUND_CHECK="$(run_artifact_check "$ROUND_DIR_PROBE" "$ROUND_VERDICT")"
               if [ "$ROUND_CHECK" != 'ok' ]; then
-                ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
-                # A round is judged against a snapshot fetched at publish time.
-                # When the PR gained review items after the round started, the
-                # artifacts are fine and the review state moved: say so instead
-                # of reporting a correct round as broken.
-                if [ "$ROUND_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$ROUND_DIR_PROBE" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" "${RUNNER_TEMP:-/tmp}/verify-pr-check.log" "${VERIFY_REVIEW_SHA256:-}" 2>/dev/null || true)" = 'yes' ]; then
+                if [ "$ROUND_CHECK" = 'review-state-advanced' ]; then
                   ROUND_VERDICT_UNTRUSTED='review-state-advanced'
+                else
+                  ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
                 fi
                 ROUND_VERDICT=''
               fi
@@ -7481,9 +7493,6 @@ jobs:
               # Same checker, same declarations, same states as the
               # recovered path — one implementation, run_artifact_check.
               ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$REPORT")" "$AGENT_VERDICT")"
-              if [ "$ARTIFACT_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$(dirname "$REPORT")" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" "${RUNNER_TEMP:-/tmp}/verify-pr-check.log" "${VERIFY_REVIEW_SHA256:-}" 2>/dev/null || true)" = 'yes' ]; then
-                ARTIFACT_CHECK='review-state-advanced'
-              fi
             fi
             # The agent's own verdict is only honoured for a run that
             # actually completed AND left consistent evidence: an early

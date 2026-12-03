@@ -413,6 +413,13 @@ describe('AddMenu', () => {
     expect(menuItem('composer-add-menu-plan')).toBeNull();
   });
 
+  it('hides a host-supplied Plan entry in the simple desktop menu', async () => {
+    renderWith(baseProps({ simpleMode: true, plan: planControl() }));
+    await openMenu();
+    expect(menuItem('composer-add-menu-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
   it('keeps the Plan entry when no add action is available', async () => {
     renderWith(
       baseProps({
@@ -1141,6 +1148,24 @@ describe('mobile AddMenu', () => {
       expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
     },
   );
+  it('hides a host-supplied Plan entry in the simple mobile drawer', async () => {
+    renderWith(
+      mobileProps({
+        simpleMode: true,
+        plan: { checked: false, onToggle: vi.fn() },
+        getWorkspaceActions: () => ({
+          listDirectory: vi.fn().mockResolvedValue([]),
+        }),
+      }),
+    );
+    await openMenu();
+    expect(
+      portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+    ).not.toBeNull();
+    expect(menuItem('composer-add-menu-reference-file')).not.toBeNull();
+    expect(menuItem('composer-add-menu-plan')).toBeNull();
+  });
+
   it('uses the scoped bottom drawer and supports reference search and back', async () => {
     const props = mobileProps({
       getWorkspaceActions: () => ({
@@ -1164,6 +1189,33 @@ describe('mobile AddMenu', () => {
       portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
     ).toBeNull();
     expect(props.onInsertReference).not.toHaveBeenCalled();
+  });
+  it('selects a saved session in the touch composer', async () => {
+    const sessionId = '479b3d4a-684d-4645-8e31-2f911021d8d6';
+    const props = mobileProps({
+      getWorkspaceActions: () => ({
+        listSessionReferences: async () => [
+          {
+            sessionId,
+            workspaceCwd: '/workspace',
+            displayName: 'Saved review',
+            lastUserPromptAt: '2026-12-02T00:00:00.000Z',
+          },
+        ],
+      }),
+    });
+    renderWith(props);
+    await openMenu();
+    await tap('Sessions');
+    await typeIntoSearch('composer-add-menu-sessions-search', 'review');
+    await act(async () => menuItem('composer-add-menu-sessions-item')!.click());
+    await settle();
+    expect(props.onInsertReference).toHaveBeenCalledExactlyOnceWith({
+      id: `@session:${sessionId}`,
+      kind: 'session',
+      value: 'Saved review',
+      serialized: `@session:${sessionId}`,
+    });
   });
   it.each([
     ['Photos', 'image/*', null, 'attach'],

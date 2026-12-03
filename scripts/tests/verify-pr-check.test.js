@@ -15291,6 +15291,33 @@ describe('review 6111651489 (round 5) witnesses', () => {
           evidence: ['01.png'],
         }).errors.join('\n'),
       ).toMatch(/requires assertions\.json transformRecord/);
+      // Verify R7-S1 / M18: six-axis fidelityAxes adding an unknown axis
+      // (`made-up-axis`) alongside all five valid axes MUST be refused.
+      expect(
+        checkArtifacts({
+          ...CLEAN_R9,
+          fidelityProbeText: JSON.stringify(realProbe),
+          files: files({
+            report: realProbeReport,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              transform: 'extract-repack',
+              transformRecord: realTransformRecord,
+              fidelityAxes: [
+                ...realAxes,
+                {
+                  axis: 'made-up-axis',
+                  passed: true,
+                  logicalBytes: 1,
+                },
+              ],
+            }),
+          }),
+          evidence: ['01.png'],
+        }).errors.join('\n'),
+      ).toMatch(/invalid axis "made-up-axis"/);
       // R8-1: a probe whose sourceRealpath/targetRealpath are unrelated to the
       // round's transformRecord, or whose manifestSha256 prefix is absent from
       // report.md, MUST be refused.
@@ -15989,13 +16016,30 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `The external nightly suite confirmed setup but did not run ${A}.`,
       `QA never checked ${A}.`,
       `Nobody has verified ${A}.`,
+      `Nobody is able to verify ${A}.`,
       `Nobody was able to verify ${A}.`,
       `Nobody has had time to verify ${A}.`,
+      `Nobody has had a chance to verify ${A}.`,
+      `Nobody had a chance to verify ${A}.`,
+      `Nobody found time to verify ${A}.`,
+      `Nobody has had opportunity to verify ${A}.`,
+      `Nobody has gotten around to verifying ${A}.`,
+      `Nobody in the team verified ${A}.`,
+      `Nobody on our side checked ${A}.`,
+      `No one from QA tested ${A}.`,
       `No reviewer verified ${A}.`,
+      `No tester verified ${A}.`,
+      `No colleague verified ${A}.`,
+      `No auditor verified ${A}.`,
+      `No human checked ${A}.`,
+      `No participant ran ${A}.`,
+      `No QA verified ${A}.`,
       `No one checked the edge case in ${A}.`,
       `None of us actually tested ${A}.`,
+      `None of us are able to verify ${A}.`,
       `I have not been able to verify ${A}.`,
       `I haven't managed to verify ${A}.`,
+      `I haven't gotten around to verifying ${A}.`,
       `Confirmed setup, though we haven't been able to check ${A}.`,
     ]) {
       expect(reportMentionsReviewFinding(r11BadCite, A, 1, 1), r11BadCite).toBe(
@@ -16012,9 +16056,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `Verified ${A}: our fix did not change this behavior.`,
       `Confirmed ${A}: the parser did not accept the review payload.`,
       `Nobody found any defect in ${A}; verified ${A}.`,
-      // Verify-13 Finding 4: single-clause observable witness pinning `found`
-      // inside NEGATED_CITATION_POSITIVE_VERIFY_VERB_SOURCE.
       `We confirmed nobody found any bug in ${A}.`,
+      `No bug found in ${A}; verified clean.`,
+      `No regression observed in ${A}; confirmed.`,
+      `None of the tests failed for ${A}; verified clean.`,
+      `None of the tests failed on ${A}; verified clean.`,
       // Verify-13 F2a: affirmative "all findings closed" sentence stays cited.
       `None of the findings in ${A} remain open; verified clean.`,
       `Verified ${A}. We did not test it on Windows.`,
@@ -16026,6 +16072,26 @@ describe('review 6111651489 (round 5) witnesses', () => {
         r12GoodCite,
       ).toBe(true);
     }
+    // Verify-R8 Finding 5 (M16): a blockquoted `> ## Methodology` heading is
+    // still recognized by extractMethodologyTransform so a conflicting
+    // `**Transform.** extract-repack.` under `transform: "none"` fails closed.
+    expect(
+      checkArtifacts({
+        ...CLEAN_R9,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n> ## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            transform: 'none',
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(
+      /declares "extract-repack" but assertions\.json declares transform="none"/,
+    );
     // 6. R1-5 acceptance: bilingual pair sharing ONLY a bare file path or bare
     //    prose compound (`Retry-After`) remains 2 findings; table row whose
     //    description opens with `Critical:` reads severity from its `P1` cell -> 1.
