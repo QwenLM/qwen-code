@@ -700,13 +700,18 @@ try {
   assert.equal(enabled, 'true');
   out.runtimeEnabled = enabled;
   if (mode === 'mixed') {
-    await phase('signed-smoke', () => runSmoke({baseUrl: api, signingKey, tenant, actor, timeoutMs: 150_000}));
-    await phase('unbound-text', verifyUnboundText);
-    await phase('bound-workspace-write-file', verifyWorkspaceTool);
+    if (process.env.P5_PREFLIGHT === 'turn') {
+      await phase('signed-turn', signedTurn);
+    } else {
+      await phase('signed-smoke', () => runSmoke({baseUrl: api, signingKey, tenant, actor, timeoutMs: 150_000}));
+      await phase('unbound-text', verifyUnboundText);
+      await phase('bound-workspace-write-file', verifyWorkspaceTool);
+    }
   } else {
   await phase('readiness-and-signed-smoke', async () => {
     const response = await fetch(api + '/actuator/health/readiness');
     assert.equal(response.status, 200);
+    if (process.env.P5_PREFLIGHT === 'turn') return signedTurn();
     const start = await runSmoke({baseUrl: api, signingKey, tenant, actor, timeoutMs: 150_000, keepSession: true});
     const placement = sessionSql(start.sessionId);
     assert.equal(placement[6], '1');
@@ -760,3 +765,16 @@ try {
   await writeFile(resultPath, JSON.stringify(out, null, 2));
 }
 if (out.errors.length || out.targets?.some(target => target.status !== 'passed')) process.exitCode = 1;
+
+async function signedTurn() {
+  const session = await create();
+  const stream = eventStream(session);
+  try {
+    const timing = await oneText(session, stream, 'SMOKE');
+    const placement = sessionSql(session);
+    assert.equal(placement[6], '1');
+    assert(harnessPods().includes(placement[4]));
+    await close(session);
+    return {session, timing, holder: placement[4]};
+  } finally { await stream.close(); }
+}

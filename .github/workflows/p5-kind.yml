@@ -19,19 +19,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: shared-workspace-signals
+          - arm: poll-stall
             mode: load
-            phases: signals
-            workspace_mode: shared
-          - arm: distinct-workspace-signals
+            phases: stall
+          - arm: clean-drain
             mode: load
-            phases: signals
-            workspace_mode: distinct
+            phases: drain
     env:
       P5_JAVA_MEMORY: 2Gi
       P5_MEMORY_BYTES: 2147483648
       P5_PHASES: ${{ matrix.phases }}
-      P5_SIGNAL_WORKSPACE_MODE: ${{ matrix.workspace_mode }}
+      P5_PREFLIGHT: turn
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,7 +90,7 @@ jobs:
           docker image ls --digests > "$P5_RESULT_DIR/images.txt"
       - name: Deploy the chart with TLS and the deterministic model
         run: bash p5-install.sh
-      - name: Validate unbound text and Workspace tool readback on the plain chart
+      - name: Verify a signed Turn on the plain chart
         run: |
           status=0
           node p5-k8s-run.mjs mixed || status=$?
