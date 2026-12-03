@@ -117,6 +117,7 @@ export default tseslint.config(
       'packages/cua-driver/**', // vendored trycua/cua driver (Rust + scripts); not qwen-code TS
       'packages/mobile-mcp/**', // vendored mobile-next/mobile-mcp; has own eslint config
       'packages/harness/**', // synced from the Harness repository by its scripts/sync-to-qwen-code.mjs
+      'scripts/lib/vendor/**', // vendored single-file CommonMark parser for dependency-free CI scripts
     ],
   },
   eslint.configs.recommended,

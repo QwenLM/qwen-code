@@ -59,5 +59,7 @@ packages/mobile-mcp/
 # which overwrites any local edit. eslint.config.js ignores it for the same
 # reason.
 packages/harness/
+# Vendored single-file parser bundle for dependency-free CI scripts.
+scripts/lib/vendor/
 packages/managed-agent-server/**/target/
 packages/sdk-java/**/target/
