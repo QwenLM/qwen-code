@@ -1184,6 +1184,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'at.category.extensions.description': '引用已啟用擴充',
   'at.category.files': '檔案',
   'at.category.files.description': '引用工作區檔案',
+  'at.category.sessions': '工作階段',
+  'at.category.sessions.description': '引用工作區先前的工作階段',
   'at.files.upload': '上傳檔案',
   'at.files.upload.description': '上傳檔案到此資料夾',
   'composer.upload.pending': '等待中',
@@ -2086,7 +2088,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.group.nameRequired': '請輸入新分組名稱。',
   'scheduledTasks.routing.loading': '正在載入模型和分組…',
   'scheduledTasks.delivery.channel': '投遞頻道',
+  'scheduledTasks.delivery.addChannel': '新增投遞頻道',
+  'scheduledTasks.delivery.chooseChannel': '請選擇頻道',
+  'scheduledTasks.delivery.removeChannel': (v) => `移除 ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    '將成功完成的定時任務的最終回覆傳送到每個已選目標。',
+  'scheduledTasks.delivery.limit': (v) =>
+    `最多可選擇 ${v?.count ?? 0} 個頻道。`,
   'scheduledTasks.delivery.configuredGroupHint': '訊息會傳送到此頻道配置的群。',
+  'scheduledTasks.delivery.configuredEndpointHint':
+    '訊息會傳送到此頻道配置的端點。',
+  'scheduledTasks.delivery.endpoint': '端點',
   'scheduledTasks.delivery.configuredHint': '訊息會傳送到此頻道配置的目標。',
   'scheduledTasks.delivery.useConfiguredDestination': '使用已配置的目標',
   'scheduledTasks.delivery.differentConfiguredDestination':
@@ -2428,6 +2440,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'activity.more': '展開顯示',
   'activity.previewFailed': '預覽暫時不可用',
   'activity.previewRetry': '重試預覽',
+  'activity.previewTooLarge': '預覽不可用：對話記錄過大',
   'activity.today': '今天',
   'activity.yesterday': '昨天',
   'rightPanel.add': '新增頁籤',
@@ -5559,8 +5572,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.disabledHint':
     '本地控制未開啟。請在設定中開啟後，配對同一網路下的手機。',
   'localControl.openSettings': '開啟設定',
+  'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.prompt': '你想構建什麼？',
+  'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
   'welcome.tipLabel': '提示：',
   'browserNotifications.label': '任務通知',
@@ -6045,7 +6060,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'collab.runtime.joinCli': '也可以在這臺電腦的終端裡執行：',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式介面',
   'settings.description.experimental.generatedUi':
-    '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。重新建立所屬會話後生效。',
+    '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。關閉後立即作用於執行中的會話；在關閉狀態下啟動的會話，需要重新建立才能開啟。',
 
   'settings.models.editWindow': '供應商視窗上限',
   'settings.modelPreferences.title': '模型預設設定',

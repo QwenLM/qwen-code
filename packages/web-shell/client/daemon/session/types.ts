@@ -518,7 +518,7 @@ export interface PendingPromptActionOptions {
 
 export interface GetTasksActionOptions {
   silent?: boolean;
-  /** Also list the sends the daemon reports back to this session. */
+  /** Also list this session's launches that the daemon follows. */
   includeSubSessions?: boolean;
 }
 

@@ -1270,6 +1270,8 @@ const EN: Messages = {
   'at.category.extensions.description': 'Reference active extensions',
   'at.category.files': 'Files',
   'at.category.files.description': 'Reference workspace files',
+  'at.category.sessions': 'Sessions',
+  'at.category.sessions.description': 'Reference past workspace sessions',
   'at.files.upload': 'Upload file',
   'at.files.upload.description': 'Upload a file into this folder',
   'composer.upload.pending': 'Waiting',
@@ -2263,6 +2265,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.group.nameRequired': 'Enter a name for the new group.',
   'scheduledTasks.routing.loading': 'Loading models and groups…',
   'scheduledTasks.delivery.channel': 'Delivery Channel',
+  'scheduledTasks.delivery.addChannel': 'Add delivery channel',
+  'scheduledTasks.delivery.chooseChannel': 'Choose a Channel',
+  'scheduledTasks.delivery.removeChannel': (v) => `Remove ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Send the final response of a successful scheduled run to each selected destination.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `You can select up to ${v?.count ?? 0} Channels.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Messages are sent to the group configured for this Channel.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -5634,8 +5643,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.openSettings': 'Open Settings',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
+  'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
   'welcome.prompt': 'What would you like to do?',
+  'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,

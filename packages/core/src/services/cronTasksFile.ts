@@ -94,6 +94,7 @@ export const MAX_TASK_RUNS = 20;
 
 export const MAX_CHANNEL_DELIVERY_NAME_LENGTH = 2048;
 export const MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH = 2048;
+export const MAX_SCHEDULED_TASK_DELIVERIES = 16;
 
 export interface CronTaskDelivery {
   kind: 'channel';
@@ -133,7 +134,27 @@ export interface CronGateStatus {
   lastError?: string;
 }
 
-export interface DurableCronTask {
+interface CronTaskDeliveryFields {
+  delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
+}
+
+export function getCronTaskDeliveries(
+  task: CronTaskDeliveryFields,
+): CronTaskDelivery[] {
+  return task.deliveries ?? (task.delivery ? [task.delivery] : []);
+}
+
+/** Keep the legacy on-disk shape for one destination. */
+export function cronTaskDeliveryFields(
+  deliveries: CronTaskDelivery[],
+): CronTaskDeliveryFields {
+  if (deliveries.length === 0) return {};
+  if (deliveries.length === 1) return { delivery: deliveries[0] };
+  return { deliveries };
+}
+
+export interface DurableCronTask extends CronTaskDeliveryFields {
   id: string;
   cron: string;
   prompt: string;
@@ -177,7 +198,6 @@ export interface DurableCronTask {
   modelServiceId?: string;
   /** Named session group assigned to each fresh per-run session. */
   groupId?: string;
-  delivery?: CronTaskDelivery;
   /**
    * Bounded, newest-last history of recent fires (capped at MAX_TASK_RUNS).
    * Absent on tool-created tasks and on any task that has not fired yet.
@@ -645,6 +665,13 @@ export async function readCronTasks(
         `Invalid task entry at index ${index} in ${filePath} — fix or delete the entry; refusing to drop it from the schedule.`,
       );
     }
+    // A single-destination daemon preserves the unknown deliveries field
+    // when a user selects a new destination or switches to fresh sessions.
+    // Recover that edit on upgrade, after validating both stored fields.
+    if (task.deliveries && (task.delivery || task.sessionMode === 'per_run')) {
+      delete task.deliveries;
+      if (task.sessionMode === 'per_run') delete task.delivery;
+    }
   }
   return normalized;
 }
@@ -977,6 +1004,25 @@ function isValidDelivery(value: unknown): value is CronTaskDelivery {
   );
 }
 
+export function isValidCronTaskDeliveries(
+  value: unknown,
+): value is CronTaskDelivery[] {
+  if (!Array.isArray(value) || value.length > MAX_SCHEDULED_TASK_DELIVERIES) {
+    return false;
+  }
+  const channels = new Set<string>();
+  for (const delivery of value) {
+    if (
+      !isValidDelivery(delivery) ||
+      channels.has(delivery.target.channelName)
+    ) {
+      return false;
+    }
+    channels.add(delivery.target.channelName);
+  }
+  return true;
+}
+
 function isValidTask(value: unknown): value is DurableCronTask {
   if (typeof value !== 'object' || value === null) return false;
   const obj = value as Record<string, unknown>;
@@ -1010,6 +1056,9 @@ function isValidTask(value: unknown): value is DurableCronTask {
     (obj['groupId'] === undefined ||
       isValidCronTaskRoutingId(obj['groupId'])) &&
     (obj['delivery'] === undefined || isValidDelivery(obj['delivery'])) &&
+    (obj['deliveries'] === undefined ||
+      (isValidCronTaskDeliveries(obj['deliveries']) &&
+        obj['deliveries'].length >= 2)) &&
     (obj['runs'] === undefined || isValidRuns(obj['runs'])) &&
     // A gate is a command: an empty string would be run as nothing and
     // deliver on every slot, so it fails validation like any corrupt field.
