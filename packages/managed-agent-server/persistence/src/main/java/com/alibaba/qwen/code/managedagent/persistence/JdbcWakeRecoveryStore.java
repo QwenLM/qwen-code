@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /** Discovers committed wake inputs independently of their source relay or MQ notice. */
@@ -44,6 +45,7 @@ public class JdbcWakeRecoveryStore
             + " AND (h.writer_lease_until IS NULL OR h.writer_lease_until <= " + ManagedSchemaTime.SQL_NOW + ")))";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final ReentrantLock cacheLock = new ReentrantLock();
     private final LinkedHashMap<Candidate, Proof> pendingProofs = new LinkedHashMap<>(128, 0.75f, true);
     private JdbcJournalPacks packs;
     private LongSupplier nowMillis = System::currentTimeMillis;
@@ -144,7 +146,7 @@ public class JdbcWakeRecoveryStore
     }
 
     /** An empty result yields a partial proof without certifying consumption. */
-    public synchronized Optional<Boolean> hasPendingInput(Candidate candidate) {
+    public Optional<Boolean> hasPendingInput(Candidate candidate) {
         if (JdbcRuntimeStageStore.hasWakeWorthyRow(
                 jdbc, ManagedSessionStore.sessionScopeKey(candidate.tenantId(), candidate.sessionId()))) {
             return Optional.of(true);
@@ -152,15 +154,21 @@ public class JdbcWakeRecoveryStore
         if (candidate.compactedThroughRevision() != 0) {
             throw corrupt();
         }
-        pendingProofs.keySet().removeIf(old -> !old.equals(candidate)
-                && old.tenantId().equals(candidate.tenantId())
-                && old.workspaceId().equals(candidate.workspaceId())
-                && old.sessionId().equals(candidate.sessionId()));
         boolean checkpointPresent = false;
-        var proof = pendingProofs.remove(candidate);
-        if (proof != null && proof.complete) {
-            pendingProofs.put(candidate, proof);
-            return Optional.of(true);
+        Proof proof;
+        cacheLock.lock();
+        try {
+            pendingProofs.keySet().removeIf(old -> !old.equals(candidate)
+                    && old.tenantId().equals(candidate.tenantId())
+                    && old.workspaceId().equals(candidate.workspaceId())
+                    && old.sessionId().equals(candidate.sessionId()));
+            proof = pendingProofs.remove(candidate);
+            if (proof != null && proof.complete) {
+                pendingProofs.put(candidate, proof);
+                return Optional.of(true);
+            }
+        } finally {
+            cacheLock.unlock();
         }
         if (proof != null) {
             checkpointPresent = proof.persisted;
@@ -316,24 +324,41 @@ public class JdbcWakeRecoveryStore
         // returning here would re-prove from revision zero on every scan.
         // The complete Candidate fences every continuation to the same immutable
         // prefix. Losing it restarts proof at zero; it never clears a durable hint.
-        if (pendingProofs.size() == 128) {
+        Candidate oldestToCheck = null;
+        cacheLock.lock();
+        try {
+            if (pendingProofs.size() < 128) {
+                pendingProofs.put(candidate, proof);
+                return proof.complete ? Optional.of(true) : Optional.empty();
+            }
             var completed = pendingProofs.entrySet().stream()
                     .filter(entry -> entry.getValue().complete).findFirst();
             if (completed.isPresent()) {
                 pendingProofs.remove(completed.get().getKey());
-            } else {
-                var oldest = pendingProofs.firstEntry().getKey();
-                if (!canResume(oldest)) {
-                    pendingProofs.remove(oldest);
-                } else {
-                    // Rotate cleanup without evicting a live continuation: otherwise
-                    // a backlog larger than the cache can restart every proof forever.
-                    pendingProofs.get(oldest);
-                    return proof.complete ? Optional.of(true) : Optional.empty();
-                }
+                pendingProofs.put(candidate, proof);
+                return proof.complete ? Optional.of(true) : Optional.empty();
             }
+            oldestToCheck = pendingProofs.firstEntry().getKey();
+        } finally {
+            cacheLock.unlock();
         }
-        pendingProofs.put(candidate, proof);
+        boolean resumable = canResume(oldestToCheck);
+        cacheLock.lock();
+        try {
+            if (!resumable) {
+                pendingProofs.remove(oldestToCheck);
+            } else if (pendingProofs.size() >= 128) {
+                // Rotate cleanup without evicting a live continuation: otherwise
+                // a backlog larger than the cache can restart every proof forever.
+                pendingProofs.get(oldestToCheck);
+                return proof.complete ? Optional.of(true) : Optional.empty();
+            }
+            if (pendingProofs.size() < 128) {
+                pendingProofs.put(candidate, proof);
+            }
+        } finally {
+            cacheLock.unlock();
+        }
         return proof.complete ? Optional.of(true) : Optional.empty();
     }
 

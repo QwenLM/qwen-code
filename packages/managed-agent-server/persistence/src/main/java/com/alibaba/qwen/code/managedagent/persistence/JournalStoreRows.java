@@ -233,7 +233,7 @@ final class JournalStoreRows {
     /** A committed resource of this transaction's Session, verified. */
     StoredResource storedResource(String tenantId,
             String workspaceId, String sessionId, String resourceId) {
-        ResourceRow resource = findResource(tenantId, sessionId, resourceId);
+        ResourceRow resource = findResource(tenantId, sessionId, resourceId, false);
         if (resource == null) {
             // The identity hash used to find a row whose tenant column was later
             // moved, and requireResourceScope refused it as a foreign Session.
