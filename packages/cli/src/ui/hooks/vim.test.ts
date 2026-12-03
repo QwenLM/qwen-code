@@ -225,6 +225,89 @@ describe('useVim hook', () => {
     mockVimContext.setVimMode.mockClear();
   });
 
+  describe('Ctrl+X passthrough for the external editor', () => {
+    const ctrlXShapes: Array<{ name: string; key: Key }> = [
+      { name: 'name-only', key: { ...makeKey('x', 'x'), ctrl: true } },
+      { name: 'sequence-only', key: { ...makeKey('\x18', ''), ctrl: true } },
+    ];
+
+    it.each(ctrlXShapes)(
+      'lets Ctrl+X through in INSERT mode ($name)',
+      ({ key }) => {
+        const { result } = renderVimHook();
+        act(() => {
+          result.current.handleInput(makeKey('i', 'i'));
+        });
+
+        let handled = true;
+        act(() => {
+          handled = result.current.handleInput(key);
+        });
+
+        expect(handled).toBe(false);
+        expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(ctrlXShapes)(
+      'lets Ctrl+X through in NORMAL mode ($name)',
+      ({ key }) => {
+        const { result } = renderVimHook();
+
+        let handled = true;
+        act(() => {
+          handled = result.current.handleInput(key);
+        });
+
+        expect(handled).toBe(false);
+        expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+      },
+    );
+
+    it('clears a pending operator before handing Ctrl+X to the editor', () => {
+      const { result } = renderVimHook();
+      act(() => {
+        result.current.handleInput(makeKey('d'));
+      });
+
+      let handled = true;
+      act(() => {
+        handled = result.current.handleInput({
+          ...makeKey('\x18', ''),
+          ctrl: true,
+        });
+      });
+      expect(handled).toBe(false);
+
+      act(() => {
+        result.current.handleInput(makeKey('w'));
+      });
+      expect(mockBuffer.vimDeleteWordForward).not.toHaveBeenCalled();
+      expect(mockBuffer.vimMoveWordForward).toHaveBeenCalledWith(1);
+    });
+
+    it('clears a count before handing Ctrl+X to the editor', () => {
+      const { result } = renderVimHook();
+      act(() => {
+        result.current.handleInput(makeKey('3'));
+      });
+
+      let handled = true;
+      act(() => {
+        handled = result.current.handleInput({
+          ...makeKey('\x18', ''),
+          ctrl: true,
+        });
+      });
+      expect(handled).toBe(false);
+
+      act(() => {
+        result.current.handleInput(makeKey('x'));
+      });
+      expect(mockBuffer.vimDeleteChar).toHaveBeenCalledWith(1);
+    });
+  });
+
   describe('keys delivered before the next render', () => {
     const renderBuffer = (initialText: string) =>
       renderHook(() => {

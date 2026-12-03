@@ -879,8 +879,8 @@ it('vim-insert-controls-and-disable', () =>
     await enableVim(context);
     await context.press('i');
     await context.type('甲🙂tail');
-    // Ink's Vim INSERT dispatcher consumes these without readline kill/editor actions.
-    await context.press('\x0b\x15\x18');
+    // Ink's Vim INSERT dispatcher consumes these without readline kill actions.
+    await context.press('\x0b\x15');
     expect(await context.frame('insert-controls')).toContain('甲🙂tail');
     expect(existsSync(context.editorLog)).toBe(false);
     await context.submit('甲🙂tail');
@@ -890,6 +890,19 @@ it('vim-insert-controls-and-disable', () =>
     await context.type('ordinary again');
     await context.submit('ordinary again');
     expect(context.server.requests).toHaveLength(2);
+  }));
+
+it('vim-insert-editor', () =>
+  scenario('vim-insert-editor', async (context) => {
+    await enableVim(context);
+    await context.press('i');
+    await context.type('甲🙂tail');
+    context.control({ behavior: 'unchanged' });
+    await context.press(keys.editor);
+    await until(() => existsSync(context.editorLog), 'editor must be invoked');
+    await context.session.idle(300, 1_500);
+    expect(await context.frame('insert-editor')).toContain('甲🙂tail');
+    await context.submit('甲🙂tail');
   }));
 
 it(

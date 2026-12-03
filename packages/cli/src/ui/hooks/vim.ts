@@ -1178,6 +1178,17 @@ export function useVim(
         return false;
       }
 
+      // Ctrl+X is the external-editor binding in InputPrompt; never consume it.
+      // Clear count/operator first so a half-typed command does not fire after
+      // the editor closes.
+      if (
+        normalizedKey.ctrl &&
+        (normalizedKey.name === 'x' || normalizedKey.sequence === '\x18')
+      ) {
+        dispatch({ type: 'CLEAR_PENDING_STATES' });
+        return false;
+      }
+
       const s = stateRef.current;
 
       // ── INSERT mode ──
