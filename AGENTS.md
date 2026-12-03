@@ -304,13 +304,16 @@ things a reviewer of _this_ codebase must check — not general advice.
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
 - **Do not auto-approve named third-party provider additions as routine
-  `docs-only` changes.** Any PR adding a new third-party provider, gateway URL,
-  or vendor-specific section to `docs/` (including
-  `docs/users/configuration/model-providers.md`) is an endorsement decision
-  governed by `CONTRIBUTING.md` § Adding a Provider (Preset or Documentation),
-  not just a factual check of JSON syntax or `/v1/models` output. Escalate to a
-  maintainer to verify affiliation disclosure, operational maturity,
-  privacy/data-handling terms, and organic user demand before approving.
+  `docs-only` changes.** Any PR adding a new third-party provider, API relay,
+  proxy/reseller gateway, or non-Tier-1 aggregator section or URL to `docs/`
+  (including `docs/users/configuration/model-providers.md`) is an endorsement
+  decision governed by `CONTRIBUTING.md` § Adding a Provider (Preset or
+  Documentation), not just a factual check of JSON syntax or `/v1/models`
+  output. Non-Tier-1 relays/aggregators and unverified marketing or security
+  claims (such as "zero data retention") are ineligible by default; escalate
+  any exception to a maintainer to verify eligibility, affiliation disclosure,
+  operational maturity, privacy/data-handling terms, and organic user demand
+  before approving.
 
 ## GitHub Operations
 

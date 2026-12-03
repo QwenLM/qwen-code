@@ -141,6 +141,16 @@ npm start
 
 A built-in preset or a named third-party section in official documentation (such as `docs/users/configuration/model-providers.md`) is an **endorsement**, not just a convenience. Users route API keys, prompts, and private code through these endpoints, so both paths share the same bar.
 
+**Who is eligible for a named listing (Preset or Official Docs)**:
+
+- **First-party model vendors and major public cloud platforms** (for example OpenAI, Anthropic, Google / Vertex AI, Alibaba Cloud / QwenCloud, Oracle OCI, AWS, Azure, DeepSeek, MiniMax, Moonshot, Z.AI, xAI), or **mature aggregators with an approved Tier 1 built-in preset** (such as OpenRouter and Requesty).
+- **Non-trivial protocol or configuration specifics**: a standard OpenAI-compatible `/v1` + Bearer endpoint does not need its own vendor section.
+
+**Not eligible (rejected by default)**:
+
+- **Third-party API relays, proxy/reseller gateways, and model aggregators without an approved Tier 1 preset.** We do not accept named sections, example configs pointing to their endpoints, or signup/homepage links in official documentation.
+- **Unverified commercial or security claims** (for example "150+ models with one key" or "zero data retention") that Qwen Code cannot independently audit or endorse.
+
 **Tier 1 — Built-in Preset or Official Docs Listing** requires all of the following:
 
 - **Affiliation Disclosure** — PR author must disclose any employment, commercial, or maintenance relationship with the provider.
