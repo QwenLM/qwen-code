@@ -222,13 +222,13 @@ let capturedUIState: UIState;
 let capturedUIActions: UIActions;
 let capturedRenderMode: RenderMode;
 let capturedThoughtExpanded: ThoughtExpandedValue;
-let capturedToolDetails: ToolDetailsExpandedValue;
+let capturedToolDetailsExpanded: ToolDetailsExpandedValue;
 function TestContextConsumer() {
   capturedUIState = useContext(UIStateContext)!;
   capturedUIActions = useContext(UIActionsContext)!;
   capturedRenderMode = useRenderMode().renderMode;
   capturedThoughtExpanded = useThoughtExpanded();
-  capturedToolDetails = useToolDetailsExpanded();
+  capturedToolDetailsExpanded = useToolDetailsExpanded();
   return <Box ref={capturedUIState.mainControlsRef} />;
 }
 
@@ -524,7 +524,7 @@ describe('AppContainer State Management', () => {
     capturedUIActions = null!;
     capturedRenderMode = 'render';
     capturedThoughtExpanded = null!;
-    capturedToolDetails = null!;
+    capturedToolDetailsExpanded = null!;
     mockClearPendingState = vi.fn();
 
     // **Provide a default return value for EVERY mocked hook.**
@@ -1268,35 +1268,6 @@ describe('AppContainer State Management', () => {
       vi.unstubAllEnvs();
       restoreCiEnv();
     }
-  });
-
-  it('toggles a tool batch open and closed in the persistent context', async () => {
-    vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
-    vi.spyOn(mockConfig, 'getLlmClient').mockReturnValue(undefined!);
-    let view: ReturnType<typeof render>;
-    await act(async () => {
-      view = render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
-    });
-    expect(view!.frames.join('\n')).not.toMatch(/Error|Cannot|undefined/);
-    await act(async () => {
-      capturedToolDetails.toggleBatch('batch-round-trip');
-    });
-    expect(capturedToolDetails.expandedBatchIds.has('batch-round-trip')).toBe(
-      true,
-    );
-    await act(async () => {
-      capturedToolDetails.toggleBatch('batch-round-trip');
-    });
-    expect(capturedToolDetails.expandedBatchIds.has('batch-round-trip')).toBe(
-      false,
-    );
   });
 
   const rewindUserItem = (
@@ -9218,6 +9189,30 @@ describe('AppContainer State Management', () => {
         /setThoughtExpanded\(\s*\(prev\)\s*=>\s*!prev/,
       );
     });
+  });
+
+  it('provides tool batch toggling through the shared set helper', () => {
+    render(
+      <AppContainer
+        config={mockConfig}
+        settings={mockSettings}
+        version="1.0.0"
+        initializationResult={mockInitResult}
+      />,
+    );
+
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(
+      new Set(['tool-batch-1']),
+    );
+
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
   });
 
   describe('Model Dialog Integration', () => {

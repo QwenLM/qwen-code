@@ -383,6 +383,33 @@ describe('CodeModeOnly scheduler dispatch', () => {
     expect(fnResponse()?.parts).toEqual([pngPart()]);
   }, 10_000);
 
+  it.each([
+    ['short', 'complete-END', false],
+    ['blank', ' '.repeat(128), false],
+    ['large', 'x'.repeat(12000) + 'END', true],
+  ] as const)(
+    'reports actual output cuts to the nested caller (%s)',
+    async (_case, body, clipped) => {
+      const { run, fnResponse } = setup([
+        new MockTool({
+          name: 'preview',
+          maxOutputChars: 256,
+          truncateKeep: 'head',
+          execute: async () => ({ llmContent: body, returnDisplay: '' }),
+        }),
+      ]);
+      await run(
+        'preview-call',
+        'preview-prompt',
+        'const r = await tools.preview({}); text([r.truncated, r.output.endsWith("END")]);',
+      );
+      expect(JSON.parse(fnResponse().response.output)).toEqual([
+        clipped ? true : null,
+        body.endsWith('END') && !clipped,
+      ]);
+    },
+  );
+
   it('awaits a nested tool without self-queue deadlock and reports the real name', async () => {
     const nestedExecute = vi.fn().mockImplementation(async () => {
       expect(getToolCallRuntime()).toBeUndefined();
