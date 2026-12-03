@@ -345,7 +345,7 @@ final class AgentSessionAdmissions {
         }
         requireCreationScope(tenantId, idempotencyKey, true);
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
-        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, workspace.binding().getStorageId());
+        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, workspace.binding().getStorageId());
         if (!WorkspaceExecutionProfile.CONFIG_REF.equals(workspace.configRef())
                 || !WorkspaceExecutionProfile.POLICY_REF.equals(workspace.policyRef())
                 || !configuredStorage(tenantId, workspace.binding().getStorageId())) {

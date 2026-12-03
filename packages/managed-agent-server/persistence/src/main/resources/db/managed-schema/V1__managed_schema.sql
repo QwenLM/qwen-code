@@ -92,6 +92,10 @@ CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_pr
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
 
+CREATE INDEX idx_ma_session_parent_child_run ON ma_session (tenant_id, parent_session_id, parent_child_run_id);
+
+CREATE INDEX idx_ma_session_workspace ON ma_session (tenant_id, workspace_id, session_id);
+
 CREATE TABLE ma_user_message_queue (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
@@ -1451,6 +1455,8 @@ CREATE INDEX idx_ma_hook_definition ON ma_session_record (tenant_id, session_id,
 CREATE INDEX idx_ma_runtime_retention ON ma_runtime_binding (binding_state, last_active_at, binding_id);
 
 CREATE INDEX idx_ma_runtime_tenant_state ON ma_runtime_binding (tenant_id, binding_state);
+
+CREATE INDEX idx_ma_runtime_workspace ON ma_runtime_binding (tenant_id, workspace_id, binding_state, binding_id);
 
 CREATE INDEX idx_ma_capture_execution ON ma_output_capture (execution_call_id);
 

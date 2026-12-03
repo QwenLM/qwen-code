@@ -363,7 +363,7 @@ GitHub 只在 run 结束后才能重跑它，而 `snapshot` 在 job 一失败就
 - 一次调用最长十分钟，这是辅助命令最长需要的时间（`push` 给 pre-push hook 九分钟），回合被取消时随之停止。同一工作目录下的调用逐个执行——但不取锁的 `status` 不等任何调用，等待中被取消的调用会立即返回；其他进程由辅助命令自己的锁来管。
 - 结果是辅助命令输出的那一行 JSON。非零退出就是辅助命令的拒绝，返回时把带码的那一行放在最前面（第 6.16 节）。
 - 不提供 `snapshot --gate` 和 `cleanup --force`：闸门在模型之外运行，丢弃 worktree 里的工作只能由用户来做。
-- 只有主会话有这个工具：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
+- 只有主会话有这个工具，并且仅在 bundled `/autofix-pr` skill 激活时按需注册（会话切换时注销），普通会话的工具列表里不会出现它：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
 - 在 worktree 里运行任何 git 命令之前，`push`、`sync`、`status` 和 `cleanup` 都会直接读文件检查它的 `.git`：它必须指向本 clone 自己为某个 worktree 建的 admin 条目，而该条目也必须指回它。这个文件按 git 的方式读取（`gitdir: ` 加其余部分），路径按内核的方式解析，没有这个文件的 worktree 也会被拒绝。一轮运行的代码可以改写这个文件；它自己搭出来的 git 目录会把它的 config 交给那里的每一条 git 命令——`core.fsmonitor` 里的命令会在下一次 `git status` 时运行。
 - 用户为 shell 工具配置的 PreToolUse 或 PostToolUse hook 看不到这些调用；为 `autofix_pr` 配置的才看得到。
 - plan 模式下除 `status` 外它什么都不运行：规则会让一轮里的辅助命令绕过 plan 模式本会拦下的弹窗，而它们每个都会写东西。

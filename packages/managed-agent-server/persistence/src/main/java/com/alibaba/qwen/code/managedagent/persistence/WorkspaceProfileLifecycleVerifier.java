@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -129,7 +130,8 @@ public class WorkspaceProfileLifecycleVerifier {
                 unsettled();
             }
             var owners = jdbc.queryForList("SELECT binding_id, runtime_generation, session_state FROM ma_runtime_session"
-                    + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ? FOR UPDATE",
+                    + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ?"
+                    + JdbcLockClauses.share(jdbc),
                     operation.tenantId(), operation.sessionId(), configuration.path("runtimeSessionId").asText());
             if (owners.size() != 1 || !binding.getBindingId().equals(owners.getFirst().get("binding_id"))
                     || ((Number) owners.getFirst().get("runtime_generation")).longValue() != generation
@@ -186,7 +188,8 @@ public class WorkspaceProfileLifecycleVerifier {
                 } else {
                     var rows = jdbc.queryForList("SELECT producer_phase, admission_resource_id, receipt_sequence, receipt_revision,"
                             + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined FROM ma_output_capture"
-                            + " WHERE tenant_id = ? AND session_id = ? AND publication_id = ? FOR UPDATE",
+                            + " WHERE scope_ref = ? AND tenant_id = ? AND session_id = ? AND publication_id = ? FOR UPDATE",
+                            ToolPublicationDataStore.scope(source.sessionKey()),
                             operation.tenantId(), operation.sessionId(), execution.getReference().get("publicationId"));
                     if (rows.size() != 1 || !"REFERENCED".equals(rows.getFirst().get("producer_phase"))
                             || ((Number) rows.getFirst().get("is_quarantined")).intValue() != 0
@@ -304,7 +307,7 @@ public class WorkspaceProfileLifecycleVerifier {
         var inputs = new HashSet<String>();
         var refs = jdbc.queryForList("SELECT resource_id, kind, schema_version, byte_length, sha256"
                 + " FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                + " AND kind = ? AND state = 'REFERENCED' FOR UPDATE",
+                + " AND kind = ? AND state = 'REFERENCED'" + JdbcLockClauses.share(jdbc),
                 operation.tenantId(), operation.sessionId(), "managed-tool-input");
         for (var row : refs) {
             var ref = JSON.createObjectNode().put("resourceId", row.get("resource_id").toString())
@@ -475,7 +478,7 @@ public class WorkspaceProfileLifecycleVerifier {
     private byte[] readContent(OperationRecord operation, String id, JsonNode expected) {
         var rows = jdbc.queryForList("SELECT resource_id, kind, schema_version, byte_length, sha256, inline_bytes, storage_kind, state"
                 + " FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                + " AND resource_id = ? FOR UPDATE",
+                + " AND resource_id = ?" + JdbcLockClauses.share(jdbc),
                 operation.tenantId(), operation.sessionId(), id);
         if (rows.size() != 1) {
             unsettled();

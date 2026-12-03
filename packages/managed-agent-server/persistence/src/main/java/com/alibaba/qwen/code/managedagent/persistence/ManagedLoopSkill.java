@@ -53,29 +53,22 @@ final class ManagedLoopSkill {
             WorkspaceToolProfiles.SHELL_V3, "wakeup");
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static volatile Map<String, Map<String, Object>> sidecarCache;
 
     private ManagedLoopSkill() {
+    }
+
+    private static final class Sidecars {
+        private static final Map<String, Map<String, Object>> ALL = Map.of(
+                "union", readSidecar("managed-loop-skill-union.json"),
+                "cron", readSidecar("managed-loop-skill-cron.json"),
+                "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
+                "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
     }
 
     /** The parsed sidecars are immutable classpath constants pinned by the
      * parity test; read them once, not per admission. */
     private static Map<String, Map<String, Object>> sidecars() {
-        Map<String, Map<String, Object>> cache = sidecarCache;
-        if (cache == null) {
-            synchronized (ManagedLoopSkill.class) {
-                cache = sidecarCache;
-                if (cache == null) {
-                    cache = Map.of(
-                            "union", readSidecar("managed-loop-skill-union.json"),
-                            "cron", readSidecar("managed-loop-skill-cron.json"),
-                            "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
-                            "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
-                    sidecarCache = cache;
-                }
-            }
-        }
-        return cache;
+        return Sidecars.ALL;
     }
 
     /**
