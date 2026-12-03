@@ -86,7 +86,7 @@ export interface GlobToolParams {
   pattern: string;
 
   /**
-   * The directory to search in (optional, defaults to current directory)
+   * Directory to search. If omitted, searches all workspace roots.
    */
   path?: string;
 }

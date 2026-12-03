@@ -153,7 +153,7 @@ export interface RipGrepToolParams {
   pattern: string;
 
   /**
-   * The directory to search in (optional, defaults to current directory relative to root)
+   * File or directory to search. If omitted, searches all workspace roots.
    */
   path?: string;
 
