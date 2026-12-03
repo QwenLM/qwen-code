@@ -136,7 +136,10 @@ const MockedLlmClientClass = vi.hoisted(() =>
     this.startChat = mockStartChat;
     this.sendMessageStream = mockSendMessageStream;
     this.addHistory = vi.fn();
-    this.getChat = vi.fn().mockReturnValue({ addHistory: this.addHistory });
+    this.getChat = vi.fn().mockReturnValue({
+      addHistory: this.addHistory,
+      withholdToolResults: vi.fn().mockReturnValue(new Set()),
+    });
     this.consumePendingMemoryTaskPromises = vi.fn().mockReturnValue([]);
     this.recordCompletedToolCall = vi.fn();
     // Default to the fast-path accessor returning an empty Set so the
@@ -9832,11 +9835,25 @@ describe('useLlmStream', () => {
   });
 
   it.each([
-    { batch: 'cancelled', statuses: ['cancelled'] as const },
-    { batch: 'mixed', statuses: ['success', 'cancelled'] as const },
+    { batch: 'cancelled', statuses: ['cancelled'] as const, stage: 'tool' },
+    {
+      batch: 'mixed',
+      statuses: ['success', 'cancelled'] as const,
+      stage: 'tool',
+    },
+    {
+      batch: 'completed',
+      statuses: ['success'] as const,
+      stage: 'before dispatch',
+    },
+    {
+      batch: 'completed',
+      statuses: ['success'] as const,
+      stage: 'after dispatch',
+    },
   ])(
-    'pairs finalized ordinary $batch tool responses after Esc without another model turn',
-    async ({ statuses }) => {
+    'handles Esc during $batch tool work at $stage without losing recorded results',
+    async ({ statuses, stage }) => {
       const promptId = 'prompt-ordinary-esc';
       const requests = statuses.map((_, index) => ({
         callId: `ordinary-esc-${index}`,
@@ -9864,11 +9881,17 @@ describe('useLlmStream', () => {
         })(),
       );
       const recordToolResult = vi.fn();
+      const recordToolResultsWithheld = vi.fn();
       mockConfig.getChatRecordingService = vi
         .fn()
-        .mockReturnValue({ recordToolResult });
-      const { result, client, rerenderWithToolCalls, completeToolRound } =
-        renderTestHook();
+        .mockReturnValue({ recordToolResult, recordToolResultsWithheld });
+      const {
+        result,
+        client,
+        rerenderWithToolCalls,
+        completeToolRound,
+        getLastOnComplete,
+      } = renderTestHook();
       await act(async () => {
         await result.current.submitQuery(
           'run the tools',
@@ -9879,8 +9902,10 @@ describe('useLlmStream', () => {
       expect(mockScheduleToolCalls).toHaveBeenCalledOnce();
       rerenderWithToolCalls(executing);
       expect(result.current.streamingState).toBe(StreamingState.Responding);
-      act(() => result.current.cancelOngoingRequest());
-      expect(mockScheduleToolCalls.mock.calls[0][1].aborted).toBe(true);
+      if (stage === 'tool') {
+        act(() => result.current.cancelOngoingRequest());
+        expect(mockScheduleToolCalls.mock.calls[0][1].aborted).toBe(true);
+      }
 
       const completed = executing.map((toolCall, index) => ({
         ...toolCall,
@@ -9908,7 +9933,39 @@ describe('useLlmStream', () => {
       mockFinalizeToolResponses.mockResolvedValueOnce(finalized);
       client.addHistory.mockClear();
       recordToolResult.mockClear();
-      await completeToolRound(completed);
+      if (stage === 'tool') {
+        await completeToolRound(completed);
+      } else {
+        let markOpened!: () => void;
+        const opened = new Promise<void>((resolve) => {
+          markOpened = resolve;
+        });
+        const withholdToolResults = vi.fn().mockReturnValue(new Set());
+        client.getChat.mockReturnValue({ withholdToolResults });
+        mockSendMessageStream.mockImplementationOnce(async function* (
+          _parts,
+          signal: AbortSignal,
+          _promptId,
+          options: { onModelRequestDispatched?: () => void },
+        ) {
+          if (stage === 'after dispatch') options.onModelRequestDispatched?.();
+          markOpened();
+          if (!signal.aborted) {
+            await new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          }
+        });
+        await act(async () => {
+          const settlement = getLastOnComplete()?.(completed);
+          await opened;
+          expect(result.current.cancelOngoingRequest()).toBe(true);
+          await settlement;
+        });
+        expect(withholdToolResults).toHaveBeenCalledTimes(
+          stage === 'before dispatch' ? 1 : 0,
+        );
+      }
 
       expect(recordToolResult).toHaveBeenCalledTimes(requests.length);
       finalized.forEach((entry, index) => {
@@ -9921,14 +9978,32 @@ describe('useLlmStream', () => {
           undefined,
         );
       });
+      if (stage === 'after dispatch') {
+        expect(recordToolResultsWithheld).not.toHaveBeenCalled();
+        expect(client.addHistory).not.toHaveBeenCalled();
+        return;
+      }
+      expect(recordToolResultsWithheld).toHaveBeenCalledExactlyOnceWith(
+        finalized.flatMap((entry) => entry.responseParts),
+      );
       expect(client.addHistory).toHaveBeenCalledExactlyOnceWith({
         role: 'user',
-        parts: finalized.flatMap((entry) => entry.responseParts),
+        parts: requests.map(({ callId, name }) => ({
+          functionResponse: {
+            id: callId,
+            name,
+            response: {
+              error: 'The user cancelled before the tool result was sent.',
+            },
+          },
+        })),
       });
       expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith(
         requests.map((request) => request.callId),
       );
-      expect(mockSendMessageStream).toHaveBeenCalledOnce();
+      expect(mockSendMessageStream).toHaveBeenCalledTimes(
+        stage === 'tool' ? 1 : 2,
+      );
     },
   );
 

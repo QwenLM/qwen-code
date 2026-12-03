@@ -653,6 +653,35 @@ describe('SessionTranscriptReader', () => {
       service.readRestoreProjection(sessionId, NONE),
     ]);
 
+  it('preserves the cancellation decision when selectively restoring tool results', async () => {
+    const visibleOutput = 'finished locally before cancellation';
+    const result = toolResultRecord('t1', 'a1', 'call-1', visibleOutput);
+    await writeRecords([
+      record('u1', null, 'run tool'),
+      toolCallRecord('a1', 'u1', 'call-1'),
+      result,
+      sys('cancel', 't1', 'tool_results_withheld', { callIds: ['call-1'] }),
+    ]);
+
+    const projection = await coldProjection(all(false));
+    expect(projection?.runtime.apiHistory.at(-1)?.parts).toEqual([
+      {
+        functionResponse: {
+          id: 'call-1',
+          name: result.message?.parts?.[0]?.functionResponse?.name,
+          response: {
+            error: 'The user cancelled before the tool result was sent.',
+          },
+        },
+      },
+    ]);
+    expect(projection?.replay?.records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ uuid: 't1', message: result.message }),
+      ]),
+    );
+  });
+
   it('restores deleted telemetry identities from outside the active branch', async () => {
     const deletedPromptId = `${sessionId}########3`;
     const legacyLaunchId = JSON.stringify(['legacy', T1, 'call-1']);

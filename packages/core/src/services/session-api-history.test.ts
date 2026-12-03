@@ -46,6 +46,65 @@ import {
 } from './api-user-prompt.js';
 import { selectForkHistory } from '../tools/agent/fork-subagent.js';
 
+it('replaces only the latest withheld tool result in model history', () => {
+  const base = {
+    parentUuid: null,
+    sessionId: 'session',
+    timestamp: '2026-12-04T00:00:00Z',
+    cwd: '/tmp',
+    version: 'test',
+  };
+  const result = (uuid: string, id: string, output: string): ChatRecord => ({
+    ...base,
+    uuid,
+    type: 'tool_result',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: { id, name: 'read_file', response: { output } },
+        },
+      ],
+    },
+  });
+  const sent = result('sent', 'reused-id', 'Already sent');
+  const unsent = result('unsent', 'reused-id', 'Completed locally');
+  const unrelated = result('other', 'other-id', 'Unrelated result');
+  const marker: ChatRecord = {
+    ...base,
+    uuid: 'withheld',
+    type: 'system',
+    subtype: 'tool_results_withheld',
+    systemPayload: { callIds: ['reused-id'] },
+  };
+
+  expect(
+    buildApiHistoryFromConversation({
+      messages: [sent, unrelated, unsent, marker],
+    }),
+  ).toEqual([
+    sent.message,
+    unrelated.message,
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'reused-id',
+            name: 'read_file',
+            response: {
+              error: 'The user cancelled before the tool result was sent.',
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  expect(unsent.message?.parts?.[0]?.functionResponse?.response).toEqual({
+    output: 'Completed locally',
+  });
+});
+
 describe('compressed recovery boundaries', () => {
   const checkpoint = (history: Content[]): ChatRecord => ({
     uuid: 'compression',

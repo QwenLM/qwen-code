@@ -11,6 +11,7 @@ import type {
   ChatRecord,
   GoalTurnEndRecordPayload,
   SlashCommandRecordPayload,
+  ToolResultsWithheldRecordPayload,
   TurnResultRecordPayload,
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
@@ -243,6 +244,45 @@ function copyContentForApiHistory(content: Content): Content {
   };
 }
 
+export function withholdCancelledToolResult(part: Part): Part {
+  const response = part.functionResponse;
+  if (!response?.id) return part;
+  return {
+    functionResponse: {
+      id: response.id,
+      name: response.name,
+      response: {
+        error: 'The user cancelled before the tool result was sent.',
+      },
+    },
+  };
+}
+
+export function withholdToolResultsInHistory(
+  history: Content[],
+  callIds: readonly string[],
+): Set<string> {
+  const remaining = new Set(callIds);
+  const replaced = new Set<string>();
+  for (let index = history.length - 1; index >= 0 && remaining.size; index--) {
+    const entry = history[index]!;
+    const parts = entry.parts;
+    if (!parts) continue;
+    for (const [partIndex, part] of parts.entries()) {
+      // A newer call with no response must not silence an older call's
+      // delivered response, even if they share a provider's ID.
+      const callId = part.functionCall?.id;
+      if (callId) remaining.delete(callId);
+      const resultId = part.functionResponse?.id;
+      if (resultId && remaining.delete(resultId)) {
+        parts[partIndex] = withholdCancelledToolResult(part);
+        replaced.add(resultId);
+      }
+    }
+  }
+  return replaced;
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
@@ -358,6 +398,14 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'tool_results_withheld') {
+        const payload = record.systemPayload as
+          | ToolResultsWithheldRecordPayload
+          | undefined;
+        if (!Array.isArray(payload?.callIds)) return;
+        withholdToolResultsInHistory(this.history, payload.callIds);
+        return;
+      }
       if (record.subtype === 'permission_context_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (

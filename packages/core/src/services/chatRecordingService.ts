@@ -520,6 +520,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'goal_turn_end'
     | 'code_mode_tool_result'
     | 'tool_loop_end'
+    | 'tool_results_withheld'
     | 'realtime_message'
     | 'turn_result'
     | 'turn_attempt'
@@ -648,6 +649,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | GoalStateRecordPayloadV2
     | GoalTurnEndRecordPayload
     | TurnResultRecordPayload
+    | ToolResultsWithheldRecordPayload
     | AgentMessageRecordPayload
     | AgentMentionRecordPayload;
 
@@ -1143,6 +1145,10 @@ export function normalizeTurnResultError(
     ...(boundedCode ? { code: boundedCode.value } : {}),
     ...(boundedCode?.truncated ? { codeTruncated: true } : {}),
   };
+}
+
+export interface ToolResultsWithheldRecordPayload {
+  callIds: string[];
 }
 
 /**
@@ -5730,6 +5736,22 @@ export class ChatRecordingService {
       promptId,
       daemonPromptId,
     });
+  }
+
+  recordToolResultsWithheld(parts: readonly Part[]): void {
+    const callIds = parts.flatMap(({ functionResponse }) =>
+      functionResponse?.id ? [functionResponse.id] : [],
+    );
+    if (callIds.length === 0 || this.managedSink) return;
+    try {
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'tool_results_withheld',
+        systemPayload: { callIds },
+      });
+    } catch (error) {
+      debugLogger.error('Error saving withheld tool results:', error);
+    }
   }
 
   /**
