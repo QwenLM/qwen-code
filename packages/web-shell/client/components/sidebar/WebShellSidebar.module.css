@@ -238,10 +238,49 @@
   flex: 0 0 auto;
   padding: 4px 6px;
   border-radius: 6px;
+  font: inherit;
   font-size: 12px;
+  text-align: start;
+  cursor: pointer;
   background: var(--warning-bg);
   border: 1px solid var(--warning-border);
   color: var(--warning-color);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.overloadStrip:hover {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+}
+
+.overloadStrip:focus-visible {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+  outline: 1px solid var(--warning-color);
+  outline-offset: -1px;
+}
+
+.overloadStripLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overloadStripChevron {
+  flex: 0 0 auto;
+  opacity: 0.8;
 }
 
 .newChatButton:hover:where(:not(:disabled)),
@@ -1072,6 +1111,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
     var(--collapsed-session-popover-width, 260px),
@@ -3123,6 +3163,26 @@ button.livePendingSession:hover {
   text-align: start;
 }
 
+.moreOverflowNav {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+}
+
+.moreMenuDivider {
+  height: 1px;
+  width: 100%;
+  margin: 4px 0;
+  background: var(--sidebar-border);
+}
+
+.moreMenu .footerButton[aria-current='page'] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .moreMenu .footerButtonLabel,
 .moreMenu .collapseButton > span {
   min-width: 0;
@@ -3185,6 +3245,7 @@ button.livePendingSession:hover {
 }
 
 .homePopover {
+  z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   width: min(
     var(--collapsed-session-popover-width, 300px),
     var(--radix-popover-content-available-width)

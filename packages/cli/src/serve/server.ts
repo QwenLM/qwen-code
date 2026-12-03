@@ -29,6 +29,7 @@ import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js
 import { resolveDaemonExportChannel } from '../config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
   DaemonPerfSnapshot,
   DaemonStartupSnapshot,
 } from './daemon-status.js';
@@ -748,6 +749,8 @@ export interface ServeAppDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   /** Rolling metrics series for the Daemon Status charts (oldest→newest). */
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  /** Top recent slow HTTP routes for overload diagnostics. */
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -766,7 +769,11 @@ export interface ServeAppDeps {
    * Sink fed one (durationMs, statusCode) per matched daemon HTTP request, so
    * the metrics ring can bucket request rate and latency for the charts.
    */
-  recordDaemonRequest?: (durationMs: number, statusCode: number) => void;
+  recordDaemonRequest?: (
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+  ) => void;
   workspace?: DaemonWorkspaceService;
   statusProvider?: DaemonStatusProvider;
   persistDisabledTools?: (
@@ -3111,6 +3118,7 @@ export function createServeApp(
     maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces,
     getPerfSnapshot: deps.getPerfSnapshot,
     getMetricsSeries: deps.getMetricsSeries,
+    getSlowRoutes: deps.getSlowRoutes,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot:
@@ -3505,7 +3513,7 @@ export function createServeApp(
     sendBridgeError,
   });
 
-  registerWorkspaceExtensionRoutes(app, {
+  const stopManagedPackagePreparation = registerWorkspaceExtensionRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
@@ -3526,6 +3534,7 @@ export function createServeApp(
       ? {}
       : { maxExtensionOperationHistory: deps.maxExtensionOperationHistory }),
   });
+  serveAppLifecycle.addAppDrain(stopManagedPackagePreparation);
 
   // Workspace file routes (read-only + mutation).
   registerWorkspaceFileReadRoutes(app, {
