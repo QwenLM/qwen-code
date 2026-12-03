@@ -750,6 +750,26 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public void cancelSideQuery(String tenant, String session, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (closed || !supportsSideQueries()) {
+            return;
+        }
+        Holder holder = placements.holder(tenant, session);
+        Placement placement = holder.placement();
+        if (!pullHeld(holder) || !holder.live()
+                || !Objects.equals(instanceId, placement.instanceId())
+                || !Objects.equals(bootId, placement.bootId())) {
+            return;
+        }
+        Selected selected = new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+        call(selected, leaf -> {
+            leaf.cancelSideQuery(tenant, session, queryId, instanceId, bootId, claim);
+            return null;
+        });
+    }
+
+    @Override
     public boolean supportsContextCompression() {
         return feature(HarnessFeature.CONTEXT_COMPRESSION);
     }
