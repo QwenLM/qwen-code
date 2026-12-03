@@ -591,7 +591,9 @@ function createFallbackModel(
       vision: false,
       thinking,
     },
-    maxTokensField: 'max_tokens',
+    // Derived from the id, like an entry in `models[]`: a GPT-5 / o-series id
+    // declared only as `model:` must not ship a key its endpoint rejects.
+    maxTokensField: outputBudgetWireKey(modelId),
   };
 }
 

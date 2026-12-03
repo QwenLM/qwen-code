@@ -24,6 +24,8 @@ import {
   createToolResultMessage,
   createUserMessage,
 } from '../../../../protocol/transcript/conversions.js';
+import { parseCustomProviderSettings } from '../../../custom/parser.js';
+import { customModelFromRuntime } from '../../../impl/customModelProviderFactory.js';
 import { buildChatCompletionsStreamReq } from './request/chatCompletionsStreamReqFactory.js';
 import { buildChatCompletionsStreamEvents } from './response/chatCompletionsStreamRespFactory.js';
 
@@ -515,6 +517,33 @@ describe('buildChatCompletionsStreamReq', () => {
     expect(body).toMatchObject({ [declared]: 2048 });
     expect(body).not.toHaveProperty(
       declared === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens',
+    );
+  });
+
+  it.each([
+    ['gpt-5.5', 'max_completion_tokens'],
+    ['qwen-plus', 'max_tokens'],
+  ])('仅以 model: 声明的自定义模型 %s 只落 %s 一个键', (modelId, wireKey) => {
+    // 简洁式配置走隐式兜底模型：解析 → 运行时模型 → 请求体，全程不手写 maxTokensField。
+    const parsed = parseCustomProviderSettings({
+      gateway: {
+        baseUrl: 'https://gateway.example/v1',
+        apiKey: 'secret-value',
+        model: modelId,
+      },
+    });
+    expect(parsed.issues).toEqual([]);
+    const provider = parsed.providers[0]!;
+    const implicit = customModelFromRuntime(
+      provider,
+      provider.models.get(modelId)!,
+    );
+    const body = buildChatCompletionsStreamReq(
+      req({}, implicit.defaultModelConfig, implicit),
+    );
+    expect(body).toMatchObject({ [wireKey]: 32_000 });
+    expect(body).not.toHaveProperty(
+      wireKey === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens',
     );
   });
 

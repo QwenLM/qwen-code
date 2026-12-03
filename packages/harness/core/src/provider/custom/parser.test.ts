@@ -166,6 +166,27 @@ describe('parseCustomProviderSettings', () => {
     );
   });
 
+  it('keys the output budget by model family for a model declared only as `model:`', () => {
+    // The concise form goes through the implicit fallback model, which has
+    // no `models[]` entry to read a declaration from.
+    const keyOf = (modelId: string) => {
+      const result = parseCustomProviderSettings({
+        gateway: {
+          baseUrl: 'https://gateway.example/v1',
+          apiKey: 'secret-value',
+          model: modelId,
+        },
+      });
+      expect(result.issues).toEqual([]);
+      return result.providers[0]!.models.get(modelId)?.maxTokensField;
+    };
+
+    expect(keyOf('gpt-5.5')).toBe('max_completion_tokens');
+    expect(keyOf('openai/o3-mini')).toBe('max_completion_tokens');
+    expect(keyOf('gpt-4.1')).toBe('max_tokens');
+    expect(keyOf('qwen-plus')).toBe('max_tokens');
+  });
+
   it('accepts an Alibaba default model without a models metadata entry', () => {
     const result = parseCustomProviderSettings({
       alibaba: {
