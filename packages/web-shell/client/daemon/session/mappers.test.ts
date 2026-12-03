@@ -1863,6 +1863,19 @@ describe('Workflow mode configuration', () => {
       expect(getConfigOptionsUpdate(event)).toEqual({
         configOptions: update.configOptions,
       });
+      const persistedUpdate = {
+        ...update,
+        _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+      };
+      expect(
+        getConfigOptionsUpdate({
+          ...event,
+          data: wrapped ? { update: persistedUpdate } : persistedUpdate,
+        } as DaemonEvent),
+      ).toEqual({
+        configOptions: update.configOptions,
+        reasoningPersisted: true,
+      });
       expect(
         getConfigOptionsUpdate({
           v: 1,

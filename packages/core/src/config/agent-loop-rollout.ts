@@ -39,20 +39,20 @@ export const AGENT_LOOP_SURFACES: readonly AgentLoopSurface[] = [
 // otherwise.
 export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
-  acp: false,
+  acp: true,
   ink: true,
-  opentui: false,
-  'agent-core': false,
+  opentui: true,
+  'agent-core': true,
   speculation: false,
   hosted: false,
 };
 
 export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
-  headless: false,
-  acp: false,
-  ink: false,
+  headless: true,
+  acp: true,
+  ink: true,
   opentui: false,
-  'agent-core': false,
+  'agent-core': true,
   speculation: false,
   hosted: false,
 };

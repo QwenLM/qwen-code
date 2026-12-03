@@ -47,8 +47,9 @@ class ManagedExtensionTransportTest {
     @ParameterizedTest
     @ValueSource(strings = {"source_changed", "skill_source_unavailable", "skill_source_busy",
         "skill_snapshot_unavailable", "skill_snapshot_capacity", "skill_snapshot_pending",
-        "skill_snapshot_conflict", "skill_source_limit", "skill_candidate_limit"})
-    void preservesTheWorkersBoundedSkillRefusals(String code) throws Exception {
+        "skill_snapshot_conflict", "skill_source_limit", "skill_candidate_limit",
+        "managed_extension_configuration_unavailable"})
+    void preservesTheWorkersBoundedExtensionRefusals(String code) throws Exception {
         var failure = skillFailure(code, "valid");
         assertEquals(409, failure.getStatusCode());
         assertEquals(code, failure.getCode());
@@ -110,7 +111,7 @@ class ManagedExtensionTransportTest {
         var configuration = ManagedExtensionExecutionProfile.configuration(SCOPE.getCapabilityDigest(), directory.toString(), null);
         var boot = ManagedContextProtocol.boot(request, seed, configuration);
         AtomicReference<byte[]> captured = new AtomicReference<>();
-        AtomicReference<Map<String, Object>> response = new AtomicReference<>(ManagedContextProtocol.attestationResponse(boot));
+        AtomicReference<Map<String, Object>> response = new AtomicReference<>(ManagedContextProtocol.attestationResponse(boot.toWire()));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v3/attest", exchange -> {
             assertEquals("Bearer " + seed.getToken(), exchange.getRequestHeaders().getFirst("Authorization"));
@@ -129,8 +130,8 @@ class ManagedExtensionTransportTest {
             assertThrows(IllegalArgumentException.class, () -> new HttpRuntimeTransport().attest(lease, request, seed));
             var transport = new HttpRuntimeTransport().withManagedExtensionCacheDirectory(directory.toString(), null);
             assertEquals(SCOPE, transport.attest(lease, request, seed).toCompletableFuture().get(5, TimeUnit.SECONDS).getScope());
-            assertEquals(JSON.readTree(JsonCodec.encode(ManagedContextProtocol.attestationRequest(boot))), JSON.readTree(captured.get()));
-            var changed = new LinkedHashMap<>(ManagedContextProtocol.attestationResponse(boot));
+            assertEquals(JSON.readTree(JsonCodec.encode(ManagedContextProtocol.attestationRequest(boot.toWire()))), JSON.readTree(captured.get()));
+            var changed = new LinkedHashMap<>(ManagedContextProtocol.attestationResponse(boot.toWire()));
             changed.put("managedExtensions", ManagedExtensionExecutionProfile.configuration(SCOPE.getCapabilityDigest(), directory.resolve("other").toString(), null));
             response.set(changed);
             assertThrows(java.util.concurrent.ExecutionException.class,

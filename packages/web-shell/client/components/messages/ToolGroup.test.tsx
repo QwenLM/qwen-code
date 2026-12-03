@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonModRowAnswer,
+  DaemonToolTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, PermissionRequest } from '../../adapters/types';
 import type { DaemonSessionWorkflowTaskStatus } from '@qwen-code/sdk/daemon';
 import type { SessionContentGenerator } from './AssistantMessage';
@@ -29,6 +32,10 @@ import {
   ToolRevealProvider,
 } from '../../toolRevealContext';
 import { McpAppHostContext } from '../../mcpAppHostContext';
+import {
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevisions,
+} from '../../generated-ui/revisions';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import {
   result as managedResult,
@@ -140,13 +147,834 @@ describe('ReadFile output availability', () => {
     expect(container.textContent).toContain('No output');
     expect(container.textContent).not.toContain('unavailable');
   });
+
+  it('leaves the Arabic placeholder unpinned, read content auto and edit content LTR', () => {
+    const outputDir = (container: HTMLElement) =>
+      container.querySelector('[class*="expandedOutput"]')?.getAttribute('dir');
+    const waiting = renderToolLine(
+      makeTool({ toolName: 'ReadFile', status: 'in_progress' }),
+      { forceExpanded: true },
+      {},
+      'ar',
+    );
+    expect(outputDir(waiting)).toBeNull();
+    const read = renderToolLine(
+      makeTool({
+        toolName: 'ReadFile',
+        args: { file_path: '/workspace/README' },
+        content: [
+          { type: 'content', content: { type: 'text', text: 'alpha\nbeta' } },
+        ],
+      }),
+      { forceExpanded: true },
+      {},
+      'ar',
+    );
+    expect(outputDir(read)).toBe('auto');
+    const edit = renderToolLine(
+      makeTool({
+        toolName: 'Edit',
+        content: [
+          { type: 'content', content: { type: 'text', text: 'replaced line' } },
+        ],
+      }),
+      { forceExpanded: true },
+      {},
+      'ar',
+    );
+    expect(outputDir(edit)).toBe('ltr');
+  });
+});
+
+describe('tool header description direction', () => {
+  it.each([
+    [
+      'write_file',
+      'WriteFile: Writing to مجلد/ملف.ts',
+      { file_path: '/workspace/مجلد/ملف.ts' },
+    ],
+    [
+      'edit',
+      'Edit: Create مجلد/ملف.ts',
+      { file_path: '/workspace/مجلد/ملف.ts' },
+    ],
+    [
+      'list_directory',
+      `ListFiles: مجلد/...${'/intermediate'.repeat(5)}/src`,
+      { path: `/workspace/مجلد${'/intermediate'.repeat(10)}/src` },
+    ],
+  ] as const)(
+    'uses explicit provenance for the %s compact and expanded header',
+    (toolName, title, args) => {
+      for (const forceExpanded of [false, true]) {
+        const props = { workspaceCwd: '/workspace', forceExpanded };
+        const inDetail = forceExpanded && toolName === 'list_directory';
+        const machine = renderToolLine(
+          makeTool({ toolName, title, args, titleIsMachine: true }),
+          props,
+          {},
+          'ar',
+        );
+        expect(
+          machine.querySelector(
+            inDetail
+              ? '[class*="expandedCardDetail"] bdi[dir="ltr"]'
+              : 'bdi[class*="lineArg"][dir="ltr"]',
+          ),
+        ).not.toBeNull();
+        const prose = renderToolLine(
+          makeTool({ toolName, title, args, titleIsMachine: false }),
+          props,
+          {},
+          'ar',
+        );
+        const proseLabel = prose.querySelector(
+          inDetail
+            ? 'span[class*="expandedCardDetail"][dir="auto"]'
+            : 'span[class*="lineArg"][dir="auto"]',
+        );
+        expect(proseLabel).not.toBeNull();
+        expect(proseLabel?.querySelector('bdi')).toBeNull();
+      }
+    },
+  );
+
+  // Legacy rows and exported transcripts carry no producer flag, and the
+  // daemon frames the path ("Writing to …", "Create …") or elides it.
+  it.each([
+    {
+      toolName: 'write_file',
+      title: 'WriteFile: Writing to مجلد/ملف.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'Writing to مجلد/ملف.ts',
+      tag: 'BDI',
+      dir: 'ltr',
+    },
+    {
+      toolName: 'edit',
+      title: 'Edit: Create مجلد/ملف.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'Create مجلد/ملف.ts',
+      tag: 'BDI',
+      dir: 'ltr',
+    },
+    {
+      toolName: 'list_directory',
+      title: 'ListFiles: استعراض المجلد',
+      args: {},
+      shown: 'استعراض المجلد',
+      tag: 'SPAN',
+      dir: 'auto',
+    },
+    {
+      toolName: 'write_file',
+      title: 'WriteFile: Writing to مجلد/آخر.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'Writing to مجلد/آخر.ts',
+      tag: 'SPAN',
+      dir: 'auto',
+    },
+    {
+      toolName: 'edit',
+      title: 'Edit: No file changes to مجلد/ملف.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'No file changes to مجلد/ملف.ts',
+      tag: 'BDI',
+      dir: 'ltr',
+    },
+    {
+      toolName: 'custom_tool',
+      title: 'Explain مجلد/ملف.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'Explain مجلد/ملف.ts',
+      tag: 'SPAN',
+      dir: 'auto',
+    },
+    {
+      toolName: 'write_file',
+      title: 'Please review مجلد/ملف.ts',
+      args: { file_path: '/workspace/مجلد/ملف.ts' },
+      shown: 'Please review مجلد/ملف.ts',
+      tag: 'SPAN',
+      dir: 'auto',
+    },
+  ])(
+    'classifies a legacy $toolName title by its payload: $title',
+    ({ toolName, title, args, shown, tag, dir }) => {
+      const container = renderToolLine(
+        makeTool({ toolName, title, args }),
+        { workspaceCwd: '/workspace' },
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.tagName).toBe(tag);
+      expect(arg?.getAttribute('dir')).toBe(dir);
+      expect(arg?.textContent).toBe(shown);
+    },
+  );
+
+  it('isolates a legacy middle-elided ListFiles title', () => {
+    const file = 'مجلد/' + 'directory/'.repeat(8) + 'ملف.ts';
+    const shown = 'مجلد/.../' + 'directory/'.repeat(6) + 'ملف.ts';
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'list_directory',
+        title: `ListFiles: ${shown}`,
+        args: { path: `/workspace/${file}` },
+      }),
+      { workspaceCwd: '/workspace' },
+      {},
+      'ar',
+    );
+    expect(
+      container.querySelector('bdi[class*="lineArg"][dir="ltr"]')?.textContent,
+    ).toBe(shown);
+  });
+
+  it.each([{ filePath: './مجلد/ملف.ts' }, { filePath: 'مجلد/فرعي/../ملف.ts' }])(
+    'isolates a daemon ReadFile title whose file_path has dot segments: $filePath',
+    ({ filePath }) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'read_file',
+          title: 'ReadFile: مجلد/ملف.ts',
+          args: { file_path: filePath },
+        }),
+        {},
+        {},
+        'ar',
+      );
+      expect(
+        container.querySelector('bdi[class*="lineArg"][dir="ltr"]')
+          ?.textContent,
+      ).toBe('مجلد/ملف.ts');
+    },
+  );
+
+  it.each(['CustomTool', 'mcp__server__lookup', 'Shell'])(
+    'keeps Arabic semantic %s descriptions auto-direction',
+    (toolName) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName,
+          args: {
+            description: 'شرح عربي للعملية',
+            ...(toolName === 'Shell' ? { command: 'echo ok' } : {}),
+          },
+        }),
+        {},
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.textContent).toBe('شرح عربي للعملية');
+      expect(arg?.getAttribute('dir')).toBe('auto');
+      expect(arg?.querySelector('bdi')).toBeNull();
+    },
+  );
+
+  it.each(['مجلد/run.sh --name "ملف"', '  مجلد/run.sh\necho ok  '])(
+    'isolates a known shell command fallback: %s',
+    (command) => {
+      const container = renderToolLine(
+        makeTool({ toolName: 'Shell', args: { command } }),
+        {},
+        {},
+        'ar',
+      );
+      expect(
+        container.querySelector('bdi[class*="lineArg"][dir="ltr"]')
+          ?.textContent,
+      ).toBe(command);
+      expect(
+        container.querySelector('[class*="lineName"]')?.hasAttribute('dir'),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      name: 'background shell command',
+      toolName: 'Shell',
+      args: { command: 'tail -f /tmp/سجل/server.log', is_background: true },
+      expected: 'tail -f /tmp/سجل/server.log [background]',
+    },
+    {
+      name: 'shell command with a timeout',
+      toolName: 'Shell',
+      args: { command: 'tail -f /tmp/سجل/server.log', timeout: 5000 },
+      expected: 'tail -f /tmp/سجل/server.log',
+    },
+    {
+      name: 'shell command in another directory',
+      toolName: 'run_shell_command',
+      args: { command: 'tail -f server.log', directory: '/tmp/سجل' },
+      expected: 'tail -f server.log [in سجل]',
+    },
+    {
+      name: 'Arabic grep pattern',
+      toolName: 'Grep',
+      args: { pattern: 'سجل' },
+      expected: "'سجل' in path './'",
+    },
+    {
+      name: 'Arabic glob pattern',
+      toolName: 'Glob',
+      args: { pattern: '**/سجل/*.ts' },
+      expected: "'**/سجل/*.ts'",
+    },
+    {
+      name: 'Arabic fetch URL',
+      toolName: 'WebFetch',
+      args: { url: 'https://example.com/سجل' },
+      expected: 'https://example.com/سجل',
+    },
+  ])(
+    'isolates machine descriptions carrying producer metadata: $name',
+    ({ toolName, args, expected }) => {
+      const container = renderToolLine(
+        makeTool({ toolName, args }),
+        {},
+        {},
+        'ar',
+      );
+      expect(
+        container.querySelector('bdi[class*="lineArg"][dir="ltr"]')
+          ?.textContent,
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    {
+      title: "Grep: 'نمط|pattern' in مجلد (filter: '*.ts')",
+      args: { path: 'مجلد', glob: '*.ts' },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    { title: "Grep: 'نمط|pattern'", args: {}, dir: 'ltr', tag: 'BDI' },
+    { title: "Grep: 'نمط|pattern' in .", args: {}, dir: 'ltr', tag: 'BDI' },
+    // GrepInvocation.getDescription's formatDisplayPath emits "src" for both.
+    {
+      title: "Grep: 'نمط|pattern' in src",
+      args: { path: './src' },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      title: "Grep: 'نمط|pattern' in src (filter: '*.ts')",
+      args: { path: 'src/', glob: '*.ts' },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      title: 'Grep: اعثر على الملاحظات',
+      args: { path: './src' },
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+    // A failed ACP invocation can put prose in a machine-shaped title.
+    {
+      title: "Grep: 'نمط|pattern' in the text you provided",
+      args: {
+        path: './src',
+        limit: 0,
+        description: "'نمط|pattern' in the text you provided",
+      },
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+    {
+      title: "Grep: 'نمط|pattern' in path './src'",
+      args: {
+        path: './src',
+        limit: 0,
+        description: "'نمط|pattern' in path './src'",
+      },
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+    {
+      title: "Grep: 'نمط|pattern' in ~/other/src",
+      args: { path: '/home/worker/other/src' },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      title:
+        "Grep: 'نمط|pattern' in first/.../intermediate/intermediate/intermediate/intermediate/intermediate/src",
+      args: { path: './first/' + 'intermediate/'.repeat(10) + 'src' },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      title:
+        "Grep: 'نمط|pattern' in ~/.../intermediate/intermediate/intermediate/intermediate/intermediate/src",
+      args: {
+        path: '/home/worker/other/' + 'intermediate/'.repeat(10) + 'src',
+      },
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      title: 'Grep: اعثر على الملاحظات',
+      args: { path: 'مجلد', glob: '*.ts' },
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+  ])(
+    'keeps direction appropriate for daemon grep title $title',
+    ({ title, args, dir, tag }) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'grep_search',
+          title,
+          args: { pattern: 'نمط|pattern', ...args },
+        }),
+        {},
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.tagName).toBe(tag);
+      expect(arg?.getAttribute('dir')).toBe(dir);
+      expect(arg?.textContent).toBe(title.slice('Grep: '.length));
+    },
+  );
+
+  // core resolves a relative path outside the root to an absolute one, which
+  // the browser then basenames; the daemon title is still machine text.
+  it.each([
+    { path: '../other', daemonPath: '/home/worker/other', shown: 'other' },
+    {
+      path: '../other/deep/dir',
+      daemonPath: '/home/worker/other/deep/dir',
+      shown: 'dir',
+    },
+  ])(
+    'isolates a grep path outside the workspace root: $path',
+    ({ path, daemonPath, shown }) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'grep_search',
+          title: `Grep: 'نمط|pattern' in ${daemonPath}`,
+          args: { pattern: 'نمط|pattern', path },
+        }),
+        {},
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.tagName).toBe('BDI');
+      expect(arg?.getAttribute('dir')).toBe('ltr');
+      expect(arg?.textContent).toBe(`'نمط|pattern' in ${shown}`);
+    },
+  );
+
+  it.each([
+    { file: 'a.ts', args: { offset: 0, limit: 50 }, suffix: '(lines 1-50)' },
+    { file: 'a.ts', args: { limit: 100 }, suffix: '(first 100 lines)' },
+    { file: 'a.ts', args: { offset: 19 }, suffix: '(from line 20)' },
+    { file: 'a.pdf', args: { pages: '2' }, suffix: '(pages 2)' },
+    { file: 'a.pdf', args: { pages: '2-4' }, suffix: '(pages 2-4)' },
+  ])(
+    'isolates a daemon ReadFile title with $suffix',
+    ({ file, args, suffix }) => {
+      const path = `مجلد/${file}`;
+      const title = `${path} ${suffix}`;
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'read_file',
+          title: `ReadFile: ${title}`,
+          args: { file_path: `/workspace/${path}`, ...args },
+        }),
+        { workspaceCwd: '/workspace' },
+        {},
+        'ar',
+      );
+      expect(
+        container.querySelector('bdi[class*="lineArg"][dir="ltr"]')
+          ?.textContent,
+      ).toBe(title);
+    },
+  );
+
+  it.each([
+    {
+      file: 'مجلد/' + 'directory/'.repeat(8) + 'ملف.ts',
+      title: 'مجلد/.../' + 'directory/'.repeat(6) + 'ملف.ts',
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      file: 'مجلد/' + 'ا'.repeat(90) + '.ts',
+      title: 'مجلد/' + 'ا'.repeat(33) + '...' + 'ا'.repeat(35) + '.ts',
+      dir: 'ltr',
+      tag: 'BDI',
+    },
+    {
+      file: 'مجلد/' + 'directory/'.repeat(8) + 'ملف.ts',
+      title: 'مجلد/.../unrelated/ملف.ts',
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+  ])(
+    'preserves direction for middle-elided ReadFile title $title',
+    ({ file, title, dir, tag }) => {
+      const description = `${title} (lines 1-50)`;
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'read_file',
+          title: `ReadFile: ${description}`,
+          args: { file_path: `/workspace/${file}`, offset: 0, limit: 50 },
+        }),
+        { workspaceCwd: '/workspace' },
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.textContent).toBe(description);
+      expect(arg?.tagName).toBe(tag);
+      expect(arg?.getAttribute('dir')).toBe(dir);
+    },
+  );
+
+  it.each([
+    { description: "'نمط/*.ts' in مجلد", dir: 'ltr', tag: 'BDI' },
+    { description: 'اعثر على الملفات', dir: 'auto', tag: 'SPAN' },
+    { description: "'other/*.ts' in مجلد", dir: 'auto', tag: 'SPAN' },
+    {
+      description: "'نمط/*.ts' in the text you provided",
+      explicit: "'نمط/*.ts' in the text you provided",
+      dir: 'auto',
+      tag: 'SPAN',
+    },
+  ])(
+    'preserves direction for daemon Glob title $description',
+    ({ description, explicit, dir, tag }) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName: 'glob',
+          title: `Glob: ${description}`,
+          args: {
+            pattern: 'نمط/*.ts',
+            path: './مجلد',
+            ...(explicit ? { description: explicit } : {}),
+          },
+        }),
+        { workspaceCwd: '/workspace' },
+        {},
+        'ar',
+      );
+      const arg = container.querySelector('[class*="lineArg"]');
+      expect(arg?.textContent).toBe(description);
+      expect(arg?.tagName).toBe(tag);
+      expect(arg?.getAttribute('dir')).toBe(dir);
+    },
+  );
+
+  it('isolates a middle-elided Windows ReadFile title without changing it', () => {
+    const file = 'مجلد\\' + 'directory\\'.repeat(8) + 'ملف.ts';
+    const title =
+      'مجلد\\...\\' + 'directory\\'.repeat(6) + 'ملف.ts (lines 1-50)';
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'read_file',
+        title: `ReadFile: ${title}`,
+        args: { file_path: `C:\\workspace\\${file}`, offset: 0, limit: 50 },
+      }),
+      { workspaceCwd: 'C:\\workspace' },
+      {},
+      'ar',
+    );
+    expect(
+      container.querySelector('bdi[class*="lineArg"][dir="ltr"]')?.textContent,
+    ).toBe(title);
+  });
+
+  it('isolates a replayed ReadFile title using only the exported preview', () => {
+    const title = 'مجلد/a.ts (lines 1-50)';
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'ReadFile',
+        title,
+        args: { path: 'مجلد/a.ts', range: [1, 50] },
+      }),
+      {},
+      {},
+      'ar',
+    );
+    expect(
+      container.querySelector('bdi[class*="lineArg"][dir="ltr"]')?.textContent,
+    ).toBe(title);
+  });
+
+  it.each([
+    {
+      name: 'explicit prose matching the title framing',
+      args: {
+        path: 'مجلد/a.ts',
+        range: [1, 50],
+        description: 'مجلد/a.ts (lines 1-50)',
+      },
+      title: 'مجلد/a.ts (lines 1-50)',
+    },
+    {
+      name: 'a title inconsistent with the requested range',
+      args: { file_path: 'مجلد/a.ts', offset: 0, limit: 50 },
+      title: 'مجلد/a.ts (lines 1-51)',
+    },
+  ])('keeps ReadFile $name auto-direction', ({ args, title }) => {
+    const container = renderToolLine(
+      makeTool({ toolName: 'ReadFile', title: `ReadFile: ${title}`, args }),
+      {},
+      {},
+      'ar',
+    );
+    expect(
+      container.querySelector('span[class*="lineArg"][dir="auto"]')
+        ?.textContent,
+    ).toBe(title);
+  });
+
+  it('keeps a fetch URL with a prose prompt auto-direction', () => {
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'WebFetch',
+        args: { url: 'https://example.com/سجل', prompt: 'لخص الصفحة' },
+      }),
+      {},
+      {},
+      'ar',
+    );
+    const arg = container.querySelector('[class*="lineArg"]');
+    expect(arg?.getAttribute('dir')).toBe('auto');
+    expect(arg?.querySelector('bdi')).toBeNull();
+  });
+
+  it('isolates a path longer than the description cap', () => {
+    const path = 'مجلد/' + 'nested/'.repeat(400) + 'file.ts';
+    const container = renderToolLine(
+      makeTool({ toolName: 'ReadFile', args: { file_path: path } }),
+      {},
+      {},
+      'ar',
+    );
+    expect(
+      container.querySelector('bdi[class*="lineArg"][dir="ltr"]')?.textContent,
+    ).toBe(`${path.slice(0, 2000)}...`);
+  });
+
+  it('isolates an Arabic-first path fallback without treating prose as a path', () => {
+    const container = renderToolLine(
+      makeTool({ toolName: 'ReadFile', args: { file_path: 'مجلد/file.ts' } }),
+      {},
+      {},
+      'ar',
+    );
+    const arg = container.querySelector('[class*="lineArg"]');
+    expect(arg?.getAttribute('dir')).toBe('ltr');
+    expect(arg?.tagName).toBe('BDI');
+    expect(arg?.textContent).toBe('مجلد/file.ts');
+    const prose = renderToolLine(
+      makeTool({
+        toolName: 'ReadFile',
+        args: { file_path: 'مجلد/file.ts', description: 'قراءة الملف العربي' },
+      }),
+      {},
+      {},
+      'ar',
+    );
+    expect(prose.querySelector('[class*="lineArg"]')?.textContent).toBe(
+      'قراءة الملف العربي',
+    );
+    expect(prose.querySelector('[class*="lineArg"] bdi')).toBeNull();
+  });
+
+  it('keeps long paths isolated in expanded document details', () => {
+    const path = 'مجلد/' + 'nested/'.repeat(25) + 'file.ts';
+    const container = renderToolGroup(
+      [makeTool({ toolName: 'WriteFile', args: { file_path: path } })],
+      {},
+      undefined,
+      'document',
+      undefined,
+      undefined,
+      'ar',
+    );
+    expect(
+      container.querySelector('[class*="expandedCardDetail"] bdi[dir="ltr"]')
+        ?.textContent,
+    ).toBe(path);
+    expect(container.textContent).not.toContain('[object Object]');
+  });
+});
+
+describe('tool result row direction', () => {
+  it('renders quota notices and arbitrary summaries with auto direction', () => {
+    const quota = renderToolLine(
+      makeTool({
+        toolName: 'CustomTool',
+        status: 'failed',
+        rawOutput: { type: 'subscription_quota', memberType: 'pro' },
+      }),
+      {},
+      {},
+      'ar',
+    );
+    const quotaRow = quota.querySelector('[class*="lineOutput"]');
+    expect(quotaRow?.getAttribute('dir')).toBe('auto');
+    expect(quotaRow?.textContent).toContain('لقد استنفدت رصيدك');
+
+    const machine = renderToolLine(
+      makeTool({
+        toolName: 'CustomTool',
+        status: 'completed',
+        content: [
+          { type: 'content', content: { type: 'text', text: 'health OK' } },
+        ],
+      }),
+      {},
+      {},
+      'ar',
+    );
+    const machineRow = machine.querySelector('[class*="lineOutput"]');
+    expect(machineRow?.textContent).toBe('health OK');
+    expect(machineRow?.getAttribute('dir')).toBe('auto');
+  });
+
+  it.each(['CustomTool', 'mcp__server__lookup', 'TodoWrite'])(
+    'resolves Arabic %s summaries in interactive and document mode',
+    (toolName) => {
+      for (const mode of ['interactive', 'document'] as const) {
+        const tool = makeTool({
+          toolName,
+          status: 'completed',
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'نتيجة عربية من الأداة' },
+            },
+          ],
+        });
+        const container =
+          mode === 'interactive'
+            ? renderToolLine(tool, {}, {}, 'ar')
+            : renderToolGroup(
+                [tool],
+                {},
+                undefined,
+                'document',
+                undefined,
+                undefined,
+                'ar',
+              );
+        const row = container.querySelector(
+          '[class*="lineOutput"], pre[dir="auto"]',
+        );
+        expect(row?.textContent).toContain('نتيجة عربية');
+        expect(row?.getAttribute('dir')).toBe('auto');
+      }
+    },
+  );
+
+  it('keeps the quota notice auto-direction in the todo fallback row', () => {
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'TodoWrite',
+        status: 'failed',
+        rawOutput: { type: 'subscription_quota', memberType: 'pro' },
+      }),
+      {},
+      {},
+      'ar',
+    );
+    const row = container.querySelector('[class*="lineOutput"]');
+    expect(row?.getAttribute('dir')).toBe('auto');
+    expect(row?.textContent).toContain('لقد استنفدت رصيدك');
+  });
+});
+
+describe('expanded tool text direction', () => {
+  it.each([
+    { toolName: 'ask_user_question', text: 'Answers: {"mode":"safe"}' },
+    { toolName: 'skill', text: 'نطاق المراجعة: src/components' },
+  ])(
+    'renders expanded $toolName output auto-direction',
+    ({ toolName, text }) => {
+      const container = renderToolLine(
+        makeTool({
+          toolName,
+          content: [{ type: 'content', content: { type: 'text', text } }],
+        }),
+        { forceExpanded: true },
+        {},
+        'ar',
+      );
+      const output = container.querySelector('pre[class*="expandedOutput"]');
+      expect(output?.textContent).toBe(text);
+      expect(output?.getAttribute('dir')).toBe('auto');
+    },
+  );
+
+  it('renders an over-limit Arabic document auto-direction, like its shorter self', () => {
+    const line = 'هذا سطر من مستند عربي.';
+    const read = (lines: number) =>
+      renderToolLine(
+        makeTool({
+          toolName: 'ReadFile',
+          args: { file_path: '/workspace/notes.md' },
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: Array.from({ length: lines }, () => line).join('\n'),
+              },
+            },
+          ],
+        }),
+        { forceExpanded: true },
+        {},
+        'ar',
+      );
+
+    // Past the line budget the same bytes fall back to a plain <pre>, so the
+    // two renders must not disagree on direction.
+    const long = read(1001);
+    const pre = long.querySelector('[class*="expandedOutput"]');
+    expect(pre?.textContent).toContain(line);
+    expect(pre?.getAttribute('dir')).toBe('auto');
+
+    const short = read(999);
+    expect(short.querySelector('[class*="expandedOutput"]')).toBeNull();
+    expect(
+      short.querySelector('[class*="expandedRead"] > [dir="auto"]'),
+    ).not.toBeNull();
+  });
+
+  it('renders a plain-text tool payload auto-direction', () => {
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'mcp__demo__echo',
+        rawOutput: 'تم إنشاء الملف بنجاح.',
+      }),
+      { forceExpanded: true },
+      {},
+      'ar',
+    );
+    const payload = container.querySelector('[class*="payloadText"]');
+    expect(payload?.textContent).toBe('تم إنشاء الملف بنجاح.');
+    expect(payload?.getAttribute('dir')).toBe('auto');
+  });
 });
 
 function renderToolLine(
   tool: ACPToolCall,
   props: Partial<Parameters<typeof ToolLine>[0]> = {},
   customization = {},
-  language: 'en' | 'zh-CN' = 'en',
+  language: 'en' | 'zh-CN' | 'ar' = 'en',
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -179,7 +1007,7 @@ function renderToolGroup(
     | boolean = 'interactive',
   onOpenSubagent?: (tool: ACPToolCall) => void,
   onOpenMonitor?: (tool: ACPToolCall) => Promise<boolean>,
-  language: 'en' | 'zh-CN' = 'en',
+  language: 'en' | 'zh-CN' | 'zh-TW' | 'ar' = 'en',
   generateContent?: SessionContentGenerator,
   mcpAppHostUrl?: string,
   documentExpanded = true,
@@ -720,6 +1548,87 @@ describe('tool group summary logic', () => {
     expect((content as HTMLElement | null)?.style.display).toBe('');
   });
 
+  it('shows a Generated UI card a later version replaced as a static entry', () => {
+    const cardId = `gc_${'a'.repeat(22)}`;
+    const display = (id: string) => ({
+      type: 'mcp_app',
+      requiredFeature: 'generated-ui',
+      serverName: 'generated-ui',
+      resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+      html: '<main>App</main>',
+      toolResult: {
+        structuredContent: { title: 'Plans', summary: 'Three plans.' },
+        _meta: { 'qwen/generated-ui': { cardId: id } },
+      },
+      toolArguments: {},
+      fallbackText: 'Plans',
+    });
+    const locate = vi.fn();
+    const revisions: GeneratedUiRevisions = {
+      replacedBy: new Map([[cardId, { messageId: 'm-2', callId: 'call-2' }]]),
+      locate,
+    };
+    const t = getTranslator('en');
+    const render = (tool: ACPToolCall) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <McpAppHostContext.Provider value="http://localhost:5173">
+              <GeneratedUiRevisionsContext.Provider value={revisions}>
+                <ToolLine tool={tool} />
+              </GeneratedUiRevisionsContext.Provider>
+            </McpAppHostContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      mounted.push({ root, container });
+      return container;
+    };
+
+    const replaced = render(
+      makeTool({
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: display(cardId),
+      }),
+    );
+    const entry = replaced.querySelector('[data-generated-ui-replaced-by]');
+    expect(entry?.getAttribute('data-generated-ui-replaced-by')).toBe('call-2');
+    expect(entry?.textContent).toContain('Plans');
+    expect(entry?.textContent).toContain(t('mcpApp.generatedUi.replaced'));
+    expect(replaced.querySelector('iframe')).toBeNull();
+    expect(replaced.querySelector('[data-testid="mcp-app"]')).toBeNull();
+    const button = [...entry!.querySelectorAll('button')].find(
+      (candidate) =>
+        candidate.textContent === t('mcpApp.generatedUi.goToNewer'),
+    );
+    act(() => button?.click());
+    expect(locate).toHaveBeenCalledWith({ messageId: 'm-2', callId: 'call-2' });
+
+    // Neither another card nor an App outside the bundled server is replaced.
+    const other = render(
+      makeTool({
+        callId: 'call-3',
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: display(`gc_${'b'.repeat(22)}`),
+      }),
+    );
+    expect(other.querySelector('[data-generated-ui-replaced-by]')).toBeNull();
+    const { requiredFeature: _bundled, ...manual } = display(cardId);
+    const unbundled = render(
+      makeTool({
+        callId: 'call-4',
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: manual,
+      }),
+    );
+    expect(
+      unbundled.querySelector('[data-generated-ui-replaced-by]'),
+    ).toBeNull();
+  });
+
   it.each([
     { scenario: 'compacted', fallbackText: 'Dashboard ready' },
     {
@@ -798,7 +1707,10 @@ describe('tool group summary logic', () => {
 });
 
 describe('tool output session links', () => {
-  function renderSessionLinkTool(readonly: boolean): HTMLElement {
+  function renderSessionLinkTool(
+    readonly: boolean,
+    target = 'child-session',
+  ): HTMLElement {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -806,7 +1718,7 @@ describe('tool output session links', () => {
       <ToolLine
         tool={makeTool({
           toolName: 'custom_tool',
-          rawOutput: '[child](qwen-session://child-session)',
+          rawOutput: `[child](qwen-session://${target})`,
         })}
         forceExpanded
       />
@@ -828,10 +1740,21 @@ describe('tool output session links', () => {
     return container;
   }
 
-  it('keeps interactive tool session links clickable by default', () => {
-    const handler = vi.fn();
+  it.each([
+    { target: 'child-session', detail: 'child-session' },
+    {
+      target: 'child-session?workspace=C%3A%5Crepos%5Cproject+%28copy%29',
+      detail: {
+        sessionId: 'child-session',
+        workspaceCwd: 'C:\\repos\\project (copy)',
+        source: 'session-link',
+      },
+    },
+  ])('opens the tool result link to $target', ({ target, detail }) => {
+    const seen: unknown[] = [];
+    const handler = (event: Event) => seen.push((event as CustomEvent).detail);
     window.addEventListener('qwen:open-session', handler);
-    const container = renderSessionLinkTool(false);
+    const container = renderSessionLinkTool(false, target);
     const link = container.querySelector('a[role="button"]');
     expect(link?.textContent).toBe('child');
     act(() => {
@@ -839,8 +1762,8 @@ describe('tool output session links', () => {
         new MouseEvent('click', { bubbles: true, cancelable: true }),
       );
     });
-    expect(handler).toHaveBeenCalledOnce();
     window.removeEventListener('qwen:open-session', handler);
+    expect(seen).toEqual([detail]);
   });
 
   it('renders tool session links as inert text in readonly mode', () => {
@@ -3007,6 +3930,53 @@ describe('thinking rows in the compact summary', () => {
     );
   });
 
+  it('offers the zh-TW thought translation and asks for Traditional Chinese', async () => {
+    const prompts: string[] = [];
+    const generateContent: SessionContentGenerator = async function* (prompt) {
+      prompts.push(prompt);
+      yield {
+        v: 1 as const,
+        type: 'delta' as const,
+        requestId: 'r1',
+        seq: 0,
+        text: '譯文',
+      };
+      yield {
+        v: 1 as const,
+        type: 'done' as const,
+        requestId: 'r1',
+        model: 'fast-model',
+        modelSource: 'fast' as const,
+        inputTokens: 1,
+        outputTokens: 1,
+      };
+    };
+    const container = renderToolGroup(
+      [
+        makeTool({
+          callId: 'tool-1',
+          toolName: 'ReadFile',
+          status: 'completed',
+        }),
+      ],
+      {},
+      [{ content: 'zh-TW group thought to translate' }],
+      false,
+      undefined,
+      undefined,
+      'zh-TW',
+      generateContent,
+    );
+    act(() => {
+      container.querySelector('button')?.click();
+    });
+    const button =
+      container.querySelector<HTMLButtonElement>('button[title="翻譯"]');
+    expect(button).not.toBeNull();
+    await act(async () => button?.click());
+    expect(prompts[0]).toContain('into Traditional Chinese');
+  });
+
   it('keeps the single tool compact when thinking is folded in', () => {
     const container = renderToolGroup(
       [
@@ -3031,6 +4001,352 @@ describe('thinking rows in the compact summary', () => {
     });
     // The single tool renders as a compact line, not a force-expanded dump.
     expect(container.textContent).not.toContain('DUMPED CONTENT');
+  });
+
+  it("asks for a folded thought once it is expanded, and never for a subagent's", async () => {
+    const { ModRowAsker, ModRowAskerContext } = await import('./mod-rows');
+    const { ModRowsProvider } = await import('./ModAssistantMessage');
+    const ask = vi.fn(async () => ({
+      status: 'answered' as const,
+      props: { text: '先读文件。' },
+    }));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <ModRowAskerContext.Provider value={new ModRowAsker(ask)}>
+            <ModRowsProvider messages={[]}>
+              <ToolGroup
+                generateContent={vi.fn()}
+                tools={[
+                  makeTool({
+                    callId: 'tool-1',
+                    toolName: 'ReadFile',
+                    status: 'completed',
+                  }),
+                  makeTool({
+                    callId: 'tool-2',
+                    toolName: 'Glob',
+                    status: 'completed',
+                  }),
+                ]}
+                thoughts={[
+                  { content: 'Read the file.\n', beforeToolCallId: 'tool-1' },
+                  {
+                    content: 'Subagent plan',
+                    beforeToolCallId: 'tool-2',
+                    parentToolCallId: 'agent-1',
+                  },
+                ]}
+              />
+            </ModRowsProvider>
+          </ModRowAskerContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+
+    const translateButtons = () =>
+      container.querySelectorAll('button[title="翻译"]').length;
+    act(() => container.querySelector('button')?.click());
+    expect(ask).not.toHaveBeenCalled();
+    expect(translateButtons()).toBe(2);
+    // jsdom has no IntersectionObserver, so a mounted body counts as shown.
+    await act(async () => {
+      for (const header of container.querySelectorAll(
+        '[data-testid="compact-thinking-summary"]',
+      )) {
+        (header as HTMLElement).click();
+      }
+    });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(ask).toHaveBeenCalledWith({
+      component: 'Thinking',
+      props: { text: 'Read the file.' },
+    });
+    const text = container.textContent ?? '';
+    expect(text).toContain('先读文件。');
+    expect(text).not.toContain('Read the file.');
+    expect(text).toContain('Subagent plan');
+    // Only the rewritten thought drops its translate button.
+    expect(translateButtons()).toBe(1);
+  });
+
+  it.each([
+    { layout: 'standalone', dismiss: 'Close' },
+    { layout: 'folded', dismiss: 'Close' },
+    { layout: 'standalone', dismiss: 'Escape' },
+    { layout: 'folded', dismiss: 'Escape' },
+    { layout: 'standalone', dismiss: 'Escape before rewrite' },
+  ])(
+    'keeps translation open until $dismiss for a $layout thought',
+    async ({ layout, dismiss }) => {
+      const { ThinkingMessage } = await import('./AssistantMessage');
+      const { ModRowAsker, ModRowAskerContext } = await import('./mod-rows');
+      const { ModRowsProvider } = await import('./ModAssistantMessage');
+      const rewrite = Promise.withResolvers<DaemonModRowAnswer>();
+      const translation = Promise.withResolvers<void>();
+      const ask = vi.fn(() => rewrite.promise);
+      const generateContent = vi.fn<SessionContentGenerator>(
+        async function* () {
+          yield {
+            v: 1,
+            type: 'delta',
+            requestId: 'thought-translation',
+            seq: 0,
+            text: '正在读取',
+          };
+          await translation.promise;
+          yield {
+            v: 1,
+            type: 'done',
+            requestId: 'thought-translation',
+            model: 'fast-model',
+            modelSource: 'fast',
+          };
+        },
+      );
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted.push({ root, container });
+      const content = `Inspect the ${layout} thought with ${dismiss}.`;
+      const translateButton = () =>
+        container.querySelector<HTMLButtonElement>('button[title="翻译"]');
+      const closeWithEscape = () =>
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+
+      try {
+        act(() =>
+          root.render(
+            <I18nProvider language="zh-CN">
+              <ModRowAskerContext.Provider value={new ModRowAsker(ask)}>
+                <ModRowsProvider messages={[]}>
+                  {layout === 'folded' ? (
+                    <ToolGroup
+                      tools={[
+                        makeTool({ callId: 'read', toolName: 'ReadFile' }),
+                      ]}
+                      thoughts={[{ id: 'thought', content }]}
+                      generateContent={generateContent}
+                    />
+                  ) : (
+                    <ThinkingMessage
+                      content={content}
+                      generateContent={generateContent}
+                    />
+                  )}
+                </ModRowsProvider>
+              </ModRowAskerContext.Provider>
+            </I18nProvider>,
+          ),
+        );
+        if (layout === 'folded') {
+          act(() => container.querySelector('button')!.click());
+        }
+        const thoughtSummary = container.querySelector<HTMLButtonElement>(
+          layout === 'folded'
+            ? '[data-testid="compact-thinking-summary"]'
+            : 'button[aria-expanded]',
+        );
+        act(() => thoughtSummary!.click());
+        expect(ask).toHaveBeenCalledOnce();
+        await act(async () => translateButton()!.click());
+        expect(document.body.textContent).toContain('正在读取');
+        const signal = generateContent.mock.calls[0]?.[1]?.signal;
+        expect(signal?.aborted).toBe(false);
+
+        if (dismiss === 'Escape before rewrite') {
+          act(() => closeWithEscape());
+          expect(translateButton()).not.toBeNull();
+          expect(signal?.aborted).toBe(false);
+          await vi.waitFor(() =>
+            expect(document.activeElement).toBe(translateButton()),
+          );
+        }
+        await act(async () =>
+          rewrite.resolve({
+            status: 'answered',
+            props: { text: 'Mod 改写后的思考' },
+          }),
+        );
+        expect(container.textContent).toContain('Mod 改写后的思考');
+        if (dismiss !== 'Escape before rewrite') {
+          expect(document.body.textContent).toContain('正在读取');
+          expect(signal?.aborted).toBe(false);
+          if (dismiss === 'Close') {
+            await act(async () => translation.resolve());
+            const closeButton = Array.from(
+              document.body.querySelectorAll('button'),
+            ).find((button) => button.textContent === '关闭');
+            act(() => closeButton!.click());
+            expect(signal?.aborted).toBe(false);
+          } else {
+            act(() => closeWithEscape());
+          }
+        }
+        await vi.waitFor(() =>
+          expect(document.activeElement).toBe(thoughtSummary),
+        );
+        if (dismiss !== 'Close') expect(signal?.aborted).toBe(true);
+        expect(document.body.textContent).not.toContain('正在读取');
+        expect(translateButton()).toBeNull();
+      } finally {
+        await act(async () => {
+          rewrite.resolve({ status: 'unanswered' });
+          translation.resolve();
+        });
+      }
+    },
+  );
+
+  it.each([
+    { afterReplay: 'Replayed thought', collapsed: false },
+    { afterReplay: 'Original thought', collapsed: true },
+  ])(
+    'restores Translate for a reused folded thought ($afterReplay)',
+    async ({ afterReplay, collapsed }) => {
+      const { ModRowAsker, ModRowAskerContext } = await import('./mod-rows');
+      const { ModRowsProvider } = await import('./ModAssistantMessage');
+      const ask = vi
+        .fn(async (): Promise<DaemonModRowAnswer> => ({ status: 'answered' }))
+        .mockResolvedValueOnce({
+          status: 'answered',
+          props: { text: 'Rewritten thought' },
+        });
+      const asker = new ModRowAsker(ask);
+      const askAfterReplay = vi.fn(async () => ({
+        status: 'unhooked' as const,
+      }));
+      const replayAsker = new ModRowAsker(askAfterReplay);
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted.push({ root, container });
+      const generateContent = vi.fn();
+      const tools = [makeTool({ callId: 'read', toolName: 'ReadFile' })];
+      const draw = (content: string, activeAsker: typeof asker) =>
+        root.render(
+          <I18nProvider language="zh-CN">
+            <ModRowAskerContext.Provider value={activeAsker}>
+              <ModRowsProvider messages={[]}>
+                <ToolGroup
+                  generateContent={generateContent}
+                  tools={tools}
+                  thoughts={[{ id: 'thought', content }]}
+                />
+              </ModRowsProvider>
+            </ModRowAskerContext.Provider>
+          </I18nProvider>,
+        );
+      const translateButton = () =>
+        container.querySelector('button[title="翻译"]');
+      const thoughtHeader = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="compact-thinking-summary"]',
+        )!;
+
+      act(() => draw('Original thought', asker));
+      act(() => container.querySelector('button')!.click());
+      const openThought = thoughtHeader();
+      await act(async () => openThought.click());
+      expect(container.textContent).toContain('Rewritten thought');
+      expect(translateButton()).toBeNull();
+      if (collapsed) act(() => openThought.click());
+
+      await act(async () => draw(afterReplay, collapsed ? replayAsker : asker));
+      expect(thoughtHeader()).toBe(openThought);
+      expect(translateButton()).not.toBeNull();
+      if (collapsed) {
+        expect(askAfterReplay).not.toHaveBeenCalled();
+        await act(async () => openThought.click());
+        expect(askAfterReplay).toHaveBeenCalledOnce();
+      }
+      expect(collapsed ? askAfterReplay : ask).toHaveBeenLastCalledWith({
+        component: 'Thinking',
+        props: { text: afterReplay },
+      });
+      expect(container.textContent).toContain(afterReplay);
+      expect(container.textContent).not.toContain('Rewritten thought');
+    },
+  );
+
+  it('withdraws a queued thought when its workflow summary closes', async () => {
+    const { ModRowAsker, ModRowAskerContext } = await import('./mod-rows');
+    const { ModRowsProvider } = await import('./ModAssistantMessage');
+    const observers: Array<
+      (entries: Array<{ isIntersecting: boolean }>) => void
+    > = [];
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(
+          callback: (entries: Array<{ isIntersecting: boolean }>) => void,
+        ) {
+          observers.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const first = Promise.withResolvers<void>();
+      const ask = vi.fn(async () => ({ status: 'answered' as const }));
+      ask.mockImplementationOnce(async () => {
+        await first.promise;
+        return { status: 'answered' };
+      });
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted.push({ root, container });
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <ModRowAskerContext.Provider value={new ModRowAsker(ask)}>
+              <ModRowsProvider messages={[]}>
+                <ToolGroup
+                  compactSummary
+                  tools={[
+                    makeTool({ callId: 'workflow', toolName: 'workflow' }),
+                  ]}
+                  thoughts={[
+                    { content: 'First thought', beforeToolCallId: 'workflow' },
+                    { content: 'Second thought' },
+                  ]}
+                />
+              </ModRowsProvider>
+            </ModRowAskerContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+
+      const summary = container.querySelector('button')!;
+      act(() => summary.click());
+      act(() => {
+        for (const header of container.querySelectorAll<HTMLElement>(
+          '[data-testid="compact-thinking-summary"]',
+        )) {
+          header.click();
+        }
+      });
+      expect(observers).toHaveLength(2);
+      act(() => {
+        for (const observer of observers) observer([{ isIntersecting: true }]);
+      });
+      expect(ask).toHaveBeenCalledOnce();
+      act(() => summary.click());
+      expect(container.querySelector('[inert]')).not.toBeNull();
+      // The first request can settle before the visibility observer reports the collapse.
+      await act(async () => first.resolve());
+      expect(ask).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('renders thoughts interleaved with their tools in original order', () => {
@@ -3532,6 +4848,44 @@ describe('generic tool card details', () => {
     expect(container.textContent).toContain('line two');
     expect(container.querySelector('[class*="payloadText"]')).not.toBeNull();
     expect(container.querySelector('[class*="payloadJson"]')).toBeNull();
+  });
+
+  it('renders exec source as JavaScript code instead of JSON arguments', () => {
+    const source = 'const x = 1;\ntext(x);';
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'exec',
+        args: { source },
+        rawOutput: 'done',
+      }),
+      { forceExpanded: true },
+    );
+
+    expect(container.textContent).toContain('Arguments');
+    expect(
+      [...container.querySelectorAll('[class*="codeBlockLang"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(['javascript']);
+    expect(container.querySelector('pre code')?.textContent).toBe(source);
+    expect(container.textContent).not.toContain('"source"');
+    expect(container.textContent).toContain('done');
+  });
+
+  it('keeps JSON arguments when an exec call recorded no source', () => {
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'exec',
+        args: { other: true },
+        rawOutput: 'done',
+      }),
+      { forceExpanded: true },
+    );
+
+    expect(container.textContent).toContain('"other": true');
+    expect(container.querySelector('pre code')?.textContent).not.toContain(
+      'const',
+    );
   });
 
   it('shows the failure text in the Result block', () => {

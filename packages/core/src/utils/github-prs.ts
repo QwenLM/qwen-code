@@ -16,7 +16,10 @@ import { promisify } from 'node:util';
 import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
-import type { SessionPrState } from '../services/session-pr-service.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrState,
+} from '../services/session-pr-service.js';
 
 const execFileAsync = promisify(execFile);
 const debugLogger = createDebugLogger('GITHUB_PRS');
@@ -485,7 +488,7 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,state,statusCheckRollup';
+  'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
@@ -504,6 +507,8 @@ export interface GitHubPullRequestView {
   state: SessionPrState;
   /** Absent for `UNKNOWN` (GitHub still computing) or any unrecognised value. */
   mergeable?: GitHubPullRequestMergeable;
+  /** Absent when GitHub reports no decision or an unrecognised value. */
+  reviewDecision?: GitHubPullRequestReviewDecision;
   checks: GitHubPullRequestChecks;
   /**
    * Names of the failing rollup entries — `<workflow> / <job>` for a check
@@ -516,6 +521,8 @@ export interface GitHubPullRequestView {
    * as untrusted text.
    */
   failingChecks: string[];
+  /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
+  failingChecksTotal?: number;
 }
 
 /**
@@ -552,6 +559,7 @@ interface GhPrViewEntry {
   title?: unknown;
   headRefOid?: unknown;
   mergeable?: unknown;
+  reviewDecision?: unknown;
   state?: unknown;
   statusCheckRollup?: unknown;
 }
@@ -618,12 +626,20 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
       )
     : undefined;
   const failingChecks: string[] = [];
+  const seenFailing = new Set<string>();
+  let failingChecksTotal = 0;
   for (const item of rollup ?? []) {
-    if (failingChecks.length >= GITHUB_PR_VIEW_FAILING_CHECKS_MAX) break;
     if (!isFailingRollupEntry(item)) continue;
     const name = rollupEntryLabel(item);
-    if (name !== undefined && !failingChecks.includes(name)) {
-      failingChecks.push(name);
+    if (name !== undefined) {
+      if (seenFailing.has(name)) continue;
+      seenFailing.add(name);
+      failingChecksTotal += 1;
+      if (failingChecks.length < GITHUB_PR_VIEW_FAILING_CHECKS_MAX) {
+        failingChecks.push(name);
+      }
+    } else {
+      failingChecksTotal += 1;
     }
   }
   const view: GitHubPullRequestView = {
@@ -633,6 +649,9 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     state,
     checks: aggregateChecks(rollup),
     failingChecks,
+    ...(failingChecksTotal > failingChecks.length
+      ? { failingChecksTotal }
+      : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -640,6 +659,8 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
+  const reviewDecision = mapReviewDecision(entry.reviewDecision);
+  if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
 }
 
@@ -784,6 +805,397 @@ export async function fetchGitHubPullRequestView(
       kind: 'failed',
       reason: 'unparsable',
       message: ghErrorMessage(error, 'gh pr view'),
+    };
+  }
+}
+
+// ── PR changed files ───────────────────────────────────────
+
+const GH_PR_FILES_FIELDS = 'files,additions,deletions,headRefOid,changedFiles';
+
+/** Upper bound on the per-file rows a PR files result reports. */
+export const GITHUB_PR_FILES_MAX = 300;
+
+export interface GitHubPullRequestFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitHubPullRequestFiles {
+  files: GitHubPullRequestFile[];
+  /**
+   * Changed files absent from `files`. `gh` itself truncates the `files` array
+   * (100 rows on current CLI) below this helper's {@link GITHUB_PR_FILES_MAX}
+   * cap, so the count is derived from `changedFiles` (the PR-wide total) rather
+   * than from the code cap alone.
+   */
+  hiddenCount: number;
+  /** PR-wide totals (cover hidden rows too), for the scale header. */
+  additions: number;
+  deletions: number;
+  /** `headRefOid`: the PR head commit, used to scope commit fallback. */
+  headSha: string;
+}
+
+export type FetchGitHubPullRequestFilesResult =
+  | { kind: 'ok'; files: GitHubPullRequestFiles }
+  | { kind: 'not_a_repo' }
+  | { kind: 'cli_unavailable' }
+  | {
+      kind: 'failed';
+      message: string;
+      gitRoot: string;
+      /** See {@link FetchGitHubPullRequestsResult} — the fallback gh binary. */
+      binary?: string;
+      /**
+       * Machine-readable caller-error classification, so the route maps a bad
+       * slug to 400 without matching the human-readable prose (which a reword
+       * would silently break). Mirrors the view helper's `reason`.
+       */
+      reason?: 'invalid_repo';
+    };
+
+interface GhPrFileEntry {
+  path?: unknown;
+  additions?: unknown;
+  deletions?: unknown;
+}
+
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : 0;
+}
+
+/** Exported for tests — the exec wrapper stays thin on purpose. */
+export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
+  const parsed: unknown = JSON.parse(stdout);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('unexpected gh output: expected a JSON object');
+  }
+  const entry = parsed as {
+    files?: unknown;
+    additions?: unknown;
+    deletions?: unknown;
+    headRefOid?: unknown;
+    changedFiles?: unknown;
+  };
+  if (!Array.isArray(entry.files)) {
+    throw new Error('unexpected gh output: expected a files array');
+  }
+  const all: GitHubPullRequestFile[] = [];
+  for (const item of entry.files as GhPrFileEntry[]) {
+    if (item === null || typeof item !== 'object') continue;
+    if (typeof item.path !== 'string' || item.path === '') continue;
+    all.push({
+      path: item.path,
+      additions: nonNegativeNumber(item.additions),
+      deletions: nonNegativeNumber(item.deletions),
+    });
+  }
+  const files = all.slice(0, GITHUB_PR_FILES_MAX);
+  // Prefer gh's PR-wide totals so the scale header stays accurate even when
+  // the per-file list is capped; fall back to summing the parsed rows.
+  const additions =
+    typeof entry.additions === 'number'
+      ? nonNegativeNumber(entry.additions)
+      : all.reduce((sum, file) => sum + file.additions, 0);
+  const deletions =
+    typeof entry.deletions === 'number'
+      ? nonNegativeNumber(entry.deletions)
+      : all.reduce((sum, file) => sum + file.deletions, 0);
+  // `gh` truncates `files` well below the code cap, so the hidden count must
+  // come from the PR-wide `changedFiles` total, not from the parsed row count.
+  const totalCount =
+    typeof entry.changedFiles === 'number'
+      ? nonNegativeNumber(entry.changedFiles)
+      : all.length;
+  return {
+    files,
+    hiddenCount: Math.max(0, totalCount - files.length),
+    additions,
+    deletions,
+    headSha: typeof entry.headRefOid === 'string' ? entry.headRefOid : '',
+  };
+}
+
+/**
+ * Fetch a pull request's changed-file list and scale via
+ * `gh pr view <number> --json files,…,changedFiles`. By default the number is
+ * resolved in the repository containing `cwd` (the session's git cwd). A bound
+ * PR may belong to a different repository than the session's checkout, so
+ * callers pass its `owner/repo` as `repo` to resolve the number there instead
+ * of silently reading a same-numbered local PR. Returns a discriminated union
+ * mirroring the sibling PR helpers so route layers can map each failure mode to
+ * a distinct wire code.
+ */
+export async function fetchGitHubPullRequestFiles(
+  cwd: string,
+  number: number,
+  env?: Readonly<Record<string, string | undefined>>,
+  repo?: string,
+): Promise<FetchGitHubPullRequestFilesResult> {
+  const gitRoot = findGitRoot(cwd);
+  if (!gitRoot) return { kind: 'not_a_repo' };
+  if (!Number.isInteger(number) || number <= 0) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request number',
+      gitRoot,
+    };
+  }
+  // `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
+  // A bound PR on an Enterprise host must keep that host: a bare owner/repo
+  // would resolve on github.com (or GH_HOST) and could answer with a foreign
+  // same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
+  // (optionally :port) prefix — never a URL, whitespace, or a leading '-'
+  // (mirroring isSafeLogRange) so a crafted value can never introduce flags.
+  // The host must be dotted or carry a port so `owner/repo/extra` can never
+  // pass as host-qualified.
+  if (
+    repo !== undefined &&
+    (repo.startsWith('-') ||
+      !(
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
+        /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
+          repo,
+        )
+      ))
+  ) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      reason: 'invalid_repo',
+      gitRoot,
+    };
+  }
+
+  const args = ['pr', 'view', String(number), '--json', GH_PR_FILES_FIELDS];
+  if (repo !== undefined) args.push('--repo', repo);
+
+  let stdout: string;
+  try {
+    stdout = await runGh(args, gitRoot, env);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'cli_unavailable' };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh pr view'),
+      gitRoot,
+      ...fallbackBinaryField(ghEnv(env), gitRoot),
+    };
+  }
+
+  try {
+    return { kind: 'ok', files: parseGhPrFiles(stdout) };
+  } catch (error) {
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh pr view'),
+      gitRoot,
+    };
+  }
+}
+
+// ── Latest PR comment activity ─────────────────────────────
+
+// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
+// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
+// checked for emptiness in memory only and is never returned or persisted.
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(last: 1) {
+        nodes { id createdAt author { login } }
+      }
+      reviews(last: 20) {
+        nodes {
+          id body state createdAt submittedAt author { login }
+          comments(last: 10) {
+            nodes { id createdAt author { login } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export interface GitHubPullRequestCommentActivity {
+  latestComment?: SessionPrCommentActivity;
+}
+
+export type FetchGitHubPullRequestCommentActivityResult =
+  | ({ kind: 'ok' } & GitHubPullRequestCommentActivity)
+  | { kind: 'cli_unavailable'; binary?: string }
+  | { kind: 'failed'; message: string; binary?: string };
+
+function hasControlChar(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
+function commentCandidate(
+  value: unknown,
+  createdAtField: 'createdAt' | 'submittedAt' = 'createdAt',
+): SessionPrCommentActivity | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const node = value as Record<string, unknown>;
+  const id = node['id'];
+  const createdAt = node[createdAtField] ?? node['createdAt'];
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    id.length > 256 ||
+    hasControlChar(id) ||
+    typeof createdAt !== 'string' ||
+    createdAt.length > 64 ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
+    return undefined;
+  }
+  const authorNode = node['author'];
+  const author =
+    authorNode !== null && typeof authorNode === 'object'
+      ? (authorNode as Record<string, unknown>)['login']
+      : undefined;
+  const safeAuthor =
+    typeof author === 'string' && author.length > 0 && !hasControlChar(author)
+      ? author.slice(0, 100)
+      : undefined;
+  return {
+    id,
+    createdAt,
+    ...(safeAuthor ? { author: safeAuthor } : {}),
+  };
+}
+
+function commentNodes(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object') return [];
+  const nodes = (value as Record<string, unknown>)['nodes'];
+  return Array.isArray(nodes) ? nodes : [];
+}
+
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const record = pr as Record<string, unknown>;
+  const candidates: SessionPrCommentActivity[] = [];
+  for (const node of commentNodes(record['comments'])) {
+    const candidate = commentCandidate(node);
+    if (candidate) candidates.push(candidate);
+  }
+  for (const review of commentNodes(record['reviews'])) {
+    if (review === null || typeof review !== 'object') continue;
+    const reviewRecord = review as Record<string, unknown>;
+    if (reviewRecord['state'] === 'PENDING') continue;
+    if (
+      typeof reviewRecord['body'] === 'string' &&
+      reviewRecord['body'].trim().length > 0
+    ) {
+      const candidate = commentCandidate(review, 'submittedAt');
+      if (candidate) candidates.push(candidate);
+    }
+    for (const node of commentNodes(reviewRecord['comments'])) {
+      const candidate = commentCandidate(node);
+      if (candidate) candidates.push(candidate);
+    }
+  }
+  candidates.sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+      left.id.localeCompare(right.id),
+  );
+  const latestComment = candidates.at(-1);
+  return latestComment ? { latestComment } : {};
+}
+
+/**
+ * Reads the latest visible PR comment metadata (conversation comment, non-empty
+ * submitted review, or inline review comment). Review `body` is checked for
+ * emptiness in memory only and never returned or persisted.
+ */
+export async function fetchGitHubPullRequestCommentActivity(
+  url: string,
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<FetchGitHubPullRequestCommentActivityResult> {
+  const canonical = pullRequestViewUrl(url);
+  if (!canonical) {
+    return { kind: 'failed', message: 'Invalid GitHub pull request URL' };
+  }
+  // Like fetchGitHubPullRequestView, this runs from the daemon's private
+  // watch directory (not a git checkout), so only verify cwd is enterable.
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return { kind: 'failed', message: cwdProblem.message };
+  }
+  const parsed = new URL(canonical);
+  const match = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`. Use `GH_HOST` for port-bearing URLs and `--hostname`
+  // for bare hostnames.
+  const hasPort = parsed.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsed.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsed.host }
+    : env;
+  try {
+    const stdout = await runGh(
+      [
+        'api',
+        'graphql',
+        ...hostArgs,
+        '-f',
+        `query=${GH_PR_COMMENT_ACTIVITY_QUERY}`,
+        '-f',
+        `owner=${match[1]}`,
+        '-f',
+        `repo=${match[2]}`,
+        '-F',
+        `number=${Number(match[3])}`,
+      ],
+      cwd,
+      childEnv,
+    );
+    return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh api graphql'),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
 }
@@ -1106,8 +1518,9 @@ export type PullRequestReferenceResolution =
 export function fetchPullRequestByReference(
   cwd: string,
   reference: string,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Promise<PullRequestReferenceResolution> {
-  const childEnv = ghEnv();
+  const childEnv = ghEnv(env);
   // A missing cwd spawns the same ENOENT as a missing gh binary; classify
   // it as 'failed' so 'unavailable' keeps meaning "gh is not installed".
   // Check the caller-named cwd BEFORE resolving the git root: findGitRoot

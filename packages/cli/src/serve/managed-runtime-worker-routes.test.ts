@@ -22,6 +22,7 @@ import {
   WORKSPACE_CAPABILITY_DIGEST,
   resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
 import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
@@ -38,7 +39,11 @@ import {
   MANAGED_CSI_ATTEST_ROUTE,
   MANAGED_CSI_DRAIN_ROUTE,
 } from './managed-csi-worker.js';
-import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import {
+  MANAGED_OBSERVATION_PULL_ROUTE,
+  MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+  MANAGED_SHELL_PUBLISHER_ROUTE,
+} from './managed-shell-publisher.js';
 import { PUBLICATION_INSTALL_ROUTE } from './remote-shell-result-publication.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import {
@@ -282,6 +287,25 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
       ]),
     ],
     [
+      'external extension execution with publication',
+      planInput({
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: true,
+        publication: true,
+        remotePublishers: true,
+      }),
+      keys([
+        ...MANAGED_CONTEXT_WORKER_ROUTES,
+        ...EXTENSION_ROUTES,
+        ...MANAGED_TOOL_RESULT_ROUTES,
+        ...EXTERNAL_PUBLICATION_ROUTES,
+        PUBLICATION_INSTALL_ROUTE,
+        MANAGED_SHELL_PUBLISHER_ROUTE,
+        MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+        MANAGED_OBSERVATION_PULL_ROUTE,
+      ]),
+    ],
+    [
       'workspace with remote publishers',
       planInput({
         capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
@@ -292,6 +316,8 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         ...MANAGED_TOOL_RESULT_ROUTES,
         PUBLICATION_INSTALL_ROUTE,
         MANAGED_SHELL_PUBLISHER_ROUTE,
+        MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+        MANAGED_OBSERVATION_PULL_ROUTE,
       ]),
     ],
     [
@@ -301,6 +327,8 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         ...MANAGED_CONTEXT_WORKER_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         MANAGED_SHELL_PUBLISHER_ROUTE,
+        MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+        MANAGED_OBSERVATION_PULL_ROUTE,
       ]),
     ],
     [
@@ -345,6 +373,8 @@ const UNIVERSE = keys([
   ...EXTENSION_ROUTES,
   ...CSI_ROUTES,
   MANAGED_SHELL_PUBLISHER_ROUTE,
+  MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+  MANAGED_OBSERVATION_PULL_ROUTE,
   PUBLICATION_INSTALL_ROUTE,
   SSH_ROUTE,
   { method: 'POST', path: '/internal/managed-runtime/v3/definitely-unknown' },
