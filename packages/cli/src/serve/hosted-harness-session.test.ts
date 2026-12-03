@@ -478,6 +478,49 @@ describe('Hosted Harness no-tool session', () => {
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 
+  it.each([
+    ['matches the allowed work origin', 'http://ma.internal:19099', 200],
+    ['has no allowed work origin', undefined, 409],
+    ['names a different origin', 'http://ma.internal:19098', 409],
+    ['adds a path prefix', 'http://ma.internal:19099', 409, '/store'],
+  ] as const)(
+    'validates a pooled HTTP Store when it %s',
+    async (_label, origin, status, pathPrefix: string = '') => {
+      const server = await app(false, 'pod-a', true, {
+        insecureSessionStoreOrigin: origin,
+      });
+      state.storeOptions.length = 0;
+      const writerToken = 'a'.repeat(32);
+      const response = await headers(supertest(server).post('/session')).send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: {
+          ...store(),
+          baseUrl: `http://ma.internal:19099${pathPrefix}`,
+          writerToken,
+          allowInsecureHttp: true,
+        },
+        harnessPlacement: {
+          instanceId: 'pod-a',
+          bootId: BOOT_ID,
+          placementEpoch: 1,
+        },
+      });
+      expect(response.status).toBe(status);
+      if (status === 200) {
+        expect(state.storeOptions.at(-1)).toMatchObject({
+          baseUrl: origin,
+          writerToken,
+          allowInsecureHttp: true,
+        });
+        await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+      } else {
+        expect(response.body.error).toBe('hosted_harness_placement_mismatch');
+        expect(state.storeOptions).toHaveLength(0);
+      }
+    },
+  );
+
   it('answers 400 when the store factory refuses the descriptor', async () => {
     const server = await app();
     const created = await headers(supertest(server).post('/session')).send({
