@@ -605,6 +605,88 @@ describe('ToolCallTool', () => {
     expect(allowed).toMatchObject(resolvedTo(ordinary.name, { foo: 'bar' }));
   });
 
+  const shellShaped = (name: string) =>
+    new MockTool({
+      name,
+      params: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          description: { type: 'string' },
+        },
+        required: ['command'],
+        additionalProperties: false,
+      },
+    });
+
+  it('runs one visible tool when tool_call carries its arguments', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+    const args = {
+      command: 'mkdir demo && git init',
+      description: 'Create a repository',
+    };
+
+    await expect(
+      resolveDeferredToolCall(registry, args),
+    ).resolves.toMatchObject(resolvedTo(shell.name, args));
+  });
+
+  it('does not run a hidden tool from arguments that omit name', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set([shell.name]));
+
+    await expect(
+      resolveDeferredToolCall(registry, {
+        command: 'mkdir demo && git init',
+        description: 'Create a repository',
+      }),
+    ).resolves.toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, "required property 'name'"),
+    );
+  });
+
+  it('refuses when two visible tools accept the same arguments', async () => {
+    const shell = shellShaped('run_shell_command');
+    const other = shellShaped('other_command');
+    const registry = makeRegistry([shell, other], new Set());
+
+    const result = await resolveDeferredToolCall(registry, {
+      command: 'mkdir demo && git init',
+      description: 'Create a repository',
+    });
+
+    expect(result).toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, 'more than one visible tool'),
+    );
+    if ('error' in result) {
+      expect(result.error.message).toContain(shell.name);
+      expect(result.error.message).toContain(other.name);
+    }
+  });
+
+  it('keeps the schema error when no visible tool accepts the object', async () => {
+    const reader = new MockTool({
+      name: 'read_file',
+      params: {
+        type: 'object',
+        properties: { file_path: { type: 'string' } },
+        required: ['file_path'],
+        additionalProperties: false,
+      },
+    });
+    const registry = makeRegistry([reader], new Set());
+
+    await expect(
+      resolveDeferredToolCall(registry, {
+        command: 'mkdir demo && git init',
+        description: 'Create a repository',
+      }),
+    ).resolves.toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, "required property 'name'"),
+    );
+  });
+
   it('does not suggest tool_search for unknown targets when it is absent', async () => {
     const result = await resolveVia([], 'missing_tool', {
       withToolSearch: false,

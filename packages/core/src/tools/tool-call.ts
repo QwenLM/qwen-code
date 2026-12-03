@@ -62,6 +62,142 @@ function bridgeRefusal(message: string): Error {
 }
 
 /**
+ * The property names a visible tool declares. Recovery uses this list
+ * instead of an open schema, so extra keys do not make an unrelated tool
+ * match.
+ */
+function declaredArgumentSchema(
+  tool: AnyDeclarativeTool,
+): { properties: Set<string>; required: string[] } | undefined {
+  const schema = tool.schema.parametersJsonSchema;
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    return undefined;
+  }
+  const record = schema as Record<string, unknown>;
+  const properties = record['properties'];
+  if (
+    properties === null ||
+    typeof properties !== 'object' ||
+    Array.isArray(properties)
+  ) {
+    return undefined;
+  }
+  const required = Array.isArray(record['required'])
+    ? record['required'].filter((key): key is string => typeof key === 'string')
+    : [];
+  return { properties: new Set(Object.keys(properties)), required };
+}
+
+/**
+ * The object is exactly one visible tool's arguments, and that tool accepts it.
+ */
+function acceptsDirectArguments(
+  tool: AnyDeclarativeTool,
+  envelope: Record<string, unknown>,
+): boolean {
+  const schema = declaredArgumentSchema(tool);
+  if (!schema) {
+    return false;
+  }
+  const keys = Object.keys(envelope);
+  if (
+    keys.length === 0 ||
+    !schema.required.every((key) => Object.hasOwn(envelope, key)) ||
+    !keys.every((key) => schema.properties.has(key))
+  ) {
+    return false;
+  }
+  try {
+    tool.build(structuredClone(envelope));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The same context denials the bridge applies to a resolved target. */
+function contextRefusal(
+  targetName: string,
+  options?: DeferredToolCallOptions,
+): DeferredToolCallResolution | undefined {
+  if (isPlanLifecycleToolUnavailableInSubagent(targetName)) {
+    return {
+      error: bridgeRefusal(getSubagentPlanToolUnavailableMessage(targetName)),
+      errorType: ToolErrorType.EXECUTION_DENIED,
+    };
+  }
+  if (isLeaderOnlyToolUnavailableInSubagent(targetName)) {
+    return {
+      error: bridgeRefusal(getLeaderOnlyToolUnavailableMessage(targetName)),
+      errorType: ToolErrorType.EXECUTION_DENIED,
+    };
+  }
+  if (
+    isSubagentLikeExecutionContext() &&
+    isToolExcludedForCurrentContext(targetName, options?.maxSubagentDepth)
+  ) {
+    return {
+      error: bridgeRefusal(getExcludedToolUnavailableMessage(targetName)),
+      errorType: ToolErrorType.EXECUTION_DENIED,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * A small model calls `tool_call` with a visible tool's own arguments and
+ * no `name`. When exactly one visible tool accepts that object, run it.
+ * A hidden tool is not eligible, so this does not skip schema review.
+ */
+function recoverVisibleDirectCall(
+  registry: ToolRegistry,
+  envelope: Record<string, unknown>,
+  options?: DeferredToolCallOptions,
+): DeferredToolCallResolution | undefined {
+  // A `name` means the model tried the bridge envelope. Keep that error.
+  if (typeof envelope['name'] === 'string') {
+    return undefined;
+  }
+  const matches: AnyDeclarativeTool[] = [];
+  for (const name of registry.getAllToolNames?.() ?? []) {
+    if (
+      name === ToolNames.TOOL_CALL ||
+      name === ToolNames.TOOL_SEARCH ||
+      registry.isDeferredAndHidden(name) ||
+      registry.isToolDeclared?.(name) === false
+    ) {
+      continue;
+    }
+    const tool = registry.getTool(name);
+    if (!tool || !acceptsDirectArguments(tool, envelope)) {
+      continue;
+    }
+    matches.push(tool);
+  }
+  if (matches.length === 0) {
+    return undefined;
+  }
+  if (matches.length > 1) {
+    const names = matches
+      .map((tool) => tool.name)
+      .sort()
+      .join(', ');
+    return {
+      error: bridgeRefusal(
+        `These arguments match more than one visible tool (${names}). Call one of them directly instead of tool_call.`,
+      ),
+      errorType: ToolErrorType.INVALID_TOOL_PARAMS,
+    };
+  }
+  const target = matches[0];
+  const denied = contextRefusal(target.name, options);
+  if (denied) {
+    return denied;
+  }
+  return { tool: target, arguments: structuredClone(envelope) };
+}
+
+/**
  * Names the target in a validation error its own `build()` raised after
  * tool_call unwrapped it. Unlabelled, "params must have required property
  * 'url'" reads as a fault in tool_call's `{name, arguments}` envelope
@@ -105,6 +241,10 @@ export async function resolveDeferredToolCall(
       ToolResult
     >;
   } catch (error) {
+    const recovered = recoverVisibleDirectCall(registry, envelope, options);
+    if (recovered) {
+      return recovered;
+    }
     return {
       error: bridgeRefusal(
         error instanceof Error ? error.message : String(error),
@@ -171,28 +311,9 @@ export async function resolveDeferredToolCall(
   }
   // Policy denials precede the hidden-tool gate because excluded control
   // tools are often non-deferred and need their specific denial messages.
-  if (isPlanLifecycleToolUnavailableInSubagent(target.name)) {
-    return {
-      error: bridgeRefusal(getSubagentPlanToolUnavailableMessage(target.name)),
-      errorType: ToolErrorType.EXECUTION_DENIED,
-    };
-  }
-  if (isLeaderOnlyToolUnavailableInSubagent(target.name)) {
-    return {
-      error: bridgeRefusal(getLeaderOnlyToolUnavailableMessage(target.name)),
-      errorType: ToolErrorType.EXECUTION_DENIED,
-    };
-  }
-  // Reuse prepareTools's exclusion predicate so hidden invocation cannot
-  // bypass the subagent/teammate declaration policy.
-  if (
-    isSubagentLikeExecutionContext() &&
-    isToolExcludedForCurrentContext(target.name, options?.maxSubagentDepth)
-  ) {
-    return {
-      error: bridgeRefusal(getExcludedToolUnavailableMessage(target.name)),
-      errorType: ToolErrorType.EXECUTION_DENIED,
-    };
+  const denied = contextRefusal(target.name, options);
+  if (denied) {
+    return denied;
   }
 
   if (!registry.isDeferredAndHidden(target.name)) {

@@ -80,6 +80,13 @@ visible tools must still be called directly. Unknown tools, bridge recursion,
 and tools unavailable in the current subagent context are rejected before
 execution.
 
+A `tool_call` that is not a `{name, arguments}` envelope, and whose object
+validates as exactly one tool that is already visible, runs that tool. The
+response the model sees stays `tool_call`. The target keeps its own permission,
+hook, and approval checks. A hidden tool is not eligible, so this does not
+skip schema review. Two visible matches are refused and named. An envelope
+that includes a `name`, even a wrong one, is left unchanged.
+
 ## Compatibility
 
 Existing reveal state remains in the registry for startup preloading,
@@ -144,6 +151,9 @@ Review fingerprints are cached per chat, but the caller's current history is aut
   declaration list.
 - `tool_call` rejects malformed, unknown, visible, recursive, and
   context-forbidden targets.
+- A `tool_call` whose arguments are a visible tool's own parameters, with no
+  `name`, runs that tool. The same object does not run a hidden tool, and
+  two visible matches are refused.
 - A valid bridge call runs the underlying invocation and applies its
   permission and hook identity while returning a `tool_call` function response.
 - Direct calls and startup preloading continue to work unchanged.
