@@ -33,7 +33,7 @@ tier=none
 if [[ "${COVERAGE}" != 'none' ]]; then
   case "${EVENT_NAME}" in
     pull_request | push | merge_group)
-      if [[ "${COVERAGE}" != 'background' ]]; then
+      if [[ "${COVERAGE}" == 'java' || "${COVERAGE}" == 'both' ]]; then
         tier=fast
       fi
       ;;
