@@ -2206,6 +2206,20 @@ describe('MemoryManager', () => {
       ).toHaveLength(8);
     });
 
+    it('stores a skipped extract task with the cadence reason', async () => {
+      vi.stubEnv('QWEN_CODE_MEMORY_EXTRACT_NOOP_SKIP_TURNS', '1');
+      const mgr = new MemoryManager();
+      await turn(mgr, 2);
+      await turn(mgr, 4);
+
+      expect(mgr.listTasksByType('extract', tmp.projectRoot)).toContainEqual(
+        expect.objectContaining({
+          status: 'skipped',
+          metadata: expect.objectContaining({ skippedReason: 'cadence' }),
+        }),
+      );
+    });
+
     it('records a pressured turn as memory_pressure without spending cadence budget', async () => {
       vi.stubEnv('QWEN_CODE_MEMORY_EXTRACT_NOOP_SKIP_TURNS', '2');
       const mgr = new MemoryManager();
