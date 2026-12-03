@@ -208,6 +208,51 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
+  it.each([
+    {
+      suffix: '\n\nReview the rollout',
+      reference: { id: 'deployment', label: 'Deployment checklist' },
+      label: 'Deployment checklist Review the rollout',
+    },
+    {
+      suffix: '',
+      reference: { id: 'deployment', value: 'Deployment checklist' },
+      label: 'Deployment checklist',
+    },
+  ])(
+    'uses "$label" as the custom-tag session label',
+    async ({ suffix, reference, label }) => {
+      const expansion = 'Internal instructions for the deployment checklist';
+      const prompt = expansion + suffix;
+      service.recordUserMessage([{ text: prompt }], undefined, {
+        displayText: prompt,
+        hookContext: '',
+        inputAnnotations: [
+          {
+            type: 'reference',
+            start: 0,
+            end: expansion.length,
+            text: expansion,
+            reference,
+          },
+        ],
+      });
+      await service.flush();
+
+      expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
+        displayName: label,
+        source: 'prompt',
+      });
+      expect(await sessionService.getSessionListItem(SESSION_ID)).toMatchObject(
+        {
+          prompt: label,
+          customTitle: undefined,
+        },
+      );
+      expect(service.getUserDisplayTextsForTitle()).toEqual([prompt]);
+    },
+  );
+
   it('does not invent a label from a text-less first prompt', () => {
     service.recordUserMessage([
       { inlineData: { mimeType: 'image/png', data: 'AA==' } },

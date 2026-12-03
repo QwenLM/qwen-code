@@ -14860,7 +14860,7 @@ export function App({
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;

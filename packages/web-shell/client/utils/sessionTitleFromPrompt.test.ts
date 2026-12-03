@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { titleFromPrompt } from './sessionTitleFromPrompt';
 
 describe('titleFromPrompt', () => {
@@ -9,6 +10,27 @@ describe('titleFromPrompt', () => {
     expect(titleFromPrompt('  fix login button on mobile  ')).toBe(
       'fix login button on mobile',
     );
+  });
+
+  it('leaves short custom tags for the model to title', () => {
+    const text = 'Deployment instructions';
+    const annotation: DaemonInputAnnotation = {
+      type: 'reference',
+      start: 0,
+      end: text.length,
+      text,
+      reference: { id: 'deployment', label: 'Deployment checklist' },
+    };
+
+    expect(titleFromPrompt(text, [annotation])).toBeUndefined();
+    expect(titleFromPrompt('Review the rollout', [annotation])).toBe(
+      'Review the rollout',
+    );
+    expect(
+      titleFromPrompt(text, [
+        { ...annotation, reference: { id: 'file', kind: 'file' } },
+      ]),
+    ).toBe(text);
   });
 
   it('keeps a slash command that carries arguments', () => {

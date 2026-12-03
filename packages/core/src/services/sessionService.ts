@@ -31,7 +31,6 @@ import type { FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import type { Content, Part } from '@google/genai';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -48,7 +47,6 @@ import type {
   FileHistorySnapshotRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
-  UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import {
@@ -119,6 +117,7 @@ import {
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import {
+  firstPromptLabelText,
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
   removeSessionTitleSidecar,
@@ -2863,42 +2862,14 @@ export class SessionService {
   }
 
   /**
-   * Extracts the first user prompt text from a Content object.
-   */
-  private extractPromptText(message: Content | undefined): string {
-    if (!message?.parts) return '';
-
-    for (const part of message.parts as Part[]) {
-      if ('text' in part) {
-        const textPart = part as { text: string };
-        const text = textPart.text;
-        return this.truncatePromptForDisplay(text);
-      }
-    }
-    return '';
-  }
-
-  /**
    * Finds the first available prompt text by scanning the first N records,
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
-      if (payload?.displayText !== undefined) {
-        const displayText = payload.displayText;
-        if (displayText) {
-          return this.truncatePromptForDisplay(displayText);
-        }
-        continue;
-      }
-      const prompt = this.extractPromptText(record.message);
-      if (prompt) {
-        return prompt;
-      }
+      const prompt = firstPromptLabelText(record);
+      if (prompt) return this.truncatePromptForDisplay(prompt);
     }
     return '';
   }
