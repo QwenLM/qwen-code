@@ -1515,11 +1515,13 @@ describe('Hosted real-process gates', () => {
   // measured 101.6s for the registration-loop and turn cases), so it becomes
   // 11168s until CI measures it. Removing the push-only
   // HostedEventStreamLivenessIT (-440s) and HostedHarnessPoolMySqlIT (-180s)
-  // brings the healthy sum to 10548s. The largest ceiling (600s) plus
+  // brings the healthy sum to 10548s. The rolling Harness upgrade case
+  // provisionally reserves 200s (141s measured on one macOS host), so it
+  // becomes 10748s until CI measures it. The largest ceiling (900s) plus
   // that healthy sum still fits the fork. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 10548;
+  const hostedForkHealthySeconds = 10748;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
