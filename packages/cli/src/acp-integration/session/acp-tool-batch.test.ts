@@ -979,4 +979,56 @@ describe('runAcpToolBatch', () => {
       'read-only host refusal for __name__',
     );
   });
+
+  it('reports the cancellation text for a todo_write cancelled at approval', async () => {
+    const todo: ToolCallRequestInfo = {
+      callId: 'call_todo',
+      name: 'todo_write',
+      args: { todos: [] },
+      isClientInitiated: false,
+      prompt_id: 'prompt',
+    };
+    requestPermission.mockResolvedValue({ outcome: { outcome: 'cancelled' } });
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: todo,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: editDetails(onConfirm),
+        },
+      ]);
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'cancelled',
+          request: todo,
+          response: response(todo, {
+            executionStatus: 'not_started',
+            responseParts: [],
+          }),
+        },
+      ]);
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [todo],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(log).toContainEqual([
+      'result',
+      expect.objectContaining({
+        callId: 'call_todo',
+        toolName: 'todo_write',
+        success: false,
+        cancelMessage: 'Tool "todo_write" was canceled by the user.',
+      }),
+    ]);
+  });
 });
