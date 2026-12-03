@@ -2465,6 +2465,68 @@ describe.skipIf(!liveProbe.ok)(
       expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
     });
 
+    it('R1 adversarial: command argv is never re-parsed by the wrapper shell, and a directory-shaped marker is not evidence', () => {
+      for (const [label, cmd, pre, shouldCertify] of [
+        ['meta', ['/usr/bin/sh', '-c', 'echo INJECT; exit 0'], null, true],
+        [
+          'quote',
+          ['/usr/bin/echo', 'a; touch /tmp/pwned-adv #$(id)'],
+          null,
+          true,
+        ],
+        ['dir-marker', ['/nonexistent-adv-xyz'], 'dir', false],
+      ]) {
+        const root = makeTempDir('vbw-adv-');
+        const ctxDir = join(root, 'ctx');
+        const prClone = join(root, 'pr-clone');
+        const headOid = initGitPrClone(prClone);
+        const artifactDir = join(prClone, 'tmp', 'pr18900-verify-adv');
+        mkdirSync(ctxDir, { recursive: true });
+        mkdirSync(artifactDir, { recursive: true });
+        const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+        seedPassingArtifacts(artifactDir, headOid);
+        if (pre === 'dir') mkdirSync(join(artifactDir, ROUND_START_MARKER));
+        const res = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            ctx.path,
+            '--context-sha256',
+            ctx.sha256,
+            '--launcher-dir',
+            join(root, 'launcher'),
+            '--artifact-dir',
+            artifactDir,
+            '--pr-clone',
+            prClone,
+            '--',
+            ...cmd,
+          ],
+          { encoding: 'utf8', timeout: 60000 },
+        );
+        let parsed = {};
+        try {
+          parsed = JSON.parse(res.stdout);
+        } catch {
+          parsed = { parseError: true };
+        }
+        const boundary = existsSync(join(artifactDir, 'boundary.json'));
+        expect(parsed.ok, label).toBe(shouldCertify);
+        expect(boundary, label).toBe(shouldCertify);
+        if (label === 'quote') {
+          // The metacharacters must reach echo as literal text: the wrapper
+          // passes argv positionally and never re-parses it.
+          expect(parsed.stdout, label).toContain('a; touch /tmp/pwned-adv');
+          expect(existsSync('/tmp/pwned-adv'), label).toBe(false);
+        }
+        if (label === 'meta') {
+          expect(parsed.stdout.trim(), label).toBe('INJECT');
+        }
+      }
+    });
+
     it('R2/R3/R4/R5: refuses a key under a sandbox mount source, credential-shaped ignored files and a dirty tree; injects the validated context read-only', async () => {
       const root = makeTempDir('vbw-r2345-');
       const ctxDir = join(root, 'ctx');
