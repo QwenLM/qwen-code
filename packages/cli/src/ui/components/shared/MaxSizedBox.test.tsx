@@ -121,6 +121,20 @@ of text`);
     );
   });
 
+  it('keeps fitting text after a wider grapheme in a one-column row', () => {
+    const { lastFrame } = render(
+      <OverflowProvider>
+        <MaxSizedBox maxWidth={1} maxHeight={5}>
+          <Box>
+            <Text wrap="wrap">中A</Text>
+          </Box>
+        </MaxSizedBox>
+      </OverflowProvider>,
+    );
+
+    expect(lastFrame()?.split('\n')).toEqual(['…', 'A']);
+  });
+
   it('does not join clipped content to the bottom overflow banner', () => {
     const { stdout, lastFrame } = render(
       <OverflowProvider>

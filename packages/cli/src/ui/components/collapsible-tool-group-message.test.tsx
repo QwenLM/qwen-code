@@ -6,7 +6,7 @@
 
 import { act, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Box, type ReadonlyFrame } from 'ink';
+import { Box, getFrameController, type ReadonlyFrame } from 'ink';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { LoadedSettings } from '../../config/settings.js';
 import { renderWithProviders, withProviders } from '../../test-utils/render.js';
@@ -117,12 +117,12 @@ const mouseEvent = (
   button,
 });
 
-function renderCollapsedTool(viewport = true) {
+function renderCollapsedTool(viewport = true, tools = [tool]) {
   const view = renderWithProviders(
     <VirtualViewportContext.Provider value={viewport}>
       <Box width={100}>
         <CollapsibleToolGroupMessage
-          toolCalls={[tool]}
+          toolCalls={tools}
           groupId={1}
           contentWidth={96}
           isPending={false}
@@ -156,6 +156,77 @@ describe('<CollapsibleToolGroupMessage />', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
   });
+
+  it('opens successful commands as compact call rows with full output still reachable', () => {
+    vi.useFakeTimers();
+    const calls = [1, 2].map((index) => ({
+      ...tool,
+      callId: `shell-${index}`,
+      name: 'Shell',
+      description: `printf command_${index}`,
+      resultDisplay: `RAW_SHELL_OUTPUT_${index}`,
+    }));
+    const { handler, lastFrame } = renderCollapsedTool(true, calls);
+    act(() => {
+      handler?.(mouseEvent('left-press', 5));
+      handler?.(mouseEvent('left-release', 5));
+    });
+    expect(lastFrame()).toContain('Ran printf command_1');
+    expect(lastFrame()).toContain('Ran printf command_2');
+    expect(lastFrame()).toContain('ctrl+o for details');
+    expect(lastFrame()).not.toContain('RAW_SHELL_OUTPUT');
+
+    vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    vi.mocked(measureElementPosition).mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 80,
+      height: 3,
+    });
+    const [expandedHandler] = vi.mocked(useMouseEvents).mock.calls.at(-1)!;
+    act(() => {
+      expandedHandler(mouseEvent('left-press', 5, 2));
+      expandedHandler(mouseEvent('left-release', 5, 2));
+      vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    });
+    expect(lastFrame()).toContain('click to collapse');
+
+    const detailed = renderWithProviders(
+      <CollapsibleToolGroupMessage
+        toolCalls={calls}
+        groupId={1}
+        contentWidth={96}
+        fullDetail
+      />,
+      { settings: collapsedSettings, config: {} as Config },
+    );
+    expect(detailed.lastFrame()).toContain('RAW_SHELL_OUTPUT_1');
+    expect(detailed.lastFrame()).toContain('RAW_SHELL_OUTPUT_2');
+
+    act(() => {
+      expandedHandler(mouseEvent('left-press', 5));
+      expandedHandler(mouseEvent('left-release', 5));
+      vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    });
+    expect(lastFrame()).toContain('click to expand');
+    expect(lastFrame()).not.toContain('Ran printf');
+  });
+
+  it.each([ToolCallStatus.Error, ToolCallStatus.Canceled])(
+    'keeps %s output visible outside the compact directory',
+    (status) => {
+      const { lastFrame } = renderWithProviders(
+        <CollapsibleToolGroupMessage
+          toolCalls={[{ ...tool, status }]}
+          groupId={1}
+          contentWidth={96}
+        />,
+        { settings: collapsedSettings, config: {} as Config },
+      );
+      expect(lastFrame()).toContain('very long result');
+      expect(lastFrame()).not.toContain('click to expand');
+    },
+  );
 
   it('renders the underlying hidden-details row', () => {
     const { lastFrame } = renderWithProviders(
@@ -700,6 +771,63 @@ describe('<CollapsibleToolGroupMessage />', () => {
     expect(lastFrame()).not.toContain('very long result');
   });
 
+  it('does not collapse an expanded header when a selection survives release', () => {
+    vi.useFakeTimers();
+    const { handler, lastFrame, stdout } = renderCollapsedTool();
+    act(() => {
+      handler?.(mouseEvent('left-press', 5));
+      handler?.(mouseEvent('left-release', 5));
+    });
+    vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    const controller = getFrameController(
+      stdout as unknown as NodeJS.WriteStream,
+    )!;
+    const expandedHandler = vi.mocked(useMouseEvents).mock.calls.at(-1)![0];
+    act(() => {
+      expandedHandler(mouseEvent('left-press', 5));
+      controller.setSelection({ sx: 4, sy: 0, ex: 12, ey: 0 });
+      expandedHandler(mouseEvent('left-release', 5));
+      vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    });
+    expect(lastFrame()).toContain('very long result');
+    act(() => {
+      controller.setSelection(null);
+      expandedHandler(mouseEvent('left-press', 5));
+      expandedHandler(mouseEvent('left-release', 5));
+      vi.advanceTimersByTime(MULTI_CLICK_MS + 1);
+    });
+    expect(lastFrame()).not.toContain('very long result');
+    expect(lastFrame()).toContain('click to expand');
+  });
+
+  it.each([
+    { sx: 4, sy: 0, ex: 12, ey: 0 },
+    { sx: 4, sy: 0, ex: 4, ey: 0 },
+    { sx: 0, sy: 0, ex: 40, ey: 0 },
+  ])(
+    'does not expand on a matching release with renderer selection %j',
+    (selection) => {
+      const { handler, lastFrame, stdout } = renderCollapsedTool();
+      const controller = getFrameController(
+        stdout as unknown as NodeJS.WriteStream,
+      )!;
+
+      act(() => {
+        handler?.(mouseEvent('left-press', 5));
+        controller.setSelection(selection);
+        expect(controller.getSelection()).toEqual(selection);
+        handler?.(mouseEvent('left-release', 5));
+      });
+      expect(lastFrame()).not.toContain('very long result');
+
+      act(() => {
+        controller.setSelection(null);
+        handler?.(mouseEvent('left-press', 5));
+        handler?.(mouseEvent('left-release', 5));
+      });
+      expect(lastFrame()).toContain('very long result');
+    },
+  );
   it('keeps a multi-click chain while dragging after the second press', () => {
     vi.useFakeTimers();
     try {

@@ -152,7 +152,7 @@
   },
   "scripts": {
     "build": "node ../../scripts/build_package.js",
-    "lint": "eslint . --ext .ts",
+    "lint": "oxlint && eslint . --ext .ts",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run",

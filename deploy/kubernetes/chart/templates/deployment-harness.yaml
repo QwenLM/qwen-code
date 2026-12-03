@@ -60,7 +60,7 @@ spec:
           image: {{ required "Set harness.image to the matching built Qwen CLI image." .Values.harness.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [qwen]
-          args: [serve, --profile, hosted-harness, --hostname, '127.0.0.1', --port, '4170', --no-web]
+          args: [serve, --profile, hosted-harness, --no-web]
           workingDir: /workspace
           securityContext:
             runAsNonRoot: true
@@ -106,20 +106,23 @@ spec:
             {{- end }}
           startupProbe:
             exec:
-              command: &harness-health
+              command: &harness-alive
                 - node
                 - -e
-                - "fetch('http://127.0.0.1:4170/health',{headers:{authorization:'Bearer '+process.env.QWEN_SERVER_TOKEN},signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+                - "const fs=require('node:fs'),p=process.env.QWEN_RUNTIME_DIR+'/hosted-harness-health.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));process.kill(d.pid,0);if(d.format!=='qwen-hosted-harness-health/1'||Date.now()-d.updatedAt>=30000)process.exit(1)"
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 60
           livenessProbe:
             exec:
-              command: *harness-health
+              command: *harness-alive
             timeoutSeconds: 3
           readinessProbe:
             exec:
-              command: *harness-health
+              command:
+                - node
+                - -e
+                - "const fs=require('node:fs'),p=process.env.QWEN_RUNTIME_DIR+'/hosted-harness-health.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));process.kill(d.pid,0);if(d.format!=='qwen-hosted-harness-health/1'||Date.now()-d.updatedAt>=30000||d.state!=='ACCEPTING'||d.pollStatus!=='ok')process.exit(1)"
             timeoutSeconds: 3
           resources:
             {{- toYaml .Values.harness.resources | nindent 12 }}
