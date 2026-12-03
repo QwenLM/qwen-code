@@ -6004,6 +6004,86 @@ describe('qwen-triage verify hardening', () => {
     expect(topEscapedTbl.output).toContain('Build result: FAIL');
     expect(md.render(topEscapedTbl.output)).not.toContain('<table');
 
+    // Review #7370522357 (2): single-column GFM table delimiters (`:---`,
+    // `---:`, `:---:`, `--`) inside lazy footnote continuations or explicitly
+    // escaped in top-level prose must keep `Linux | Build result: FAIL` visible
+    // as paragraph text (0 tables), while genuinely 4-space-indented single-
+    // column tables inside a footnote still emit a table.
+    for (const [sname, ssrc] of [
+      [
+        'lazy-1col-left',
+        'See notes[^env].\n\n[^env]: | Platform |\n:---\nLinux | Build result: FAIL\n',
+      ],
+      [
+        'lazy-1col-right',
+        'See notes[^env].\n\n[^env]: | Platform |\n---:\nLinux | Build result: FAIL\n',
+      ],
+      [
+        'lazy-1col-center',
+        'See notes[^env].\n\n[^env]: | Platform |\n:---:\nLinux | Build result: FAIL\n',
+      ],
+      [
+        'lazy-1col-2dash',
+        'See notes[^env].\n\n[^env]: | Platform |\n--\nLinux | Build result: FAIL\n',
+      ],
+      [
+        'top-1col-escaped',
+        '| Platform |\n\\:---\nLinux | Build result: FAIL\n',
+      ],
+      [
+        'top-1col-2dash-esc',
+        '| Platform |\n\\--\nLinux | Build result: FAIL\n',
+      ],
+    ]) {
+      const sr = sanitizeVerifyReport(ssrc, '');
+      expect(sr.ok, sname).toBe(true);
+      expect(sr.output, sname).toContain('Linux | Build result: FAIL');
+      expect(md.render(sr.output), sname).not.toContain('<table');
+    }
+    const indented1ColFn = sanitizeVerifyReport(
+      'See notes[^env].\n\n[^env]: | Platform |\n    :---\n    Linux\n',
+      '',
+    );
+    expect(indented1ColFn.ok).toBe(true);
+    expect(indented1ColFn.output).toContain(
+      '[^env]:\n    | Platform |\n    | :--- |\n    | Linux |\n',
+    );
+
+    // Review #7370522357 (3): literal Tabs inside fenced and indented code
+    // blocks inside footnotes (e.g. Makefile recipes) must survive verbatim.
+    for (const [mname, msrc] of [
+      [
+        'fenced-makefile',
+        'See[^mk].\n\n[^mk]:\n    ```makefile\n    check:\n    \t@echo PASS\n    ```\n',
+      ],
+      [
+        'indented-makefile',
+        'See[^mk].\n\n[^mk]:\n        check:\n        \t@echo PASS\n',
+      ],
+      [
+        'tab-indent-makefile',
+        'See[^mk].\n\n[^mk]:\n\t```makefile\n\tcheck:\n\t\t@echo PASS\n\t```\n',
+      ],
+      [
+        'list-makefile',
+        '- Check[^mk]\n\n  [^mk]:\n      ```makefile\n      check:\n      \t@echo PASS\n      ```\n',
+      ],
+    ]) {
+      const mr = sanitizeVerifyReport(msrc, '');
+      expect(mr.ok, mname).toBe(true);
+      expect(mr.output, mname).toContain('\t@echo PASS');
+    }
+
+    // Review #7370522357 (4): standalone `===` inside a multi-line inline code
+    // span inside a footnote must not gain a visible backslash (`\===`).
+    const multiCodeEq = sanitizeVerifyReport(
+      'See[^c].\n\n[^c]: `header\n===\ntotal`\n',
+      '',
+    );
+    expect(multiCodeEq.ok).toBe(true);
+    expect(multiCodeEq.output).toContain('`header === total`');
+    expect(multiCodeEq.output).not.toContain('\\===');
+
     // Review #7366660153 (2): a footnote starting with an autolink or inline
     // HTML (`<https://...>`, `<mailto:...>`, `<em>Linux</em> run`,
     // `<a href="...">x</a>`) IS a paragraph, so an unindented lazy continuation
@@ -6092,9 +6172,11 @@ describe('qwen-triage verify hardening', () => {
       ).placed,
     ).toEqual(['ui.png']);
 
-    // Colon-bearing footnote labels (`[^step:build]`) stay footnotes instead of
-    // turning into `[^step:build](FAIL)`, while URL/scheme-like labels stay
-    // neutralized so they cannot form GFM autolinks ahead of a code span.
+    // Review #7370522357 (1): colon- and hostname-bearing footnote labels
+    // (`[^step:build]`, `[^www.example.org]`) stay footnotes with `FAIL`
+    // preserved verbatim; when an autolink-shaped label directly abuts a code
+    // span, defined labels remap collision-free while undefined labels break
+    // the autolink so neither GitHub nor marked swallows the code span.
     const colonFn = sanitizeVerifyReport(
       'See[^step:build].\n\n[^step:build]: FAIL\n',
       '',
@@ -6103,6 +6185,27 @@ describe('qwen-triage verify hardening', () => {
     expect(colonFn.output).toContain('See[^step:build].');
     expect(colonFn.output).toContain('\n[^step:build]: FAIL\n');
     expect(colonFn.output).not.toContain('[^step:build](FAIL)');
+
+    const hostFn = sanitizeVerifyReport(
+      'See[^www.example.org].\n\n[^www.example.org]: FAIL\n',
+      '',
+    );
+    expect(hostFn.ok).toBe(true);
+    expect(hostFn.output).toContain('See[^www.example.org].');
+    expect(hostFn.output).toContain('\n[^www.example.org]: FAIL\n');
+    expect(hostFn.output).not.toContain('[^www.example.org](FAIL)');
+
+    const hostAbutsCode = sanitizeVerifyReport(
+      'See[^fn-1] and [^www.example.org]`<img src=x>`.\n\n[^fn-1]: ONE\n[^www.example.org]: FAIL\n',
+      '',
+    );
+    expect(hostAbutsCode.ok).toBe(true);
+    expect(hostAbutsCode.output).toContain('[^fn-1]: ONE');
+    expect(hostAbutsCode.output).toContain('[^fn-2]: FAIL');
+    expect(hostAbutsCode.output).toContain('[^fn-2]`<img src=x>`');
+    expect(
+      marked.parse(hostAbutsCode.output).replace(/<code>[\s\S]*?<\/code>/g, ''),
+    ).not.toMatch(/<img\b/i);
 
     const urlLabel = sanitizeVerifyReport(
       'See[^https://evil.com]`<img src=x>`.\n',

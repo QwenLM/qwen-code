@@ -12,16 +12,6 @@ const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~;&"]+$/;
 const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~;&"]+)\]:/;
 const GFM_AUTOLINK_TEST_RE = /(?:https?|ftp):\/\/|www\.|(?:mailto|xmpp):/i;
 
-function isValidFootnoteLabel(label) {
-  return FOOTNOTE_LABEL_RE.test(label) && !GFM_AUTOLINK_TEST_RE.test(label);
-}
-
-function matchFootnoteDefHead(lineText) {
-  const m = lineText.match(FOOTNOTE_DEF_HEAD_RE);
-  if (!m || !isValidFootnoteLabel(m[1])) return null;
-  return m;
-}
-
 // Plain CommonMark/GFM parser (no footnote plugin) used as a non-recursive
 // oracle matching cmark-gfm's container lazy-continuation rules:
 // 1. The full accumulated footnote body must end in an open paragraph (never
@@ -31,35 +21,32 @@ function matchFootnoteDefHead(lineText) {
 //    = false`), cmark-gfm opens new blocks at the parent container first: any
 //    standalone non-paragraph block (`2. item`, `-`, `---`, `#`, `>`, fence,
 //    HTML block, or another `[^id]:`) ends the footnote, while standalone
-//    paragraph text (including `===` or `| --- |`) stays a lazy continuation.
+//    paragraph text (including `===` or `| --- |` or `:---`) stays a lazy
+//    continuation marked natively via `sCount[line] = -1`.
 const mdBlockProbe = new MarkdownIt({ html: true, linkify: false });
 mdBlockProbe.disable('reference');
 
 function isGfmTableDelimiterLine(line) {
   const s = line.trim();
-  return (
-    s.includes('|') &&
-    s.includes('-') &&
-    /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/.test(s)
-  );
+  if (!s || !s.includes('-')) return false;
+  return /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/.test(s);
 }
 
-function escapeLazyLineForBody(line) {
-  if (/^=[ \t=]*$/.test(line) || isGfmTableDelimiterLine(line)) {
-    return `\\${line}`;
-  }
-  return line;
-}
-
-function parseBlocksOnly(src) {
+function parseBlocksOnly(src, lazyFlags = null) {
   const tokens = [];
-  mdBlockProbe.block.parse(src, mdBlockProbe, {}, tokens);
+  const state = new mdBlockProbe.block.State(src, mdBlockProbe, {}, tokens);
+  if (lazyFlags) {
+    for (let l = 0; l < lazyFlags.length && l < state.lineMax; l += 1) {
+      if (lazyFlags[l]) state.sCount[l] = -1;
+    }
+  }
+  mdBlockProbe.block.tokenize(state, 0, state.lineMax);
   return tokens;
 }
 
-function endsInOpenParagraph(bodyLines) {
+function endsInOpenParagraph(bodyLines, lazyFlags) {
   if (bodyLines.length === 0) return false;
-  const tokens = parseBlocksOnly(`${bodyLines.join('\n')}\n`);
+  const tokens = parseBlocksOnly(`${bodyLines.join('\n')}\n`, lazyFlags);
   if (tokens.length === 0) return false;
   let leafIdx = tokens.length - 1;
   while (
@@ -75,7 +62,7 @@ function endsInOpenParagraph(bodyLines) {
 }
 
 function isStandaloneParagraph(lineText) {
-  if (!lineText || matchFootnoteDefHead(lineText)) return false;
+  if (!lineText || FOOTNOTE_DEF_HEAD_RE.test(lineText)) return false;
   const tokens = parseBlocksOnly(`${lineText}\n`);
   return (
     tokens.length === 3 &&
@@ -95,7 +82,7 @@ function registerGfmFootnotes(parser) {
       const max = state.eMarks[startLine];
       if (pos + 4 > max) return false;
       const firstLine = state.src.slice(pos, max);
-      const m = matchFootnoteDefHead(firstLine);
+      const m = firstLine.match(FOOTNOTE_DEF_HEAD_RE);
       if (!m) return false;
       if (silent) return true;
 
@@ -110,8 +97,10 @@ function registerGfmFootnotes(parser) {
       }
       const firstBody = firstLine.slice(firstContentOffset);
       const hasFirstLineContent = firstBody.length > 0;
+      const bodyIndent = state.blkIndent + 4;
 
       const bodyLines = hasFirstLineContent ? [firstBody] : [];
+      const lazyFlags = hasFirstLineContent ? [false] : [];
       let nextLine = startLine + 1;
       let sawBlank = false;
       let inLazyPara = false;
@@ -120,33 +109,38 @@ function registerGfmFootnotes(parser) {
           sawBlank = true;
           inLazyPara = false;
           bodyLines.push('');
+          lazyFlags.push(false);
           nextLine += 1;
           continue;
         }
         const lineIndent = state.sCount[nextLine] - state.blkIndent;
-        const lp = state.bMarks[nextLine] + state.tShift[nextLine];
-        const lm = state.eMarks[nextLine];
-        const lt = state.src.slice(lp, lm);
         if (lineIndent >= 4) {
-          bodyLines.push(' '.repeat(lineIndent - 4) + lt);
+          // Strip only the footnote container's 4 columns so inner literal tabs
+          // (e.g. Makefile recipes in fenced or indented code blocks) survive.
+          bodyLines.push(
+            state.getLines(nextLine, nextLine + 1, bodyIndent, false),
+          );
+          lazyFlags.push(false);
           sawBlank = false;
           inLazyPara = false;
           nextLine += 1;
           continue;
         }
+        const lp = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lm = state.eMarks[nextLine];
+        const lt = state.src.slice(lp, lm);
         if (sawBlank) break;
-        if (!inLazyPara && !endsInOpenParagraph(bodyLines)) break;
+        if (!inLazyPara && !endsInOpenParagraph(bodyLines, lazyFlags)) break;
         if (!isStandaloneParagraph(lt)) break;
         inLazyPara = true;
-        // Neutralize setext (`===`) and GFM table delimiter (`| --- |`) triggers
-        // on lazy continuation lines so BOTH endsInOpenParagraph and the body
-        // tokenize pass parse the exact same lines as plain paragraph text.
-        bodyLines.push(escapeLazyLineForBody(lt));
+        bodyLines.push(lt);
+        lazyFlags.push(true);
         nextLine += 1;
       }
       while (nextLine > startLine + 1 && state.isEmpty(nextLine - 1)) {
         nextLine -= 1;
         bodyLines.pop();
+        lazyFlags.pop();
       }
 
       const openTok = state.push('gfm_footnote_def_open', '', 1);
@@ -161,6 +155,9 @@ function registerGfmFootnotes(parser) {
           state.env,
           state.tokens,
         );
+        for (let l = 0; l < lazyFlags.length && l < subState.lineMax; l += 1) {
+          if (lazyFlags[l]) subState.sCount[l] = -1;
+        }
         subState.parentType = 'footnote';
         state.md.block.tokenize(subState, 0, subState.lineMax);
       }
@@ -186,7 +183,7 @@ function registerGfmFootnotes(parser) {
     const close = state.src.indexOf(']', pos + 2);
     if (close === -1 || close >= max) return false;
     const label = state.src.slice(pos + 2, close);
-    if (!isValidFootnoteLabel(label)) return false;
+    if (!FOOTNOTE_LABEL_RE.test(label)) return false;
     if (close + 1 < max) {
       const nextCh = state.src.charCodeAt(close + 1);
       if (nextCh === 0x28 || nextCh === 0x5b) return false;
@@ -934,9 +931,26 @@ function renderInlineChildren(children, state, opts = {}) {
         out += escapeHtmlInlineAsText(c.content, { inTableCell, inLinkLabel });
         break;
       }
-      case 'gfm_footnote_ref':
-        out += inLinkLabel ? `\\[^${c.meta.label}\\]` : `[^${c.meta.label}]`;
+      case 'gfm_footnote_ref': {
+        const rawLabel = c.meta.label;
+        const norm = normalizeFootnoteLabel(rawLabel);
+        const mapped = state.footnoteLabelMap?.get(norm);
+        const abutsCode = followedByCodeInlineWithoutSpace(children, i);
+        if (inLinkLabel) {
+          const escaped = `\\[^${mapped || rawLabel}\\]`;
+          out +=
+            abutsCode && GFM_AUTOLINK_TEST_RE.test(escaped)
+              ? breakGfmAutolinks(escaped)
+              : escaped;
+        } else if (mapped) {
+          out += `[^${mapped}]`;
+        } else if (abutsCode && GFM_AUTOLINK_TEST_RE.test(rawLabel)) {
+          out += breakGfmAutolinks(`\\[^${rawLabel}]`);
+        } else {
+          out += `[^${rawLabel}]`;
+        }
         break;
+      }
       default:
         if (c.content) {
           out += escapeMarkdownText(c.content, { inTableCell, inLinkLabel });
@@ -1177,7 +1191,10 @@ function renderBlocks(tokens, start, end, state) {
 
     if (t.type === 'gfm_footnote_def_open') {
       const closeIdx = findClosingIndex(tokens, i);
-      const label = t.meta?.label || '';
+      const rawLabel = t.meta?.label || '';
+      const label =
+        state.footnoteLabelMap?.get(normalizeFootnoteLabel(rawLabel)) ||
+        rawLabel;
       const inner = renderBlocks(tokens, i + 1, closeIdx, {
         ...state,
         containerDepth: state.containerDepth + 1,
@@ -1572,6 +1589,50 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
   return { ok: true, hasZhSummary, placed: verifiedPlaced };
 }
 
+// When a defined footnote carries an autolink-shaped label (e.g. `www.example.org`
+// or `https://...`) AND one of its references directly abuts a code span without
+// whitespace, remap that label consistently across all refs and defs to a safe
+// collision-free identifier so GFM autolinkers cannot swallow the code span's
+// opening backtick while preserving the clickable footnote and its body.
+function buildSafeFootnoteLabelMap(tokens) {
+  const defined = new Set();
+  const used = new Set();
+  const hazardousRefs = new Set();
+
+  for (const t of tokens) {
+    if (t.type === 'gfm_footnote_def_open' && t.meta?.label) {
+      const norm = normalizeFootnoteLabel(t.meta.label);
+      defined.add(norm);
+      used.add(norm);
+    } else if (t.type === 'inline' && t.children) {
+      for (let i = 0; i < t.children.length; i += 1) {
+        const c = t.children[i];
+        if (c.type !== 'gfm_footnote_ref' || !c.meta?.label) continue;
+        const norm = normalizeFootnoteLabel(c.meta.label);
+        used.add(norm);
+        if (
+          GFM_AUTOLINK_TEST_RE.test(c.meta.label) &&
+          followedByCodeInlineWithoutSpace(t.children, i)
+        ) {
+          hazardousRefs.add(norm);
+        }
+      }
+    }
+  }
+
+  const map = new Map();
+  let seq = 1;
+  for (const norm of hazardousRefs) {
+    if (!defined.has(norm)) continue;
+    while (used.has(normalizeFootnoteLabel(`fn-${seq}`))) seq += 1;
+    const safe = `fn-${seq}`;
+    used.add(normalizeFootnoteLabel(safe));
+    map.set(norm, safe);
+    seq += 1;
+  }
+  return map;
+}
+
 export function sanitizeVerifyReport(rawText, manifestText = '') {
   const normalized = rawText
     .replaceAll('\u0000', '')
@@ -1592,6 +1653,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     placed: new Set(),
     folds: [],
     containerDepth: 0,
+    footnoteLabelMap: buildSafeFootnoteLabelMap(tokens),
   };
 
   const topBlocks = renderBlocks(tokens, 0, tokens.length, state);
