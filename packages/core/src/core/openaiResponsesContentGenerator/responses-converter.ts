@@ -52,7 +52,9 @@ import {
 } from '../../utils/responses-message.js';
 import {
   followingCallGroup,
+  groupToolMediaFollowUps,
   isToolMediaFollowUp,
+  type ToolMediaFollowUp,
 } from './responses-reasoning-rejection.js';
 import {
   OPENAI_RESPONSES_DIALECT,
@@ -1129,11 +1131,8 @@ export function convertGeminiContentsToResponsesInput(
         // string-only custom tool output still require promotion.
         const inlineToolImages: ResponsesApiContentPart[] = [];
         const promotedMediaNotes: string[] = [];
-        // Media attached to this tool result is flushed as a follow-up user
-        // message directly after its output item. Keeping one follow-up per
-        // output (rather than one per turn shared by parallel calls) is what
-        // lets orphan-call cleanup pair an output with the media it owned:
-        // dropped and kept siblings must not take each other's media.
+        // Keep the media beside its output until orphan cleanup identifies
+        // which attachments can be sent after the full tool output run.
         const pendingToolMediaParts: ResponsesApiContentPart[] = [];
         // An omni media-degradation disclosure is emitted immediately before
         // its media part. When that media is promoted, the disclosure moves
@@ -1155,6 +1154,7 @@ export function convertGeminiContentsToResponsesInput(
             !isCustomToolOutput
           ) {
             inlineToolImages.push(mediaPart);
+            lastText = undefined;
             return;
           }
           if (lastText !== undefined && isDisclosureText(lastText)) {
@@ -1290,9 +1290,6 @@ export function convertGeminiContentsToResponsesInput(
           });
         }
         if (pendingToolMediaParts.length > 0) {
-          // Directly after its own output item, so a turn with parallel tool
-          // calls emits one caption per output and the model can still pair
-          // each image with the call that returned it.
           items.push({
             type: 'message',
             role: 'user',
@@ -1390,14 +1387,14 @@ export function convertGeminiContentsToResponsesInput(
 export function cleanOrphanedFunctionCalls(
   items: ResponsesApiInputItem[],
 ): ResponsesApiInputItem[] {
-  const callIds = new Set<string>();
+  const pairedOutputKeys = new Set<string>();
   const outputCallIds = new Set<string>();
   for (const item of items) {
     if (typeof item !== 'object' || item === null || !('type' in item)) {
       continue;
     }
     if (item.type === 'function_call' || item.type === 'custom_tool_call') {
-      callIds.add(`${item.type}:${item.call_id}`);
+      pairedOutputKeys.add(`${item.type}_output:${item.call_id}`);
     } else if (
       item.type === 'function_call_output' ||
       item.type === 'custom_tool_call_output'
@@ -1406,9 +1403,29 @@ export function cleanOrphanedFunctionCalls(
     }
   }
   const kept: ResponsesApiInputItem[] = [];
-  let droppedOutput = false;
+  let media: ToolMediaFollowUp[] | undefined;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
+    if (
+      item?.type === 'function_call_output' ||
+      item?.type === 'custom_tool_call_output'
+    ) {
+      const outputKey = `${item.type}:${item.call_id}`;
+      const keptOutput = pairedOutputKeys.has(outputKey);
+      if (keptOutput) kept.push(item);
+      const followUp = items[i + 1];
+      if (isToolMediaFollowUp(followUp)) {
+        i++;
+        if (keptOutput) {
+          (media ??= []).push({ outputKey, message: followUp });
+        }
+      }
+      continue;
+    }
+    if (media) {
+      kept.push(groupToolMediaFollowUps(media));
+      media = undefined;
+    }
     if (typeof item !== 'object' || item === null || !('type' in item)) {
       kept.push(item);
       continue;
@@ -1419,29 +1436,6 @@ export function cleanOrphanedFunctionCalls(
       }
       continue;
     }
-    if (item.type === 'function_call_output') {
-      droppedOutput = !callIds.has(`function_call:${item.call_id}`);
-      if (!droppedOutput) {
-        kept.push(item);
-      }
-      continue;
-    }
-    if (item.type === 'custom_tool_call_output') {
-      droppedOutput = !callIds.has(`custom_tool_call:${item.call_id}`);
-      if (!droppedOutput) {
-        kept.push(item);
-      }
-      continue;
-    }
-    // The converter flushes each output's promoted tool media as its own
-    // follow-up user message directly after that output; a follow-up adjacent
-    // to a dropped output must go with it, or every later request re-sends
-    // media that belongs to a call the model can no longer see.
-    if (droppedOutput && isToolMediaFollowUp(item)) {
-      droppedOutput = false;
-      continue;
-    }
-    droppedOutput = false;
     if (item.type === 'reasoning') {
       const unitCalls = followingCallGroup(items, i);
       if (
@@ -1473,6 +1467,7 @@ export function cleanOrphanedFunctionCalls(
     }
     kept.push(item);
   }
+  if (media) kept.push(groupToolMediaFollowUps(media));
   return kept;
 }
 

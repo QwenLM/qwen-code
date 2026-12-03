@@ -203,7 +203,7 @@ describe('Responses stable prefix caching', () => {
     expect(JSON.stringify(result)).not.toContain(REATTACH_BOUNDARY_METADATA);
   });
 
-  it('keeps tool-returned images and reasoning in their original order', () => {
+  it('anchors after all parallel tool outputs without marking promoted media', () => {
     const imageResult = fnResponse(
       'read_file',
       { output: 'image result' },
@@ -218,8 +218,13 @@ describe('Responses stable prefix caching', () => {
         'model',
         { thought: true, text: 'reasoning summary' },
         fnCall('read_file', {}, 'img'),
+        fnCall('read_file', {}, 'text'),
       ),
-      content('user', imageResult),
+      content(
+        'user',
+        imageResult,
+        fnResponse('read_file', { output: 'text' }, 'text'),
+      ),
     ];
     const converted = convertGeminiContentsToResponsesInput({
       model: config.model,
@@ -230,10 +235,7 @@ describe('Responses stable prefix caching', () => {
       config,
       converted.cacheBoundary,
     );
-    // Promotion is the default, so the tool output carries only the pointer
-    // and the image arrives in the follow-up message directly after it. The
-    // request-only memory catalog remains the trailing volatile part.
-    const mediaItem = result.input.at(-2);
+    const mediaItem = result.input.at(-3);
     expect(mediaItem).toEqual({
       type: 'message',
       role: 'user',
@@ -248,13 +250,16 @@ describe('Responses stable prefix caching', () => {
         },
       ],
     });
-    expect(result.input.at(-3)).toMatchObject({
+    expect(result.input.at(-4)).toMatchObject({
       type: 'function_call_output',
       call_id: 'img',
     });
     expect(JSON.stringify(result.input.at(-1))).toContain('memory catalog');
     expect(result.input[1]).toEqual(converted.input[1]);
-    expect(breakpoints(result).at(-1)?.itemIndex).toBe(3);
+    expect(breakpoints(result)).toEqual([
+      { itemIndex: 0, contentIndex: 0 },
+      { itemIndex: 6, contentIndex: 0 },
+    ]);
   });
   it.each([
     { model: 'gpt-5.5' },

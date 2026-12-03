@@ -5,8 +5,10 @@
  */
 
 import type {
+  ResponsesApiContentPart,
   ResponsesApiFunctionCallItem,
   ResponsesApiInputItem,
+  ResponsesApiMessageItem,
   ResponsesApiReasoningItem,
 } from './types.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
@@ -15,14 +17,41 @@ const debugLogger = createDebugLogger('RESPONSES_REASONING_REJECTION');
 
 const TOOL_MEDIA_CAPTION = '(attached media from previous tool call)';
 
-/**
- * True for the user message the converter flushes directly after a tool
- * output to carry that call's returned media: a content array whose first part
- * is the caption. Detected positionally, the same way the converter emits it.
- */
+type ToolMediaMessage = ResponsesApiMessageItem & {
+  content: ResponsesApiContentPart[];
+};
+
+export interface ToolMediaFollowUp {
+  outputKey: string;
+  message: ToolMediaMessage;
+}
+
+// The retry sees the grouped wire items. Retain the original output ownership
+// locally so it can drop just those media parts whose tool calls it removes.
+const toolMediaGroups = new WeakMap<
+  ResponsesApiInputItem,
+  ToolMediaFollowUp[]
+>();
+
+export function groupToolMediaFollowUps(
+  followUps: ToolMediaFollowUp[],
+): ToolMediaMessage {
+  const first = followUps[0]!.message;
+  let message = first;
+  if (followUps.length > 1) {
+    const content: ResponsesApiContentPart[] = [];
+    for (const { message } of followUps) {
+      for (const part of message.content) content.push(part);
+    }
+    message = { ...first, content };
+  }
+  toolMediaGroups.set(message, followUps);
+  return message;
+}
+
 export function isToolMediaFollowUp(
   item: ResponsesApiInputItem | undefined,
-): boolean {
+): item is ToolMediaMessage {
   if (
     typeof item !== 'object' ||
     item === null ||
@@ -264,7 +293,6 @@ export function downgradeRejectedReasoningItems(
   // reasoning item with its call group, not with a neighbouring reasoning.
   const unitDroppedOriginals = new Set<ResponsesApiInputItem>();
   let droppedUnits = 0;
-  let justDroppedOutput = false;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (
@@ -276,21 +304,18 @@ export function downgradeRejectedReasoningItems(
       droppedCallIds.has(`${item.type}:${item.call_id}`)
     ) {
       changed = true;
-      // The output's own media follow-up is the next item, so flag it here:
-      // a unit with parallel calls drops several outputs, and each one owns a
-      // separate follow-up now.
-      justDroppedOutput = true;
       continue;
     }
-    // A tool-media follow-up message captions media from a call the unit drop
-    // just removed; keeping it would retry a user message advertising an
-    // attachment whose tool call is nowhere in the request.
-    if (justDroppedOutput && isToolMediaFollowUp(item)) {
+    const media =
+      droppedCallIds.size > 0 ? toolMediaGroups.get(item) : undefined;
+    if (media?.some(({ outputKey }) => droppedCallIds.has(outputKey))) {
       changed = true;
-      justDroppedOutput = false;
+      const kept = media.filter(
+        ({ outputKey }) => !droppedCallIds.has(outputKey),
+      );
+      if (kept.length > 0) rewritten.push(groupToolMediaFollowUps(kept));
       continue;
     }
-    justDroppedOutput = false;
     if (!isReasoningItem(item) || !exceedsMax(item, maxLength)) {
       rewritten.push(item);
       continue;
@@ -311,7 +336,6 @@ export function downgradeRejectedReasoningItems(
       }
       i += unitCalls.length;
       droppedUnits++;
-      justDroppedOutput = true;
     }
     // A signature-only item has nothing human-readable to preserve; keeping
     // it as an empty assistant message would add a blank turn.

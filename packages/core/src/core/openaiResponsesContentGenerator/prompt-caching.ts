@@ -10,6 +10,7 @@ import {
   normalizeOpenAiWireBaseUrl,
   resolveResponsesBaseUrl,
 } from '../openaiContentGenerator/constants.js';
+import { isToolMediaFollowUp } from './responses-reasoning-rejection.js';
 import type { ResponsesApiRequest } from './types.js';
 
 /** End of the stable prefix, before request-only memory or image reattachment. */
@@ -87,7 +88,9 @@ export function applyResponsesPromptCaching(
   const candidates: ResponsesCacheBoundary[] = [];
   for (let index = 0; index <= boundary.itemIndex; index++) {
     const item = input[index];
-    const next = input[index + 1];
+    // The wire cleanup moves these follow-ups past the tool output run.
+    if (isToolMediaFollowUp(item)) continue;
+    const next = input[index + (isToolMediaFollowUp(input[index + 1]) ? 2 : 1)];
     const blocks =
       item?.type === 'message' && item.role === 'user'
         ? item.content

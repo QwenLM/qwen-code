@@ -1384,47 +1384,6 @@ describe('convertGeminiContentsToResponsesInput', () => {
     ]);
   });
 
-  it('emits one media follow-up per tool output for parallel calls', () => {
-    const image = (data: string) => ({
-      inlineData: { mimeType: 'image/png', data },
-    });
-    expect(
-      inputOf(
-        content(
-          'model',
-          fnCall('read_file', { path: 'a' }, 'call_a'),
-          fnCall('read_file', { path: 'b' }, 'call_b'),
-        ),
-        content(
-          'user',
-          {
-            functionResponse: {
-              id: 'call_a',
-              name: 'read_file',
-              response: { output: 'A' },
-              parts: [image('AAA')],
-            },
-          },
-          {
-            functionResponse: {
-              id: 'call_b',
-              name: 'read_file',
-              response: { output: 'B' },
-              parts: [image('BBB')],
-            },
-          },
-        ),
-      ),
-    ).toEqual([
-      callItem('call_a', 'read_file', { path: 'a' }),
-      callItem('call_b', 'read_file', { path: 'b' }),
-      outItem('call_a', 'A\n[Attached image media in following user message]'),
-      mediaFollowUp(inImage('data:image/png;base64,AAA')),
-      outItem('call_b', 'B\n[Attached image media in following user message]'),
-      mediaFollowUp(inImage('data:image/png;base64,BBB')),
-    ]);
-  });
-
   describe('Omni audio, video, fileData, modalities, and tool promotion', () => {
     const ALL_MOD = { image: true, audio: true, video: true };
     const inline = (mimeType: string, data: string): Part => ({
@@ -1537,6 +1496,7 @@ describe('convertGeminiContentsToResponsesInput', () => {
         ]),
       ]);
 
+      const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
       expect(
         convertWith(
           [
@@ -1547,6 +1507,7 @@ describe('convertGeminiContentsToResponsesInput', () => {
                 name: 'read_file',
                 response: { output: 'Loaded files' },
                 parts: [
+                  { text: disclosure },
                   inline('image/png', 'PNG'),
                   inline('audio/mpeg', 'MP3'),
                   inline('video/mp4', 'MP4'),
@@ -1567,7 +1528,7 @@ describe('convertGeminiContentsToResponsesInput', () => {
           call_id: 'call_mix',
           output: [
             inText(
-              'Loaded files\n[Attached audio media in following user message]\n[Attached video media in following user message]',
+              `Loaded files\n${disclosure}\n[Attached audio media in following user message]\n[Attached video media in following user message]`,
             ),
             inImage('data:image/png;base64,PNG'),
           ],
@@ -2215,9 +2176,7 @@ describe('cleanOrphanedFunctionCalls', () => {
     expect(items).toEqual([msgItem('user', 'hi'), ...pairB(), paired]);
   });
 
-  it("drops only the removed output's media when parallel outputs differ", () => {
-    // Each output owns its follow-up, so trimming one call must not take the
-    // sibling's media with it (or keep re-sending the removed call's media).
+  it('groups media after parallel tool outputs and drops only orphaned attachments', () => {
     const image = (data: string) => ({
       inlineData: { mimeType: 'image/png', data },
     });
@@ -2250,6 +2209,18 @@ describe('cleanOrphanedFunctionCalls', () => {
         ),
       ],
     }).input;
+    expect(cleanOrphanedFunctionCalls(converted)).toEqual([
+      callItem('call_a', 'read_file', { path: 'a' }),
+      callItem('call_b', 'read_file', { path: 'b' }),
+      outItem('call_a', 'A\n[Attached image media in following user message]'),
+      outItem('call_b', 'B\n[Attached image media in following user message]'),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inImage('data:image/png;base64,AAA'),
+        inText('(attached media from previous tool call)'),
+        inImage('data:image/png;base64,BBB'),
+      ]),
+    ]);
     const withoutCall =
       (callId: string) => (item: (typeof converted)[number]) =>
         !(item.type === 'function_call' && item.call_id === callId);
