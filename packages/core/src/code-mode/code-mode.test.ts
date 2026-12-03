@@ -17,6 +17,7 @@ import {
   isCodeModeToolCallAllowed,
   planCodeModeBindings,
   type CodeModeBindingPlan,
+  describeCodeModeBinding,
 } from '../tools/code-mode.js';
 import { executeCodeMode } from './host-client.js';
 import { CodeModeSession } from './session.js';
@@ -28,7 +29,10 @@ import {
   type HostMessage,
   type ParentMessage,
 } from './protocol.js';
-import type { ToolCallRuntimeContext } from './tool-call-runtime.js';
+import {
+  getCodeModeResultProjection,
+  type ToolCallRuntimeContext,
+} from './tool-call-runtime.js';
 
 function plan(...jsNames: string[]): CodeModeBindingPlan {
   return {
@@ -205,6 +209,133 @@ describe('CodeModeOnly exposure', () => {
     expect(directRegistry.getAllToolNames()).not.toContain('exec');
     expect(codeModeRegistry.getAllToolNames()).toContain('exec');
     expect(codeModeRegistry.getAllToolNames()).toContain('tool_search');
+  });
+
+  it('describes every eligible binding in the active registry and keeps controls at top level', async () => {
+    const registry = await makeFakeConfig({
+      codeModeOnly: true,
+    }).createToolRegistry(undefined, { skipDiscovery: true });
+    await registry.warmAll();
+    registry.registerTool(new MockTool({ name: 'test-dynamic' }));
+    const { bindings } = registry.getCodeModeBindingPlan();
+    const eager = buildExecDescription({ bindings, collisions: [] });
+    const declared = registry.getFunctionDeclarations().map(({ name }) => name);
+    const nativeFields: Record<string, string> = {
+      glob: 'paths: string[]',
+      run_shell_command: 'exit_code?: number',
+      grep_search: 'matches: Array<',
+      list_directory: 'entries: Array<',
+    };
+    expect(bindings.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'test-dynamic',
+        'read_file',
+        'glob',
+        'grep_search',
+        'run_shell_command',
+      ]),
+    );
+    for (const binding of bindings) {
+      const signature = describeCodeModeBinding(binding);
+      expect(eager).toContain(signature);
+      expect(signature).toContain(
+        nativeFields[binding.name] ?? 'Promise<CodeModeToolResult>;',
+      );
+      expect(declared).not.toContain(binding.name);
+    }
+    for (const name of declared) {
+      expect(['exec', 'direct-only']).toContain(getToolExposure(name!));
+    }
+  });
+
+  it('declares search fields and resolves local MCP output schema references', () => {
+    const bindings = plan(
+      'glob',
+      'grep_search',
+      'mcp__reports__get',
+      'read_file',
+    );
+    bindings.bindings[2].mcpOutput = {
+      schema: {
+        type: 'object',
+        required: ['rows'],
+        properties: {
+          rows: { type: 'array', items: { $ref: '#/$defs/row' } },
+        },
+        $defs: {
+          row: {
+            type: 'object',
+            required: ['count'],
+            properties: { count: { type: 'integer' } },
+          },
+        },
+      },
+    };
+    const description = buildExecDescription(bindings);
+    expect(description).toMatch(
+      /tools\.glob\(args:.*paths: string\[\]; truncated: boolean/,
+    );
+    expect(description).toMatch(
+      /tools\.grep_search\(args:.*matches: Array<\{ path: string; line: number; text: string/,
+    );
+    expect(description).toMatch(
+      /tools\.mcp__reports__get\(args:.*structuredContent\?: \{ "rows": Array<\{ "count": number \}> \}/,
+    );
+    expect(description).toMatch(
+      /tools\.read_file\(args:.*Promise<CodeModeToolResult>;/,
+    );
+  });
+
+  it('includes sibling properties alongside MCP output schema compositions', () => {
+    const bindings = plan('mcp__reports__get');
+    bindings.bindings[0].mcpOutput = {
+      schema: {
+        properties: { rows: { type: 'array', items: { type: 'string' } } },
+        required: ['rows'],
+        allOf: [
+          {
+            $ref: '#/$defs/base',
+            properties: { active: { type: 'boolean' } },
+            required: ['active'],
+          },
+        ],
+        $defs: {
+          base: {
+            properties: { version: { type: 'integer' } },
+            required: ['version'],
+          },
+        },
+      },
+    };
+    const declaration = buildExecDescription(bindings);
+    for (const field of [
+      '"rows": Array<string>',
+      '"active": boolean',
+      '"version": number',
+    ]) {
+      expect(declaration).toContain(field);
+    }
+  });
+
+  it('withholds the original structured payload after receipt replacement', () => {
+    const data = { paths: ['/original'], truncated: false };
+    const project = getCodeModeResultProjection({
+      llmContent: 'Found /original',
+      returnDisplay: '',
+      codeModeData: data,
+    })!;
+    expect(project('Found /original\nHook advice')).toMatchObject(data);
+    expect(project('Summary')).toEqual({
+      output: 'Summary',
+      paths: [],
+      truncated: true,
+    });
+    const mcp = getCodeModeResultProjection({
+      llmContent: '{"total":2}',
+      returnDisplay: '',
+      codeModeData: { structuredContent: { total: 2 } },
+    })!;
+    expect(mcp('Summary')).toEqual({ output: 'Summary', truncated: true });
   });
 
   it('keeps Direct declarations unchanged', () => {
@@ -679,6 +810,33 @@ describe('isolated code mode host', () => {
 
     const result = await run('text("abcdefgh")', { maxOutputChars: 3 });
     expect(result.output).toBe('abc');
+  });
+
+  it('fits whole search entries and complete MCP values alongside the existing output', async () => {
+    const result = await runWith(
+      `const files = await tools.glob({});
+       const remote = await tools.remote({});
+       text([files.paths, files.truncated, files.output.length, remote.structuredContent, remote.truncated]);`,
+      plan('glob', 'remote'),
+      async (name) =>
+        name === 'glob'
+          ? {
+              ...success('g', name, 'x'.repeat(99_990)),
+              paths: ['/a', '/bbbbbb'],
+              truncated: false,
+            }
+          : {
+              ...success('m', name, 'x'.repeat(99_995)),
+              structuredContent: { count: 2 },
+            },
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['/a'],
+      true,
+      99_990,
+      null,
+      true,
+    ]);
   });
 
   it('bounds return values and oversized nested tool content', async () => {

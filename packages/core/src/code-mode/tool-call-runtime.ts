@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
+import type { ToolResult } from '../tools/tools.js';
 import type { ToolCallResponseInfo } from '../core/turn.js';
 
 export class CodeModeTurnTerminated extends Error {}
@@ -27,7 +28,31 @@ export interface CodeModeShellFields {
   notices?: string[];
 }
 
-export interface CodeModeToolResult extends CodeModeShellFields {
+export interface CodeModeMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface CodeModeDirectoryEntry {
+  name: string;
+  isDirectory: boolean;
+}
+
+export type CodeModeData =
+  | { entries: CodeModeDirectoryEntry[]; truncated: boolean }
+  | { paths: string[]; truncated: boolean }
+  | { matches: CodeModeMatch[]; truncated: boolean }
+  | { structuredContent: unknown; truncated?: true };
+
+interface CodeModeResultFields extends CodeModeShellFields {
+  paths?: string[];
+  entries?: CodeModeDirectoryEntry[];
+  matches?: CodeModeMatch[];
+  structuredContent?: unknown;
+}
+
+export interface CodeModeToolResult extends CodeModeResultFields {
   callId: string;
   name: string;
   status: 'success';
@@ -58,15 +83,44 @@ export function shellReceipt(
   };
 }
 
+export type ProjectCodeModeResult = (
+  output: string,
+) => CodeModeResultFields & { output: string };
+
+export function getCodeModeResultProjection(
+  result: ToolResult,
+): ProjectCodeModeResult | undefined {
+  const data = result.codeModeData;
+  if (!data) return result.projectCodeModeShell;
+  if ('structuredContent' in data) {
+    const json = JSON.stringify(data.structuredContent);
+    return (output) =>
+      json !== undefined && output.includes(json)
+        ? { output, ...data }
+        : { output, truncated: true };
+  }
+
+  const receipt = result.llmContent;
+  return (output) => {
+    if (typeof receipt === 'string' && output.startsWith(receipt)) {
+      return { output, ...data };
+    }
+    // A replacement or shorter receipt cannot vouch for the original entries.
+    if ('paths' in data) return { output, paths: [], truncated: true };
+    if ('entries' in data) return { output, entries: [], truncated: true };
+    return { output, matches: [], truncated: true };
+  };
+}
+
 export function codeModeResultText(
   name: string,
   output: string,
   parts: Part[],
-  projectShell?: ProjectShellReceipt,
-): CodeModeShellFields & { output: string } {
-  if (!projectShell && name !== ToolNames.SHELL) return { output };
+  project?: ProjectCodeModeResult,
+): CodeModeResultFields & { output: string } {
+  if (name !== ToolNames.SHELL) return project?.(output) ?? { output };
   // Status-only shell operations, e.g. an intercepted sed edit, have no process output.
-  const shell = projectShell?.(output) ?? { output: '', notices: [output] };
+  const shell = project?.(output) ?? { output: '', notices: [output] };
   if (shell.output_file) return shell;
   const recoveryFile = parts
     .map((part) => getToolOutputRecovery(part)?.persistedOutputFiles?.[0])
