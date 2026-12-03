@@ -36,15 +36,17 @@ const TARGETS = {
     rustTarget: 'x86_64-apple-darwin',
     binaryName: 'qwen-session-scan',
     verifyHeader: (header) =>
-      header.length >= 4 &&
-      header.subarray(0, 4).equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe])),
+      header.length >= 8 &&
+      header.subarray(0, 4).equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe])) &&
+      header.readUInt32LE(4) === 0x01000007,
   },
   'arm64-darwin': {
     rustTarget: 'aarch64-apple-darwin',
     binaryName: 'qwen-session-scan',
     verifyHeader: (header) =>
-      header.length >= 4 &&
-      header.subarray(0, 4).equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe])),
+      header.length >= 8 &&
+      header.subarray(0, 4).equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe])) &&
+      header.readUInt32LE(4) === 0x0100000c,
   },
   'x64-win32': {
     rustTarget: 'x86_64-pc-windows-msvc',

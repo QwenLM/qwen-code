@@ -54,7 +54,7 @@
 
 - 源码：`packages/core/vendor/session-scan/src/qwen-session-scan.rs`
 - 构建脚本：`scripts/build_session_scan.mjs`
-- 预编译二进制：`packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]`（本轮先行构建 `x64-linux` 与 `arm64-linux`；其余平台在 CI/发布补齐前自动走 JS 兜底轨）。
+- 预编译二进制：`packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]`（当前内置 `x64-linux`、`arm64-linux` 与 `arm64-darwin`；其余平台在 CI/发布补齐前自动走 JS 兜底轨）。
 - 打包与权限自愈：
   - `scripts/copy_bundle_assets.js` 已自动将整个 `packages/core/vendor/` 复制到 `dist/vendor/`。
   - `packages/core/scripts/postinstall.js` 与 `packages/cli/src/utils/managed-npm-update.ts` 恢复 `vendor/session-scan/*/qwen-session-scan` 的 `0o755` 执行位（macOS 同步清除 quarantine），在 `resolveSessionScanner()` 内提供懒自愈，并通过 `scripts/check-release-tarball-exec-bits.mjs` 在发布 tarball 阶段校验 `0111` 权限位。
@@ -115,7 +115,7 @@
 
 ## 约束与风险
 
-- **多平台二进制覆盖：** 本次改动在本地构建 `x64-linux` 与 `arm64-linux`；macOS（`arm64-darwin`、`x64-darwin`）与 `x64-win32` 在 CI/发版运行 `scripts/build_session_scan.mjs` 前自动走修复后的 JS 兜底轨。
+- **多平台二进制覆盖：** 本次改动内置 `x64-linux`、`arm64-linux` 与 `arm64-darwin`；macOS `x64-darwin` 与 `x64-win32` 在 CI/发版运行 `scripts/build_session_scan.mjs` 前自动走修复后的 JS 兜底轨。
 - **JSON 转义与 Unicode 保真：** Rust 必须完整解码包括 `\uXXXX` UTF-16 代理对（如提问/标题中的 emoji）在内的 JSON 转义，保证与 `JSON.parse` 逐字一致。
 - **跨平台 `O_NOFOLLOW` 常量差异：** Linux `aarch64` 为 `0x8000`（八进制 `0100000`）、Linux `x86_64` 为 `0x20000`、macOS 为 `0x0100`；通过编译期 `#[cfg]` 常量配合 `lstat`/`fstat` 的 `dev/ino` 双重校验保护全部目标平台。
 - **inotify 配额：** 每个缓存中的工作区 `chats/` 仅挂 1 个非递归 watcher 并在过期/淘汰时关闭，且任何 `EMFILE`/`ENOSPC` 均 fail-closed 退回 2 s TTL。

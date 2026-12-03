@@ -47,6 +47,33 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
   });
 
+  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, and arm64-darwin', () => {
+    for (const [arch, machine] of [
+      ['x64', 62],
+      ['arm64', 183],
+    ] as const) {
+      const linuxBinary = sessionScannerPath('linux', arch);
+      expect(linuxBinary).toBeDefined();
+      const linuxHeader = fs.readFileSync(linuxBinary!).subarray(0, 20);
+      expect([...linuxHeader.subarray(0, 4)]).toEqual([0x7f, 0x45, 0x4c, 0x46]);
+      expect(linuxHeader[4]).toBe(2);
+      expect(linuxHeader[5]).toBe(1);
+      expect(linuxHeader.readUInt16LE(18)).toBe(machine);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(linuxBinary!).mode & 0o111).not.toBe(0);
+      }
+    }
+
+    const darwinBinary = sessionScannerPath('darwin', 'arm64');
+    expect(darwinBinary).toBeDefined();
+    const darwinHeader = fs.readFileSync(darwinBinary!).subarray(0, 8);
+    expect([...darwinHeader.subarray(0, 4)]).toEqual([0xcf, 0xfa, 0xed, 0xfe]);
+    expect(darwinHeader.readUInt32LE(4)).toBe(0x0100000c);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(darwinBinary!).mode & 0o111).not.toBe(0);
+    }
+  });
+
   it('honors QWEN_DISABLE_RUST_SESSION_SCAN and QWEN_SESSION_SCAN_MIN_FILES', () => {
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
     expect(isRustSessionScanDisabled()).toBe(true);
