@@ -923,6 +923,7 @@ describe('runNonInteractive', () => {
   ] as const)(
     'repairs discarded Retry tools and executes only the accepted attempt in %s (drain=%s)',
     async (format, drain) => {
+      useSharedLoopWithModToolHooks();
       vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
       setupMetricsMock();
       const finished: ServerLlmStreamEvent = {
@@ -1247,6 +1248,7 @@ describe('runNonInteractive', () => {
   );
 
   it('repairs a discarded tool when a drain attempt falls back models', async () => {
+    useSharedLoopWithModToolHooks();
     vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
     setupMetricsMock();
     const finished: ServerLlmStreamEvent = {
@@ -1784,6 +1786,7 @@ describe('runNonInteractive', () => {
   });
 
   it('marks a follow-up continuation delivered after a tool-terminated segment', async () => {
+    useSharedLoopWithModToolHooks();
     // Same promotion, other branch: the first segment ends because a tool
     // result terminated the turn (an update_goal proposal), and the real
     // runtime schedules the next continuation from there.
@@ -1948,6 +1951,7 @@ describe('runNonInteractive', () => {
   });
 
   it('starts a teammate invocation when a message joins a Goal tool continuation', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2036,6 +2040,7 @@ describe('runNonInteractive', () => {
   });
 
   it('restores the base prompt id for a Goal continuation after a teammate turn (R8-F2)', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2133,6 +2138,7 @@ describe('runNonInteractive', () => {
   });
 
   it('opens a fresh ledger turn for a runtime Goal run while keeping the base prompt id (R10-4)', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2239,6 +2245,7 @@ describe('runNonInteractive', () => {
   });
 
   it('keeps the teammate id for a teammate turn’s own ToolResult continuation (S3)', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2337,6 +2344,7 @@ describe('runNonInteractive', () => {
   });
 
   it('restores the base id for a queued Goal after a teammate turn ends via terminateTurn (S3)', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2573,6 +2581,7 @@ describe('runNonInteractive', () => {
   });
 
   it('keeps the base id for a Goal first segment coinciding with a teammate batch (R14)', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2692,6 +2701,7 @@ describe('runNonInteractive', () => {
   });
 
   it('ends a Goal turn without another model call after update_goal', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2805,6 +2815,7 @@ describe('runNonInteractive', () => {
   });
 
   it('streams Goal state changes that happen while a headless turn settles', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2910,6 +2921,7 @@ describe('runNonInteractive', () => {
   });
 
   it('does not charge runtime Goal segments to the generic session turn cap', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -3111,6 +3123,7 @@ describe('runNonInteractive', () => {
   });
 
   it('interrupts Goal settlement when the explicit wall-clock budget expires', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -3429,6 +3442,7 @@ describe('runNonInteractive', () => {
   );
 
   it('records the headless register when a Goal run ends with structured output', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -4645,123 +4659,6 @@ describe('runNonInteractive', () => {
     );
   });
 
-  it('shows the always-on hint (not the skipLoopDetection escape) for a consecutive-identical halt', async () => {
-    setupMetricsMock();
-    const toolCallEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.ToolCallRequest,
-      value: {
-        callId: 'tool-1',
-        name: 'run_shell_command',
-        args: { command: 'echo loop' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-id-consecutive-loop',
-      },
-    };
-    const events: ServerLlmStreamEvent[] = [
-      toolCallEvent,
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.CONSECUTIVE_IDENTICAL_TOOL_CALLS },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat a tool',
-      'prompt-id-consecutive-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // The consecutive guard runs before the skipLoopDetection gate, so the
-    // headless message must point at model.loopProtection, which governs it,
-    // and must NOT suggest skipLoopDetection, which cannot disable it.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Set `model.loopProtection` to "warn"'),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('`model.skipLoopDetection`'),
-    );
-  });
-
-  it('shows the skipLoopDetection escape hint for a heuristic loop type', async () => {
-    setupMetricsMock();
-    const toolCallEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.ToolCallRequest,
-      value: {
-        callId: 'tool-1',
-        name: 'run_shell_command',
-        args: { command: 'echo loop' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-id-heuristic-loop',
-      },
-    };
-    const events: ServerLlmStreamEvent[] = [
-      toolCallEvent,
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.REPETITIVE_THOUGHTS },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat a tool',
-      'prompt-id-heuristic-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // A heuristic loop IS gated by skipLoopDetection, so the message must offer
-    // that escape hatch and must NOT claim it is an always-on guard. (Mutation
-    // guard: routing all types into the always-on hint would fail here.)
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('always-on guard'),
-    );
-  });
-
-  it('describes a chanting halt as output-or-reasoning repetition', async () => {
-    setupMetricsMock();
-    const events: ServerLlmStreamEvent[] = [
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.CHANTING_IDENTICAL_SENTENCES },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Chant',
-      'prompt-id-chanting-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // Reasoning-stream chants fire CHANTING_IDENTICAL_SENTENCES while
-    // getResponseText filters reasoning out of visible output, so the
-    // headless label must name both channels — a halt on an empty stdout
-    // with an "output"-only label reads as a detector misfire.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'the model repeated the same sentence in its output or reasoning',
-      ),
-    );
-  });
-
   it('shows the maxToolCallsPerTurn hint when the per-turn cap halts the run', async () => {
     setupMetricsMock();
     const events: ServerLlmStreamEvent[] = [
@@ -4790,11 +4687,6 @@ describe('runNonInteractive', () => {
     );
     expect(processStderrSpy).not.toHaveBeenCalledWith(
       expect.stringContaining('cannot be disabled'),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
-      ),
     );
   });
 
@@ -4828,44 +4720,6 @@ describe('runNonInteractive', () => {
       expect.stringContaining(
         'the per-turn tool-call limit set by `model.maxToolCallsPerTurn` (3)',
       ),
-    );
-    // The reason replaces the hedged hint that lists every cause.
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('A per-turn tool-call cap was reached'),
-    );
-  });
-
-  it('offers the skipLoopDetection escape for the heuristic global duplicate', async () => {
-    setupMetricsMock();
-    const events: ServerLlmStreamEvent[] = [
-      {
-        type: LlmEventType.LoopDetected,
-        value: {
-          loopType: LoopType.GLOBAL_TOOL_CALL_DUPLICATE,
-          loopReason: LoopReason.REPEATED_CALL,
-        },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat',
-      'prompt-id-global-dup-reason',
-    );
-
-    // The heuristic detector runs only with skipLoopDetection: false, so the
-    // always-on hint the provider-id breaker gets would be wrong here.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        '`model.skipLoopDetection` to true to disable this check',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('always-on guard'),
     );
   });
 
@@ -5805,6 +5659,7 @@ describe('runNonInteractive', () => {
     ] as const)(
       'honors SIGINT while memory remains pending after %s',
       async (terminal) => {
+        useSharedLoopWithModToolHooks();
         const textMode = terminal.startsWith('TEXT');
         const structured = terminal.endsWith('structured success');
         const drainTurn = terminal.startsWith('drain-turn');
@@ -6099,6 +5954,7 @@ describe('runNonInteractive', () => {
     ])(
       'emits $terminal before memory settles and waits before returning (drain=$drainTurn)',
       async ({ terminal, drainTurn, format }) => {
+        useSharedLoopWithModToolHooks();
         vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
         vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
           type: 'object',
@@ -6972,6 +6828,7 @@ describe('runNonInteractive', () => {
     );
 
     it('stamps a Goal turn’s tool results with the permit that asked for them', async () => {
+      useSharedLoopWithModToolHooks();
       // The evidence catalog derives provenance from this stamp; without it a
       // headless Goal produces no `external_fact` at all, so a completion can
       // only ever cite the model's own words and the verifier refuses it.
@@ -7372,6 +7229,7 @@ describe('runNonInteractive', () => {
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {
+      useSharedLoopWithModToolHooks();
       // A truncated model output leaves `arguments` as unparseable text; the
       // partition predicate must pass the envelope through untouched (the
       // bridge's own refusal downstream) rather than throw synchronously and
@@ -7550,6 +7408,7 @@ describe('runNonInteractive', () => {
     });
 
     it('runs side-effecting (unsafe) tool calls sequentially', async () => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       // Kind.Edit is a mutator: each unsafe call forms its own sequential
       // batch, so call #2 must not start until call #1 has settled.
@@ -7590,6 +7449,7 @@ describe('runNonInteractive', () => {
     });
 
     it('caps a parallel batch at exactly --max-tool-calls', async () => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(2);
       vi.mocked(mockToolRegistry.getTool).mockReturnValue({
@@ -7803,6 +7663,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should ignore duplicate provider tool-call ids across rounds', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -7854,6 +7715,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should stop repeated duplicate provider tool-call responses', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -7911,16 +7773,6 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining(
         'the provider replayed a tool call id that had already run',
-      ),
-    );
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'always-on guard and cannot be disabled via `model.skipLoopDetection`',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
       ),
     );
   });
@@ -8078,6 +7930,7 @@ describe('runNonInteractive', () => {
   });
 
   it('executes an id-colliding tool call whose args differ from the handled call', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockLlmClient.getHistoryToolCallFingerprints.mockReturnValue(
       new Map([
@@ -8146,6 +7999,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute only the first duplicate provider tool-call id in the same batch', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const recordToolResult = vi.fn();
     (
@@ -8260,6 +8114,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should handle error during tool execution and should send error back to the model', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const toolCallEvent: ServerLlmStreamEvent = {
       type: LlmEventType.ToolCallRequest,
@@ -8347,6 +8202,7 @@ describe('runNonInteractive', () => {
   ])(
     'tells the headless user why $label did not run',
     async ({ approvalRequired, reason, expected, unexpected }) => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       const toolCallEvent: ServerLlmStreamEvent = {
         type: LlmEventType.ToolCallRequest,
@@ -8429,6 +8285,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should not exit if a tool is not found, and should send error back to model', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const toolCallEvent: ServerLlmStreamEvent = {
       type: LlmEventType.ToolCallRequest,
@@ -8543,6 +8400,7 @@ describe('runNonInteractive', () => {
   });
 
   it('keeps an agent-capable image route for the full headless tool chain', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     await mockHeadlessImageInput();
     const { resolveForModel, runtimeView } = configureHeadlessVisionModel({
@@ -8608,6 +8466,7 @@ describe('runNonInteractive', () => {
         workflowModeEligible: true,
         modelOverride: selector,
         submittedPrompt: 'inspect @image.png',
+        onPromptAdmitted: expect.any(Function),
       },
     );
     expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
@@ -8633,6 +8492,7 @@ describe('runNonInteractive', () => {
   });
 
   it('does not leak a headless image route into a notification drain', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     await mockHeadlessImageInput();
     configureHeadlessVisionModel({
@@ -8990,6 +8850,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should write JSON output with stats for tool-only commands (no text response)', async () => {
+    useSharedLoopWithModToolHooks();
     // Test the scenario where a command completes successfully with only tool calls
     // but no text response - this would have caught the original bug
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -12180,6 +12041,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should emit tool results as user messages in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -12605,6 +12467,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute only the first duplicate tool call id in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -12714,6 +12577,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute every tool call with an empty call id in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -13214,6 +13078,7 @@ describe('runNonInteractive', () => {
     };
 
     it('stops executing remaining tool calls from the same turn once structured_output succeeds', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -13345,6 +13210,7 @@ describe('runNonInteractive', () => {
     });
 
     it('skips side-effecting tool calls that precede structured_output in the same turn', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -13380,7 +13246,7 @@ describe('runNonInteractive', () => {
       const leadingCall: ServerLlmStreamEvent = {
         type: LlmEventType.ToolCallRequest,
         value: {
-          callId: 'tool-structured',
+          callId: 'tool-leading',
           name: 'side_effect_tool',
           args: { path: '/tmp/should-not-write' },
           isClientInitiated: false,
@@ -13444,7 +13310,7 @@ describe('runNonInteractive', () => {
       // tool_result event so the event log pairs every tool_use with a
       // tool_result on the success path.
       const leadingToolResult = events.find((m: unknown) => {
-        if (extractToolResultId(m) !== 'tool-structured') {
+        if (extractToolResultId(m) !== 'tool-leading') {
           return false;
         }
         const content = (
@@ -13471,6 +13337,7 @@ describe('runNonInteractive', () => {
     });
 
     it('tries multiple structured_output calls in the same turn until one succeeds', async () => {
+      useSharedLoopWithModToolHooks();
       // Same-turn batch: [structured_output(bad), structured_output(good)].
       // The first fails validation; the second has valid args and should
       // be tried in-order, ending the session without an extra turn —
@@ -13594,6 +13461,7 @@ describe('runNonInteractive', () => {
     });
 
     it('keeps the session running when structured_output args fail validation so the model can retry', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -13849,6 +13717,7 @@ describe('runNonInteractive', () => {
     });
 
     it('synthesises tool_result for suppressed sibling calls when structured_output fails validation', async () => {
+      useSharedLoopWithModToolHooks();
       // Same-turn batch: [side_effect_tool, structured_output(bad)]. The
       // pre-scan suppresses the side_effect_tool; structured_output then
       // fails validation. The retry turn must still pair both tool_use
@@ -13989,6 +13858,7 @@ describe('runNonInteractive', () => {
     });
 
     it('keeps duplicate provider responses when structured_output fails validation', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -14128,6 +13998,7 @@ describe('runNonInteractive', () => {
     });
 
     it('captures structured_output emitted from a drain-turn (queued notification)', async () => {
+      useSharedLoopWithModToolHooks();
       // Main turn ends with plain text → control falls into the drain
       // block. A monitor notification then arrives and the model's reply
       // to it calls structured_output. The synthetic tool is registered
@@ -14253,6 +14124,7 @@ describe('runNonInteractive', () => {
     });
 
     it('holds back for in-flight background tasks before emitting structured success', async () => {
+      useSharedLoopWithModToolHooks();
       // The structured-success terminal block has a bounded holdback:
       // `while (Date.now() < holdbackDeadline && registry.hasUnfinalizedTasks())`
       // sleeping 50 ms between polls. All other success-path tests pin
@@ -14397,6 +14269,7 @@ describe('runNonInteractive', () => {
     });
 
     it('emits structuredResult to stdout in OutputFormat.TEXT mode', async () => {
+      useSharedLoopWithModToolHooks();
       // The other --json-schema tests pin OutputFormat.JSON /
       // OutputFormat.STREAM_JSON. TEXT is the default for headless runs
       // (`qwen -p "..."` without --output-format), so it needs its own

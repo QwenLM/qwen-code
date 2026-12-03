@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -43,6 +44,7 @@ import java.nio.file.Path;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -61,7 +63,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 // choreography — stay in the letters; only the byte-identical machinery
 // lives here.
 public final class HostedGateTestSupport {
+    static final String PULL_BINDING_KEY = "0123456789abcdef0123456789abcdef";
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    static List<JsonNode> comparablePublicEvents(List<JsonNode> events) {
+        var ids = new HashMap<String, Integer>();
+        return events.stream().map(event -> {
+            var copy = (ObjectNode) event.deepCopy();
+            copy.remove(List.of("sequence", "created_at", "event_id"));
+            normalizeEventIds(copy, List.of("session_id", "turn_id", "item_id", "content_part_id"), ids);
+            if (copy.get("data") instanceof ObjectNode data) {
+                data.remove("sourceSequence");
+                normalizeEventIds(data, List.of("sessionId", "turnId", "itemId", "contentPartId", "actionId", "operationId"), ids);
+            }
+            return (JsonNode) copy;
+        }).toList();
+    }
+
+    private static void normalizeEventIds(ObjectNode event, List<String> keys, Map<String, Integer> ids) {
+        for (String key : keys) {
+            if (event.path(key).isTextual()) {
+                event.put(key, ids.computeIfAbsent(event.path(key).textValue(), id -> ids.size() + 1));
+            }
+        }
+    }
 
     // Bounds of reservePort's window: below the default ephemeral ranges of
     // Linux (32768-60999) and macOS (49152-65535).
@@ -493,26 +518,78 @@ public final class HostedGateTestSupport {
     // Spring holds no attachment to it.
     static HarnessSessionRef attachment(HarnessConnector connector,
             String sessionId) {
-        for (Object value : attachmentsOf(connector).values()) {
-            if (value instanceof HarnessSessionRef ref
-                    && sessionId.equals(ref.getHarnessSessionId())) {
-                return ref;
+        for (Map<?, ?> map : attachmentMapsOf(connector)) {
+            for (Object value : map.values()) {
+                if (value instanceof HarnessSessionRef ref
+                        && sessionId.equals(ref.getHarnessSessionId())) {
+                    return ref;
+                }
             }
         }
         return null;
     }
 
+    static HarnessConnector connectorHolding(HarnessConnector connector,
+            String sessionId) {
+        HarnessConnector owner = connectorOwning(connector);
+        if (declaredField(owner, "attachments", Map.class) != null) {
+            return owner;
+        }
+        if (declaredField(owner, "channels", Map.class) != null) {
+            Map<?, ?> channels = (Map<?, ?>) ReflectionTestUtils.getField(owner, "channels");
+            if (channels != null) {
+                for (Object channel : channels.values()) {
+                    HarnessConnector leaf = (HarnessConnector) ReflectionTestUtils.getField(channel, "connector");
+                    Map<?, ?> map = (Map<?, ?>) ReflectionTestUtils.getField(leaf, "attachments");
+                    if (map != null) {
+                        for (Object value : map.values()) {
+                            if (value instanceof HarnessSessionRef ref
+                                    && sessionId.equals(ref.getHarnessSessionId())) {
+                                return leaf;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return owner;
+    }
+
+    static void clearAttachments(HarnessConnector connector) {
+        for (Map<?, ?> map : attachmentMapsOf(connector)) {
+            map.clear();
+        }
+    }
+
+    static void awaitHarnessContract(ConfigurableApplicationContext spring) {
+        var harness = spring.getBean(HarnessConnector.class);
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (harness.awaitsContract()) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("Hosted Harness did not negotiate a pull contract within 30s");
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+        }
+    }
+
     // The bean Spring hands out can be a decorator around the connector that
     // owns the private state these gates read, so resolve the owner once and
-    // let every read share it. A chain that owns no attachment map stops at
-    // its last connector, so the caller's getField still names the missing
-    // field instead of failing somewhere less obvious. A delegate that is
-    // itself null falls back to the connector we started from, for the same
-    // reason: getField(null, …) complains about the missing target instead of
-    // naming the field the caller asked for.
+    // let every read share it. A chain that owns neither attachments nor
+    // channels stops at its last connector, so the caller's getField still
+    // names the missing field instead of failing somewhere less obvious. A
+    // delegate that is itself null falls back to the connector we started
+    // from, for the same reason: getField(null, …) complains about the
+    // missing target instead of naming the field the caller asked for.
     public static HarnessConnector connectorOwning(HarnessConnector connector) {
         HarnessConnector owner = connector;
-        while (owner != null && declaredField(owner, "attachments", Map.class) == null) {
+        while (owner != null
+                && declaredField(owner, "attachments", Map.class) == null
+                && declaredField(owner, "channels", Map.class) == null) {
             Field delegate = declaredField(owner, "delegate", HarnessConnector.class);
             if (delegate == null) {
                 break;
@@ -526,6 +603,27 @@ public final class HostedGateTestSupport {
     static Map<?, ?> attachmentsOf(HarnessConnector connector) {
         return (Map<?, ?>) ReflectionTestUtils.getField(
                 connectorOwning(connector), "attachments");
+    }
+
+    private static List<Map<?, ?>> attachmentMapsOf(HarnessConnector connector) {
+        HarnessConnector owner = connectorOwning(connector);
+        if (declaredField(owner, "channels", Map.class) != null) {
+            Map<?, ?> channels = (Map<?, ?>) ReflectionTestUtils.getField(owner, "channels");
+            var maps = new ArrayList<Map<?, ?>>();
+            if (channels != null) {
+                for (Object channel : channels.values()) {
+                    Object leaf = ReflectionTestUtils.getField(channel, "connector");
+                    if (leaf != null) {
+                        Map<?, ?> map = (Map<?, ?>) ReflectionTestUtils.getField(leaf, "attachments");
+                        if (map != null) {
+                            maps.add(map);
+                        }
+                    }
+                }
+            }
+            return maps;
+        }
+        return List.of(attachmentsOf(connector));
     }
 
     // findField's type argument matches the declared type exactly, not by

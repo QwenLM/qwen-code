@@ -6,7 +6,6 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
@@ -513,9 +512,8 @@ class HostedSessionRelayFaultGatesIT {
             relay.countDown();
         }
         settleAndCheckDelivered(lead);
-        // The relay discovers only planned, accepting and unknown entries:
-        // one withdrawn before its first claim never enters the ledger,
-        // however many scans ran since the release.
+        // A cancelled command is discoverable through an existing open ledger row.
+        // This one was withdrawn before its first claim, so it has no row to reconcile.
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND"
                         + " delivery_id = ?",
@@ -1983,8 +1981,7 @@ class HostedSessionRelayFaultGatesIT {
             harnessPort = reservation.getLocalPort();
             startSpring(cli, node, caseCount, letter);
             port = spring.getWebServer().getPort();
-            brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                    .getPort();
+            brokerPort = port;
             storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
             publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         }
@@ -2048,16 +2045,15 @@ class HostedSessionRelayFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + storeProxy.baseUrl(),
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url="
-                        + "http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -2149,6 +2145,9 @@ class HostedSessionRelayFaultGatesIT {
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -2179,6 +2178,7 @@ class HostedSessionRelayFaultGatesIT {
             }
             assertThat(status).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     /** #13746 F2: the member's task on the lead names the member's child

@@ -178,7 +178,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ).parseModelReasoningCapabilities,
   DEFAULT_STOP_HOOK_BLOCK_CAP: 8,
   DEFAULT_MAX_SUBAGENT_DEPTH: 5,
-  DEFAULT_MAX_TOOL_CALLS_PER_TURN: 100,
   DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH: 1024 * 1024,
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT: 100 * 1024 * 1024,
   DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD: 500_000,
@@ -203,6 +202,9 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     JSON: 'json',
     STREAM_JSON: 'stream-json',
   },
+  ToolNames: (
+    await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
+  ).ToolNames,
   Kind: {
     Read: 'read',
     Edit: 'edit',
@@ -449,6 +451,7 @@ describe('QwenAgent loadSession — Phase C worktree context restore', () => {
       // session through a config this suite does not stage. The suite is
       // about worktree restore, so it turns the switch off.
       merged: { mcpServers: {}, agents: { crossSessionMessaging: false } },
+      user: { path: '/home/test/.qwen/settings.json' },
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),

@@ -286,7 +286,7 @@ export function registerHostedSessionOpenRoutes({
     | 'cleanupOriginalRecovery'
   >;
   extensionsManager: HostedExtensionsManager;
-}): void {
+}): { freeColdOpenSlots: () => number } {
   const { suspensions, dropSuspension, armFor, noteActivity } = suspension;
   const {
     refusedAdoptions,
@@ -717,7 +717,8 @@ export function registerHostedSessionOpenRoutes({
         if (
           placement.instanceId !== contract.instanceId ||
           placement.bootId !== contract.bootId ||
-          store.allowInsecureHttp === true ||
+          (store.allowInsecureHttp === true &&
+            store.baseUrl !== options?.insecureSessionStoreOrigin) ||
           !store.writerToken
         )
           throw new Error('Harness placement does not name this owner.');
@@ -839,6 +840,8 @@ export function registerHostedSessionOpenRoutes({
       const definition = resident.definition;
       if (
         ![
+          HOSTED_WORKSPACE_FILE_PROFILE,
+          HOSTED_WORKSPACE_FILE_PROFILE_V3,
           'hosted-workspace-shell/1',
           HOSTED_WORKSPACE_SHELL_PROFILE_V3,
           'hosted-workspace-shell/4',
@@ -1409,7 +1412,12 @@ export function registerHostedSessionOpenRoutes({
             recoveryDeclined(res, 'public_child_recovery_unsupported');
             return;
           }
-          blockRecovery(resident, namedStoreFailure(cause));
+          // A failed read in this retry leaves the original Broker park owed.
+          if (
+            resident.runtimeRecoveryPromptId !== parked ||
+            resident.managed.authority.writesStopped
+          )
+            blockRecovery(resident, namedStoreFailure(cause));
           writeStderrLineSafe(
             'qwen serve: Hosted recovery redrive failed: ' + String(cause),
           );
@@ -1502,6 +1510,20 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, 'hosted_session_closing');
         return;
       }
+      if (
+        resident.runtimeRecoveryPromptId === parked &&
+        resident.recoveredTurn === parked &&
+        resident.active === undefined &&
+        !resident.managed.authority.writesStopped &&
+        !resident.cleanupBlocked &&
+        resident.recoveryCancelPromptId === undefined &&
+        unsettledPromptId(resident) === parked &&
+        recovery.phase === 'results_ready' &&
+        recovery.checkpointId ===
+          resident.managed.authority.latestCheckpoint?.checkpointId &&
+        recovery.activationId === resident.managed.activation.activationId
+      )
+        liftRecoveryBlock(resident);
       refusedAdoptions.delete(sessionId);
       sendAttachment(res, sessionId, resident, recovery);
       return;
@@ -3326,11 +3348,13 @@ export function registerHostedSessionOpenRoutes({
           body?.['cancellationTakeover'] === true,
         );
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
+      // A resumed approval can share its park with a background hold. Restore
+      // the publisher now so that hold can deliver its terminal to this resident.
       if (
         brokerOptions &&
         deliveryRecoveryLane &&
         session.stores?.publication &&
-        !unsettledPromptId(session)
+        (!unsettledPromptId(session) || resumeApproval !== undefined)
       ) {
         await reattachAndDrainBackgroundDeliveries({
           managed,
@@ -3694,4 +3718,8 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'session_context_busy');
     next();
   });
+
+  return {
+    freeColdOpenSlots: () => Math.max(0, coldOpenLimit - coldOpensInFlight),
+  };
 }

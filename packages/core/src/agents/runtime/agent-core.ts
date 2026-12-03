@@ -38,12 +38,14 @@ import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
 import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
+  getAgentLaunchPromptId,
   getCurrentAgentDepth,
   getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from './agent-context.js';
@@ -68,8 +70,8 @@ import {
   type ModelRoundSource,
 } from '../../core/agent-loop.js';
 import { SendMessageType } from '../../core/client.js';
-import { LoopDetectionService } from '../../services/loopDetectionService.js';
-import type { LoopType } from '../../telemetry/types.js';
+import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
+import { LoopType } from '../../telemetry/types.js';
 import {
   CoreToolScheduler,
   type ToolCall,
@@ -293,7 +295,7 @@ export interface ReasoningLoopResult {
   /** Number of model round-trips completed. */
   turnsUsed: number;
   /**
-   * Which loop detector fired, when terminateMode is LOOP_DETECTED (issue
+   * Which loop stop fired, when terminateMode is LOOP_DETECTED (issue
    * #9450 — attribution for stops that all render as one generic message
    * otherwise). null otherwise.
    */
@@ -306,14 +308,6 @@ interface ToolStepResult {
   repeatedDuplicateProviderToolCall: boolean;
   /** A tool hook returned `continue: false`: the run ends with this reason. */
   hookStopReason?: string;
-  /** Executed calls with their model-visible results, in call order.
-   * Consumed by the loop detector for result-aware stateful-read guards
-   * (issue #9450). */
-  results: Array<{
-    toolName: string;
-    args: Record<string, unknown>;
-    responseParts: Part[];
-  }>;
 }
 
 /** A call of a batch that settled, or that an abort cut off. */
@@ -346,6 +340,7 @@ interface SharedToolStep {
     | 'keepCancelledResults'
     | 'deferRecording'
     | 'executor'
+    | 'waitForCancelledToolBatch'
   >;
   host: Pick<AgentLoopHost, 'endsOnTerminateTurn' | 'onToolResult'>;
   finish(batch: AgentLoopResult): ToolStepResult;
@@ -1150,23 +1145,12 @@ export class AgentCore {
       responded: new Set(),
     };
     let stickyMaxOutputTokens: number | undefined;
-    // Whether THIS round's stream produced a chunk (model acceptance). The
-    // round finally uses it to tell a pre-acceptance failure apart from the
-    // round that just took a reminder for the NEXT round.
-    let roundSawModelChunk = false;
-    const loopDetector = new LoopDetectionService(this.runtimeContext);
-    loopDetector.reset(
+    const toolCallCap = new TurnToolCallCap(this.runtimeContext);
+    toolCallCap.reset(
       `${this.runtimeContext.getSessionId()}#${this.subagentId}`,
     );
-    const checkSubagentLoop = (event: ServerLlmStreamEvent): boolean => {
-      if (loopDetector.checkAlwaysOnSafeties(event)) {
-        return true;
-      }
-      return (
-        !this.runtimeContext.getSkipLoopDetection() &&
-        loopDetector.addAndCheckHeuristicLoops(event)
-      );
-    };
+    const checkSubagentLoop = (event: ServerLlmStreamEvent): boolean =>
+      toolCallCap.check(event);
 
     // On the shared agent loop (`experimental.unifiedAgentLoop`), each model
     // round is the loop's round on a `Turn` over this agent's chat.
@@ -1204,7 +1188,6 @@ export class AgentCore {
       try {
         const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
         turnCounter += 1;
-        roundSawModelChunk = false;
         retryWaitScope = this.createRetryWaitScope(
           turnCounter,
           promptId,
@@ -1289,10 +1272,6 @@ export class AgentCore {
               },
               refusedDuplicates,
               checkSubagentLoop,
-              onModelAccepted: () => {
-                roundSawModelChunk = true;
-                loopDetector.commitLoopReminderDelivery();
-              },
               onMaxOutputTokensEscalated: (limit) => {
                 stickyMaxOutputTokens = limit;
               },
@@ -1326,12 +1305,10 @@ export class AgentCore {
           } as AgentRoundEvent);
 
         const functionCalls: FunctionCall[] = [];
-        // callIds already streamed to the loop guard this attempt. Mirrors
-        // dedupeToolCallsById (which collapses execution to one call per
-        // id): a provider can emit the same call id twice in one response,
-        // and counting both emissions would leave the request counters one
-        // ahead of the executed result evidence (one recordToolResult per
-        // executed call), fail-safe-halting a productive stateful poller.
+        // callIds already counted toward the tool-call cap this attempt.
+        // Mirrors dedupeToolCallsById (which collapses execution to one call
+        // per id): a provider can emit the same call id twice in one
+        // response, and that call runs once, so it counts once.
         const loopGuardStreamedCallIds = new Set<string>();
         let roundText = '';
         let roundThoughtText = '';
@@ -1395,13 +1372,6 @@ export class AgentCore {
 
           // Handle chunk events
           if (streamEvent.type === 'chunk') {
-            // First chunk of the round: the model accepted the request. If
-            // it carries a prepared loop-protection reminder, its delivery
-            // accounting settles here — the same model-acceptance boundary
-            // the core client commits at. Later chunks no-op once the
-            // prepared receipt is consumed.
-            roundSawModelChunk = true;
-            loopDetector.commitLoopReminderDelivery();
             const resp = streamEvent.value;
             // Track the response ID for tool call correlation
             if (resp.responseId) {
@@ -1462,10 +1432,9 @@ export class AgentCore {
             for (const fc of chunkFunctionCalls) {
               const toolName = String(fc.name);
               // Provider-duplicate emissions of an already-streamed call id
-              // execute once (dedupeToolCallsById collapses them), so feed
-              // the loop guard once — request counts and result evidence
-              // must stay the same population. Id-less calls are never
-              // deduped, mirroring dedupeToolCallsById.
+              // execute once (dedupeToolCallsById collapses them), so they
+              // count once. Id-less calls are never deduped, mirroring
+              // dedupeToolCallsById.
               if (fc.id) {
                 if (loopGuardStreamedCallIds.has(fc.id)) {
                   continue;
@@ -1578,27 +1547,7 @@ export class AgentCore {
             terminateMode = AgentTerminateMode.HOOK_STOPPED;
             break;
           }
-          // Result-aware loop guards (issue #9450): stateful reads like
-          // task_list may legitimately repeat with identical arguments while
-          // the shared task board changes, so the detector must see each
-          // executed result before the next round re-emits the call.
-          for (const toolResult of toolCallResult.results) {
-            if (
-              loopDetector.recordToolResult(
-                { name: toolResult.toolName, args: toolResult.args },
-                toolResult.responseParts,
-              )
-            ) {
-              terminateMode = AgentTerminateMode.LOOP_DETECTED;
-              break;
-            }
-          }
-          if (terminateMode === AgentTerminateMode.LOOP_DETECTED) {
-            break;
-          }
           currentMessages = toolCallResult.messages;
-          const toolPartCount =
-            currentMessages[currentMessages.length - 1]?.parts?.length ?? 0;
 
           const externalInputs = this.drainExternalInputs(options);
           if (externalInputs.length > 0) {
@@ -1618,24 +1567,6 @@ export class AgentCore {
           if ((currentMessages[0]?.parts?.length ?? 0) === 0) {
             terminateMode = AgentTerminateMode.ERROR;
             break;
-          }
-          // Right after the tool results, before any external input, as in
-          // the core client and the daemon.
-          const loopReminder = loopDetector.takeLoopReminder();
-          if (loopReminder) {
-            currentMessages[currentMessages.length - 1].parts!.splice(
-              toolPartCount,
-              0,
-              { text: loopReminder },
-            );
-            // The reminder text rides in currentMessages toward the next
-            // round's model call, but that round can still exit at the
-            // abort/maxTurns/time checks or fail in prepareTools() before
-            // any request is attempted. Like the core client, the delivery
-            // stays prepared here and only settles when that round crosses
-            // the model-acceptance boundary (first chunk above); a round that
-            // exits before its first chunk abandons it in the round finally,
-            // so `reminded` telemetry credits a warning the model actually saw.
           }
         } else {
           const immediateExternalInputs = this.drainExternalInputs(options);
@@ -1729,16 +1660,6 @@ export class AgentCore {
         }
         throw error;
       } finally {
-        // The round exited without a chunk proving model acceptance
-        // (prepareTools/send rejection, zero-chunk break, abort before the
-        // first chunk): put the prepared reminder delivery back so
-        // `reminded` stays un-credited and the streak's warning stays
-        // eligible for a later round. The round that just TOOK a reminder
-        // for the next one saw its own chunks and skips this; a committed
-        // delivery makes the abandon a no-op.
-        if (!roundSawModelChunk) {
-          loopDetector.abandonLoopReminderDelivery();
-        }
         retryWaitScope?.close();
         // Reverse-cleanup fires whether the iteration ended normally, broke,
         // returned, or threw — preventing parent-listener accumulation on
@@ -1753,7 +1674,11 @@ export class AgentCore {
       terminateMode,
       turnsUsed: turnCounter,
       ...(terminateMode === AgentTerminateMode.LOOP_DETECTED
-        ? { loopType: loopDetector.getLastLoopType() }
+        ? {
+            loopType: toolCallCap.getStop()
+              ? LoopType.TURN_TOOL_CALL_CAP
+              : null,
+          }
         : {}),
     };
   }
@@ -1866,7 +1791,6 @@ export class AgentCore {
     duplicates: AgentLoopDuplicateState;
     refusedDuplicates: AgentLoopDuplicateState;
     checkSubagentLoop: (event: ServerLlmStreamEvent) => boolean;
-    onModelAccepted: () => void;
     onMaxOutputTokensEscalated: (limit: number) => void;
     /** After the stream; true when the time limit has passed. */
     finishModelRound: (
@@ -1923,7 +1847,6 @@ export class AgentCore {
           });
         },
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
-          params.onModelAccepted();
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
@@ -2175,6 +2098,8 @@ export class AgentCore {
         keepCancelledResults: true,
         // Results are left unrecorded: they belong to the agent's chat.
         deferRecording: true,
+        waitForCancelledToolBatch:
+          this.runtimeContext.requiresAgentToolSettlement?.(),
         executor: {
           run: async (calls, _signal, hooks) => {
             const settled = new Map<string, AgentLoopSettledCall>();
@@ -2266,7 +2191,6 @@ export class AgentCore {
           return {
             messages: [{ role: 'user', parts: [] }],
             repeatedDuplicateProviderToolCall: true,
-            results: [],
           };
         }
         const responses = batch.responses ?? [];
@@ -2283,30 +2207,12 @@ export class AgentCore {
           }),
           timestamp: Date.now(),
         });
-        const requestByCallId = new Map(
-          Array.from(declaredNames.keys(), (request) => [
-            request.callId,
-            request,
-          ]),
-        );
         return {
           messages: [{ role: 'user', parts: batch.parts ?? [] }],
           repeatedDuplicateProviderToolCall: false,
           ...(batch.hookStopReason !== undefined
             ? { hookStopReason: batch.hookStopReason }
             : {}),
-          results: responses.flatMap(({ callId, parts }) => {
-            const request = requestByCallId.get(callId);
-            return request
-              ? [
-                  {
-                    toolName: request.name,
-                    args: request.args,
-                    responseParts: parts,
-                  },
-                ]
-              : [];
-          }),
         };
       },
     };
@@ -2781,7 +2687,6 @@ export class AgentCore {
       return {
         messages: [{ role: 'user', parts: [] }],
         repeatedDuplicateProviderToolCall: true,
-        results: [],
       };
     }
 
@@ -2954,31 +2859,9 @@ export class AgentCore {
       timestamp: Date.now(),
     });
 
-    // Pair each executed call with its model-visible (finalized) result so
-    // the reasoning loop can feed the loop detector's result-aware guards.
-    const finalizedByCallId = new Map(
-      finalizedResponses.map((response) => [response.callId, response]),
-    );
-    const results: Array<{
-      toolName: string;
-      args: Record<string, unknown>;
-      responseParts: Part[];
-    }> = [];
-    for (const fc of uniqueFunctionCalls) {
-      const callId = callIdByFunctionCall.get(fc) ?? fc.id ?? '';
-      const finalized = finalizedByCallId.get(callId);
-      if (!finalized) continue;
-      results.push({
-        toolName: String(fc.name ?? ''),
-        args: (fc.args ?? {}) as Record<string, unknown>,
-        responseParts: finalized.responseParts,
-      });
-    }
-
     return {
       messages: [{ role: 'user', parts: toolResponseParts }],
       repeatedDuplicateProviderToolCall: false,
-      results,
     };
   }
 
@@ -3016,9 +2899,10 @@ export class AgentCore {
 
   /**
    * Runs one batch of calls on a new scheduler: their events, approvals and
-   * hooks. It returns when every call settled or the round was aborted;
-   * `onSettled` gets each call's result, including the synthetic one of a
-   * call the abort cut off.
+   * hooks. It returns when every call settled or the round was aborted.
+   * Callers that own the workspace or reuse the agent wait for started work
+   * to finish. `onSettled` gets each call's result, including the synthetic
+   * one of a call the abort cut off.
    */
   private async scheduleToolCalls(params: {
     requests: ToolCallRequestInfo[];
@@ -3038,6 +2922,9 @@ export class AgentCore {
     } = params;
     // Build scheduler
     let resolveBatch: (() => void) | null = null;
+    const pendingToolWork = this.runtimeContext.requiresAgentToolSettlement?.()
+      ? new Set<Promise<unknown>>()
+      : undefined;
     const emittedCallIds = new Set<string>();
     const toolLifecycles = new Map<
       string,
@@ -3190,6 +3077,27 @@ export class AgentCore {
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
       isFinished,
+      ...(pendingToolWork && {
+        trackToolSettlement: (work) => {
+          pendingToolWork.add(work);
+          const remove = () => pendingToolWork.delete(work);
+          void work.then(remove, remove);
+        },
+        onToolTimeoutPending: ({ callId, name }, timeoutMs) => {
+          if (isFinished?.() || emittedCallIds.has(callId)) return;
+          const message =
+            `Tool ${name} timed out after ${timeoutMs} ms. ` +
+            'Waiting for it to stop before the agent can continue.';
+          this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: this.subagentId,
+            round: currentRound,
+            callId,
+            outputChunk: message,
+            pendingTimeout: { toolName: name, message },
+            timestamp: Date.now(),
+          });
+        },
+      }),
       onToolExecutionStarted: (callId, epoch) => {
         if (isFinished?.()) return;
         startedLifecycles.add(callId);
@@ -3389,6 +3297,8 @@ export class AgentCore {
             // restore it. See `runInAgentFrames` for the wiring.
             const inheritedView = getRuntimeContentGenerator();
             const inheritedAgentId = getCurrentAgentId();
+            const sessionId = this.runtimeContext.getSessionId();
+            const launchPromptId = getAgentLaunchPromptId(sessionId);
             // Depth pairs with the id: the continuation must re-enter the
             // frame at this agent's original depth, or the depth guard on a
             // deferred-approved `agent` tool call would see depth 0.
@@ -3440,13 +3350,21 @@ export class AgentCore {
                   // tool body runs. See `runInAgentFrames` for rationale.
                   // Also restore the logical owner agent id when present so
                   // approved tools such as Monitor keep owner routing.
-                  await this.runInAgentFrames(
+                  await runWithAgentLaunchPromptId(
+                    sessionId,
+                    launchPromptId,
                     () =>
-                      waiting.confirmationDetails.onConfirm(outcome, payload),
-                    inheritedView,
-                    inheritedAgentId ?? undefined,
-                    inheritedTeammateIdentity,
-                    inheritedAgentDepth,
+                      this.runInAgentFrames(
+                        () =>
+                          waiting.confirmationDetails.onConfirm(
+                            outcome,
+                            payload,
+                          ),
+                        inheritedView,
+                        inheritedAgentId ?? undefined,
+                        inheritedTeammateIdentity,
+                        inheritedAgentDepth,
+                      ),
                   );
                 },
                 timestamp: Date.now(),
@@ -3583,6 +3501,10 @@ export class AgentCore {
         await scheduler.schedule(requests, abortController.signal);
         await batchDone;
       } finally {
+        // Execution can start batch finalization after the first snapshot.
+        while (pendingToolWork?.size) {
+          await Promise.allSettled(pendingToolWork);
+        }
         // Always remove `onAbort` — otherwise a throw from scheduler.schedule
         // or batchDone would leak it on the round controller, and the round's
         // outer try/finally `.abort()` would later fire spurious cancellation

@@ -1360,10 +1360,8 @@ describe('Hosted Harness Runtime turn takeover', () => {
     await parkToolTurn([CALL, CALL_B]);
     const EXEC_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const EXEC_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    // Attempt 1: the first execution is read executing, cancelled, and then
-    // its record vanishes — counted as unobserved — before the second
-    // execution's still-reconcilable unknown throws the stop away,
-    // discarding the counted set with the return value.
+    // Both executions receive a stop. The first disappears before its stop
+    // can be confirmed, and the second remains unknown on this attempt.
     let vanished = false;
     const status = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'status')
@@ -1407,9 +1405,20 @@ describe('Hosted Harness Runtime turn takeover', () => {
     // Attempt 2: the reclaimed record now reads as already-stopped to the
     // fresh stop, so only the carried set keeps the retry from certifying a
     // witnessed cancellation nobody observed.
-    status.mockImplementation(async (id) =>
-      id === EXEC_B ? { state: 'settled' } : undefined,
-    );
+    status.mockImplementation(async (id, options) => {
+      if (id !== EXEC_B) return undefined;
+      if (!options?.includeResult) return { state: 'settled' };
+      return {
+        state: 'settled',
+        executionStatus: 'success',
+        settled: {
+          executionStatus: 'success',
+          responseParts: [{ text: 'wrote b.txt' }],
+        },
+      };
+    });
+    const execute = vi.mocked(HostedWorkspaceBroker.prototype.execute);
+    execute.mockClear();
     const retried = await send();
     expect(retried.status).toBe(200);
     expect(retried.body.accepted).toBe(true);
@@ -1426,16 +1435,17 @@ describe('Hosted Harness Runtime turn takeover', () => {
         )
         .map((record) => {
           const response = record.message?.parts?.[0]?.functionResponse;
-          return [
-            response?.id,
-            (response?.response as Record<string, unknown> | undefined)?.[
-              'executionStatus'
-            ],
-          ] as const;
+          return [response?.id, response?.response] as const;
         }),
     );
-    expect(outcomes.get('call-1')).toBe('unknown');
-    expect(outcomes.get('call-2')).toBe('cancelled');
+    expect(outcomes.get('call-1')).toMatchObject({
+      executionStatus: 'unknown',
+    });
+    expect(outcomes.get('call-2')).toMatchObject({
+      executionStatus: 'success',
+      output: 'wrote b.txt',
+    });
+    expect(execute).not.toHaveBeenCalled();
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );
@@ -1560,7 +1570,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
     );
   });
 
-  it('replays a lost cancel admission at its watermark while it runs', async () => {
+  it('replays a lost cancel admission at its original watermark while running and after settlement', async () => {
     await parkToolTurn();
     let stopConfirmed = false;
     const status = vi
@@ -1617,11 +1627,28 @@ describe('Hosted Harness Runtime turn takeover', () => {
     const replayed = await send();
     expect(replayed.status).toBe(200);
     expect(replayed.body.accepted).toBe(true);
+    expect(replayed.body.lastEventId).toBe(loaded.body.lastEventId);
     stopConfirmed = true;
     releaseCancel();
     const answered = await first;
     expect(answered.status).toBe(200);
-    expect(replayed.body.lastEventId).toBe(answered.body.lastEventId);
+    expect(answered.body.lastEventId).toBe(loaded.body.lastEventId);
+    const settled = await send();
+    expect(settled.status).toBe(200);
+    expect(settled.body.lastEventId).toBe(loaded.body.lastEventId);
+    const transcript = await replacementHeaders(
+      supertest(server).get(`/session/${SESSION_ID}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .query({ cursor: settled.body.lastEventId });
+    expect(transcript.status).toBe(200);
+    expect(transcript.body.events).toContainEqual(
+      expect.objectContaining({
+        type: 'turn_complete',
+        promptId: PROMPT_ID,
+        data: expect.objectContaining({ stopReason: 'cancelled' }),
+      }),
+    );
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );

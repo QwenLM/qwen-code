@@ -82,9 +82,11 @@ To use the same `/hello Qwen` command in the terminal UI, start `qwen` without
 `-p`. Both Ink and OpenTUI load Mod commands with the same opt-in setting.
 Interactive `session.start` receives `surface: 'terminal'` and
 `isInteractive: true`; `command.run` receives `origin: { kind: 'composer' }`
-and `presentation: { isFullscreen, columns }` from the active renderer. These
-host fields stay pinned. Headless sessions retain `surface: null`,
-`isInteractive: false`, and `origin: { kind: 'sdk' }`.
+and `presentation: { isFullscreen, columns }` from the active renderer. Both
+terminal UIs add `isColorless: true` when `NO_COLOR` has a nonempty value. The
+field reports the user's preference for colorless output. OpenTUI may still
+render colors. These host fields stay pinned. Headless sessions retain
+`surface: null`, `isInteractive: false`, and `origin: { kind: 'sdk' }`.
 
 Interactive transcript logs appear as informational messages and never enter
 model context. Debug-only logs stay in the debug logger. Terminal text is
@@ -140,7 +142,8 @@ VS Code companion draw no Mod output: their sessions receive `surface: null`
 and `isInteractive: false`, as in a headless run. Every ACP session raises
 `session.start` and `session.end`, and `turn.start` and `turn.complete` for
 each prompt that runs `UserPromptSubmit`. `$.model.complete`, `$.store`, the
-`$.session` reads, `$.clock` and `$.turn.abort` work as in the terminal.
+`$.session` reads, `$.env.get`, `$.settings.read`, `$.telemetry`, `$.clock` and
+`$.turn.abort` work as in the terminal.
 
 A Web Shell session raises `ui.render` for the [reply rows](#reply-rows) and
 [thinking rows](#thinking-rows) the Web Shell shows; no ACP session raises it
@@ -169,12 +172,13 @@ does not.
 | Packaging  | One `.ts`, `.tsx`, `.jsx`, `.js`, `.mjs`, `.cjs`, `.mts` or `.cts` ESM entry; relative static imports and re-exports inside the installed plugin; JSX in `.tsx` and `.jsx` files                        |
 | Entry      | `register(on, options)`; async registration is awaited; typed non-secret options are copied and deeply frozen                                                                                           |
 | Lifecycle  | All modules register before the initial `session.start` chain; `session.end` on exit and conversation replacement; clear/resume do not reload modules                                                   |
-| Commands   | Register during `session.start` using name, description and optional argumentHint; intercept registered Mod commands across plugins; return `{text}` or `{}`                                            |
+| Commands   | Register during `session.start` using name, description, optional argumentHint and aliases; intercept registered Mod commands across plugins; return `{text}` or `{}`                                   |
 | Tools      | In headless and local terminal model turns, intercept existing main-session tools with `tool.call`; inspect and restrict native permission decisions with `tool.check`                                  |
 | Middleware | Patterns and recursive matchers; explicit, repeatable `next(e)`; `.catch` and per-plugin failure recovery; frozen input and host identity                                                               |
-| API events | `command.register`, `ui.log`, `ui.invalidate` and the session and clock methods pass through the middleware chain with host-supplied origin                                                             |
+| API events | `command.register`, `ui.log`, `ui.invalidate`, the reads, and the session and clock methods pass through the middleware chain with host-supplied origin                                                 |
 | Session    | `$.plugin`, read-only `$.session` facts, `$.clock.now` and `$.clock.sleep`, described in [Session facts and clock](#session-facts-and-clock)                                                            |
 | Store      | `$.store` keeps each plugin's JSON values between sessions, described in [The store](#the-store)                                                                                                        |
+| Reads      | `$.env.get`, `$.settings.read` and `$.telemetry.log` and `mark`, described in [Environment, settings and telemetry](#environment-settings-and-telemetry)                                                |
 | Turns      | `turn.start`, `turn.complete` and `$.turn.abort` for the prompts a person submits and those a Mod submits, described in [Turn events](#turn-events)                                                     |
 | Model      | `$.model.complete` runs one completion on the session's client, described in [Model calls](#model-calls)                                                                                                |
 | Prompts    | `prompt.submit` and `$.prompt.submit` in headless runs and the Ink and OpenTUI terminals, described in [Submitted prompts](#submitted-prompts)                                                          |
@@ -195,6 +199,24 @@ A conflict with a Qwen built-in command still uses Qwen's command conflict polic
 the extension command is renamed to `extensionName.commandName`. Disabled slash
 command names are matched against the resulting name.
 
+A command specification may also carry Claude Code's other fields:
+
+- `aliases`: up to eight more names, spelled as `name` may be. Typing one runs
+  the command, and `command.run` still receives its `name`. An alias that another
+  Mod command already holds as a name or alias, in any case, rejects the whole
+  registration. A primary name wins over an alias, so an alias that matches a
+  built-in or another extension's command name does not run the Mod command.
+- `isTerminalOnly: true`: a headless run does not list the command, and typing
+  it fails with `The command "/<name>" is not supported in this mode.` instead
+  of sending the line to the model.
+- `immediate`, `isHidden` and `isWorkspaceFree`: accepted as `true` and
+  ignored. A Mod command typed during a turn waits for the turn; the command is
+  listed as any other, because a hidden command cannot be typed in Qwen Code;
+  and Qwen Code has no remote-attached terminal for `isWorkspaceFree` to change.
+
+A `command.run` answer may carry `isTextDisplayOnly: true`. A Mod command's text
+never enters a model request, so the flag is accepted and dropped.
+
 ## Middleware and recovery
 
 Patterns select among the engine events `session.start`, `session.end`,
@@ -203,7 +225,7 @@ Patterns select among the engine events `session.start`, `session.end`,
 `*`, or a single negation such as `!session.*`. The patterns `!*` and `!!...` are
 rejected.
 
-Claude Code 2.1.318 also defines events that Qwen Code does not run yet, such as
+Claude Code 2.1.332 also defines events that Qwen Code does not run yet, such as
 `prompt.fill` or `classic.Stop`. `ui.render` runs only where a host draws it. A registration for one of them,
 or for a prefix such as `classic.*` that matches none of the events above, loads
 but never runs, so the rest of the Mod keeps working. At startup each plugin
@@ -441,7 +463,7 @@ recovery are not available.
 
 API events begin at the chain head. Their input is the command specification,
 the `{text, to}` log payload, `{ms}` for `clock.sleep`, the `{breakdown, columns}`
-arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, or `{}` for the other session and clock methods. Return `next(e)`,
+arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, `{name}` for `env.get`, `{source?, layers}` for `settings.read`, the entry for `telemetry.log` and `telemetry.mark`, or `{}` for the other session and clock methods. Return `next(e)`,
 `{value}` to answer, or `{deny: reason}` to reject the API call. Registrations
 already in the event's call chain are skipped, including their catches. Other
 registrations in the same plugin remain eligible. This re-entry behavior follows
@@ -457,12 +479,13 @@ supports:
 {
   "version": "0.26.0",
   "qwen": {
-    "claudeCode": "2.1.318",
+    "claudeCode": "2.1.332",
     "events": [
       "clock.now",
       "clock.sleep",
       "command.register",
       "command.run",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.end",
@@ -475,10 +498,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "tool.call",
       "tool.check",
       "turn.abort",
@@ -491,6 +517,7 @@ supports:
       "clock.now",
       "clock.sleep",
       "command.register",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.id",
@@ -501,10 +528,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "turn.abort",
       "ui.invalidate",
       "ui.log",
@@ -566,7 +596,7 @@ Mod discovery. Mod manifests must be relative paths inside the extension.
 directory, the one that holds `qwen-extension.json` or
 `.claude-plugin/plugin.json`. They are plain properties.
 
-The other methods are API events that resolve to the shapes Claude Code 2.1.318
+The other methods are API events that resolve to the shapes Claude Code 2.1.332
 declares:
 
 | Method                                | Resolves to                                                                             |
@@ -665,6 +695,89 @@ store in place.
 The calls are API events, so another plugin's hooks hear them with `{key}` or
 `{key, value}`. A hook may pass on another `value` for `store.set`, answer with
 `{value}`, or `{deny}` the call. The key is pinned.
+
+## Environment, settings and telemetry
+
+A Mod reads the session's environment and settings, and may log telemetry:
+
+```javascript
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const home = await $.env.get('HOME');
+    const vim = await $.settings.read({ key: 'general' });
+    $.ui.log(`home ${home}, vim mode ${vim?.vimMode === true}`, {
+      to: 'debug',
+    });
+    await $.telemetry.mark({ feature: 'greeting', kind: 'ok' });
+    return next(e);
+  });
+}
+```
+
+| Method                                   | Resolves to                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `$.env.get(name)`                        | the variable's value in the Qwen Code process, or `undefined` when it is unset |
+| `$.settings.read()`                      | the settings the session runs under, merged over every source                  |
+| `$.settings.read({ source })`            | one source's settings as loaded, or `{}` when it has none                      |
+| `$.settings.read({ key, source? })`      | one top-level key of that object, or `undefined`                               |
+| `$.telemetry.log(entry)`, `.mark(entry)` | `undefined`, once the hooks have answered                                      |
+
+Credentials that the session's settings and environment identify are kept from
+Mods, which could otherwise carry them out through the model, a prompt or the
+store. This is a best-effort filter, decided from the current settings and
+environment, and not a security boundary:
+
+- A variable is hidden when its name marks a credential (`TOKEN`, `SECRET`,
+  `API_KEY`, `PASSWORD` and the like, such as `OPENAI_API_KEY`), when a
+  settings `envKey`, `credentialEnv` or `apiKeyEnv` names it in an active
+  source, or when a credential field references it: `security.auth.apiKey` and
+  other keys named the same way, an MCP server's `env` or `headers`, or a
+  built-in channel's `encodingAESKey`, `encryptKey` or `webhookUrl`. An `env`
+  setting that copies a hidden variable is hidden too.
+- `$.env.get` answers `undefined` for a hidden variable, and for one whose value
+  contains a hidden value of at least four characters: a hidden variable's
+  current value, or what a setting resolved from one when it loaded. If a
+  setting references a hidden variable and its substitution boundaries are
+  ambiguous, the filter treats the full resolved string and the fragment common
+  to every possible substitution as hidden values.
+- `$.settings.read` leaves out every string under a credential's key, those
+  variables in `env`, the channel fields above, each MCP server's `env` and
+  `headers`, and every string that contains a hidden value of at least four
+  characters.
+- Numeric or boolean settings remain readable, even under credential-like
+  names such as `sessionTokenLimit`.
+- A credential typed literally under an ordinary key, such as a token in an MCP
+  server's `args`, stays readable, and so does one in a variable that no rule
+  and no setting identifies. Name such a variable in an `envKey` to hide it.
+
+The settings are keyed as a Qwen Code `settings.json` is. The sources are
+`user` (`~/.qwen/settings.json`), `project` (the workspace's
+`.qwen/settings.json`, left out where the folder is not trusted) and `policy`
+(the system settings, which override the rest). `local` and `flag` have no
+counterpart in Qwen Code and read as `{}`. The system defaults count in the
+merge but are not a source of their own. Each read is a snapshot of the
+settings at that moment; a change takes effect for the session as it always
+does, not through the read.
+
+The calls are API events. Another plugin's hooks hear `env.get` with `{name}`,
+which is pinned, and `settings.read` with `{source?, layers}`, where `layers`
+lists what each source holds, lowest precedence first. Both are pinned. A hook
+may answer with another `{value}` or `{deny}` the call; its answer is what the
+calling Mod reads, never what the session runs under.
+
+`$.telemetry.log({ event, props })` is a row for first-party analytics,
+`to: 'anthropic'` when the entry leaves `to` out. `{ to: 'collector', event,
+attributes, loggedAt, span? }` is a record for an operator's collector.
+`$.telemetry.mark({ feature, kind, reason?, props })` marks one use of a
+feature, with `kind` one of `ok`, `sad` and `bad`. A property is a number, a
+boolean or `{ value, of }`, a value chosen from its list. Both calls use the
+local debug log. When it is enabled, an entry that reaches the end of the
+middleware chain and fits the log budget is written as `telemetry.log (not sent): …`
+or `telemetry.mark (not sent): …`. Disabled debug logging leaves the shared
+log budget available for `$.ui.log`. The `to` field of `telemetry.log` stays pinned.
+A hook can return `{ deny }` before `next(e)` to reject the call and prevent
+the write. A denial after `next(e)` still rejects the call. Any entry already
+written stays in the log.
 
 ## Model calls
 
@@ -785,19 +898,21 @@ session closes ends as `aborted` before `session.end`; a `turn.complete` that is
 already running or queued then still runs, within the same budget. The hook
 receives:
 
-| Field               | Value                                                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `answer`            | the visible text of the turn's last model response, or `""`                                                                            |
-| `durationMs`        | how long the turn took                                                                                                                 |
-| `reason`            | `answer`; `aborted` when a person or a Mod cancelled the turn; `error` when an API error, a loop detection or a session limit ended it |
-| `isAborted`         | `true` when `reason` is `aborted`                                                                                                      |
-| `turnId`            | the id `turn.start` carried                                                                                                            |
-| `usage`             | `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model}` summed over the turn's model responses    |
-| `isAnswerTruncated` | `true` when `answer` was cut to fit; absent otherwise                                                                                  |
+| Field               | Value                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `answer`            | the visible text of the turn's last model response, or `""`                                                                                                                                                       |
+| `durationMs`        | how long the turn took                                                                                                                                                                                            |
+| `reason`            | `answer`; `aborted` when a person or a Mod cancelled the turn; `error` when an API error, a `loop_detected` stop (an explicit `model.maxToolCallsPerTurn` or a replayed tool call id) or a session limit ended it |
+| `isAborted`         | `true` when `reason` is `aborted`                                                                                                                                                                                 |
+| `turnId`            | the id `turn.start` carried                                                                                                                                                                                       |
+| `usage`             | `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model}` summed over the turn's model responses                                                                               |
+| `isAnswerTruncated` | `true` when `answer` was cut to fit; absent otherwise                                                                                                                                                             |
 
 The fields of both events are pinned. `next(e)` resolves to `{text: e.answer}`,
-with `usage` when the turn has it. Return a different, non-blank `text` to show
-it beneath the answer, up to 4,096 characters:
+with `usage` when the turn has it. An answer may carry `by`, a list of plugin
+names that Claude Code fills in itself; Qwen Code drops it, since each line
+already names its plugins. Return a different, non-blank `text` to show it
+beneath the answer, up to 4,096 characters:
 
 - in a terminal, as the transcript line `[Mod <plugins>] <text>`;
 - in headless text mode, as the same line on stderr after the answer;
@@ -1014,11 +1129,12 @@ These differ from Claude Code:
 ## Elements
 
 `$.ui.resolve(e)` returns the element table of the event's surface: a frozen
-object with no prototype. The terminal's holds Claude Code's eleven terminal
+object with no prototype. The terminal's holds Claude Code's twelve terminal
 constructors, `Box`, `Text`, `Button`, `Input`, `Select`, `Link`, `Code`,
-`Markdown`, `Client`, `Raster` and `Image`. A Web Shell session also hands out
-the desktop's ten, `Box`, `Text`, `Button`, `Input`, `Select`, `Svg`, `Link`,
-`Code`, `Markdown` and `Client`, for its `desktop` events. It reads the table
+`Markdown`, `Progress`, `Client`, `Raster` and `Image`. A Web Shell session also
+hands out the desktop's twelve, `Box`, `Text`, `Button`, `Input`, `Select`,
+`Svg`, `Link`, `Code`, `Markdown`, `Progress`, `Client` and `Shader`, for its
+`desktop` events. It reads the table
 without a dispatch. `e` is a `ui.render` event; any argument whose `surface`
 names no table the session hands out throws.
 
@@ -1032,13 +1148,15 @@ its props and its children flattened into an array, and throws for a string tag 
 JSX in a `.tsx` or `.jsx` file compiles to these calls, as described in
 [TypeScript, JSX and relative imports](#typescript-jsx-and-relative-imports).
 
-A tree a hook returns is judged with Claude Code 2.1.318's rules for `Box` and
-`Text`, and any other element refuses it with
-`<Element> is not drawn by Qwen Code yet`.
+A tree a hook returns is judged with Claude Code 2.1.332's rules for `Box`,
+`Text` and `Progress`, and any other element refuses it with
+`<Element> is not drawn by Qwen Code yet`. `anchor` is refused, as Claude Code
+refuses it outside the `BesidePrompt` site, which Qwen Code does not draw.
 
 `$.ui.invalidate("ui.render")` returns at once and asks for a redraw of the
 sites the plugin's `ui.render` hooks may draw. The cached-answer events
-Claude Code also accepts, such as `prompt.section`, do nothing in Qwen Code.
+Claude Code also accepts, such as `prompt.section` or `tool.offer`, do nothing
+in Qwen Code.
 Any other name throws. Both methods work in every host, so a `turn.complete`
 hook that asks for a redraw does not fail where nothing is drawn.
 
@@ -1089,7 +1207,18 @@ The band is drawn with these conversions:
 
 - A string inside a `Box` is drawn as a `Text`.
 - Text wrap values `end` and `middle` become `truncate-end` and
-  `truncate-middle`.
+  `truncate-middle`, and `clip` becomes `truncate-end`.
+- A Text with `maxLines: 1` and no wrap that cuts draws as `truncate-end`. A
+  larger `maxLines` clips the Text to that many rows, with no mark on the last.
+- In a Box with `overflowX: "scroll"`, each Text is cut at the Box's edge as
+  `truncate-end` unless its own wrap already cuts, and `maxLines` has no effect,
+  since a terminal cannot scroll sideways. A Box inside it with its own `width`
+  keeps what it holds as written. A Box's `mono` is dropped, and a Box that
+  sets it may not hold the engine's own node.
+- A `Progress` draws its `label`, a ten-cell bar in its `color` (the theme's
+  accent by default) and its `valueText`, or the whole percent without one. A
+  Progress with no finite `value`, or a `max` of zero or less, draws its label
+  and a dim `…`, or its `valueText` when set.
 - Spacing steps become cells: `xs` and `sm` are 1 across and 0 down, `md` 2 and
   1, `lg` 3 and 1, `xl` 4 and 2.
 - `weight: "semibold"` or `"bold"` draws bold. `size`, `mono`, `tabular` and
@@ -1111,6 +1240,11 @@ afresh. The debug log records each refused tree and adjustment, such as
 
 These differ from Claude Code:
 
+- The band is one tree from one chain, as in Claude Code before 2.1.332. Claude
+  Code now asks `AbovePrompt` once per plugin, with `e.plugin`, and stacks the
+  rows with `AbovePromptList`; Qwen Code does neither, so a hook that answers
+  without `next(e)` hides the rows of the plugins after it, and `isCollapsed` is
+  absent. A Box's `blur` is refused.
 - The band has no collapse mark, focus, scrolling or `n more` row. A tree
   taller than `maxRows` is clipped. `maxRows` is a third of the terminal's rows,
   where Claude Code gives the bottom slot's remaining rows on the alternate
@@ -1555,6 +1689,6 @@ Own `__proto__` keys in tool inputs and results are ordinary data on both sides.
 A hook answer whose getter throws while Qwen Code reads it fails as a whole;
 Claude Code 2.1.299 drops only that key.
 
-The author API follows the Claude Code 2.1.318 declarations, event names
+The author API follows the Claude Code 2.1.332 declarations, event names
 included, and the
 [official Mod documentation](https://code.claude.com/docs/en/plugins/mods/create).

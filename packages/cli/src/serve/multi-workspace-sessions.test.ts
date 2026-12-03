@@ -28,6 +28,7 @@ import {
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
+  SessionTranscriptReader,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexCacheMaxBytesForTest,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -45,6 +46,7 @@ import {
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import { createServeApp } from './server.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import type { WorkspaceFileSystemFactory } from './fs/index.js';
 import type { ServeOptions } from './types.js';
 import type { DaemonWorkspaceService } from './workspace-service/types.js';
@@ -1069,6 +1071,9 @@ function makeBridge(
       closeCalls.push(sessionId);
       live.delete(sessionId);
     },
+    async hasSessionAttachments() {
+      return false;
+    },
     async deleteSessionAttachments() {},
     getPendingPrompts(sessionId: string) {
       if (!live.has(sessionId)) throw new SessionNotFoundError(sessionId);
@@ -1182,6 +1187,7 @@ function makeHarness(opts?: {
   secondaryKillSessionResult?: boolean;
   secondaryProvenance?: WorkspaceRuntimeProvenance;
   liveConversationWorkspace?: ConversationWorkspace;
+  checkLegacyConversationOwner?: () => Promise<void>;
   serveOptions?: Partial<ServeOptions>;
   primaryRuntimeBaseDir?: string;
   secondaryRuntimeBaseDir?: string;
@@ -1266,6 +1272,9 @@ function makeHarness(opts?: {
       ...(opts?.daemonLog ? { daemonLog: opts.daemonLog } : {}),
       ...(opts?.liveConversationWorkspace
         ? { liveConversationWorkspace: opts.liveConversationWorkspace }
+        : {}),
+      ...(opts?.checkLegacyConversationOwner
+        ? { checkLegacyConversationOwner: opts.checkLegacyConversationOwner }
         : {}),
     },
   );
@@ -5408,6 +5417,110 @@ describe('multi-workspace session dispatch', () => {
     });
   });
 
+  it('propagates HTTP disconnect AbortSignal to readPage, readTurnIndexPage, readTurnHooksPage, and tool-calls routes (R1-7, R1-8, R2-1)', async () => {
+    await withRuntimeDir(async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440198';
+      const primarySessionId = '550e8400-e29b-41d4-a716-446655440199';
+      await writeStoredSession({
+        sessionId,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'abort propagation target',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      await writeStoredSession({
+        sessionId: primarySessionId,
+        cwd: PRIMARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'primary abort propagation target',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const cases = [
+        {
+          url: `/session/${primarySessionId}/transcript?limit=5`,
+          method: 'readPage' as const,
+        },
+        {
+          url: `/session/${primarySessionId}/turn-index`,
+          method: 'readTurnIndexPage' as const,
+        },
+        {
+          url: `/session/${primarySessionId}/turns/u1/hooks`,
+          method: 'readTurnHooksPage' as const,
+        },
+        {
+          url: `/workspaces/secondary-id/session/${sessionId}/transcript?limit=5`,
+          method: 'readPage' as const,
+        },
+        {
+          url: `/workspaces/secondary-id/session/${sessionId}/turn-index`,
+          method: 'readTurnIndexPage' as const,
+        },
+        {
+          url: `/workspaces/secondary-id/session/${sessionId}/turns/u1/hooks`,
+          method: 'readTurnHooksPage' as const,
+        },
+        {
+          url: `/workspaces/secondary-id/session/${sessionId}/tool-calls?turnId=u1`,
+          method: 'readTurnIndexPage' as const,
+        },
+      ];
+      for (const testCase of cases) {
+        let markStarted: (() => void) | undefined;
+        const started = new Promise<void>((resolve) => {
+          markStarted = resolve;
+        });
+        let markAborted: (() => void) | undefined;
+        const aborted = new Promise<void>((resolve) => {
+          markAborted = resolve;
+        });
+        let capturedSignal: AbortSignal | undefined;
+        const spy = vi
+          .spyOn(SessionTranscriptReader.prototype, testCase.method)
+          .mockImplementation((async (...args: unknown[]): Promise<unknown> => {
+            const opts = args.at(-1) as { signal?: AbortSignal } | undefined;
+            capturedSignal = opts?.signal;
+            markStarted?.();
+            await new Promise<void>((resolve, reject) => {
+              if (!opts?.signal) {
+                resolve();
+                return;
+              }
+              if (opts.signal.aborted) {
+                markAborted?.();
+                reject(opts.signal.reason);
+                return;
+              }
+              opts.signal.addEventListener(
+                'abort',
+                () => {
+                  markAborted?.();
+                  reject(opts.signal!.reason);
+                },
+                { once: true },
+              );
+            });
+            return undefined;
+          }) as never);
+        try {
+          const { app } = makeHarness();
+          const pending = request(app).get(testCase.url).set('Host', host());
+          const done = pending.then(
+            () => undefined,
+            () => undefined,
+          );
+          await started;
+          pending.abort();
+          await Promise.all([done, aborted]);
+          expect(capturedSignal).toBeDefined();
+          expect(capturedSignal?.aborted).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    });
+  });
+
   it('lists archived non-primary workspace sessions for trusted workspaces', async () => {
     await withRuntimeDir(async () => {
       const archivedId = '550e8400-e29b-41d4-a716-446655440130';
@@ -9455,5 +9568,282 @@ describe('workspace session live-state route', () => {
     // would be an unconditional route-layer mark — which must not exist.
     expect(primaryBridge.getSessionCatalogVersion().revision).toBe(v0);
     expect(primaryBridge.metadataCalls).toHaveLength(1);
+  });
+});
+
+describe('session move between workspaces', () => {
+  const sessionId = '550e8400-e29b-41d4-a716-446655440201';
+  const writeSecondarySession = (
+    storageSessionId = sessionId,
+    sourceType?: string,
+  ) =>
+    writeStoredSession({
+      sessionId: storageSessionId,
+      cwd: SECONDARY_CWD,
+      timestamp: '2026-11-30T00:00:00.000Z',
+      prompt: 'move me',
+      mtime: new Date('2026-11-30T00:00:00.000Z'),
+      ...(sourceType === undefined ? {} : { sourceType }),
+    });
+  const locations = async () => ({
+    primary: await new SessionService(PRIMARY_CWD).getSessionLocation(
+      sessionId,
+    ),
+    secondary: await new SessionService(SECONDARY_CWD).getSessionLocation(
+      sessionId,
+    ),
+  });
+
+  it('moves a secondary session into the primary workspace', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ sessionId, workspaceCwd: PRIMARY_CWD });
+      expect(secondaryBridge.closeCalls).toEqual([sessionId]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: 'active',
+        secondary: undefined,
+      });
+    });
+  });
+
+  it('moves a legacy transcript under its stored spelling', async () => {
+    await withRuntimeDir(async () => {
+      const storedId = sessionId.toUpperCase();
+      await writeSecondarySession(storedId);
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(200);
+      expect(secondaryBridge.closeCalls).toEqual([sessionId]);
+      await expect(
+        new SessionService(PRIMARY_CWD).findSessionIdIgnoringCase(sessionId),
+      ).resolves.toBe(storedId);
+      await expect(
+        new SessionService(SECONDARY_CWD).findSessionIdIgnoringCase(sessionId),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  it('refuses a busy live session and leaves storage untouched', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
+      });
+      vi.spyOn(secondaryBridge, 'closeSession').mockRejectedValue(
+        new SessionBusyError(sessionId),
+      );
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('session_busy');
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it.each([
+    ['a live channel session without persisted source metadata', true],
+    ['a cold persisted channel session', false],
+  ])('refuses %s before closing it', async (_label, live) => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession(sessionId, live ? undefined : 'channel');
+      const sourceTranscript = new SessionService(
+        SECONDARY_CWD,
+      ).getSessionTranscriptPath(sessionId);
+      const targetTranscript = new SessionService(
+        PRIMARY_CWD,
+      ).getSessionTranscriptPath(sessionId);
+      const original = await fsp.readFile(sourceTranscript);
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: live
+          ? [makeSummary(sessionId, SECONDARY_CWD, { sourceType: 'channel' })]
+          : [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'session_move_unsupported',
+        reason: 'channel',
+        sessionId,
+      });
+      expect(secondaryBridge.closeCalls).toEqual([]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(fsp.readFile(sourceTranscript)).resolves.toEqual(original);
+      await expect(fsp.stat(targetTranscript)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+  });
+
+  it.each([
+    ['the source workspace', SECONDARY_CWD, 400, 'invalid_target'],
+    ['an unregistered workspace', UNKNOWN_CWD, 400, 'workspace_mismatch'],
+  ])('rejects %s as the target', async (_label, targetCwd, status, code) => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd });
+
+      expect(response.status).toBe(status);
+      expect(response.body.code).toBe(code);
+      expect(secondaryBridge.closeCalls).toEqual([]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it('rejects an unregistered target even with only the primary workspace', async () => {
+    const primaryBridge = makeBridge(PRIMARY_CWD, []);
+    const workspaceRegistry = createWorkspaceRegistry([
+      makeRuntime({
+        workspaceId: 'primary-id',
+        workspaceCwd: PRIMARY_CWD,
+        primary: true,
+        trusted: true,
+        bridge: primaryBridge,
+      }),
+    ]);
+    const app = createServeApp(
+      { ...baseOpts, workspace: PRIMARY_CWD },
+      undefined,
+      { workspaceRegistry, daemonEnv: {} },
+    );
+
+    const response = await request(app)
+      .post(`/session/${sessionId}/move`)
+      .set('Host', host())
+      .send({ targetCwd: UNKNOWN_CWD });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('workspace_mismatch');
+    expect(primaryBridge.closeCalls).toEqual([]);
+  });
+
+  it('rejects a cold Conversations source without bootstrapping its runtime', async () => {
+    const conversationCwd = path.join(UNKNOWN_CWD, '.conversations');
+    const checkLegacyConversationOwner = vi.fn(async () => {
+      throw new Error('The move must not start the Conversations runtime');
+    });
+    const { app, registry } = makeHarness({
+      liveConversationWorkspace: {
+        rootPath: conversationCwd,
+      } as ConversationWorkspace,
+      checkLegacyConversationOwner,
+    });
+    const lifecycle = getServeAppLifecycle(app);
+    const server = createServer(app);
+    lifecycle.bindServer(server);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+
+      const response = await request(server)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: conversationCwd, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'unsupported_action',
+        sessionId,
+      });
+      expect(checkLegacyConversationOwner).not.toHaveBeenCalled();
+      expect(
+        registry.getManagedEntryByWorkspaceCwd(conversationCwd),
+      ).toBeUndefined();
+    } finally {
+      await lifecycle.close();
+    }
+  });
+
+  it('rejects an untrusted primary target without touching the source', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, secondaryBridge } = makeHarness({
+        primaryTrusted: false,
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe('untrusted_workspace');
+      expect(secondaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it('rejects an untrusted target without touching the source', async () => {
+    await withRuntimeDir(async () => {
+      await writeStoredSession({
+        sessionId,
+        cwd: PRIMARY_CWD,
+        timestamp: '2026-11-30T00:00:00.000Z',
+        prompt: 'stay here',
+        mtime: new Date('2026-11-30T00:00:00.000Z'),
+      });
+      const { app, primaryBridge } = makeHarness({
+        secondaryTrusted: false,
+        primarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ targetCwd: SECONDARY_CWD });
+
+      expect(response.body.code).toBe('untrusted_workspace');
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: 'active',
+        secondary: undefined,
+      });
+    });
   });
 });
