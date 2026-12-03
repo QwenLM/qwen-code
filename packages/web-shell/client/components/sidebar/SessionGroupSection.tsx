@@ -92,6 +92,8 @@ export function SessionGroupSection({
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const visibleCount = controlledVisibleCount ?? internalVisibleCount;
+  const controlledVisibleCountRef = useRef(controlledVisibleCount);
+  controlledVisibleCountRef.current = controlledVisibleCount;
   const onVisibleCountChangeRef = useRef(onVisibleCountChange);
   onVisibleCountChangeRef.current = onVisibleCountChange;
   const setVisibleCount = (updater: (count: number) => number) => {
@@ -110,6 +112,17 @@ export function SessionGroupSection({
       }
     }
   }, [controlledVisibleCount, expanded]);
+  useEffect(
+    () => () => {
+      if (
+        controlledVisibleCountRef.current !== undefined &&
+        controlledVisibleCountRef.current !== SIDEBAR_SESSION_PREVIEW_LIMIT
+      ) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    },
+    [],
+  );
   const previewLimited = limitSessions && total > visibleCount;
   const colorClass = color?.startsWith('#')
     ? styles.groupColorCustom

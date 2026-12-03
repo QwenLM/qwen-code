@@ -788,8 +788,10 @@ describe('sidebar session selection', () => {
   it('requires confirmation and idle guard before bulk deleting sessions', async () => {
     const onSessionsDeleted = vi.fn();
     const invalidate = vi.fn();
-    const captureSessionDeletion = vi.fn(() => invalidate);
-    generatedUiOwner = { captureSessionDeletion };
+    const captureSessionDeletion = vi.fn(
+      (_workspaceCwd?: string) => invalidate,
+    );
+    generatedUiOwner = deletionOwner(captureSessionDeletion);
     await enterSelection();
     expect(action('Delete').disabled).toBe(true);
     act(() => click(selection('First session')));
@@ -979,9 +981,9 @@ describe('sidebar session selection', () => {
   it('routes bulk deletes across workspaces and chunks batches at 100 sessions', async () => {
     const { deleteSessionsData: secondaryDelete, props } =
       secondaryDeletion(false);
-    const captureSessionDeletion = vi.fn(() => vi.fn());
-    generatedUiOwner = { captureSessionDeletion };
-    connection.capabilities!.features.push(
+    const captureSessionDeletion = vi.fn((_workspaceCwd?: string) => vi.fn());
+    generatedUiOwner = deletionOwner(captureSessionDeletion);
+    connection.capabilities!.features!.push(
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
@@ -1029,7 +1031,7 @@ describe('sidebar session selection', () => {
 
   it('selects and deselects only currently visible sessions per workspace', async () => {
     const { props } = secondaryDeletion(false);
-    connection.capabilities!.features.push(
+    connection.capabilities!.features!.push(
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
@@ -1204,7 +1206,7 @@ describe('sidebar session selection', () => {
   it('stops deleting subsequent workspaces when selection context changes mid-batch', async () => {
     const { deleteSessionsData: secondaryDelete, props } =
       secondaryDeletion(false);
-    connection.capabilities!.features.push(
+    connection.capabilities!.features!.push(
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
@@ -1408,7 +1410,7 @@ describe('sidebar session selection', () => {
     );
 
     // 4. Cross-batch bookkeeping (105 rows: batch 1 has 1 error, batch 2 succeeds -> only 1 stays selected).
-    connection.sessionId = undefined;
+    connection.sessionId = null;
     onError.mockClear();
     const many = Array.from({ length: 105 }, (_, index) =>
       makeSession(`cb-${index}`, { displayName: `CrossBatch ${index}` }),

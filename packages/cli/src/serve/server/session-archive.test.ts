@@ -2104,6 +2104,38 @@ describe('deleteDaemonSessions', () => {
     );
   });
 
+  it('deletes an idle session while preserving a busy sibling in the same requireIdle batch', async () => {
+    const idleId = '550e8400-e29b-41d4-a716-446655440174';
+    const busyId = '550e8400-e29b-41d4-a716-446655440175';
+    writeSessionFile(workspaceDir, idleId, 'active');
+    writeSessionFile(workspaceDir, busyId, 'active');
+    const closeSession = vi.fn().mockImplementation(async (id: string) => {
+      if (id === busyId) throw new SessionBusyError(busyId);
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [idleId, busyId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [idleId],
+      notFound: [],
+      errors: [{ sessionId: busyId, error: expect.stringContaining(busyId) }],
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledExactlyOnceWith(idleId);
+    expect(fs.existsSync(sessionPath(workspaceDir, idleId, 'active'))).toBe(
+      false,
+    );
+    expect(fs.existsSync(sessionPath(workspaceDir, busyId, 'active'))).toBe(
+      true,
+    );
+  });
+
   it('removes a scheduled task bound to the deleted session', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440070';
     writeSessionFile(workspaceDir, sessionId, 'active');

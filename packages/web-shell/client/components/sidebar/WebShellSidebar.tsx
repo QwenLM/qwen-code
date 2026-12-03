@@ -8071,21 +8071,30 @@ export function WebShellSidebar({
         body: <div className={styles.notice}>{t('sidebar.noSessions')}</div>,
       };
     }
+    const resolveSectionPreview = (
+      sectionId: string,
+      sectionSessions: readonly DaemonSessionSummary[],
+      visible: DaemonSessionSummary[],
+    ) => {
+      const tree = buildSessionTreeRows(sectionSessions);
+      const expanded = !collapsedSessionSectionIds.has(sectionId);
+      const limitSection = !editingSessionBeyondPreview(sectionSessions);
+      const visibleCount =
+        primaryGroupVisibleCounts.get(sectionId) ??
+        SIDEBAR_SESSION_PREVIEW_LIMIT;
+      if (expanded) {
+        const rows = limitSection
+          ? tree.rows.slice(0, visibleCount)
+          : tree.rows;
+        for (const row of rows) visible.push(row.session);
+      }
+      return { tree, expanded, limitSection, visibleCount };
+    };
     if (channelSessionSections) {
       const visible: DaemonSessionSummary[] = [];
       const nodes = channelSessionSections.map((section) => {
-        const tree = buildSessionTreeRows(section.sessions);
-        const expanded = !collapsedSessionSectionIds.has(section.id);
-        const limitSection = !editingSessionBeyondPreview(section.sessions);
-        const visibleCount =
-          primaryGroupVisibleCounts.get(section.id) ??
-          SIDEBAR_SESSION_PREVIEW_LIMIT;
-        if (expanded) {
-          const rows = limitSection
-            ? tree.rows.slice(0, visibleCount)
-            : tree.rows;
-          for (const row of rows) visible.push(row.session);
-        }
+        const { tree, expanded, limitSection, visibleCount } =
+          resolveSectionPreview(section.id, section.sessions, visible);
         return (
           <SessionGroupSection
             key={section.id}
@@ -8115,19 +8124,9 @@ export function WebShellSidebar({
 
     const visible: DaemonSessionSummary[] = [];
     const nodes = sessionSections.map((section) => {
-      const expanded = !collapsedSessionSectionIds.has(section.id);
       const group = section.group;
-      const tree = buildSessionTreeRows(section.sessions);
-      const limitSection = !editingSessionBeyondPreview(section.sessions);
-      const visibleCount =
-        primaryGroupVisibleCounts.get(section.id) ??
-        SIDEBAR_SESSION_PREVIEW_LIMIT;
-      if (expanded) {
-        const rows = limitSection
-          ? tree.rows.slice(0, visibleCount)
-          : tree.rows;
-        for (const row of rows) visible.push(row.session);
-      }
+      const { tree, expanded, limitSection, visibleCount } =
+        resolveSectionPreview(section.id, section.sessions, visible);
       return (
         <SessionGroupSection
           key={section.id}

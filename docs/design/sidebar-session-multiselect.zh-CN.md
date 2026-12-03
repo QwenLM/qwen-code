@@ -29,6 +29,6 @@
 
 选择不会触发导航；数量匹配去重后的选择；没有选择时操作按钮禁用。保留现有权限和工作区边界。没有待定设计问题。
 
-批量置顶串行复用现有单会话接口及乐观更新和回滚。批量归档要求 `session_archive_idle_guard` 能力；批量删除要求 `session_delete_idle_guard` 能力（`POST /sessions/delete`、`POST /workspaces/:workspace/sessions/delete` 和 `_qwen/sessions/delete` 均校验布尔型 `requireIdle`，拒绝处于运行中、状态未知、不支持状态检测或正在关闭的活跃会话，不删除其聊天记录、附件或 worktree；活跃 Live Voice 会话仍以 `409 live_session_active` 整批拒绝，请求准入时已在归档切换中的 id 以 `409 session_archiving` 整批拒绝且不删任何会话，而在准入预检之后才进入归档切换的 id 会在 `200` 响应的 `errors` 中逐条返回，调用方只需重试失败 id）。跨工作区按所属工作区执行：主工作区走主客户端的既有路由，其他可信工作区走工作区限定路由。未声明对应空闲守卫能力的旧 daemon 上，批量归档 / 批量删除按钮保持禁用。
+批量置顶串行复用现有单会话接口及乐观更新和回滚。批量归档要求 `session_archive_idle_guard` 能力；批量删除要求 `session_delete_idle_guard` 能力（`POST /sessions/delete`、`POST /workspaces/:workspace/sessions/delete` 和 `_qwen/sessions/delete` 均校验布尔型 `requireIdle`，拒绝处于运行中、状态未知、不支持状态检测或正在关闭的活跃会话，不删除其聊天记录、附件或 worktree；活跃 Live Voice 会话仍以 `409 live_session_active` 整批拒绝，请求准入时已在归档切换中的 id 整批拒绝且不删任何会话（两条 REST 路由返回 `409 session_archiving` + `Retry-After: 5`，`_qwen/sessions/delete` 返回带 `data.errorKind: "session_archiving"` 的 JSON-RPC 错误），而在准入预检之后才进入归档切换的 id 会在 `200` 响应的 `errors` 中逐条返回，调用方只需重试失败 id）。跨工作区按所属工作区执行：主工作区走主客户端的既有路由，其他可信工作区走工作区限定路由。未声明对应空闲守卫能力的旧 daemon 上，批量归档 / 批量删除按钮保持禁用。
 
 ![包含置顶和归档操作的侧栏多选](sidebar-session-multiselect.png)

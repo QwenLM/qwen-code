@@ -279,7 +279,13 @@ describe('SessionGroupSection', () => {
       SIDEBAR_SESSION_PREVIEW_LIMIT,
     );
 
+    // Unmounting an expanded controlled group resets its lifted preview count.
+    renderControlled(15, true);
+    onVisibleCountChange.mockClear();
     act(() => root.unmount());
+    expect(onVisibleCountChange).toHaveBeenCalledWith(
+      SIDEBAR_SESSION_PREVIEW_LIMIT,
+    );
     container.remove();
   });
 });

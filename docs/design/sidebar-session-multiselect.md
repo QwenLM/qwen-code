@@ -79,8 +79,10 @@ including optimistic updates and rollback. Bulk archive requires the
 validate boolean `requireIdle` and refuse live active/unknown/unsupported/closing
 sessions without deleting transcripts, attachments, or worktrees; active Live
 Voice sessions still refuse the whole batch with `409 live_session_active`, ids
-already in an archive transition at admission refuse the whole batch with
-`409 session_archiving`, and an archive that starts mid-batch after admission is
+already in an archive transition at admission refuse the whole batch without
+deleting any session (`409 session_archiving` + `Retry-After: 5` on REST, or a
+JSON-RPC error carrying `data.errorKind: "session_archiving"` on
+`_qwen/sessions/delete`), and an archive that starts mid-batch after admission is
 reported per-id in the `200` response's `errors` array so clients retry only
 failed ids). Each workspace retains
 ownership via the primary client's legacy route for the primary workspace and

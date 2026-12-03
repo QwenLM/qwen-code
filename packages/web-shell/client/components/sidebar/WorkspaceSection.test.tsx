@@ -3974,4 +3974,134 @@ describe('WorkspaceSection selectionToggle', () => {
       ),
     ).toEqual(['plain-ungrouped']);
   });
+
+  it('includes scheduled-task runs, stamps workspaceCwd, honors disabled, and clears all-unselectable selections', async () => {
+    const sessions = [
+      {
+        sessionId: 'sched-run-1',
+        displayName: 'Review PRs · 08-31 09:30',
+        sourceType: 'default',
+        sourceId: 'scheduled_task_run:task-1',
+      },
+      {
+        sessionId: 'ordinary-1',
+        displayName: 'Ordinary session',
+        sourceType: 'default',
+      },
+    ] as DaemonSessionSummary[];
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const onToggleAll = vi.fn();
+
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'default',
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+
+    const selectBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Select all sessions in repo"]',
+      )!;
+    act(() => selectBtn().click());
+    const firstSelected = onToggleAll.mock
+      .calls[0]![0] as DaemonSessionSummary[];
+    expect(firstSelected.map((s) => s.sessionId)).toEqual([
+      'sched-run-1',
+      'ordinary-1',
+    ]);
+    // Collector stamps workspace.cwd onto sessions that omit workspaceCwd (D4-2).
+    expect(
+      firstSelected.every((s) => s.workspaceCwd === trustedWorkspace.cwd),
+    ).toBe(true);
+
+    // Collapse the scheduled-task section -> only the ordinary session remains.
+    const schedHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="Review PRs"] button[aria-expanded="true"]',
+    );
+    expect(schedHeader).not.toBeNull();
+    act(() => schedHeader!.click());
+    await flush();
+    act(() => selectBtn().click());
+    expect(
+      onToggleAll.mock.calls[1]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['ordinary-1']);
+
+    // Re-expand and verify disabled toggle blocks interaction (D4-4).
+    const schedCollapsedHeader = container.querySelector<HTMLButtonElement>(
+      'section[aria-label="Review PRs"] button[aria-expanded="false"]',
+    );
+    act(() => schedCollapsedHeader!.click());
+    await flush();
+    onToggleAll.mockClear();
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'default',
+      selectionToggle: {
+        isSelectable: () => true,
+        isSelected: () => false,
+        onToggleAll,
+        disabled: true,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+    expect(selectBtn().disabled).toBe(true);
+    act(() => selectBtn().click());
+    expect(onToggleAll).not.toHaveBeenCalled();
+
+    // All visible rows unselectable, yet one is already checked -> shows
+    // Deselect all and clears that selected row (D4-5).
+    renderSection({
+      client,
+      expanded: true,
+      organizationEnabled: true,
+      sourceType: 'default',
+      selectionToggle: {
+        isSelectable: () => false,
+        isSelected: (session) => session.sessionId === 'ordinary-1',
+        onToggleAll,
+        selectAllLabel: 'Select all',
+        deselectAllLabel: 'Deselect all',
+        selectAllAriaLabel: 'Select all sessions in repo',
+        deselectAllAriaLabel: 'Deselect all sessions in repo',
+      },
+    });
+    await flush();
+    const deselectBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deselect all sessions in repo"]',
+    );
+    expect(deselectBtn).not.toBeNull();
+    act(() => deselectBtn!.click());
+    expect(onToggleAll).toHaveBeenCalledTimes(1);
+    expect(onToggleAll.mock.calls[0]![1]).toBe(false);
+    expect(
+      onToggleAll.mock.calls[0]![0].map(
+        (s: DaemonSessionSummary) => s.sessionId,
+      ),
+    ).toEqual(['ordinary-1']);
+  });
 });
