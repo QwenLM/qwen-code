@@ -215,7 +215,7 @@ describe('CodeModeOnly exposure', () => {
     expect(directRegistry.getAllToolNames()).toContain('tool_search');
   });
 
-  it('describes eager bindings in the active registry and keeps controls at top level', async () => {
+  it('describes every eager binding, defers the rest to the runtime catalog, and keeps controls at top level', async () => {
     const registry = await makeFakeConfig({
       codeModeOnly: true,
     }).createToolRegistry(undefined, { skipDiscovery: true });
@@ -243,6 +243,9 @@ describe('CodeModeOnly exposure', () => {
     );
     for (const binding of bindings) {
       const signature = describeCodeModeBinding(binding);
+      // A deferred binding is discoverable inside the runtime through
+      // ALL_TOOLS instead of being described up front, while its signature
+      // keeps the typed result shape either way (#19049).
       if (binding.deferred) {
         expect(eager).not.toContain(signature);
       } else {
@@ -255,6 +258,9 @@ describe('CodeModeOnly exposure', () => {
       );
       expect(declared).not.toContain(binding.name);
     }
+    expect(bindings.some((binding) => binding.deferred)).toBe(true);
+    expect(eager).toContain('ALL_TOOLS');
+    expect(eager).toContain('t.signature');
     for (const name of declared) {
       expect(['exec', 'direct-only']).toContain(getToolExposure(name!));
     }
