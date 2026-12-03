@@ -335,7 +335,6 @@ export function registerDaemonLinkRoutes(
     authenticated('1mb'),
     (req: Request, res: Response) => {
       const grant = res.locals['daemonLinkGrant'] as DaemonLinkGrant;
-      const secret = bearer(req);
       const input = objectBody(req);
       if (refusedVersion(res, input)) return;
       const invalid =
@@ -403,7 +402,6 @@ export function registerDaemonLinkRoutes(
       let accepted = false;
       let ended = false;
       let streamClosed = false;
-      let revoked = false;
       let resultWritten = launch.completion === 'sent';
       let sentDone = launch.completion === 'first-turn';
       let settledStatus:
@@ -444,9 +442,25 @@ export function registerDaemonLinkRoutes(
         write('error', { code, message, mayHaveStarted });
         end();
       };
+      const grantIsCurrent = () => {
+        const live = deps.authenticator.currentGrant(grant);
+        return live !== undefined && reaches(live, target);
+      };
+      const revokeStream = (mayHaveStarted: boolean) => {
+        fail('revoked', 'The daemon link grant was revoked.', mayHaveStarted);
+      };
+      const streamIsAuthorized = () => {
+        if (!accepted || ended || streamClosed) return false;
+        if (grantIsCurrent()) return true;
+        revokeStream(true);
+        return false;
+      };
+      const emit = (event: string, data: unknown) => {
+        if (streamIsAuthorized()) write(event, data);
+      };
       const finishIfDone = () => {
         if (!accepted || !resultWritten || !sentDone || !settledStatus) return;
-        write('settled', { status: settledStatus });
+        emit('settled', { status: settledStatus });
         end();
       };
       const caller = {
@@ -455,10 +469,7 @@ export function registerDaemonLinkRoutes(
           if (streamClosed) {
             throw new Error('The launch stream closed before dispatch.');
           }
-          const live = revoked
-            ? undefined
-            : deps.authenticator.currentGrant(grant);
-          if (!live || !reaches(live, target)) {
+          if (!grantIsCurrent()) {
             throw new SubSessionLaunchRefusal(
               'unauthorized',
               'A valid daemon link grant for this workspace is required.',
@@ -467,7 +478,7 @@ export function registerDaemonLinkRoutes(
           target.assertCurrent();
         },
         async deliverCompletion(notification: unknown) {
-          write('completion', { notification });
+          emit('completion', { notification });
         },
         releaseCompletionSlot() {
           sentDone = true;
@@ -484,25 +495,19 @@ export function registerDaemonLinkRoutes(
             res.setHeader('Content-Type', 'text/event-stream');
             res.setHeader('Connection', 'keep-alive');
             res.flushHeaders();
-            write('accepted', {
+            emit('accepted', {
               sessionId: task.sessionId,
               workspaceId: target.workspaceId,
               workspaceCwd: target.workspaceCwd,
               workspaceGeneration: target.workspaceGeneration,
             });
+            if (ended || streamClosed) return;
             keepalive = setInterval(() => {
+              if (!streamIsAuthorized()) return;
               if (deps.isDaemonDraining?.()) {
                 fail('draining', 'This daemon is shutting down.', true);
                 return;
               }
-              void Promise.resolve(
-                deps.authenticator.authenticate(secret),
-              ).then((live) => {
-                if (live) return;
-                revoked = true;
-                fail('revoked', 'The daemon link grant was revoked.', true);
-              });
-              if (ended || streamClosed) return;
               try {
                 res.write(': keepalive\n\n');
               } catch {
@@ -512,7 +517,7 @@ export function registerDaemonLinkRoutes(
             keepalive.unref();
           },
           waiting(waitingForInput: boolean) {
-            write('waiting', { waitingForInput });
+            emit('waiting', { waitingForInput });
           },
           settled(status: Exclude<OutgoingSubSessionStatus, 'running'>) {
             settledStatus = status;
@@ -539,7 +544,7 @@ export function registerDaemonLinkRoutes(
       target.launcher.launchForRemoteCaller(info, caller).then(
         (result) => {
           if (launch.completion === 'first-turn') {
-            write('first_turn', {
+            emit('first_turn', {
               result: result.result ?? '',
               stopReason: result.stopReason ?? 'end_turn',
             });
@@ -551,12 +556,14 @@ export function registerDaemonLinkRoutes(
           const message =
             error instanceof Error ? error.message : String(error);
           if (accepted) {
-            const code =
+            if (
               error instanceof SubSessionLaunchRefusal &&
               error.code === 'unauthorized'
-                ? 'revoked'
-                : 'launch_failed';
-            fail(code, message, code !== 'revoked');
+            ) {
+              revokeStream(false);
+            } else if (streamIsAuthorized()) {
+              fail('launch_failed', message, true);
+            }
             return;
           }
           releaseStream();

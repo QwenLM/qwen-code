@@ -453,6 +453,64 @@ describe('POST /daemon-link/sub-sessions', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it.each(['sent', 'first-turn'] as const)(
+    'withholds an unauthorized %s result even before the keepalive',
+    async (completion) => {
+      const ctx = setup({
+        launch: async (_info, caller) => {
+          caller.report!.started({
+            id: 'child-1',
+            sessionId: 'child-1',
+            workspaceCwd: '/srv/a',
+            label: 'x',
+            byPerson: false,
+          });
+          ctx.revoke();
+          if (completion === 'sent') {
+            await caller.deliverCompletion({ displayText: 'result' } as never);
+            caller.releaseCompletionSlot!();
+          }
+          caller.report!.settled('completed');
+          return { sessionId: 'child-1', result: 'result' };
+        },
+      });
+      const res = await ctx.launch(launchBody({ completion }));
+      const frames = events(res.text);
+      expect(frames.map((frame) => frame.event)).toEqual(['accepted', 'error']);
+      expect(frames.at(-1)?.data).toMatchObject({
+        code: 'revoked',
+        mayHaveStarted: true,
+      });
+    },
+  );
+
+  it('ends with revocation instead of settled if authorization changes after the result', async () => {
+    const ctx = setup({
+      launch: async (_info, caller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'x',
+          byPerson: false,
+        });
+        await caller.deliverCompletion({ displayText: 'result' } as never);
+        ctx.revoke();
+        caller.report!.settled('completed');
+        caller.releaseCompletionSlot!();
+        return { sessionId: 'child-1' };
+      },
+    });
+    const res = await ctx.launch(launchBody({ completion: 'sent' }));
+    const frames = events(res.text);
+    expect(frames.map((frame) => frame.event)).toEqual([
+      'accepted',
+      'completion',
+      'error',
+    ]);
+    expect(frames.at(-1)?.data).toMatchObject({ code: 'revoked' });
+  });
+
   it('ends an open stream when the grant is revoked, without stopping the turn', async () => {
     let held: LinkCaller | undefined;
     const ctx = setup({

@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdirSync, renameSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import {
   createDaemonLinkGrant,
   createDaemonLinkGrantAuthenticator,
@@ -17,6 +19,13 @@ import {
 } from './daemon-link-grants.js';
 
 vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/qwen-code-core/atomicFileWrite', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/atomicFileWrite')
+    >();
+  return { ...actual, atomicWriteFileSync: vi.fn(actual.atomicWriteFileSync) };
+});
 
 let home: string;
 let filePath: string;
@@ -111,6 +120,59 @@ describe('daemon link grants', () => {
     );
     expect(await readDaemonLinkGrants(filePath)).toHaveLength(2);
   });
+
+  it('can write after recovering an abandoned lock', async () => {
+    const lockPath = `${filePath}.lock`;
+    await fs.mkdir(lockPath, { recursive: true });
+    const oldTime = new Date(Date.now() - 30_000);
+    await fs.utimes(lockPath, oldTime, oldTime);
+
+    const { grant } = await createDaemonLinkGrant(filePath, 'next');
+    expect(await readDaemonLinkGrants(filePath)).toEqual([grant]);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['expired', 'replaced'] as const)(
+    'keeps the stored grants unchanged when the commit lock has %s',
+    async (lockState) => {
+      const { grant } = await createDaemonLinkGrant(filePath, 'original');
+      const actual = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/atomicFileWrite')
+      >('@qwen-code/qwen-code-core/atomicFileWrite');
+      const lockPath = `${filePath}.lock`;
+      vi.mocked(atomicWriteFileSync).mockImplementationOnce(
+        (target, value, options) => {
+          if (lockState === 'replaced') {
+            renameSync(lockPath, `${lockPath}.old`);
+            mkdirSync(lockPath);
+          }
+          actual.atomicWriteFileSync(target, value, {
+            ...options,
+            assertCanCommit: () => {
+              const now = Date.now();
+              const clock =
+                lockState === 'expired'
+                  ? vi.spyOn(Date, 'now').mockReturnValue(now + 15_000)
+                  : undefined;
+              try {
+                options?.assertCanCommit?.();
+              } finally {
+                clock?.mockRestore();
+              }
+            },
+          });
+        },
+      );
+
+      await expect(createDaemonLinkGrant(filePath, 'next')).rejects.toThrow(
+        'grant lock expired',
+      );
+      expect(await readDaemonLinkGrants(filePath)).toEqual([grant]);
+      if (lockState === 'replaced') {
+        expect((await fs.stat(lockPath)).isDirectory()).toBe(true);
+      }
+    },
+  );
 
   it('keeps grants in the selected daemon namespace under a shared home', async () => {
     const { secret } = await createDaemonLinkGrant(filePath, 'devbox');

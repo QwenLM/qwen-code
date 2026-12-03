@@ -10,12 +10,12 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import fsSync, { readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
-import { atomicWriteJSON } from '@qwen-code/qwen-code-core/atomicFileWrite';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import {
   resolveDaemonDiscoveryDir,
   type DaemonDiscoveryRecord,
@@ -43,6 +43,9 @@ interface GrantsFile {
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const WORKSPACE_ID = /^[0-9a-f]{16}$/;
+const LOCK_STALE_MS = 10_000;
+// Refresh is asynchronous, and lock mtimes can have one-second precision.
+const LOCK_HOLD_LIMIT_MS = LOCK_STALE_MS - 2_000;
 
 export function daemonLinkGrantsPath(
   daemon: Pick<DaemonDiscoveryRecord, 'port' | 'hostname' | 'primaryWorkspace'>,
@@ -102,27 +105,114 @@ export async function readDaemonLinkGrants(
   return parseGrants(text, filePath);
 }
 
-async function writeGrants(
+function writeGrants(
   filePath: string,
   grants: DaemonLinkGrant[],
-): Promise<void> {
+  assertCanCommit: () => void,
+): void {
   const file: GrantsFile = { schemaVersion: 1, grants };
-  await atomicWriteJSON(filePath, file, { mode: 0o600, forceMode: true });
+  atomicWriteFileSync(filePath, JSON.stringify(file, null, 2), {
+    mode: 0o600,
+    forceMode: true,
+    assertCanCommit,
+  });
 }
 
 async function withGrantLock<T>(
   filePath: string,
-  update: () => Promise<T>,
+  update: (assertCanCommit: () => void) => Promise<T>,
 ): Promise<T> {
   await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const lockPath = `${filePath}.lock`;
+  let acquiredAt: number | undefined;
+  let compromised: Error | undefined;
+  let owner: fsSync.Stats | undefined;
+  const sameLock = () => {
+    if (!owner) return false;
+    const current = fsSync.lstatSync(lockPath, { throwIfNoEntry: false });
+    return (
+      current?.dev === owner.dev &&
+      current.ino === owner.ino &&
+      current.birthtimeMs === owner.birthtimeMs
+    );
+  };
+  // Recheck staleness when removing an abandoned lock. A writer releasing
+  // its lock may only remove the directory it created.
+  const removeLock = (target: fsSync.PathLike) => {
+    if (acquiredAt !== undefined) {
+      if (sameLock()) {
+        fsSync.rmdirSync(target);
+        acquiredAt = undefined;
+        owner = undefined;
+      }
+      return;
+    }
+    const current = fsSync.lstatSync(target, { throwIfNoEntry: false });
+    if (!current) return;
+    if (current.mtimeMs >= Date.now() - LOCK_STALE_MS) {
+      throw Object.assign(new Error('The daemon link grant lock is held.'), {
+        code: 'ELOCKED',
+      });
+    }
+    fsSync.rmdirSync(target);
+  };
   const release = await lockfile.lock(filePath, {
     realpath: false,
+    stale: LOCK_STALE_MS,
     retries: { retries: 30, minTimeout: 10, maxTimeout: 100, factor: 1.3 },
+    onCompromised: (error) => {
+      compromised = error;
+    },
+    fs: {
+      ...fsSync,
+      mkdir(
+        target: fsSync.PathLike,
+        callback: (error: NodeJS.ErrnoException | null) => void,
+      ) {
+        const startedAt = Date.now();
+        try {
+          fsSync.mkdirSync(target);
+          acquiredAt = startedAt;
+          owner = fsSync.lstatSync(target, { throwIfNoEntry: false });
+          if (Date.now() - startedAt >= LOCK_HOLD_LIMIT_MS) {
+            owner = undefined;
+          }
+        } catch (error) {
+          callback(error as NodeJS.ErrnoException);
+          return;
+        }
+        callback(null);
+      },
+      rmdirSync: removeLock,
+      rmdir(
+        target: fsSync.PathLike,
+        callback: (error: NodeJS.ErrnoException | null) => void,
+      ) {
+        try {
+          removeLock(target);
+        } catch (error) {
+          callback(error as NodeJS.ErrnoException);
+          return;
+        }
+        callback(null);
+      },
+    },
   });
   try {
-    return await update();
+    return await update(() => {
+      if (compromised) throw compromised;
+      if (
+        acquiredAt === undefined ||
+        Date.now() - acquiredAt >= LOCK_HOLD_LIMIT_MS ||
+        !sameLock()
+      ) {
+        throw new Error(
+          'The daemon link grant lock expired. Retry the command.',
+        );
+      }
+    });
   } finally {
-    await release();
+    if (!compromised) await release();
   }
 }
 
@@ -156,14 +246,14 @@ export async function createDaemonLinkGrant(
     ...(scope.length > 0 ? { workspaces: scope } : {}),
     createdAt: new Date().toISOString(),
   };
-  await withGrantLock(filePath, async () => {
+  await withGrantLock(filePath, async (assertCanCommit) => {
     const grants = await readDaemonLinkGrants(filePath);
     if (grants.some((existing) => existing.label === label)) {
       throw new Error(
         `A grant labelled "${label}" already exists. Revoke it first.`,
       );
     }
-    await writeGrants(filePath, [...grants, grant]);
+    writeGrants(filePath, [...grants, grant], assertCanCommit);
   });
   return { grant, secret };
 }
@@ -173,11 +263,11 @@ export async function revokeDaemonLinkGrant(
   filePath: string,
   label: string,
 ): Promise<boolean> {
-  return withGrantLock(filePath, async () => {
+  return withGrantLock(filePath, async (assertCanCommit) => {
     const grants = await readDaemonLinkGrants(filePath);
     const remaining = grants.filter((grant) => grant.label !== label);
     if (remaining.length === grants.length) return false;
-    await writeGrants(filePath, remaining);
+    writeGrants(filePath, remaining, assertCanCommit);
     return true;
   });
 }
