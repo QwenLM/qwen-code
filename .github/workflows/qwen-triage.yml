@@ -569,6 +569,14 @@ jobs:
             echo "Failed to post disabled-lane notice; continuing." >&2
 
   triage:
+    # Only the ECS pool has the host bridge; on the ubuntu-latest fallback a
+    # dead 172.17.0.1:7890 would turn a direct connection into a refusal on
+    # the emergency path.
+    env:
+      HTTP_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      HTTPS_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      ALL_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      NO_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_NO_PROXY || '' }}"
     needs: ['authorize']
     # TUNABLE WITHOUT A CODE CHANGE: set the repository variable in
     # Settings → Variables. Why the fallback is 60: the fixed 30 was
@@ -689,6 +697,14 @@ jobs:
     steps:
       # The job runs in a bare node container; gh/jq/git are not in the image.
       # Same toolchain step as the tmux lane.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install triage tools'
         run: |-
           set -euo pipefail
@@ -1199,7 +1215,7 @@ jobs:
               chmod +x "$proxy_bin/git"
             fi
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
           }
           configure_qwen_network
 
@@ -1939,6 +1955,11 @@ jobs:
   # AUTHOR (whose code runs) having write via the authorize job, runs read-only
   # with NO GitHub token in the agent env, and keeps credentials out of .git.
   tmux-testing:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
     if: >-
       always() &&
@@ -1996,6 +2017,14 @@ jobs:
       verdict: '${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict || steps.pr.outputs.verdict }}'
       failure_phase: '${{ steps.prepare.outputs.failure_phase }}'
     steps:
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
         run: |-
           set -euo pipefail
@@ -2351,7 +2380,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -2972,6 +3001,11 @@ jobs:
   # (and its check-runs ride the issue_comment event, which the finalize
   # workflow's `event == "pull_request"` universe structurally excludes).
   verify:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
     # Two trigger shapes, ONE authorization source. `verify_lane` is emitted by
     # authorize only after the gate for that shape passed: commenter write for
@@ -3145,6 +3179,17 @@ jobs:
       flake_summary: '${{ steps.flake.outputs.flake_summary }}'
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
     steps:
+      # Actions rejects case-insensitively duplicate job env keys. Write
+      # lowercase aliases through the environment file for apt and npm:
+      # available to every later step, but not to this bootstrap itself.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
         timeout-minutes: 10
         run: |-
@@ -3423,7 +3468,7 @@ jobs:
               if [ -z "${REVIEW_OPENAI_API_KEY:-}" ] || [ -z "${REVIEW_OPENAI_BASE_URL:-}" ] || [ -z "${OPENAI_MODEL:-}" ]; then
                 add_reason 'the model risk screen is not configured on this repository'
               else
-                screen_verdict="$(node - "$diff_file" <<'SCREEN' || echo error
+                screen_verdict="$(env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file" <<'SCREEN' || echo error
           const fs = require('node:fs');
           (async () => {
             const diff = fs.readFileSync(process.argv[2], 'utf8').slice(0, 200_000);
@@ -3778,7 +3823,29 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/jdk.tar.gz" "$temurin_url" \
+          export work temurin_url
+          if timeout -k 5 300 bash -c '
+            jdk_downloaded=false
+            for attempt in 1 2 3 4; do
+              rc=0
+              curl -fsSL --max-time 120 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                jdk_downloaded=true
+                break
+              fi
+              # 33: a hop answered the ranged request with 200, which resume can never
+              # make progress against. Drop the partial so the next attempt starts from
+              # zero — what the --retry this loop replaced did — instead of replaying the
+              # same failure four times.
+              if [ "$rc" -eq 33 ]; then
+                rm -f -- "$work/jdk.tar.gz"
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                sleep 2
+              fi
+            done
+            [ "$jdk_downloaded" = true ]
+          ' \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
             && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
@@ -5551,7 +5618,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
