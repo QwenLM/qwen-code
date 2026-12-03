@@ -53,6 +53,7 @@ afterEach(async () => {
     await new Promise((resolve) => server.close(resolve));
   }
   servers.clear();
+  vi.unstubAllEnvs();
   vi.mocked(writeStderrLineSafe).mockClear();
 });
 
@@ -864,7 +865,8 @@ describe('Hosted Harness work poll', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  it('accepts only an HTTP(S) origin, with plain HTTP on loopback alone', () => {
+  it('accepts only an HTTP(S) origin, with plain HTTP on loopback by default', () => {
+    vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', undefined);
     expect(resolveHostedHarnessWorkUrl('http://127.0.0.1:8081').href).toBe(
       'http://127.0.0.1:8081/',
     );
@@ -884,5 +886,21 @@ describe('Hosted Harness work poll', () => {
     expect(() =>
       resolveHostedHarnessWorkUrl('http://managed-agent.internal'),
     ).toThrow('must use HTTPS outside the loopback interface');
+  });
+
+  it('allows remote HTTP only with an explicit true opt-in', () => {
+    const origin = 'http://managed-agent.internal:19099';
+    for (const value of ['false', 'TRUE', '1']) {
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', value);
+      expect(() => resolveHostedHarnessWorkUrl(origin)).toThrow(
+        'must use HTTPS',
+      );
+    }
+
+    vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'true');
+    expect(resolveHostedHarnessWorkUrl(origin).origin).toBe(origin);
+    expect(() => resolveHostedHarnessWorkUrl(`${origin}/internal`)).toThrow(
+      'QWEN_MANAGED_HARNESS_WORK_URL must be an HTTP(S) origin.',
+    );
   });
 });

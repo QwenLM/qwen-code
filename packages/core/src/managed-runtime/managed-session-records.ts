@@ -1504,7 +1504,38 @@ function assertPayloadRules(
   }
 }
 
-export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
+export interface ManagedSessionEventInterner {
+  sessionKey(key: ManagedSessionKey): ManagedSessionKey;
+  subject(subject: ManagedSessionSubject): ManagedSessionSubject;
+}
+
+export function createManagedSessionEventInterner(
+  canonicalSessionKey: ManagedSessionKey,
+): ManagedSessionEventInterner {
+  const subjects = new Map<string, ManagedSessionSubject>();
+  return {
+    sessionKey(key) {
+      return managedSessionKeysEqual(key, canonicalSessionKey)
+        ? canonicalSessionKey
+        : key;
+    },
+    subject(subject) {
+      // Only activation subjects repeat across events; turn and hook_operation
+      // subjects are per-turn/per-occurrence and must not accumulate in a map.
+      if (subject.type !== 'activation') return subject;
+      const cacheKey = `${subject.scopeId}\u0000${subject.activationId}\u0000${subject.epoch}`;
+      const existing = subjects.get(cacheKey);
+      if (existing !== undefined) return existing;
+      subjects.set(cacheKey, subject);
+      return subject;
+    },
+  };
+}
+
+export function parseManagedSessionEvent(
+  value: unknown,
+  intern?: ManagedSessionEventInterner,
+): ManagedSessionEvent {
   assertJsonValue(value, 'event');
   const record = object(value, 'event');
   assertNoUnknownKeys(
@@ -1573,20 +1604,27 @@ export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
     fail(`${kind} requires event.subject to match payload.subject.`);
   }
 
+  const parsedSessionKey = assertManagedSessionKey(
+    record['sessionKey'],
+    'event.sessionKey',
+  );
+  const internedSubject =
+    subject === undefined
+      ? undefined
+      : intern
+        ? intern.subject(subject)
+        : subject;
   return {
     v: MANAGED_SESSION_FORMAT_VERSION,
     sequence,
     eventId: assertManagedSessionStableId(record['eventId'], 'event.eventId'),
-    sessionKey: assertManagedSessionKey(
-      record['sessionKey'],
-      'event.sessionKey',
-    ),
+    sessionKey: intern ? intern.sessionKey(parsedSessionKey) : parsedSessionKey,
     kind,
     occurredAt: assertManagedSessionTime(
       record['occurredAt'],
       'event.occurredAt',
     ),
-    ...(subject === undefined ? {} : { subject }),
+    ...(internedSubject === undefined ? {} : { subject: internedSubject }),
     payload,
   };
 }
