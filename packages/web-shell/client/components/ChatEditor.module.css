@@ -734,6 +734,17 @@
   -webkit-line-clamp: 1;
 }
 
+/* Real catalogs carry long names and argument hints; letting them wrap makes
+   row height unpredictable and spends the scarce keyboard-room on a second
+   line of one row. Ellipsize like desktop so every row stays one 44px target. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashCommand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .slashItem:hover,
 .slashItemActive {
   background: var(--accent);

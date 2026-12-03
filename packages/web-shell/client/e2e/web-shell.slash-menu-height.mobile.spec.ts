@@ -104,16 +104,23 @@ async function setKeyboard(page: Page, open: boolean): Promise<void> {
 }
 
 async function openSlashMenu(page: Page): Promise<void> {
-  const names = Array.from(
-    { length: SKILL_COUNT },
-    (_, i) => `height-skill-${String(i + 1).padStart(2, '0')}`,
-  );
+  const names = Array.from({ length: SKILL_COUNT }, (_, i) => {
+    const base = `height-skill-${String(i + 1).padStart(2, '0')}`;
+    // Real catalogs mix short names with long unbroken ones and long argument
+    // hints; those must not wrap into a second line on mobile.
+    return i % 5 === 2 ? `${base}-with-a-very-long-unbroken-suffix` : base;
+  });
   const scenario = createWebShellDaemonScenario({
     supportedCommands: {
-      availableCommands: names.map((name) => ({
+      availableCommands: names.map((name, i) => ({
         name,
         description: `Description for ${name} that is reasonably long.`,
-        input: { hint: '<args>' },
+        input: {
+          hint:
+            i % 5 === 2
+              ? '[en|zh-CN|zh-TW|ru|ar|fr|de|es|pt|it|ja|ko]'
+              : '<args>',
+        },
         _meta: { source: 'skill' },
       })),
       availableSkills: names,
@@ -174,6 +181,7 @@ function measure(page: Page) {
       editingRow: rect('[data-web-shell-mobile-editing-actions]')!,
       send: rect('[data-web-shell-composer-submit]')!,
       listHeight: list.clientHeight,
+      rowHeights: options.slice(0, 8).map((r) => Math.round(r.height)),
       optionCount: options.length,
       fullyVisible: options.filter(
         (r) => r.top >= listRect.top - 0.5 && r.bottom <= listRect.bottom + 0.5,
@@ -203,6 +211,9 @@ test('keyboard-open slash menu shows six rows and covers the keys row above the 
   // Send stays reachable below the panel and above the keyboard.
   expect(m.send.top).toBeGreaterThanOrEqual(m.menu.bottom);
   expect(m.send.bottom).toBeLessThanOrEqual(KEYBOARD_TOP);
+  // Long names/hints ellipsize instead of wrapping: every unselected row is
+  // exactly one 44px touch target (row 0 carries the selected description).
+  expect(m.rowHeights.slice(1).every((h) => h === 44)).toBe(true);
 
   // The covered keys are really unreachable: a tap at the hide-keyboard
   // centre lands on the panel and accepts a row instead of hiding anything.
