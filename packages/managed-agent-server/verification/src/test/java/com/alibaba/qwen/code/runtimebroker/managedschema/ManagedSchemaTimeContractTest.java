@@ -57,7 +57,8 @@ class ManagedSchemaTimeContractTest {
             "ma_client_files_binding=expires_at,gmt_create,gmt_modified",
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
             "ma_terminal_ticket=expires_at,gmt_create",
-            "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified");
+            "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified",
+            "ma_harness_contract=lease_until,gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -83,7 +84,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(96, count);
+        assertEquals(99, count);
         assertAll(checks);
     }
 
