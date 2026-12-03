@@ -37,7 +37,7 @@ context 和子进程。extension 跳过嵌套类 context，且不会在测试方
 ## CI 分片
 
 SDK Java 工作流将 Hosted MySQL 分为 Workspace、Runtime 与 Session Relay、Workflow 与 Extensions
-三个 job。将清单中 35 个类的[成功基线](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
+三个 job。将最初清单中 35 个类的[成功基线](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
 记录用于回放，估算这三组的 Failsafe 执行时间分别约为 41、38 和 43 分钟。估算未计入 job 初始化、排队和附加门禁。
 
 每个 job 都校验分片清单将每个 Hosted IT 源文件恰好分配一次。报告检查脚本先生成精确到类的
