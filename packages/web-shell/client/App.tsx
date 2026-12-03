@@ -26252,9 +26252,12 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [text, images, files, commit, metadata] = args;
+      const submitSessionId = connectionRef.current.sessionId;
       const commitAndClear = commit
         ? () => {
-            clearFollowup();
+            if (connectionRef.current.sessionId === submitSessionId) {
+              clearFollowup();
+            }
             commit();
           }
         : undefined;

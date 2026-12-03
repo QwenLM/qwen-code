@@ -1395,6 +1395,7 @@
 }
 
 .followupChips {
+  flex-shrink: 0;
   padding: 8px 0 2px;
 }
 

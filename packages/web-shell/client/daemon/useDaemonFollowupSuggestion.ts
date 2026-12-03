@@ -28,6 +28,7 @@ import type { DaemonMessage } from '../adapters/messageTypes.js';
 import type { DaemonPromptSettledEvent } from './session/types.js';
 
 const MAX_FOLLOWUP_SUGGESTIONS = 3;
+const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
 
 function followupKey(text: string): string {
   return text.normalize('NFC').trim().replace(/\s+/g, ' ');
@@ -45,7 +46,7 @@ function normalizeFollowupSuggestions(items: readonly string[]): string[] {
     result.push(trimmed);
     if (result.length >= MAX_FOLLOWUP_SUGGESTIONS) break;
   }
-  return result;
+  return result.length > 0 ? result : EMPTY_FOLLOWUP_SUGGESTIONS;
 }
 
 const SUGGESTION_DELAY_MS = 300;
@@ -429,19 +430,21 @@ export function useDaemonFollowupSuggestion(
   }, [controller, sessionId, store]);
 
   const followupSuggestions = useMemo(() => {
+    const rawSuggestions = rankedSuggestion?.suggestions;
     if (
       !enabled ||
+      !rawSuggestions?.length ||
       !liveTurn ||
       liveTurn.sessionId !== sessionId ||
       !messages ||
       catchingUp ||
       loadingTranscript
     )
-      return [];
+      return EMPTY_FOLLOWUP_SUGGESTIONS;
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index];
       if (message.backgroundTurn) continue;
-      if (message.role === 'user') return [];
+      if (message.role === 'user') return EMPTY_FOLLOWUP_SUGGESTIONS;
       if (
         message.role !== 'assistant' ||
         message.parentToolCallId ||
@@ -450,10 +453,10 @@ export function useDaemonFollowupSuggestion(
       )
         continue;
       if (message.promptId !== liveTurn.promptId || message.isStreaming)
-        return [];
-      return normalizeFollowupSuggestions(rankedSuggestion?.suggestions ?? []);
+        return EMPTY_FOLLOWUP_SUGGESTIONS;
+      return normalizeFollowupSuggestions(rawSuggestions);
     }
-    return [];
+    return EMPTY_FOLLOWUP_SUGGESTIONS;
   }, [
     catchingUp,
     enabled,

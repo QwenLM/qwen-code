@@ -693,9 +693,11 @@ function normalizeFollowupSuggestion(
   const rawList = event.data['suggestions'];
   const daemonPromptId = getString(event.data, 'daemonPromptId');
   const suggestions = Array.isArray(rawList)
-    ? rawList.filter(
-        (item): item is string => typeof item === 'string' && item.length > 0,
-      )
+    ? rawList
+        .filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        )
+        .slice(0, 3)
     : undefined;
   if (!suggestion && !suggestions?.length) {
     return fallbackDebug(event, base, 'malformed followup_suggestion payload');

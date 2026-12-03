@@ -6774,14 +6774,34 @@ export function useComposerCore(
           ? mobileTextRef.current
           : viewRef.current?.state.doc.toString();
       const draftAtSubmit = readDraft();
+      const submissionIdentity = composerIdentityRef.current;
       let recordedHistory = false;
       const recordHistory = () => {
         if (recordedHistory) return;
         recordedHistory = true;
-        historyActionsRef.current.push(text);
+        if (
+          composerMountedRef.current &&
+          composerIdentityRef.current.promptHistoryStorageKey ===
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          historyActionsRef.current.push(text);
+        } else {
+          pushInputHistoryEntry(
+            submissionIdentity.promptHistoryStorageKey,
+            text,
+            submissionIdentity.promptHistoryFallbackStorageKey,
+          );
+        }
       };
       const accepted = onSubmitRef.current(text, undefined, undefined, () => {
         recordHistory();
+        if (
+          !composerMountedRef.current ||
+          composerIdentityRef.current.promptHistoryStorageKey !==
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          return;
+        }
         const currentDraft = readDraft();
         if (currentDraft !== undefined && currentDraft !== draftAtSubmit) return;
         commitAccepted();

@@ -1203,6 +1203,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': 'تفعيل اقتراحات المتابعة',
   'settings.description.ui.enableFollowupSuggestions':
     'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
+  'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
+  'settings.description.ui.followupSuggestionCount':
+    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أعلى مربع الإدخال.',
   'settings.label.ui.compactMode': 'الوضع المضغوط',
   'settings.description.ui.compactMode':
     'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
