@@ -1,0 +1,168 @@
+name: P5 LOCAL Runtime mixed deployment gate
+run-name: P5 mixed gate on 4886d6c8635
+on:
+  push:
+    branches: ['diag/p5-current-kind-4886d6c8635*']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE_SHA: 4886d6c86352b429b691440539663f315203b310
+  IMAGE_RUN: '47140373128'
+  P5_SLOTS: '8'
+jobs:
+  kind:
+    name: Kind / ${{ matrix.memory }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - memory: 8Gi
+            limit_bytes: 8589934592
+          - memory: 2Gi
+            limit_bytes: 2147483648
+    env:
+      P5_JAVA_MEMORY: ${{ matrix.memory }}
+      P5_MEMORY_BYTES: ${{ matrix.limit_bytes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: QwenLM/qwen-code
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify candidate and workload inputs
+        run: |
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'P5_RESULT_DIR=%s/p5-results\nP5_KEY_FILE=%s/p5-lab-signing-key\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/p5-results"
+          git -C candidate show -s --format='%H %s' > "$RUNNER_TEMP/p5-results/candidate.txt"
+          sha256sum p5-fixture.mjs p5-k8s-run.mjs p5-oom-sampler.py p5-install.sh > "$RUNNER_TEMP/p5-results/workload-sha256.txt"
+          node --check p5-fixture.mjs
+          node --check p5-k8s-run.mjs
+          bash -n p5-install.sh
+      - name: Wait for pinned candidate images
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          until [[ "$(gh run view "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" --json status --jq .status)" == completed ]]; do
+            sleep 20
+          done
+          test "$(gh run view "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)" = success
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.IMAGE_RUN }}
+          pattern: p5-current-image-*
+          path: ${{ runner.temp }}/p5-images
+      - name: Prepare images and a disposable Kind cluster
+        run: |
+          rev="${CANDIDATE_SHA:0:11}"
+          for role in server harness; do
+            zstd -dc "$RUNNER_TEMP/p5-images/p5-current-image-$role/$role.tar.zst" | docker load
+            test "$(docker image inspect "qwen-p5-$role:$rev" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$CANDIDATE_SHA"
+          done
+          docker build --label "org.opencontainers.image.revision=$CANDIDATE_SHA" \
+            --build-arg "SERVER_IMAGE=qwen-p5-server:$rev" --build-arg "HARNESS_IMAGE=qwen-p5-harness:$rev" \
+            -f candidate/deploy/kubernetes/runtime.Dockerfile -t "qwen-p5-runtime:$rev" candidate
+          docker pull mysql:8.4.6
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/bin/kind"
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/kind" create cluster --name p5 --wait 150s --retain
+          kubectl version > "$P5_RESULT_DIR/kubernetes-version.txt"
+          kubectl create namespace p5lab
+          "$RUNNER_TEMP/bin/kind" load docker-image --name p5 "qwen-p5-harness:$rev" "qwen-p5-runtime:$rev" mysql:8.4.6
+          docker image ls --digests > "$P5_RESULT_DIR/images.txt"
+      - name: Deploy the chart with TLS and the deterministic model
+        run: bash p5-install.sh
+      - name: Validate unbound text and Workspace tool readback on the plain chart
+        run: |
+          node p5-k8s-run.mjs mixed
+          mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/smoke.json"
+      - name: Enable the TLS test relay and pin resident slots
+        run: |
+          kubectl -n p5lab set env deploy/p5 MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics
+          kubectl -n p5lab rollout status deploy/p5 --timeout=4m
+          kubectl -n p5lab set env deploy/p5-harness QWEN_MANAGED_HARNESS_WORK_URL=https://p5-fixture:8082 QWEN_HOSTED_HARNESS_MAX_SESSIONS="$P5_SLOTS"
+          kubectl -n p5lab rollout status deploy/p5-harness --timeout=4m
+          kubectl -n p5lab get pods -o wide > "$P5_RESULT_DIR/load-pods-before.txt"
+      - name: Exercise mixed load, capacity, and isolated holder faults
+        run: |
+          current="$(kubectl -n p5lab get pods -l app.kubernetes.io/component=application -o json)"
+          cid="$(jq -er '.items[0].status.containerStatuses[] | select(.name=="server") | .containerID | split("://")[1]' <<< "$current")"
+          ip="$(jq -er '.items[0].status.podIP' <<< "$current")"
+          node_pid="$(docker inspect p5-control-plane --format '{{.State.Pid}}')"
+          sudo -n nsenter --target "$node_pid" --net -- env CANDIDATE_SHA="$CANDIDATE_SHA" \
+            "$(command -v python3)" -u "$PWD/p5-oom-sampler.py" --container-id "$cid" --pod-ip "$ip" \
+            --output "$P5_RESULT_DIR" --limit-bytes "$P5_MEMORY_BYTES" > "$P5_RESULT_DIR/sampler.log" 2>&1 &
+          sampler_pid=$!
+          trap 'touch "$P5_RESULT_DIR/stop-memory-sampler"; wait "$sampler_pid" || true' EXIT
+          for _ in $(seq 1 48); do
+            [[ -f "$P5_RESULT_DIR/memory-sampler-ready" ]] && break
+            kill -0 "$sampler_pid" || { cat "$P5_RESULT_DIR/sampler.log"; exit 1; }
+            sleep .25
+          done
+          test -f "$P5_RESULT_DIR/memory-sampler-ready"
+          touch "$P5_RESULT_DIR/load-started"
+          node p5-k8s-run.mjs load
+          mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/load.json"
+      - name: Record and enforce container health before deliberate Recreate
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ ! -e "$P5_RESULT_DIR/load-started" ]]; then exit 0; fi
+          kubectl -n p5lab get pods -o json | jq '[.items[].status.containerStatuses[]]' > "$P5_RESULT_DIR/load-containers.json"
+          jq -e 'length > 0 and all(.restartCount == 0)' "$P5_RESULT_DIR/load-containers.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          root = Path(os.environ['P5_RESULT_DIR'])
+          rows = [json.loads(r) for r in (root / 'memory-series.jsonl').read_text().splitlines()]
+          result = {
+              'samples': len(rows),
+              'peak_bytes': max(r['peak_bytes'] or 0 for r in rows),
+              'oom_kills': max(r['events'].get('oom_kill', 0) for r in rows),
+              'peak_workers': max(sum(p['role'] == 'runtime-worker' for p in r['processes']) for r in rows),
+          }
+          (root / 'memory-summary.json').write_text(json.dumps(result, indent=2))
+          assert result['oom_kills'] == 0 and rows[-1]['original_java_present'], result
+          PY
+      - name: Exercise Server Recreate with active and reserved work
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ ! -e "$P5_RESULT_DIR/load-started" ]]; then exit 0; fi
+          if [[ -s "$P5_RESULT_DIR/report.json" ]]; then mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/load.json"; fi
+          node p5-k8s-run.mjs recreate
+          mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/recreate.json"
+      - name: Collect run evidence and tear down Kind
+        if: always()
+        run: |
+          if kubectl get namespace p5lab >/dev/null 2>&1; then
+            kubectl -n p5lab get events --sort-by=.lastTimestamp > "$P5_RESULT_DIR/events.txt" || true
+            kubectl -n p5lab get pods -o wide > "$P5_RESULT_DIR/pods-after.txt" || true
+            for pair in 'p5:server' 'p5-harness:harness' 'p5-fixture:model' 'p5-fixture:relay'; do
+              deploy="${pair%:*}"
+              container="${pair#*:}"
+              kubectl -n p5lab logs "deploy/$deploy" -c "$container" --all-pods --prefix --tail=500 > "$P5_RESULT_DIR/$container.log" 2>&1 || true
+            done
+            kubectl -n p5lab logs p5-mysql-0 --tail=400 > "$P5_RESULT_DIR/mysql.log" 2>&1 || true
+          fi
+          if command -v kind >/dev/null; then kind delete cluster --name p5; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p5-mixed-${{ matrix.memory }}
+          path: ${{ runner.temp }}/p5-results
+          if-no-files-found: error
+          retention-days: 7
