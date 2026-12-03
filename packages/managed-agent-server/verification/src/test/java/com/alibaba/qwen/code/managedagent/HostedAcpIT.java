@@ -48,7 +48,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end ACP v1 verification against the real packaged Hosted Harness,
@@ -203,11 +202,8 @@ class HostedAcpIT {
         workspaceChild = Files.createDirectory(workspaceRoot.resolve("child"));
         Files.setLastModifiedTime(workspaceRoot, FileTime.fromMillis(1));
 
-        int harnessPort;
-        try (var springSocket = new ServerSocket(reservePort(), 1, InetAddress.getByName("127.0.0.1"));
-                var harnessSocket = new ServerSocket(reservePort(), 1, InetAddress.getByName("127.0.0.1"))) {
+        try (var springSocket = new ServerSocket(reservePort(), 1, InetAddress.getByName("127.0.0.1"))) {
             port = springSocket.getLocalPort();
-            harnessPort = harnessSocket.getLocalPort();
         }
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         model.createContext("/v1/chat/completions", this::respondToModel);
@@ -235,7 +231,6 @@ class HostedAcpIT {
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
                 "--qwen.managed-agent.harness.approval-mode=default",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.events.poll-interval=25ms",
@@ -271,7 +266,7 @@ class HostedAcpIT {
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                         + " VALUES (?, ?, ?, 'OPERATOR')",
                 tenant, WORKSPACE_ID, ACTOR.getBytes(StandardCharsets.UTF_8));
-        startHarness(node, cli, decoy, harnessPort);
+        startHarness(node, cli, decoy);
     }
 
     private FilterRegistrationBean<Filter> authentication() {
@@ -304,9 +299,10 @@ class HostedAcpIT {
         return filter;
     }
 
-    private void startHarness(String node, Path cli, Path decoy, int harnessPort) throws Exception {
+    private void startHarness(String node, Path cli, Path decoy) throws Exception {
         Path home = Files.createDirectories(temporary.resolve("home"));
         Path config = Files.createDirectories(home.resolve(".qwen"));
+        Path healthFile = temporary.resolve("runtime").resolve("hosted-harness-health.json");
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         Map<String, Object> settings = Map.of(
                 "security", Map.of("auth", Map.of("selectedType", "openai")),
@@ -317,8 +313,8 @@ class HostedAcpIT {
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(settings));
         harnessLog = temporary.resolve("harness.log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
-                "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge",
+                "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + port,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(decoy.toFile()).redirectErrorStream(true)
@@ -335,11 +331,14 @@ class HostedAcpIT {
                 "USERPROFILE", home.toString(),
                 "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "hosted-acp-harness");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -348,14 +347,8 @@ class HostedAcpIT {
             environment.put(name, temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new AssertionError("Hosted Harness exited: " + Files.readString(harnessLog));
-            }
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort + "/capabilities"))
-                    .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
-                    HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void respondToModel(HttpExchange exchange) throws IOException {
