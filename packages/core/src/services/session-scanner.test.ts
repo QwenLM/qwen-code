@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
 import {
@@ -103,6 +105,73 @@ describe('session-scanner helper resolution', () => {
       }),
     ).toBeUndefined();
   });
+
+  it('pins Linux x86_64 and aarch64 O_NOFOLLOW constants against kernel headers', () => {
+    const rsPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../vendor/session-scan/src/qwen-session-scan.rs',
+    );
+    const source = fs.readFileSync(rsPath, 'utf8');
+    expect(source).toMatch(
+      /target_arch = "x86_64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
+    );
+    expect(source).toMatch(
+      /target_arch = "aarch64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'caches permanent exit-127 failures without poisoning transient exit-1 errors and aborts mid-flight',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-life-'));
+      try {
+        const count127 = path.join(dir, 'count127');
+        const bin127 = path.join(dir, 'fail127.sh');
+        fs.writeFileSync(
+          bin127,
+          `#!/bin/sh\necho x >> ${JSON.stringify(count127)}\nexit 127\n`,
+          { mode: 0o755 },
+        );
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin127 }),
+        ).toBeUndefined();
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin127 }),
+        ).toBeUndefined();
+        expect(
+          fs.readFileSync(count127, 'utf8').trim().split('\n'),
+        ).toHaveLength(1);
+
+        const count1 = path.join(dir, 'count1');
+        const bin1 = path.join(dir, 'fail1.sh');
+        fs.writeFileSync(
+          bin1,
+          `#!/bin/sh\necho x >> ${JSON.stringify(count1)}\nexit 1\n`,
+          { mode: 0o755 },
+        );
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin1 }),
+        ).toBeUndefined();
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin1 }),
+        ).toBeUndefined();
+        expect(fs.readFileSync(count1, 'utf8').trim().split('\n')).toHaveLength(
+          2,
+        );
+
+        const slowBin = path.join(dir, 'slow.sh');
+        fs.writeFileSync(slowBin, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+        const ac = new AbortController();
+        const reason = new Error('mid-flight-abort');
+        setTimeout(() => ac.abort(reason), 50);
+        await expect(
+          scanCatalogWithRust(dir, { binaryPath: slowBin, signal: ac.signal }),
+        ).rejects.toBe(reason);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe.skipIf(!hasLocalScanner)(
@@ -535,6 +604,156 @@ describe.skipIf(!hasLocalScanner)(
       const fallbackResult = await listWithMode(true);
       expect(fallbackResult.items).toHaveLength(1);
       expect(fallbackResult.items[0]?.sessionId).toBe(id);
+    });
+
+    it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {
+      const base = 1_760_100_000_000;
+      const ids = {
+        inlineThenText: '21111111-1111-4111-8111-111111111101',
+        escapedTitleSource: '21111111-1111-4111-8111-111111111102',
+        utf8Boundary: '21111111-1111-4111-8111-111111111103',
+        deepNested: '21111111-1111-4111-8111-111111111104',
+        bomPrefix: '21111111-1111-4111-8111-111111111105',
+        crOnly: '21111111-1111-4111-8111-111111111106',
+        nulAndLineSep: '21111111-1111-4111-8111-111111111107',
+        dirSession: '21111111-1111-4111-8111-111111111108',
+        fifoSession: '21111111-1111-4111-8111-111111111109',
+      };
+
+      // Non-text first part followed by text part
+      writeSession(
+        ids.inlineThenText,
+        `${makeLine(ids.inlineThenText, 'user', {
+          message: {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: 'AA==' } },
+              { text: 'from part 1' },
+            ],
+          },
+        })}\n`,
+        base + 1_000,
+      );
+
+      // Escaped `"titleSource":"auto"` inside customTitle value
+      writeSession(
+        ids.escapedTitleSource,
+        `${makeLine(ids.escapedTitleSource, 'user', {
+          message: { role: 'user', parts: [{ text: 'escaped title' }] },
+        })}\n${makeLine(ids.escapedTitleSource, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'say "titleSource":"auto"',
+            titleSource: 'manual',
+          },
+        })}\n`,
+        base + 2_000,
+      );
+
+      // Multi-byte UTF-8 CJK character straddling byte 65535..65537
+      const l0 = makeLine(ids.utf8Boundary, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'default' },
+      });
+      const l1 = makeLine(ids.utf8Boundary, 'user', {
+        message: { role: 'user', parts: [{ text: 'utf8 boundary' }] },
+      });
+      const padLen = Math.max(
+        1,
+        65_535 - Buffer.byteLength(`${l0}\n${l1}\n`) - 20,
+      );
+      const l2 = makeLine(ids.utf8Boundary, 'assistant', {
+        padding: `${'a'.repeat(padLen)}${'中'.repeat(500)}`,
+      });
+      writeSession(
+        ids.utf8Boundary,
+        `${[l0, l1, l2].join('\n')}\n`,
+        base + 3_000,
+      );
+
+      // 400-deep nested array -> Rust depth guard falls back cleanly without stack overflow
+      writeSession(
+        ids.deepNested,
+        `{"type":"user","cwd":${JSON.stringify(root)},"sessionId":"${ids.deepNested}","timestamp":"2026-12-03T00:00:00.000Z","deep":${'['.repeat(400)}0${']'.repeat(400)},"message":{"role":"user","parts":[{"text":"deep ok"}]}}\n`,
+        base + 4_000,
+      );
+
+      // UTF-8 BOM prefix -> Rust falls back cleanly and matches JS
+      const bomPath = path.join(chatsDir, `${ids.bomPrefix}.jsonl`);
+      fs.writeFileSync(
+        bomPath,
+        Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(
+            `${makeLine(ids.bomPrefix, 'user', {
+              message: { role: 'user', parts: [{ text: 'bom ok' }] },
+            })}\n`,
+          ),
+        ]),
+      );
+      const bomSec = (base + 5_000) / 1000;
+      fs.utimesSync(bomPath, bomSec, bomSec);
+
+      // CR-only line endings
+      writeSession(
+        ids.crOnly,
+        `${makeLine(ids.crOnly, 'user', {
+          message: { role: 'user', parts: [{ text: 'cr only' }] },
+        })}\r${makeLine(ids.crOnly, 'assistant')}\r`,
+        base + 6_000,
+      );
+
+      // NUL byte and Unicode line/paragraph separators
+      writeSession(
+        ids.nulAndLineSep,
+        `${makeLine(ids.nulAndLineSep, 'user', {
+          message: {
+            role: 'user',
+            parts: [{ text: 'hello\u0000world\u2028line\u2029sep' }],
+          },
+        })}\n${makeLine(ids.nulAndLineSep, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 't\u0000itle\u2028x',
+            titleSource: 'manual',
+          },
+        })}\n`,
+        base + 7_000,
+      );
+
+      // Directory and FIFO pretending to be session transcripts -> skipped cleanly without hanging
+      fs.mkdirSync(path.join(chatsDir, `${ids.dirSession}.jsonl`));
+      if (process.platform !== 'win32') {
+        execFileSync('mkfifo', [
+          path.join(chatsDir, `${ids.fifoSession}.jsonl`),
+        ]);
+      }
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      expect(rustRes.items).toEqual(jsRes.items);
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.inlineThenText)?.prompt,
+      ).toBe('from part 1');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.escapedTitleSource)
+          ?.titleSource,
+      ).toBe('manual');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.utf8Boundary)?.prompt,
+      ).toBe('utf8 boundary');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.deepNested)?.prompt,
+      ).toBe('deep ok');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.bomPrefix)?.prompt,
+      ).toBe('bom ok');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.crOnly)?.prompt,
+      ).toBe('cr only');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.nulAndLineSep)?.prompt,
+      ).toBe('hello\u0000world\u2028line\u2029sep');
     });
   },
 );

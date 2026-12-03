@@ -300,13 +300,19 @@ export class PersistedSessionListCache {
   private ensureWatcher(key: string, slot: CacheSlot, dir: string): void {
     if (slot.watcher?.dir === dir) return;
     this.closeWatcher(slot);
+    const dirBasename = path.basename(dir);
     let watcherEntry: SlotWatcher | undefined;
     let revokedBeforeAttach = false;
     try {
       const handle = this.watchDirectory(
         dir,
         (filename) => {
-          if (!this.shouldInvalidateFilename(filename)) return;
+          if (
+            filename !== dirBasename &&
+            !this.shouldInvalidateFilename(filename)
+          ) {
+            return;
+          }
           if (watcherEntry === undefined) {
             revokedBeforeAttach = true;
             this.invalidateSlot(key, slot);

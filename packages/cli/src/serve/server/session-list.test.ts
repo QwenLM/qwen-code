@@ -1975,4 +1975,78 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       baseBranch: 'main',
     });
   });
+
+  it('wires the 30s watched catalog cache and invalidates via real fs.watch on external writes', async () => {
+    const firstId = '00000000-0000-4000-8000-000000000101';
+    const secondId = '00000000-0000-4000-8000-000000000102';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const writeTranscript = async (sessionId: string, text: string) => {
+      await fs.writeFile(
+        path.join(chats, `${sessionId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${sessionId}-user`,
+          parentUuid: null,
+          sessionId,
+          timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+    };
+    await writeTranscript(firstId, 'initial cached session');
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([firstId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
+      // must still hit the 30s watched cache and avoid rescanning disk.
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions.map((s) => s.sessionId)).toEqual([firstId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // An external transcript write in chats/ must invalidate the watched
+      // slot immediately so the next call rescans and returns both sessions.
+      await writeTranscript(secondId, 'externally added session');
+      await vi.waitFor(
+        async () => {
+          const refreshed = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized' },
+            { runtimeBaseDir },
+          );
+          expect(refreshed.sessions.map((s) => s.sessionId)).toContain(
+            secondId,
+          );
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });

@@ -192,8 +192,18 @@ function runSessionScanner(
             reject(signal.reason);
             return;
           }
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOEXEC') {
+          const code = (error as NodeJS.ErrnoException).code as
+            | string
+            | number
+            | undefined;
+          if (
+            code === 'ENOENT' ||
+            code === 'EACCES' ||
+            code === 'ENOEXEC' ||
+            code === 'EPERM' ||
+            code === 126 ||
+            code === 127
+          ) {
             failedBinaryPaths.add(binary);
           }
           resolve(undefined);

@@ -741,6 +741,27 @@ describe('PersistedSessionListCache', () => {
           },
           { timeout: 3_000 },
         );
+
+        // Renaming the watched directory itself must also invalidate instead of
+        // stranding the watcher on an orphaned inode for 30s.
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+        const movedDir = `${tempDir}-moved`;
+        fs.renameSync(tempDir, movedDir);
+        try {
+          await vi.waitFor(
+            () => {
+              expect(
+                cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+              ).toBe('scan');
+            },
+            { timeout: 3_000 },
+          );
+        } finally {
+          fs.rmSync(movedDir, { recursive: true, force: true });
+        }
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
