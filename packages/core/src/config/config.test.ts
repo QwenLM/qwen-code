@@ -118,6 +118,8 @@ import { logGoalState, logRipgrepFallback } from '../telemetry/loggers.js';
 import { RipgrepFallbackEvent } from '../telemetry/types.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { McpClientManager } from '../tools/mcp-client-manager.js';
+import type { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import {
   applySkillSideEffects,
   collectAvailableSkillEntries,
@@ -4146,7 +4148,6 @@ describe('Server Config (config.ts)', () => {
         enabled: false,
         reason,
       });
-      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'bundled' }),
       ).toBe(false);
@@ -4158,11 +4159,43 @@ describe('Server Config (config.ts)', () => {
       expect(pending.getMcpServers()).not.toHaveProperty('generated-ui');
       const config = await ready({ bundledGeneratedUi: undefined });
       expectUnavailable(config, 'setting-disabled');
+      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       config.setMcpServers({ ordinary: { command: 'ordinary' } });
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'user' }),
       ).toBe(true);
+    });
+
+    it('reads the latest bundled Generated UI setting when startup determines availability', async () => {
+      let enabled = false;
+      const prepare = vi.fn(() => (enabled ? candidate : { enabled: false }));
+      const config = create({ bundledGeneratedUi: prepare });
+      let finishExtensions!: () => void;
+      const extensionsReady = new Promise<void>((resolve) => {
+        finishExtensions = resolve;
+      });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockReturnValueOnce(extensionsReady);
+      const initialization = config.initialize();
+      try {
+        await vi.waitFor(() =>
+          expect(refreshExtensions).toHaveBeenCalledOnce(),
+        );
+        expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
+        expect(prepare).not.toHaveBeenCalled();
+        enabled = true;
+      } finally {
+        finishExtensions();
+        await initialization;
+      }
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
     });
 
     it('stays inactive for clients that do not render MCP Apps', async () => {
@@ -4171,6 +4204,7 @@ describe('Server Config (config.ts)', () => {
         const config = create({}, false);
         await config.initialize();
         expectUnavailable(config, 'unsupported-client');
+        expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
         expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
         expect(config.getWarnings()).not.toContainEqual(
           expect.stringContaining('Generated UI'),
@@ -4236,6 +4270,241 @@ describe('Server Config (config.ts)', () => {
         await ready({ bundledGeneratedUi: settingsCandidate }),
         'setting-disabled',
       );
+    });
+
+    it('applies a reloaded setting to a session that started with it active', async () => {
+      const config = await ready();
+      const refresh = vi.spyOn(
+        config as unknown as { refreshMcpServers(): Promise<void> },
+        'refreshMcpServers',
+      );
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
+      expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('releases the bundled tool connection when disabled during startup discovery', async () => {
+      const config = create();
+      const startup = deferred();
+      const release = vi.fn();
+      const pool = {
+        getBudget: () => undefined,
+        acquire: vi.fn(async (_name: string) => {
+          await startup.promise;
+          return { on: vi.fn(), release };
+        }),
+      };
+      let manager: McpClientManager | undefined;
+      const getManager = vi
+        .spyOn(ToolRegistry.prototype, 'getMcpClientManager')
+        .mockImplementation(function (this: ToolRegistry) {
+          return (manager ??= new McpClientManager(config, this, {
+            pool: pool as unknown as McpTransportPool,
+          }));
+        });
+
+      try {
+        await config.initialize();
+        expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
+          'generated-ui',
+        ]);
+
+        const disable = config.applyGeneratedUiSetting(false);
+        startup.resolve();
+        await expect(disable).resolves.toEqual({
+          changed: true,
+          restartRequired: false,
+        });
+        expect(release).toHaveBeenCalledOnce();
+      } finally {
+        startup.resolve();
+        await config.waitForMcpReady();
+        getManager.mockRestore();
+      }
+    });
+
+    it('restores the bundled skill after scanning skill files while disabled', async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'generated-ui-'));
+      try {
+        const bundledSkillsDir = path.join(tempDir, 'bundled');
+        const projectSkillsDir = path.join(tempDir, 'project');
+        const bundledSkill = path.join(bundledSkillsDir, 'generated-ui');
+        const projectSkill = path.join(projectSkillsDir, 'example');
+        await mkdir(bundledSkill, { recursive: true });
+        await mkdir(projectSkill, { recursive: true });
+        await writeFile(
+          path.join(bundledSkill, 'SKILL.md'),
+          '---\nname: generated-ui\ndescription: Show an interactive view\n---\nWrite a card.\n',
+        );
+        const projectSkillFile = path.join(projectSkill, 'SKILL.md');
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An existing skill\n---\nExample.\n',
+        );
+
+        const { SkillManager: RealSkillManager } = await vi.importActual<
+          typeof import('../skills/skill-manager.js')
+        >('../skills/skill-manager.js');
+        vi.mocked(SkillManager).mockImplementationOnce((config) => {
+          const manager = new RealSkillManager(config);
+          vi.spyOn(manager, 'getSkillsBaseDirs').mockImplementation((level) =>
+            level === 'project' ? [projectSkillsDir] : [],
+          );
+          vi.spyOn(manager, 'startWatching').mockImplementation(() =>
+            manager.refreshCache(),
+          );
+          return manager;
+        });
+
+        const config = await ready({
+          bundledGeneratedUi: { ...candidate, skillsDir: bundledSkillsDir },
+        });
+        const manager = config.getSkillManager()!;
+        const listBundledSkillNames = async () =>
+          (await manager.listSkills({ level: 'bundled' })).map(
+            (skill) => skill.name,
+          );
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+
+        await config.applyGeneratedUiSetting(false);
+        await manager.notifyConfigChanged();
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An edited skill\n---\nExample.\n',
+        );
+        await manager.refreshCache();
+        expect(await manager.listSkills({ level: 'project' })).toContainEqual(
+          expect.objectContaining({
+            name: 'example',
+            description: 'An edited skill',
+          }),
+        );
+        expect(await listBundledSkillNames()).not.toContain('generated-ui');
+        await expect(
+          manager.loadSkillForRuntime('generated-ui', 'bundled'),
+        ).resolves.toBeNull();
+
+        await config.applyGeneratedUiSetting(true);
+        await manager.notifyConfigChanged();
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('needs a new session to turn on a feature it started without', async () => {
+      expect(create().needsGeneratedUiRestart()).toBe(false);
+      const off = create({ bundledGeneratedUi: { enabled: false } });
+      expect(off.needsGeneratedUiRestart()).toBe(false);
+      await off.initialize();
+      expect(off.needsGeneratedUiRestart()).toBe(true);
+      await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(off, 'setting-disabled');
+      await expect(off.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      const unsupported = create({}, false);
+      await unsupported.initialize();
+      await expect(unsupported.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(unsupported, 'unsupported-client');
+      // A new session would not render cards either.
+      const offElsewhere = create(
+        { bundledGeneratedUi: { enabled: false } },
+        false,
+      );
+      await offElsewhere.initialize();
+      await expect(offElsewhere.applyGeneratedUiSetting(true)).resolves.toEqual(
+        {
+          changed: false,
+          restartRequired: false,
+        },
+      );
+    });
+
+    it('requests recreation after removing a policy that blocked Generated UI at startup', async () => {
+      const config = await ready({ disabledTools: ['generated_ui_show'] });
+      expectUnavailable(config, 'policy-disabled');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      config.setDisabledTools(new Set());
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
+    });
+
+    it.each([
+      {
+        reason: 'the tool is disabled',
+        overrides: { disabledTools: ['generated_ui_show'] },
+      },
+      {
+        reason: 'a manual provider is configured',
+        overrides: { mcpServers: { 'generated-ui': { command: 'manual' } } },
+      },
+    ])('does not request recreation when $reason', async ({ overrides }) => {
+      const config = await ready({
+        ...overrides,
+        bundledGeneratedUi: { enabled: false },
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
+    });
+
+    it('requests recreation after removing a same-name MCP server that blocked Generated UI at startup', async () => {
+      const config = await ready({
+        mcpServers: { 'generated-ui': { command: 'manual' } },
+      });
+      expectUnavailable(config, 'provider-conflict');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      await config.reinitializeMcpServers({});
+      await config.applyGeneratedUiSetting(false);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(config, 'provider-conflict');
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
     });
 
     it.each([
