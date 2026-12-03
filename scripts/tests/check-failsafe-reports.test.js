@@ -200,6 +200,61 @@ describe('check-failsafe-reports', () => {
     expect(drifted.status).toBe(1);
   });
 
+  it('exempts an opt-in class only while it still carries its enabling annotation', () => {
+    // The real module name, because the exemption is keyed on it: the MySQL job
+    // never passes -Dsqlperf.enabled, so the class can never satisfy the roster.
+    const name = 'packages/managed-agent-server/verification';
+    const dir = module(
+      name,
+      ['com.example.ManagedSqlPerformanceMySqlIT', 'com.example.OrdersIT'],
+      { 'com.example.OrdersIT': [1, 0] },
+    );
+    const java = join(
+      dir,
+      'src',
+      'test',
+      'java',
+      'com',
+      'example',
+      'ManagedSqlPerformanceMySqlIT.java',
+    );
+    // The module key also carries the surefire-bound exemption, whose drift
+    // guard requires the pom binding.
+    writeFileSync(
+      join(dir, 'pom.xml'),
+      '<project><plugin><configuration><includes><include>**/ManagedAgentPackagingIT.java</include></includes></configuration></plugin><plugin><configuration><excludes><exclude>**/ManagedAgentPackagingIT.java</exclude></excludes></configuration></plugin></project>',
+    );
+    writeFileSync(
+      java,
+      '@EnabledIfSystemProperty(\n    named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+    );
+    const exempt = check('non-hosted', dir);
+    expect(exempt.output).toContain(
+      'ManagedSqlPerformanceMySqlIT runs only with -Dsqlperf.enabled=true',
+    );
+    expect(exempt.status).toBe(0);
+
+    // A passing report leaves annotation drift as the only reason to fail.
+    writeFileSync(
+      join(
+        dir,
+        'target',
+        'failsafe-reports',
+        'TEST-com.example.ManagedSqlPerformanceMySqlIT.xml',
+      ),
+      '<testsuite><properties/><testcase name="passes"/></testsuite>',
+    );
+    writeFileSync(
+      java,
+      '// @EnabledIfSystemProperty(named = "sqlperf.enabled", matches = "true")\nclass ManagedSqlPerformanceMySqlIT {}\n',
+    );
+    const drifted = check('non-hosted', dir);
+    expect(drifted.output).toContain(
+      'is listed as opt-in but no longer carries',
+    );
+    expect(drifted.status).toBe(1);
+  });
+
   it('counts the test cases failsafe folds into an outer report', () => {
     const dir = module('nested', ['com.example.OrdersIT']);
     writeFileSync(
