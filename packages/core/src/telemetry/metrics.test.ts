@@ -121,6 +121,30 @@ describe('Telemetry Metrics', () => {
     expect(mockHistogramRecordFn).toHaveBeenCalledWith(value, expected);
   };
 
+  it('registers buckets for large tool results in the unit of each histogram', () => {
+    init();
+    expect(mockCreateHistogramFn).toHaveBeenCalledWith(
+      'qwen-code.tool.result.chars',
+      expect.objectContaining({
+        unit: '{character}',
+        advice: {
+          explicitBucketBoundaries: expect.arrayContaining([
+            25_000, 200_000, 500_000,
+          ]),
+        },
+      }),
+    );
+    expect(mockCreateHistogramFn).toHaveBeenCalledWith(
+      'qwen-code.tool.result.tokens',
+      expect.objectContaining({
+        unit: '{token}',
+        advice: {
+          explicitBucketBoundaries: expect.arrayContaining([16_384, 131_072]),
+        },
+      }),
+    );
+  });
+
   it('records raw/injected size without call/session cardinality by default', () => {
     init();
     m.recordToolResultSizeMetrics(
