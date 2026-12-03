@@ -332,7 +332,7 @@ export interface DaemonArtifactChangedData {
 }
 
 /**
- * A `sent` launch the daemon reports back to `sessionId` started or settled.
+ * A launch `sessionId` made that the daemon follows started or settled.
  * A hint: re-read `GET /session/:id/tasks?includeSubSessions=true`. Fanned
  * out to every session in the caller's workspace, so filter by `sessionId`.
  */
