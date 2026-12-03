@@ -205,6 +205,7 @@ import {
   markCompressedHistory,
   isSystemReminderContent,
   wrapSystemReminder,
+  projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
 import {
@@ -3088,6 +3089,8 @@ export class LlmChat {
     currentUserContent?: Content,
     history = this.history,
   ): Content[] {
+    // Keep the stored history intact so rewinding uses the current setting.
+    history = projectBundledGeneratedUiSkill(history, this.config);
     const curatedHistory = extractCuratedHistory(
       this.config.getAutoMemoryContext?.()
         ? history

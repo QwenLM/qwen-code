@@ -453,23 +453,24 @@ describe('spawnDevProcess', () => {
 });
 
 describe('renderSpringEnv', () => {
-  it('exports the four harness wiring values Spring needs', () => {
+  it('exports the pull harness and store wiring values Spring needs', () => {
     const content = renderSpringEnv({
-      harnessPort: 4270,
       harnessToken: 'harness-token',
       capabilityDigest: VALID_DIGEST,
+      sessionStoreBindingKey: 'binding-key',
     });
     expect(content).toContain(
       `export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'`,
     );
-    expect(content).toContain(
-      `export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4270'`,
-    );
+    expect(content).not.toContain('QWEN_MANAGED_AGENT_HARNESS_BASE_URL');
     expect(content).toContain(
       `export QWEN_MANAGED_AGENT_HARNESS_TOKEN='harness-token'`,
     );
     expect(content).toContain(
       `export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='${VALID_DIGEST}'`,
+    );
+    expect(content).toContain(
+      `export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='binding-key'`,
     );
     expect(content.startsWith('#')).toBe(true);
     expect(content.endsWith('\n')).toBe(true);
@@ -566,21 +567,22 @@ describe('SERVER_PORT wiring in spring.env', () => {
 });
 
 describe('renderSpringPs1Env', () => {
-  it('emits the same four values in PowerShell syntax', () => {
+  it('emits the same pull harness and store values in PowerShell syntax', () => {
     const content = renderSpringPs1Env({
-      harnessPort: 4270,
       harnessToken: 'harness-token',
       capabilityDigest: VALID_DIGEST,
+      sessionStoreBindingKey: 'binding-key',
     });
     expect(content).toContain(`$env:QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'`);
-    expect(content).toContain(
-      `$env:QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4270'`,
-    );
+    expect(content).not.toContain('QWEN_MANAGED_AGENT_HARNESS_BASE_URL');
     expect(content).toContain(
       `$env:QWEN_MANAGED_AGENT_HARNESS_TOKEN='harness-token'`,
     );
     expect(content).toContain(
       `$env:QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='${VALID_DIGEST}'`,
+    );
+    expect(content).toContain(
+      `$env:QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='binding-key'`,
     );
     expect(content.endsWith('\n')).toBe(true);
   });
@@ -869,6 +871,8 @@ describe('buildHarnessWiring', () => {
     expect(wiring.extraEnv).toEqual({
       QWEN_SERVER_TOKEN: 'harness-token',
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: VALID_DIGEST,
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'dev-harness',
+      QWEN_MANAGED_HARNESS_WORK_URL: 'http://127.0.0.1:8080',
     });
   });
 
@@ -890,19 +894,26 @@ describe('buildHarnessWiring', () => {
     );
   });
 
-  it('renders the same harness port into argv and both base URLs', () => {
+  it('renders the harness port into argv and points the work poll at Spring', () => {
     const wiring = buildHarnessWiring({
       harnessPort: 4321,
       workspace: '/ws',
       harnessToken: 't',
       capabilityDigest: VALID_DIGEST,
+      javaUrl: 'http://127.0.0.1:18218',
     });
     expect(wiring.serveArgs).toContain('4321');
-    expect(wiring.springEnv).toContain(
-      `HARNESS_BASE_URL='http://127.0.0.1:4321'`,
+    expect(wiring.extraEnv.QWEN_HOSTED_HARNESS_INSTANCE_ID).toBe('dev-harness');
+    expect(wiring.extraEnv.QWEN_MANAGED_HARNESS_WORK_URL).toBe(
+      'http://127.0.0.1:18218',
     );
-    expect(wiring.springPs1Env).toContain(
-      `HARNESS_BASE_URL='http://127.0.0.1:4321'`,
+    expect(wiring.springEnv).not.toContain('HARNESS_BASE_URL');
+    expect(wiring.springPs1Env).not.toContain('HARNESS_BASE_URL');
+    expect(wiring.springEnv).toMatch(
+      /^export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='[0-9a-f]{64}'$/m,
+    );
+    expect(wiring.springPs1Env).toMatch(
+      /^\$env:QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='[0-9a-f]{64}'$/m,
     );
   });
 });

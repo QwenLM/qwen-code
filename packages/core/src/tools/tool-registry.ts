@@ -596,6 +596,15 @@ export class ToolRegistry {
   }
 
   private isToolAvailable(name: string): boolean {
+    const tool = this.tools.get(name);
+    // Background MCP discovery can still register the tool after a startup toggle.
+    if (
+      tool instanceof DiscoveredMCPTool &&
+      this.config.isBundledGeneratedUiServer?.(tool.serverName) &&
+      !this.config.getBundledGeneratedUiStatus().enabled
+    ) {
+      return false;
+    }
     return (
       name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
     );

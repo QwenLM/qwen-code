@@ -3357,20 +3357,47 @@ describe('loadCliConfig', () => {
     },
   );
 
-  it('does not prepare a Generated UI server for Safe mode', async () => {
-    process.argv = ['node', 'script.js', '--safe-mode'];
-    const argv = await parseArguments();
-    await loadCliConfig({ experimental: { generatedUi: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bundledGeneratedUi: {
+  it.each([false, true])(
+    'only reads the latest Generated UI startup setting for supported runtimes (Safe mode: %s)',
+    async (safeMode) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...(safeMode ? ['--safe-mode'] : []),
+      ];
+      const argv = await parseArguments();
+      const readGeneratedUiStartupSetting = vi.fn().mockReturnValue(false);
+      await loadCliConfig(
+        { experimental: { generatedUi: true } },
+        argv,
+        process.cwd(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { readGeneratedUiStartupSetting },
+      );
+      const candidate =
+        mockConfigConstructorParams.mock.lastCall?.[0].bundledGeneratedUi;
+      expect(readGeneratedUiStartupSetting).not.toHaveBeenCalled();
+      if (safeMode) {
+        expect(candidate).toEqual({
           enabled: true,
           unavailableReason: 'unsupported-runtime',
           explicit: true,
-        },
-      }),
-    );
-  });
+        });
+      } else {
+        expect(typeof candidate === 'function' && candidate(false)).toEqual({
+          enabled: false,
+        });
+        expect(readGeneratedUiStartupSetting).toHaveBeenCalledExactlyOnceWith(
+          false,
+        );
+      }
+    },
+  );
 
   it('should keep the session writer lease disabled by default', async () => {
     process.argv = ['node', 'script.js'];
