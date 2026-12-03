@@ -723,6 +723,9 @@ export class AgentCore {
         generationConfig,
         startHistory,
       );
+      if (this.promptConfig.renderedSystemPrompt !== undefined) {
+        chat.scopeInheritedSystemInstructionToModel();
+      }
       if (options?.interactive) {
         chat.enableManualPlanExitNotices();
       }
