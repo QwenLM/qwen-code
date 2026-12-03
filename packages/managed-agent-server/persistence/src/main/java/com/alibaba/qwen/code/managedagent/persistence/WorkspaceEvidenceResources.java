@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -21,7 +22,31 @@ final class WorkspaceEvidenceResources {
         String digest = digest(bytes);
         String resourceId = "workspace-proof:" + ownerKey + ":" + digest;
         String resourceRef = ManagedIdentityRefs.resourceRef(tenant, session, resourceId);
-        List<byte[]> existing = jdbc.query("SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE", (row, index) -> {
+        List<byte[]> existing = findExisting(jdbc, tenant, workspace, session, resourceId, digest, false);
+        if (existing.isEmpty()) {
+            try {
+                jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?, 'managed-workspace-proof', 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                        tenant, workspace, session, resourceId, bytes.length, digest, bytes, ownerKey);
+            } catch (DuplicateKeyException duplicate) {
+                existing = findExisting(jdbc, tenant, workspace, session, resourceId, digest, true);
+                if (existing.size() != 1 || !Arrays.equals(existing.getFirst(), bytes)) {
+                    throw new IllegalStateException("Workspace proof resource conflicts");
+                }
+            }
+        } else if (existing.size() != 1 || !Arrays.equals(existing.getFirst(), bytes)) {
+            throw new IllegalStateException("Workspace proof resource conflicts");
+        }
+        String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, ownerKey);
+        jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, workspace_id, session_id, resource_id, gmt_create) VALUES ('OPERATION_WORK', ?, 1, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ") ON DUPLICATE KEY UPDATE owner_ref = owner_ref", ownerRef, tenant, workspace, session, resourceId);
+        return resourceRef;
+    }
+
+    private static List<byte[]> findExisting(JdbcTemplate jdbc, String tenant, String workspace, String session,
+            String resourceId, String digest, boolean lock) {
+        String sql = "SELECT " + ManagedSchemaProjection.RESOURCE.columns()
+                + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
+                + (lock ? " FOR UPDATE" : "");
+        return jdbc.query(sql, (row, index) -> {
             if (!tenant.equals(row.getString("tenant_id")) || !workspace.equals(row.getString("workspace_id"))
                     || !session.equals(row.getString("session_id")) || !resourceId.equals(row.getString("resource_id"))
                     || !"managed-workspace-proof".equals(row.getString("kind")) || !"REFERENCED".equals(row.getString("state"))
@@ -30,15 +55,6 @@ final class WorkspaceEvidenceResources {
             }
             return row.getBytes("inline_bytes");
         }, tenant, session, resourceId);
-        if (existing.isEmpty()) {
-            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?, 'managed-workspace-proof', 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                    tenant, workspace, session, resourceId, bytes.length, digest, bytes, ownerKey);
-        } else if (existing.size() != 1 || !Arrays.equals(existing.getFirst(), bytes)) {
-            throw new IllegalStateException("Workspace proof resource conflicts");
-        }
-        String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, ownerKey);
-        jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, workspace_id, session_id, resource_id, gmt_create) VALUES ('OPERATION_WORK', ?, 1, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ") ON DUPLICATE KEY UPDATE owner_ref = owner_ref", ownerRef, tenant, workspace, session, resourceId);
-        return resourceRef;
     }
 
     static byte[] read(JdbcTemplate jdbc, String resourceRef, String expectedDigest) {

@@ -1521,8 +1521,10 @@ The lookup deduplicates owning Sessions by both raw value and binary identity
 before checking their records on the sweep connection.
 Publication references keep the original execution and its parents,
 including already collected publications; unreferenced siblings may be removed.
-Nonterminal children, live operation/dispatch leases and managed bindings without
-stop evidence remain retained. Binding slots and generation counters, placement
+Nonterminal children and live operation or dispatch leases prevent cleanup.
+For a managed binding in `RELEASED`, a valid drain receipt is sufficient proof
+of a physical stop. Without a drain receipt, cleanup requires both loss evidence
+and stopped-writer evidence. Binding slots and generation counters, placement
 guards, harness drains and storage fences remain durable. Successful ticks log
 scanned, skipped and deleted counts and duration; failures retry on the next tick.
 

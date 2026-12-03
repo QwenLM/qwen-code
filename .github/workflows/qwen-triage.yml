@@ -667,6 +667,7 @@ jobs:
         shell: 'bash'
     outputs:
       pr_number: '${{ steps.resolve.outputs.number }}'
+      drafts_verdict: '${{ steps.drafts.outcome }}'
     # startsWith (not contains) prevents false triggers from comments that
     # mention the phrase in quoted text or mid-sentence descriptions.
     # always() so the job still evaluates when the upstream `authorize` job is
@@ -817,6 +818,24 @@ jobs:
           # The agent reads this workspace; keep even the read-only token out
           # of .git/config.
           persist-credentials: false
+
+      # Stage the validator + guard body at the CONTAINER ROOT before the agent
+      # runs (outside the uid-1000-writable $RUNNER_TEMP and agent-owned .git).
+      # Threat model + ordering: docs/design/2026-12-02-triage-draft-guard.md.
+      - name: 'Stage triage validator'
+        id: 'validator'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          # rm -rf first: a warm-image retry must not adopt an earlier tree.
+          VDIR=/triage-validator
+          rm -rf -- "$VDIR"
+          install -d -m 0700 -o root -g root "$VDIR"
+          for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do
+            git show "${GITHUB_SHA}:.github/scripts/$f" > "$VDIR/$f"
+          done
+          chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs" "$VDIR/triage-draft-guard.sh"
+          echo "vdir=$VDIR" >> "$GITHUB_OUTPUT"
 
       - name: 'Resolve target number'
         id: 'resolve'
@@ -1565,6 +1584,69 @@ jobs:
           esac
           echo "Triage response received (${#RESPONSE} chars)."
 
+      # Drafts are the agent's only output channel to GitHub. Strip non-regular
+      # files and kill detached agent children BEFORE the draft guard validates,
+      # so the guard sees exactly what upload-artifact will carry: actions/
+      # upload-artifact FOLLOWS symlinks, and a node-planted link would exfiltrate
+      # its target into the artifact (tmux/verify rule). Upload itself is on
+      # every outcome so a timeout or a failed check still publishes what was
+      # drafted.
+      - name: 'Sanitize triage drafts'
+        id: 'sanitize'
+        if: 'always()'
+        run: |-
+          set -uo pipefail
+          # A steered agent can background children (the denylist is not a
+          # boundary), and a detached child could re-plant symlinks between
+          # the strip below and the upload — RUNNER_TEMP is shared across
+          # jobs on the host, so a followed link exfiltrates other lanes'
+          # data. Kill everything still running as the agent user FIRST
+          # (tmux/verify rule). Zombies do not count: they hold nothing open
+          # and cannot be killed, so counting them would never clear.
+          live_agent_processes() {
+            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
+          }
+          pkill -KILL -u node 2>/dev/null || true
+          for _ in 1 2 3; do
+            [ -n "$(live_agent_processes)" ] || break
+            sleep 1
+            pkill -KILL -u node 2>/dev/null || true
+          done
+          survivors="$(live_agent_processes)" || true
+          if [ -n "$survivors" ]; then
+            # Deny by default: an unkillable writer makes the draft set
+            # untrustworthy, so drop it instead of uploading a race loser.
+            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
+            printf '%s\n' "$survivors"
+            # Publish the decision so the draft guard can name it instead of
+            # misattributing the empty drop zone to a path typo or a no-op exit.
+            echo "dropped=tainted" >> "$GITHUB_OUTPUT"
+            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
+            exit 0
+          fi
+          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
+          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
+
+      # Red a green triage job whose drafts fail the publisher's contract, here
+      # not one job away in publish-triage. Runs the staged guard body after
+      # Sanitize, before Finalize; success() mirrors TRIAGE_RESULT=success.
+      # Design: docs/design/2026-12-02-triage-draft-guard.md.
+      - name: 'Verify triage drafts'
+        id: 'drafts'
+        if: 'success()'
+        shell: 'bash'
+        env:
+          NUMBER: '${{ steps.resolve.outputs.number }}'
+          # secrets.GITHUB_TOKEN spelling (not github.token): the token-isolation
+          # sweep reserves that substring for the PAT-fallback write steps.
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          VALIDATOR_DIR: '${{ steps.validator.outputs.vdir }}'
+          SANITIZE_DROPPED: '${{ steps.sanitize.outputs.dropped }}'
+          TARGET_KIND: >-
+            ${{ (github.event_name == 'pull_request_target' ||
+                 (github.event_name == 'issue_comment' && github.event.issue.pull_request)) && 'pr' || 'issue' }}
+        run: 'bash "$VALIDATOR_DIR/triage-draft-guard.sh"'
+
       # Flip the early status comment to a terminal state so a lingering
       # "running" line doesn't outlive the run. Neutral wording — the verdict
       # lives in the stage comments above; this only records that the run ended
@@ -1618,43 +1700,6 @@ jobs:
               echo "::warning::Failed to finalize triage status comment; continuing." >&2
           fi
 
-      # Drafts are the agent's only output channel to GitHub. Upload on every
-      # outcome so a timeout or a failed check still publishes what was
-      # drafted. Strip non-regular files first: actions/upload-artifact
-      # FOLLOWS symlinks, and a node-planted link would exfiltrate its target
-      # into the artifact (tmux/verify rule).
-      - name: 'Sanitize triage drafts'
-        if: 'always()'
-        run: |-
-          set -uo pipefail
-          # A steered agent can background children (the denylist is not a
-          # boundary), and a detached child could re-plant symlinks between
-          # the strip below and the upload — RUNNER_TEMP is shared across
-          # jobs on the host, so a followed link exfiltrates other lanes'
-          # data. Kill everything still running as the agent user FIRST
-          # (tmux/verify rule). Zombies do not count: they hold nothing open
-          # and cannot be killed, so counting them would never clear.
-          live_agent_processes() {
-            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
-          }
-          pkill -KILL -u node 2>/dev/null || true
-          for _ in 1 2 3; do
-            [ -n "$(live_agent_processes)" ] || break
-            sleep 1
-            pkill -KILL -u node 2>/dev/null || true
-          done
-          survivors="$(live_agent_processes)" || true
-          if [ -n "$survivors" ]; then
-            # Deny by default: an unkillable writer makes the draft set
-            # untrustworthy, so drop it instead of uploading a race loser.
-            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
-            printf '%s\n' "$survivors"
-            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
-            exit 0
-          fi
-          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
-          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
-
       - name: 'Upload triage drafts'
         if: 'always()'
         # A missing drafts dir (agent died before writing any) must not mask
@@ -1669,6 +1714,10 @@ jobs:
           path: '${{ runner.temp }}/triage-drafts/'
           retention-days: 7
           if-no-files-found: 'warn'
+          # v4 omits dot-files by default; a body named bodies/.stage-1.md is
+          # publishable, so the artifact must carry it or the publisher reds
+          # one job away from the guard that accepted it.
+          include-hidden-files: true
 
       # Restore workspace ownership while the container still runs as root so
       # the next job on this runner can check out without EACCES (the context
@@ -1677,6 +1726,10 @@ jobs:
         if: 'always()'
         run: |-
           set -uo pipefail
+          # The staged validator (root-owned 0700 at the container root) is
+          # single-use. Reclaim it on every outcome — including a skipped guard
+          # — so a retried job on a warm image never adopts an earlier tree.
+          rm -rf /triage-validator 2>/dev/null || true
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || echo "::warning::could not restore workspace write permissions"
           RUNNER_UID="$(stat -c '%u' "$RUNNER_TEMP" 2>/dev/null || stat -f '%u' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
           RUNNER_GID="$(stat -c '%g' "$RUNNER_TEMP" 2>/dev/null || stat -f '%g' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
@@ -1789,6 +1842,7 @@ jobs:
           GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}'
           NUMBER: '${{ needs.triage.outputs.pr_number || github.event.issue.number }}'
           TRIAGE_RESULT: '${{ needs.triage.result }}'
+          DRAFTS_VERDICT: '${{ needs.triage.outputs.drafts_verdict }}'
           QWEN_MAINTAINER_HANDLE: '${{ vars.QWEN_MAINTAINER_HANDLE }}'
         run: |-
           set -euo pipefail
@@ -1797,7 +1851,11 @@ jobs:
             exit 0
           fi
           if [ ! -f triage-drafts/actions.jsonl ]; then
-            if [ "${TRIAGE_RESULT:-}" = 'success' ]; then
+            # drafts_verdict=failure means the agent finished but the draft
+            # guard rejected its output — the produced-no-drafts error arm,
+            # not the early-ended warning. The warning arm stays for a guard
+            # that never ran (timeout/cancel skips it, verdict=skipped).
+            if [ "${TRIAGE_RESULT:-}" = 'success' ] || [ "${DRAFTS_VERDICT:-}" = 'failure' ]; then
               echo "::error::The triage agent succeeded but produced no drafts; nothing was published."
               exit 1
             fi
@@ -1807,6 +1865,13 @@ jobs:
           if [ "$HAS_BOT_PAT" != 'true' ]; then
             export BOT_LOGIN='github-actions[bot]'
           fi
+          # upload-artifact carries files, not empty directories: a body-less
+          # draft set (labels/close-*) downloads without bodies/, which
+          # validateDrafts lstats. Recreate it so the publisher sees the same
+          # shape the guard validated. || true: a bodies entry that is a file or
+          # symlink must reach the publisher's precise diagnosis, not die here
+          # under set -e with a bare mkdir error.
+          mkdir -p triage-drafts/bodies 2>/dev/null || true
           node .github/scripts/triage-publish.mjs \
             --drafts triage-drafts \
             --repo "$GITHUB_REPOSITORY" \
@@ -3521,49 +3586,19 @@ jobs:
               exit 0
             fi
           fi
-          # Review threads, resolved ones included, and standing change
-          # requests for the same token-free agent: a round that never sees a
-          # reviewer's Critical, or the author's claim to have fixed one, can
-          # certify a head that still carries it. Same query and shape as
-          # scripts/verify-pr-prepare.mjs; a test runs both over one set of
-          # pages. Best-effort, and absent on failure: the skill reads a
-          # missing file as unknown, never as nothing open.
+          # Snapshot PR review threads/changeRequests/reviews/comments for the
+          # token-free round (mirrors verify-pr-prepare.mjs; absent on failure).
           # shellcheck disable=SC2016 # $owner and friends are GraphQL's
           if ! gh api graphql --paginate --slurp -f owner="${GITHUB_REPOSITORY%/*}" \
               -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }' |
-            jq 'def who: {author: .author.login, association: .authorAssociation};
-              def isMaintainer:
-                .authorAssociation == "OWNER"
-                or .authorAssociation == "MEMBER"
-                or .authorAssociation == "COLLABORATOR";
-              def isObjOrNull: . == null or type == "object";
-              [.[].data.repository.pullRequest] as $p
-              | if ($p | length) == 0 or any($p[]; type != "object" or (.reviewThreads.nodes | type) != "array" or (.latestOpinionatedReviews.nodes | type) != "array" or (.reviews.nodes | type) != "array" or (.comments.nodes | type) != "array" or (all(.latestOpinionatedReviews.nodes[]; type == "object" and (.author | isObjOrNull) and (.commit | isObjOrNull)) | not) or (all(.reviews.nodes[]; type == "object" and (.author | isObjOrNull) and (.commit | isObjOrNull)) | not) or (all(.comments.nodes[]; type == "object" and (.author | isObjOrNull)) | not) or (all(.reviewThreads.nodes[]; type == "object" and (.comments.nodes | type) == "array" and all(.comments.nodes[]; type == "object" and (.author | isObjOrNull) and (.originalCommit | isObjOrNull) and (.pullRequestReview | isObjOrNull))) | not))
-                then error("malformed review state")
-                else {threads: [$p[].reviewThreads.nodes[]
-                  | {resolved: .isResolved, outdated: .isOutdated, path, line, originalLine,
-                     commentCount: .comments.totalCount,
-                     comments: [.comments.nodes[] | who + {createdAt, url,
-                       review: .pullRequestReview.url, commit: .originalCommit.oid, body}]}],
-                 changeRequests: [$p[0].latestOpinionatedReviews.nodes[]
-                  | select(.state == "CHANGES_REQUESTED")
-                  | who + {submittedAt, commit: .commit.oid, url, body}],
-                 reviewCount: $p[0].reviews.totalCount,
-                 reviewBodies: [$p[0].reviews.nodes[]
-                  | select(isMaintainer and (.body | type) == "string" and (.body | test("\\A(?:(?!\u0085)\\s|\ufeff)*\\z") | not))
-                  | who + {state, submittedAt, commit: .commit.oid, url, body}],
-                 issueCommentCount: $p[0].comments.totalCount,
-                 issueComments: [$p[0].comments.nodes[]
-                  | select((.isMinimized | not) and isMaintainer)
-                  | who + {createdAt, updatedAt, url, body}]}
-                end' \
+            jq 'def who:{author:.author.login,association:.authorAssociation}; def isMaintainer:.authorAssociation=="OWNER" or .authorAssociation=="MEMBER" or .authorAssociation=="COLLABORATOR"; def isObjOrNull:.==null or type=="object"; [.[].data.repository.pullRequest] as $p|if ($p|length)==0 or any($p[];type!="object" or (.reviewThreads.nodes|type)!="array" or (.latestOpinionatedReviews.nodes|type)!="array" or (.reviews.nodes|type)!="array" or (.comments.nodes|type)!="array" or (all(.latestOpinionatedReviews.nodes[];type=="object" and (.author|isObjOrNull) and (.commit|isObjOrNull))|not) or (all(.reviews.nodes[];type=="object" and (.author|isObjOrNull) and (.commit|isObjOrNull))|not) or (all(.comments.nodes[];type=="object" and (.author|isObjOrNull))|not) or (all(.reviewThreads.nodes[];type=="object" and (.comments.nodes|type)=="array" and all(.comments.nodes[];type=="object" and (.author|isObjOrNull) and (.originalCommit|isObjOrNull) and (.pullRequestReview|isObjOrNull)))|not)) then error("malformed review state") else {threads:[$p[].reviewThreads.nodes[]|{resolved:.isResolved,outdated:.isOutdated,path,line,originalLine,commentCount:.comments.totalCount,comments:[.comments.nodes[]|who+{createdAt,url,review:.pullRequestReview.url,commit:.originalCommit.oid,body}]}],changeRequests:[$p[0].latestOpinionatedReviews.nodes[]|select(.state=="CHANGES_REQUESTED")|who+{submittedAt,commit:.commit.oid,url,body}],reviewCount:$p[0].reviews.totalCount,reviewBodies:[$p[0].reviews.nodes[]|select(isMaintainer and (.body|type)=="string" and (.body|test("\\A(?:(?!\u0085)\\s|\ufeff)*\\z")|not))|who+{state,submittedAt,commit:.commit.oid,url,body}],issueCommentCount:$p[0].comments.totalCount,issueComments:[$p[0].comments.nodes[]|select((.isMinimized|not) and isMaintainer)|who+{createdAt,updatedAt,url,body}]} end' \
               > "$RUNNER_TEMP/verify-context/review-threads.json" ||
             [ ! -s "$RUNNER_TEMP/verify-context/review-threads.json" ]; then
             rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
             echo "::warning::Could not snapshot the PR's review threads; the round reports them as not covered."
           else
-            review_sha256="$(node -e 'const f=require("node:fs"),c=require("node:crypto"),p=process.argv[1],s=JSON.parse(f.readFileSync(p,"utf8"));if(Array.isArray(s.reviewBodies))s.reviewBodies=s.reviewBodies.filter(r=>typeof r?.body==="string"&&r.body.trim()!=="");const o=JSON.stringify(s,null,2)+"\n";f.writeFileSync(p,o);process.stdout.write(c.createHash("sha256").update(o,"utf8").digest("hex"))' "$RUNNER_TEMP/verify-context/review-threads.json" || true)"
+            review_sha256="$(node -e 'const f=require("node:fs"),c=require("node:crypto"),p=process.argv[1],o=JSON.stringify(JSON.parse(f.readFileSync(p,"utf8")),null,2)+"\n";f.writeFileSync(p,o);process.stdout.write(c.createHash("sha256").update(o,"utf8").digest("hex"))' "$RUNNER_TEMP/verify-context/review-threads.json" || true)"
             [[ "$review_sha256" =~ ^[0-9a-f]{64}$ ]] && echo "review_sha256=${review_sha256}" >> "$GITHUB_OUTPUT"
           fi
           # How far back 'Deepen history for the verify round' fetches: the
@@ -4502,6 +4537,24 @@ jobs:
           chown -R node:node "$RUNNER_TEMP/pnpm-store"
           prepare_log="$RUNNER_TEMP/verify-results/prepare.log"
 
+          # Explicit env -i allowlist for PR-controlled install/build scripts
+          # so leaked runner, Actions, or bot tokens never reach lifecycle hooks.
+          # Forward the step-level QWEN_SKIP_PREPARE knob (defaulting to 1 when
+          # invoked standalone without the step env) as the single source of truth.
+          BUILD_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+            "QWEN_SKIP_PREPARE=${QWEN_SKIP_PREPARE:-1}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy COREPACK_HOME; do
+            if [ -n "${!proxy_var:-}" ]; then
+              BUILD_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
+
           set +e
           {
             # The install can die on a race that has nothing to do with the
@@ -4524,7 +4577,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -4541,7 +4594,7 @@ jobs:
               printf '\n%s\n' "pnpm install failed with exit code ${install_status} after ${install_attempt} attempts."
             else
               printf '\n%s\n' '$ npm run build'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 npm run build
               build_status=$?
               if [ "$build_status" -ne 0 ]; then
@@ -5330,18 +5383,24 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
           JAVA_HOME=/opt/verify-java/jdk
           PATH="/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:${PATH}"
+          MVN_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "JAVA_HOME=$JAVA_HOME"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              MVN_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           run_mvn() {
             local pom="$1"
             shift
             printf '\n$ mvn -f %s %s\n' "$pom" "$*"
-            timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-              -u GITHUB_TOKEN -u GH_TOKEN \
-              HOME=/home/node \
-              USER=node \
-              JAVA_HOME="$JAVA_HOME" \
-              PATH="$PATH" \
-              LANG="${LANG:-C.UTF-8}" \
+            timeout -k 30 300 runuser -u node -- env -i "${MVN_ENV[@]}" \
               mvn --batch-mode --no-transfer-progress \
                 -Dmaven.repo.local="$repo" \
                 -f "$pom" "$@"
@@ -5361,6 +5420,19 @@ jobs:
           WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -uo pipefail
+          unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
+          PW_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              PW_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           # Download the browser binary for the Playwright package the
           # capture harness actually imports. Root `playwright` and Web
           # Shell's `@playwright/test` carry the same exact pin, and
@@ -5382,15 +5454,14 @@ jobs:
           PW_PATH="${RUNNER_TEMP:?}/pw-browsers"
           mkdir -p "$PW_PATH"
           chown node:node "$PW_PATH"
-          PW_CLI="$(runuser -u node -- node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
+          PW_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
           # The marker gates QWEN_VERIFY_CHROMIUM in the agent step, so it
           # requires BOTH halves: the system deps installed as root in the
           # tools step (which writes verify-chromium-deps-ok) AND the binary
           # download below. A binary-only success would tell the agent
           # chromium is ready when every launch still dies on a missing .so.
           if [ -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok" ] &&
-            timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+            timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}" \
               PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
               node "$PW_CLI" install chromium; then
             printf '%s' "$PW_PATH" > "${RUNNER_TEMP:?}/verify-chromium-path"
@@ -5405,15 +5476,11 @@ jobs:
             if [ ! -f /opt/verify-webkit/deps-ok ]; then
               echo "::warning::WebKit unavailable (system deps install did not succeed); WebKit checks will be reported as not covered."
             else
-              PW_WEBKIT_CLI="$(runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-                -u GITHUB_TOKEN -u GH_TOKEN \
+              PW_WEBKIT_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" \
                 node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')" || true)"
               if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then
                 echo "::warning::WebKit unavailable (could not resolve playwright through packages/web-shell's @playwright/test); WebKit checks will be reported as not covered."
-              elif timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-                -u GITHUB_TOKEN -u GH_TOKEN \
+              elif timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}" \
                 PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
                 node "$PW_WEBKIT_CLI" install webkit; then
                 printf '%s' "$PW_PATH" > /opt/verify-webkit/browser-path
@@ -5496,6 +5563,9 @@ jobs:
             done
             exit 1
           fi
+          # Drop node-owned files planted in /tmp during install/build (e.g.
+          # probe drops or decoy temp entries) before the agent starts.
+          find /tmp -mindepth 1 -maxdepth 1 -user node -exec rm -rf -- {} + 2>/dev/null || true
 
           # 2. Re-pin the verifier itself. The prepare step chowned the
           #    workspace to node, so a lifecycle script could have rewritten
@@ -5556,15 +5626,21 @@ jobs:
           # 5. Same for the upload staging dir: it is flushed before pnpm install,
           #    but the lifecycle scripts that ran since could have planted
           #    files there too, and everything in it is uploaded verbatim.
-          #    Recreate it empty (prepare.log is re-copied below if present).
-          if [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
-            cp "$RUNNER_TEMP/verify-results/prepare.log" "$RUNNER_TEMP/prepare.log.keep"
+          #    Recreate it empty (prepare.log is re-copied below only if it is
+          #    a non-symlink regular file, staged in a root-only 0700 dir).
+          prepare_keep_dir="$(mktemp -d /tmp/qwen-prepare-keep.XXXXXX)"
+          trap 'rm -rf "${prepare_keep_dir:-}" 2>/dev/null || true' EXIT
+          chmod 700 "$prepare_keep_dir"
+          if [ ! -L "$RUNNER_TEMP/verify-results" ] && [ -d "$RUNNER_TEMP/verify-results" ] && [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
+            cp -- "$RUNNER_TEMP/verify-results/prepare.log" "$prepare_keep_dir/prepare.log.keep"
           fi
           rm -rf "$RUNNER_TEMP/verify-results"
           mkdir -p "$RUNNER_TEMP/verify-results"
-          if [ -f "$RUNNER_TEMP/prepare.log.keep" ]; then
-            mv "$RUNNER_TEMP/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
+          if [ -f "$prepare_keep_dir/prepare.log.keep" ]; then
+            mv -- "$prepare_keep_dir/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
           fi
+          rm -rf "$prepare_keep_dir"
+          trap - EXIT
 
           # Bypass the runner proxy before launching qwen: the proxy cuts the
           # SSE stream to the model host, and qwen reads HTTP(S)_PROXY directly
@@ -5642,17 +5718,22 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_script proxy_nonce port_file
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
             # squatter, and qwen would take ITS chat completions — the
             # attacker would author the "verification". Defences: an
-            # EPHEMERAL port reported back through a root-owned file, a
-            # per-run nonce the health endpoint must echo, and a liveness
-            # check on the PID we started.
-            proxy_script="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.js"
-            port_file="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.port"
+            # EPHEMERAL port reported back through a root-only 0700 directory
+            # outside uid-1000-writable $RUNNER_TEMP, a per-run nonce the
+            # health endpoint must echo, and a liveness check on the PID we
+            # started.
+            proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"
+            chmod 700 "$proxy_dir"
+            OPENAI_PROXY_DIR="$proxy_dir"
+            trap '[ -n "${OPENAI_PROXY_PID:-}" ] && kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
+            proxy_script="${proxy_dir}/qwen-openai-proxy.js"
+            port_file="${proxy_dir}/qwen-openai-proxy.port"
             proxy_nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             # Bearer the agent must present. Without it the loopback relay is
             # an unauthenticated signer for the REAL model credential: any
@@ -5812,7 +5893,7 @@ jobs:
               QWEN_PROXY_NONCE="$proxy_nonce" \
               node "$proxy_script" "$port_file" &
             OPENAI_PROXY_PID=$!
-            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true' EXIT
+            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
 
             proxy_port=''
             for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -6635,20 +6716,8 @@ jobs:
             local summary="$1" file="$2" max="$3" esc truncated='' summary_html
             [ -n "$file" ] && [ -f "$file" ] || return 0
             summary_html="$(printf '%s' "$summary" | html_escape)"
-            # Escape FIRST, then cap: the cap must bound what actually lands
-            # in the comment, and escaping inflates every & < > by 4-5 bytes —
-            # a raw-side cap can push the assembled body past GitHub's 65,536
-            # char comment limit, 422 the post, and strand the "running"
-            # status comment with no report at all. head -c 400000 bounds the
-            # escaping work itself; iconv -c drops a UTF-8 sequence the byte
-            # cut split (the mandated 中文 summary makes that likely) instead
-            # of shipping a broken character.
-            # Materialize the escaped text and let `head` read the FILE, so
-            # no producer can take SIGPIPE at the cut. (Measured: the old
-            # `printf | head` chain self-healed even at ~2 MB of escaped
-            # content — the first capture already held the truncated value,
-            # so the `||` fallback re-truncated something short. Correct by
-            # accident is not a property to keep.)
+            # Escape first, materialize to a file (avoids pipe SIGPIPE), then cap
+            # on a UTF-8 char boundary so the body stays under GitHub's 65,536-char limit.
             local esc_file="${TMPDIR:-/tmp}/verify-emit-$$"
             if ! (
               set -o pipefail
@@ -6772,18 +6841,8 @@ jobs:
             printf '\n'
           }
 
-          # Host the agent's evidence images in the external assets repo and
-          # record their trusted URLs + round-relative paths so emit_report can
-          # inline referenced screenshots beside the claims (matching local
-          # `--publish`) without cross-linking colliding basenames, and
-          # emit_remaining_evidence can append any unreferenced ones below.
-          # Image bytes come from a run that executed PR code: inert but
-          # untrusted, so filenames pass a strict allowlist, count/size are
-          # capped (8 files, <2 MB each; the find predicates enforce both), and
-          # any failure degrades to a text-only comment rather than blocking
-          # the report. The VERIFY_ASSETS_UPLOADER override exists as a test
-          # seam only. $1 is the round directory the comment publishes: its
-          # images illustrate its report, never another round's.
+          # Upload evidence PNGs (<=8 files, <2 MB each, allowlisted names) from
+          # round $1 to the external assets repo; any failure degrades to text-only.
           EVIDENCE_SECTION=''
           EVIDENCE_MANIFEST=''
           EVIDENCE_SKIPPED=0
@@ -7378,18 +7437,8 @@ jobs:
                 read -r A_PASS A_FAIL A_TOTAL <<< "$ASSERT_META"
                 ASSERT_LINE="Scripted assertions: ${A_PASS} passed · ${A_FAIL} failed · ${A_TOTAL} total"
                 ASSERT_LINE_ZH="脚本断言：${A_PASS} 通过 · ${A_FAIL} 失败 · ${A_TOTAL} 总计"
-                # Existing test suites run as targeted gates are counted
-                # apart from the round's own assertions: folded in, a
-                # workspace's thousands of tests made "N scripted
-                # assertions" a measure of the repo, not of the round. Totals
-                # only, so no agent-chosen suite name reaches the body; a
-                # malformed list gets no line, and the checker refuses it.
-                # Shape rules mirror the checker's, and one shared fixture
-                # table pins the parity: a blank suite or a non-count skipped
-                # (false/null) is refused, not defaulted, and counts stop at
-                # 2^53-1, the last integer JSON literals parse to exactly.
-                # Blank means JSON whitespace only: jq's \S and JS's trim()
-                # disagree on U+0085 and U+FEFF.
+                # Targeted gate totals mirror verify-pr-check.mjs (totals only,
+                # safe integers <=2^53-1, JSON-whitespace-only blank suite check).
                 GATES_META="$(
                   jq -r 'def count: type == "number" and . >= 0 and . == floor and . <= 9007199254740991;
                          if (.gates | type) == "array" and (.gates | length) > 0
