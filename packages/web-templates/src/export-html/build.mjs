@@ -104,10 +104,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // stay 713 / 1,713 (2,235,189 / 2,236,189).
 // Main at 0155cf6e (run 46684028451) and PR #18765's merged tree (run
 // 46689967545) both measure 2,186,081 injected JS bytes with 1,930,296 CSS
-// bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
-// #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
-// byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
+// bytes. Adding the PR #18856 follow-up suggestion chip i18n keys across
+// EN/ZH-CN/ZH-TW/RU/AR and SDK normalizer/transcript fields measures 2,187,934
+// injected JS bytes on Linux CI (run 47024744859); retain the derived 713 /
+// 1,713 byte warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_187_934;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -26252,29 +26252,28 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [text, images, files, commit, metadata] = args;
-      const submitSessionId = connectionRef.current.sessionId;
-      const commitAndClear = commit
-        ? () => {
-            if (connectionRef.current.sessionId === submitSessionId) {
-              clearFollowup();
-            }
-            commit();
-          }
-        : undefined;
-      const forwardedArgs: Parameters<typeof handleEditorSubmit> = [
-        text,
-        images,
-        files,
-        commitAndClear,
-        metadata,
-      ];
-      const accepted =
+      if (
         !collaborationAvailable ||
         (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
-          ? handleEditorSubmit(...forwardedArgs)
-          : submitAgentChat(...forwardedArgs);
-      if (accepted !== false) clearFollowup();
-      return accepted;
+      ) {
+        return handleEditorSubmit(...args);
+      }
+      // `handleEditorSubmit` already clears follow-up hints via `sendPrompt`;
+      // only an `@agent` mention handled by `submitAgentChat` bypasses
+      // `sendPrompt` and relies on the deferred `commit` callback to clear.
+      if (/^@/.test(text.trim())) {
+        const submitSessionId = connectionRef.current.sessionId;
+        const commitAndClear = commit
+          ? () => {
+              if (connectionRef.current.sessionId === submitSessionId) {
+                clearFollowup();
+              }
+              commit();
+            }
+          : undefined;
+        return submitAgentChat(text, images, files, commitAndClear, metadata);
+      }
+      return submitAgentChat(...args);
     },
     [
       clearFollowup,
