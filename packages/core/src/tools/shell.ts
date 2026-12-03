@@ -7150,6 +7150,7 @@ export class ShellTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static Name: string = ToolNames.SHELL;
+  override readonly codeModeResultKind = 'shell';
 
   override get maxOutputChars(): number {
     return getShellOutputThreshold(this.config);

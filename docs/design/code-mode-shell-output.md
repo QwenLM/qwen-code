@@ -42,7 +42,7 @@ Public MCP tool results expose the server's `structuredContent` alongside the ex
 
 Several producers already format useful data as text. Examples include LSP locations, web-search sources, file-read ranges, team-task IDs and statuses, scheduled-task IDs, and generated image paths. Some agent-list, goal and memory results are already JSON text. These producers retain their common return type. UI diffs, unabridged records and private MCP App metadata have separate visibility rules.
 
-Each session derives signatures from the active tool registry and its allowlist. `exec` is the entry point. Controls such as `tool_search`, `agent`, user questions, plan and worktree transitions stay at the top level. The hidden `tool_call` router is unavailable in JavaScript. Optional tools such as directory listing are advertised only when enabled.
+Each session derives signatures from the active tool registry and its allowlist. `exec` is the entry point. The controls that stay at the top level when registered are `tool_search`, `agent`, `ask_user_question`, `structured_output`, `enter_plan_mode`, `exit_plan_mode`, `send_message`, `enter_worktree`, `exit_worktree`, `create_sub_session`, `autofix_pr`, `speak_to_user`, `wait_threads`. The hidden `tool_call` router is unavailable in JavaScript. Optional tools such as directory listing are advertised only when enabled.
 
 ## Delivery
 

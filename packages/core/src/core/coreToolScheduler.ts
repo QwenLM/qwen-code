@@ -2189,11 +2189,12 @@ export class CoreToolScheduler {
             continue;
           }
           const project = call.response.projectCodeModeResult;
+          const isNativeShell = call.tool?.codeModeResultKind === 'shell';
           if (
             call.status === 'success' ||
             (call.status === 'error' &&
               project &&
-              canonicalToolName(call.request.name) === ToolNames.SHELL &&
+              isNativeShell &&
               call.response.errorType === ToolErrorType.SHELL_EXECUTE_ERROR)
           ) {
             const output = extractCodeModeToolOutput(
@@ -2207,7 +2208,7 @@ export class CoreToolScheduler {
               name: call.request.name,
               status: 'success',
               ...codeModeResultText(
-                canonicalToolName(call.request.name),
+                isNativeShell,
                 output,
                 call.response.responseParts,
                 project,

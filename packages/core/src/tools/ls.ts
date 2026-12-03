@@ -330,6 +330,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
  */
 export class LSTool extends BaseDeclarativeTool<LSToolParams, ToolResult> {
   static readonly Name = ToolNames.LS;
+  override readonly codeModeResultKind = 'entries';
 
   constructor(private config: Config) {
     super(

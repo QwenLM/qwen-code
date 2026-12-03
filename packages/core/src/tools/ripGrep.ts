@@ -717,6 +717,7 @@ export class RipGrepTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.GREP;
+  override readonly codeModeResultKind = 'matches';
 
   override get maxOutputChars(): number {
     return 20_000;

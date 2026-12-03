@@ -71,6 +71,7 @@ export interface CodeModeToolBinding {
   jsName: string;
   description: string;
   parametersJsonSchema: unknown;
+  codeModeResultKind?: AnyDeclarativeTool['codeModeResultKind'];
   mcpOutput?: { schema: unknown };
   deferred: boolean;
 }
@@ -117,6 +118,9 @@ export function planCodeModeBindings(
       jsName,
       description: tool.description,
       parametersJsonSchema: tool.schema.parametersJsonSchema,
+      ...(tool.codeModeResultKind && {
+        codeModeResultKind: tool.codeModeResultKind,
+      }),
       ...('codeModeOutputSchema' in tool && {
         mcpOutput: { schema: tool.codeModeOutputSchema },
       }),
@@ -228,15 +232,15 @@ export function describeCodeModeBinding(binding: CodeModeToolBinding): string {
   let fields = '';
   if (binding.mcpOutput) {
     fields = `structuredContent?: ${schemaToType(binding.mcpOutput.schema)}; truncated?: boolean`;
-  } else if (binding.name === ToolNames.GLOB) {
+  } else if (binding.codeModeResultKind === 'paths') {
     fields = 'paths: string[]; truncated: boolean';
-  } else if (binding.name === ToolNames.LS) {
+  } else if (binding.codeModeResultKind === 'entries') {
     fields =
       'entries: Array<{ name: string; isDirectory: boolean }>; truncated: boolean';
-  } else if (binding.name === ToolNames.GREP) {
+  } else if (binding.codeModeResultKind === 'matches') {
     fields =
       'matches: Array<{ path: string; line: number; text: string }>; truncated: boolean';
-  } else if (binding.name === ToolNames.SHELL) {
+  } else if (binding.codeModeResultKind === 'shell') {
     fields =
       'exit_code?: number; signal?: number; task_id?: string; output_file?: string; truncated?: boolean; notices?: string[]';
   }
@@ -269,6 +273,16 @@ export function buildExecDescription(
     )
     .join('\n');
   const declarations = visibleBindings.map(describeCodeModeBinding).join('\n');
+  const globExample =
+    visibleBindings.some((binding) => binding.codeModeResultKind === 'paths') &&
+    visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE)
+      ? "Pass a glob path directly to read_file, for example: const files = await tools.glob({ pattern: '*.json' }); if (files.paths.length) text((await tools.read_file({ file_path: files.paths[0] })).output). Check truncated before assuming a search is complete.\n\n"
+      : '';
+  const shellGuidance = visibleBindings.some(
+    (binding) => binding.codeModeResultKind === 'shell',
+  )
+    ? 'For run_shell_command, output is the combined command output. Read exit_code for a completed process, including nonzero exits. Check notices for shell guidance, truncated and output_file for shortened output, and task_id for a background launch. Permissions, cancellation, timeouts and launch errors can reject the promise. For complete JSON output, use JSON.parse(result.output).\n\n'
+    : '';
 
   return `Execute JavaScript in a ${persistent ? 'session-persistent' : 'fresh'} isolated runtime and wait for it to finish.
 
@@ -292,9 +306,7 @@ Media helpers share a limit of ${CODE_MODE_MAX_MEDIA_ITEMS} items and ${CODE_MOD
 
 There is no Node.js, process, require, filesystem, network, import, console, WebAssembly, or Atomics. Static and dynamic imports are unsupported. ${persistent ? 'Cells run sequentially in one global scope with top-level await. Variables, objects and functions persist across calls. Update existing let bindings by assignment. For a retryable async function such as load(), use var result = await load(); if it fails, rerun that declaration with the same name. A failed top-level let or const initializer can leave its name unavailable for redeclaration. Use exit() for early completion; top-level return is a syntax error. Submit .reset as the entire cell to discard bindings. Cancellation, host loss or a session switch also clears the runtime.' : 'Every exec call gets a new runtime.'}
 
-${visibleBindings.some((binding) => binding.name === ToolNames.GLOB) && visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE) ? "Pass a glob path directly to read_file, for example: const files = await tools.glob({ pattern: '*.json' }); if (files.paths.length) text((await tools.read_file({ file_path: files.paths[0] })).output). Check truncated before assuming a search is complete.\n\n" : ''}For run_shell_command, output is the combined command output. Read exit_code for a completed process, including nonzero exits. Check notices for shell guidance, truncated and output_file for shortened output, and task_id for a background launch. Permissions, cancellation, timeouts and launch errors can reject the promise. For complete JSON output, use JSON.parse(result.output).
-
-type ImageContent = { type: 'image'; data: string; mimeType: string };
+${globExample}${shellGuidance}type ImageContent = { type: 'image'; data: string; mimeType: string };
 type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[] };
 ${declarations || (searchAvailable ? '// Use tool_search to discover callable tools.' : '// No ordinary tools are available in this context.')}
 

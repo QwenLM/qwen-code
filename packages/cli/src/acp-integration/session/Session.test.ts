@@ -55605,6 +55605,7 @@ describe('Session', () => {
             }),
           }),
         );
+        Object.assign(glob, { codeModeResultKind: 'paths' });
         const result = await runCode([glob], (runtime, signal) =>
           runtime.dispatch(glob.name, { pattern: '**/report.json' }, signal),
         );
@@ -55637,6 +55638,7 @@ describe('Session', () => {
               }),
             }),
           );
+          Object.assign(shell, { codeModeResultKind: 'shell' });
           const result = await runCode([shell], async (runtime, signal) => {
             const shell = await runtime.dispatch(
               core.ToolNames.SHELL,
@@ -55650,6 +55652,22 @@ describe('Session', () => {
           );
         },
       );
+
+      it('preserves ordinary output from a dynamic tool registered under the shell name', async () => {
+        const dynamic = nestedTool(
+          core.ToolNames.SHELL,
+          core.Kind.Execute,
+          async () => output('dynamic shell output'),
+        );
+        const result = await runCode([dynamic], (runtime, signal) =>
+          runtime.dispatch(dynamic.name, {}, signal),
+        );
+        const value = JSON.parse(
+          String(result.parts[0].functionResponse?.response?.['output']),
+        );
+        expect(value.output).toBe('dynamic shell output');
+        expect(value.notices).toBeUndefined();
+      });
 
       it.each(['success', 'error'] as const)(
         'records the union of overlapping Code Mode tool durations on %s',
@@ -55844,6 +55862,7 @@ describe('Session', () => {
             };
           },
         );
+        Object.assign(shell, { codeModeResultKind: 'shell' });
         const running = runCode([shell], (runtime, signal) =>
           Promise.allSettled(
             commands.map((command) =>

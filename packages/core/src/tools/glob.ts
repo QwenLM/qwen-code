@@ -391,6 +391,7 @@ class GlobToolInvocation extends BaseToolInvocation<
  */
 export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
   static readonly Name = ToolNames.GLOB;
+  override readonly codeModeResultKind = 'paths';
 
   constructor(
     private config: Config,
