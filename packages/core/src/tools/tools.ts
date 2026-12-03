@@ -7,7 +7,10 @@
 import type { ToolOutputSize } from './tool-output-size.js';
 import type { ApprovalMode } from '../config/approval-mode.js';
 import type { SubscriptionQuotaDisplay } from '../utils/subscription-quota.js';
-import type { ProjectShellReceipt } from '../code-mode/tool-call-runtime.js';
+import type {
+  CodeModeData,
+  ProjectShellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import type { FunctionDeclaration, Part, PartListUnion } from '@google/genai';
 import { ToolErrorType } from './tool-error.js';
@@ -602,6 +605,7 @@ export interface ToolArtifact {
 }
 
 export interface ToolResult {
+  codeModeData?: CodeModeData;
   /** In-process projection used only after a nested shell call settles. */
   projectCodeModeShell?: ProjectShellReceipt;
   /** Numeric size before a producer reduces its semantic result. */

@@ -276,6 +276,7 @@ import {
 import {
   extractCodeModeImageContent,
   codeModeResultText,
+  getCodeModeResultProjection,
   runWithoutToolCallRuntime,
   runWithToolCallRuntime,
   runWithToolCallSource,
@@ -2187,11 +2188,12 @@ export class CoreToolScheduler {
             resolver.reject(error);
             continue;
           }
-          const projectShell = call.response.projectCodeModeShell;
+          const project = call.response.projectCodeModeResult;
           if (
             call.status === 'success' ||
             (call.status === 'error' &&
-              projectShell &&
+              project &&
+              canonicalToolName(call.request.name) === ToolNames.SHELL &&
               call.response.errorType === ToolErrorType.SHELL_EXECUTE_ERROR)
           ) {
             const output = extractCodeModeToolOutput(
@@ -2208,7 +2210,7 @@ export class CoreToolScheduler {
                 canonicalToolName(call.request.name),
                 output,
                 call.response.responseParts,
-                projectShell,
+                project,
               ),
               ...(content ? { content } : {}),
             });
@@ -7897,10 +7899,9 @@ export class CoreToolScheduler {
           });
           if (cancelIfFinished()) return;
         }
+        const project = getCodeModeResultProjection(toolResult);
         const successResponse: CoreToolCallResponseInfo = {
-          ...(toolResult.projectCodeModeShell && {
-            projectCodeModeShell: toolResult.projectCodeModeShell,
-          }),
+          ...(project && { projectCodeModeResult: project }),
           callId,
           responseParts: response,
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
@@ -8373,7 +8374,7 @@ export class CoreToolScheduler {
           toolResult.projectCodeModeShell &&
           executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
         ) {
-          errorResponse.projectCodeModeShell = toolResult.projectCodeModeShell;
+          errorResponse.projectCodeModeResult = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
         this.setStatusInternal(callId, 'error', errorResponse);

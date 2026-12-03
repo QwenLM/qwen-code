@@ -1,4 +1,4 @@
-# Shell results in Code Mode
+# Structured tool results in Code Mode
 
 [English](code-mode-shell-output.md) | [简体中文](code-mode-shell-output.zh-CN.md)
 
@@ -16,6 +16,33 @@ if (result.exit_code === 0 && !result.truncated) {
   text(JSON.parse(result.output).count);
 }
 ```
+
+## Search and MCP tools
+
+`glob` returns sorted absolute `paths` from the displayed slice and a boolean `truncated`. An empty search returns `[]`. Both implementations of `grep_search` return complete matching rows in `matches`. Each row contains an absolute `path`, a one-based `line` and its `text`. Limits or incomplete scans set `truncated`. A cell can use the returned path directly.
+
+```js
+const files = await tools.glob({ pattern: '**/report.json' });
+if (files.paths.length) {
+  const file = await tools.read_file({ file_path: files.paths[0] });
+  text(file.output);
+}
+```
+
+Public MCP tool results expose the server's `structuredContent` alongside the existing `output` and images. Its type comes from the server's output schema when available. The same per-tool signature is available in eager declarations and deferred tool search. A replaced or shortened receipt cannot expose hidden data. Search arrays can be shortened to whole entries to fit the remaining host budget. An oversized MCP value is omitted as a whole and marked truncated.
+
+## Tool coverage
+
+| Registered tool                                           | JavaScript result                                                                                                                               |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shell, Glob, Grep                                         | Dedicated fields above, plus the existing text.                                                                                                 |
+| `list_directory`, when enabled                            | `entries: Array<{ name: string; isDirectory: boolean }>` from the returned slice, plus `truncated`. Names are relative to the listed directory. |
+| Public MCP tool                                           | Optional `structuredContent`, text and available images. A server may supply only text or images.                                               |
+| Other eligible built-ins and dynamically registered tools | The common successful result has `callId`, `name`, `status`, `output` and optional image `content`. Errors reject the promise.                  |
+
+Several producers already format useful data as text. Examples include LSP locations, web-search sources, file-read ranges, team-task IDs and statuses, scheduled-task IDs, and generated image paths. Some agent-list, goal and memory results are already JSON text. These producers retain their common return type. UI diffs, unabridged records and private MCP App metadata have separate visibility rules.
+
+Each session derives signatures from the active tool registry and its allowlist. `exec` is the entry point. Controls such as `tool_search`, `agent`, user questions, plan and worktree transitions stay at the top level. The hidden `tool_call` router is unavailable in JavaScript. Optional tools such as directory listing are advertised only when enabled.
 
 ## Delivery
 

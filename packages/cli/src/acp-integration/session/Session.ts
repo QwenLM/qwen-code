@@ -14,6 +14,8 @@ import {
 } from '@qwen-code/acp-bridge/transcriptReplay';
 import {
   codeModeResultText,
+  getCodeModeResultProjection,
+  type ProjectCodeModeResult,
   runWithToolCallSource,
 } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
@@ -825,7 +827,7 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
-  projectCodeModeShell?: ToolResult['projectCodeModeShell'];
+  projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -20246,8 +20248,9 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    const projectShell = nested.projectCodeModeShell;
-                    if (nestedError !== undefined && !projectShell) {
+                    const project = nested.projectCodeModeResult;
+                    const shell = nestedName === ToolNames.SHELL;
+                    if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -20263,16 +20266,17 @@ export class Session implements SessionContext {
                       typeof nestedOutput === 'string'
                         ? nestedOutput
                         : JSON.stringify(nestedOutput);
-                    const settledText = projectShell
-                      ? [
-                          output,
-                          ...nestedParts.flatMap((part) =>
-                            part.text ? [part.text] : [],
-                          ),
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
-                      : output;
+                    const settledText =
+                      shell && project
+                        ? [
+                            output,
+                            ...nestedParts.flatMap((part) =>
+                              part.text ? [part.text] : [],
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
@@ -20282,16 +20286,17 @@ export class Session implements SessionContext {
                         nestedName,
                         settledText,
                         nestedParts,
-                        projectShell,
+                        project,
                       ),
                       ...(content ? { content } : {}),
                     };
                   };
                   let result: Promise<CodeModeToolResult>;
                   const admitted = admissionTail.then(async () => {
-                    const kind = this.config
+                    const nestedTool = this.config
                       .getToolRegistry()
-                      .getTool(nestedName)?.kind;
+                      .getTool(nestedName);
+                    const kind = nestedTool?.kind;
                     const safe =
                       isToolCallConcurrencySafe(
                         nestedName,
@@ -20310,13 +20315,18 @@ export class Session implements SessionContext {
                     } else if (executing.size >= maxConcurrency) {
                       await Promise.race(executing);
                     }
-                    result =
-                      nestedName === ToolNames.SHELL
-                        ? runWithToolCallSource(
-                            { kind: 'code_mode', signal: nestedSignal },
-                            runNested,
-                          )
-                        : runNested();
+                    const needsSource =
+                      nestedName === ToolNames.SHELL ||
+                      nestedName === ToolNames.GLOB ||
+                      nestedName === ToolNames.LS ||
+                      nestedName === ToolNames.GREP ||
+                      (nestedTool && 'codeModeOutputSchema' in nestedTool);
+                    result = needsSource
+                      ? runWithToolCallSource(
+                          { kind: 'code_mode', signal: nestedSignal },
+                          runNested,
+                        )
+                      : runNested();
                     const settled = result
                       .then(
                         () => undefined,
@@ -20887,15 +20897,15 @@ export class Session implements SessionContext {
           if (status === 'error') {
             spanError = resultErrorMessage;
           }
+          const project = succeeded
+            ? getCodeModeResultProjection(toolResult)
+            : status === 'error' &&
+                executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+              ? toolResult.projectCodeModeShell
+              : undefined;
           return {
             parts: modelResponseParts,
-            ...(toolResult.projectCodeModeShell &&
-              (succeeded ||
-                (status === 'error' &&
-                  executionErrorType ===
-                    ToolErrorType.SHELL_EXECUTE_ERROR)) && {
-                projectCodeModeShell: toolResult.projectCodeModeShell,
-              }),
+            ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }

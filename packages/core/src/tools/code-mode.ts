@@ -68,6 +68,7 @@ export interface CodeModeToolBinding {
   jsName: string;
   description: string;
   parametersJsonSchema: unknown;
+  mcpOutput?: { schema: unknown };
   deferred: boolean;
 }
 
@@ -113,6 +114,9 @@ export function planCodeModeBindings(
       jsName,
       description: tool.description,
       parametersJsonSchema: tool.schema.parametersJsonSchema,
+      ...('codeModeOutputSchema' in tool && {
+        mcpOutput: { schema: tool.codeModeOutputSchema },
+      }),
       deferred: isDeferred(tool.name),
     });
   }
@@ -130,17 +134,42 @@ function literal(value: unknown): string {
   return value === undefined ? 'undefined' : JSON.stringify(value);
 }
 
-function schemaToType(schema: unknown): string {
+function schemaToType(
+  schema: unknown,
+  refs = { root: schema, remaining: 32, active: new Set<string>() },
+): string {
   const node = asRecord(schema);
   if (!node) return 'unknown';
 
-  const variants = Array.isArray(node['anyOf'])
-    ? node['anyOf']
-    : Array.isArray(node['oneOf'])
-      ? node['oneOf']
-      : undefined;
-  if (variants) {
-    return variants.map(schemaToType).join(' | ');
+  const nested = (value: unknown) => schemaToType(value, refs);
+  const { $ref, allOf, anyOf, oneOf, ...siblings } = node;
+  if (typeof $ref === 'string' || [allOf, anyOf, oneOf].some(Array.isArray)) {
+    const constraints = [nested(siblings)];
+    if (
+      typeof $ref === 'string' &&
+      $ref.startsWith('#/') &&
+      !refs.active.has($ref) &&
+      refs.remaining-- > 0
+    ) {
+      let target = refs.root;
+      for (const token of $ref.slice(2).split('/')) {
+        const key = token.replaceAll('~1', '/').replaceAll('~0', '~');
+        const record = asRecord(target);
+        target = record && Object.hasOwn(record, key) ? record[key] : undefined;
+      }
+      refs.active.add($ref);
+      constraints.push(nested(target));
+      refs.active.delete($ref);
+    }
+    if (Array.isArray(allOf)) constraints.push(...allOf.map(nested));
+    for (const variants of [anyOf, oneOf]) {
+      if (Array.isArray(variants))
+        constraints.push(variants.map(nested).join(' | '));
+    }
+    const known = constraints.filter((value) => value && value !== 'unknown');
+    return known.length > 1
+      ? known.map((value) => `(${value})`).join(' & ')
+      : (known[0] ?? 'unknown');
   }
   if (Array.isArray(node['enum'])) {
     return node['enum'].map(literal).join(' | ') || 'unknown';
@@ -149,9 +178,7 @@ function schemaToType(schema: unknown): string {
 
   const type = node['type'];
   if (Array.isArray(type)) {
-    return type
-      .map((item) => schemaToType({ ...node, type: item }))
-      .join(' | ');
+    return type.map((item) => nested({ ...node, type: item })).join(' | ');
   }
   if (type === 'string') return 'string';
   if (type === 'number' || type === 'integer') {
@@ -166,7 +193,7 @@ function schemaToType(schema: unknown): string {
   }
   if (type === 'boolean') return 'boolean';
   if (type === 'null') return 'null';
-  if (type === 'array') return `Array<${schemaToType(node['items'])}>`;
+  if (type === 'array') return `Array<${nested(node['items'])}>`;
   if (type === 'object' || node['properties']) {
     const properties = asRecord(node['properties']) ?? {};
     const required = new Set(
@@ -180,15 +207,13 @@ function schemaToType(schema: unknown): string {
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
       .map(
         (name) =>
-          `${JSON.stringify(name)}${required.has(name) ? '' : '?'}: ${schemaToType(properties[name])}`,
+          `${JSON.stringify(name)}${required.has(name) ? '' : '?'}: ${nested(properties[name])}`,
       );
     if (
       node['additionalProperties'] &&
       node['additionalProperties'] !== false
     ) {
-      fields.push(
-        `[key: string]: ${schemaToType(node['additionalProperties'])}`,
-      );
+      fields.push(`[key: string]: ${nested(node['additionalProperties'])}`);
     }
     return `{ ${fields.join('; ')} }`;
   }
@@ -197,7 +222,25 @@ function schemaToType(schema: unknown): string {
 
 export function describeCodeModeBinding(binding: CodeModeToolBinding): string {
   const params = schemaToType(binding.parametersJsonSchema);
-  return `tools.${binding.jsName}(args: ${params}): Promise<CodeModeToolResult>;`;
+  let fields = '';
+  if (binding.mcpOutput) {
+    fields = `structuredContent?: ${schemaToType(binding.mcpOutput.schema)}; truncated?: boolean`;
+  } else if (binding.name === ToolNames.GLOB) {
+    fields = 'paths: string[]; truncated: boolean';
+  } else if (binding.name === ToolNames.LS) {
+    fields =
+      'entries: Array<{ name: string; isDirectory: boolean }>; truncated: boolean';
+  } else if (binding.name === ToolNames.GREP) {
+    fields =
+      'matches: Array<{ path: string; line: number; text: string }>; truncated: boolean';
+  } else if (binding.name === ToolNames.SHELL) {
+    fields =
+      'exit_code?: number; signal?: number; task_id?: string; output_file?: string; truncated?: boolean; notices?: string[]';
+  }
+  const result = fields
+    ? `CodeModeToolResult & { ${fields} }`
+    : 'CodeModeToolResult';
+  return `tools.${binding.jsName}(args: ${params}): Promise<${result}>;`;
 }
 
 export function buildExecDescription(
@@ -245,10 +288,10 @@ Media helpers share a limit of ${CODE_MODE_MAX_MEDIA_ITEMS} items and ${CODE_MOD
 
 There is no Node.js, process, require, filesystem, network, import, console, WebAssembly, Atomics, or persistent state. Static and dynamic imports are unsupported. Every exec call gets a new runtime.
 
-For run_shell_command, output is the combined command output. Read exit_code for a completed process, including nonzero exits. Check notices for shell guidance, truncated and output_file for shortened output, and task_id for a background launch. Permissions, cancellation, timeouts and launch errors can reject the promise. For complete JSON output, use JSON.parse(result.output).
+${visibleBindings.some((binding) => binding.name === ToolNames.GLOB) && visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE) ? "Pass a glob path directly to read_file, for example: const files = await tools.glob({ pattern: '*.json' }); if (files.paths.length) text((await tools.read_file({ file_path: files.paths[0] })).output). Check truncated before assuming a search is complete.\n\n" : ''}For run_shell_command, output is the combined command output. Read exit_code for a completed process, including nonzero exits. Check notices for shell guidance, truncated and output_file for shortened output, and task_id for a background launch. Permissions, cancellation, timeouts and launch errors can reject the promise. For complete JSON output, use JSON.parse(result.output).
 
 type ImageContent = { type: 'image'; data: string; mimeType: string };
-type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[]; exit_code?: number; signal?: number; task_id?: string; output_file?: string; truncated?: boolean; notices?: string[] };
+type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[] };
 ${declarations || (searchAvailable ? '// Use tool_search to discover callable tools.' : '// No ordinary tools are available in this context.')}
 
 ${searchAvailable ? 'Metadata for tools documented above (runtime ALL_TOOLS also includes deferred tools):' : 'ALL_TOOLS metadata:'}

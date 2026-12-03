@@ -55590,6 +55590,32 @@ describe('Session', () => {
           .mockReturnValue(core.ToolMode.CodeModeOnly);
       });
 
+      it('returns typed glob paths with the existing output through ACP', async () => {
+        const { getCurrentToolCallSource } = await import(
+          '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js'
+        );
+        const path = '/workspace/report.json';
+        const glob = nestedTool(
+          core.ToolNames.GLOB,
+          core.Kind.Search,
+          async () => ({
+            ...output(path),
+            ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+              codeModeData: { paths: [path], truncated: false },
+            }),
+          }),
+        );
+        const result = await runCode([glob], (runtime, signal) =>
+          runtime.dispatch(glob.name, { pattern: '**/report.json' }, signal),
+        );
+        const encoded = result.parts[0].functionResponse?.response?.['output'];
+        expect(JSON.parse(String(encoded))).toMatchObject({
+          output: path,
+          paths: [path],
+          truncated: false,
+        });
+      });
+
       it.each([0, 7])(
         'returns nested shell process data for exit %i',
         async (exitCode) => {
