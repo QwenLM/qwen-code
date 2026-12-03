@@ -3431,13 +3431,12 @@ the report what the count holds.
    request still gets a row describing what it asks for. A `DISMISSED` review
    body is captured in the snapshot as context only and is **not** a blocking
    item — the maintainer withdrew it, so no `reviewCoverage` row is owed for it.
-   A resolved maintainer
-   thread whose blocking comment belongs to a standing `CHANGES_REQUESTED`
-   review, appears after the thread's opening comment, or is followed by ANY
-   later maintainer reply is structurally treated as an **open** blocking item
-   (and may never use `no-defect-claimed`);
-   only a reply-free resolved first-comment maintainer blocking thread without
-   a standing change request accepts `no-defect-claimed` with a resolving-commit
+   A resolved maintainer thread whose blocking comment belongs to a standing
+   `CHANGES_REQUESTED` review, appears after the thread's opening comment, or
+   is followed by ANY later maintainer reply is structurally treated as an **open**
+   blocking item (and may never use `no-defect-claimed`);
+   only a reply-free resolved first-comment maintainer blocking thread without a
+   standing change request accepts `no-defect-claimed` with a resolving-commit
    OID (`commit <7-40 hex>` with digit+letter, or a full 40-hex SHA, matching
    the PR's commits in host `context.json` when present) in `reason` or a
    published citation in `report.md`. Each row gives the
@@ -3505,34 +3504,28 @@ the report what the count holds.
    `reviewSha256` inside the host `pr.json` snapshot to reject cross-PR, stale
    empty, or pre-`reviewSha256` snapshots, and omitting `--review-threads` when
    host `pr.json` carries a `reviewSha256` digest also refuses `merge-ready`),
-   record every blocking inline thread comment (open or
-   resolved), blocking formal review body or standing change-request body, and
-   blocking maintainer top-level comment (including severity-column table rows
-   and each distinct blocker inside a multi-finding comment) in
-   `assertions.json` under `reviewCoverage` as an entry carrying `url`,
-   optional positive integer `finding` (1-based index per extracted blocking
-   block or table row whenever one comment yields multiple blocking items),
-   `status`, and `evidence` or `reason`, where `status` is one of `reproduced`,
-   `not-reproduced`, `not-measured`, or `no-defect-claimed` (`evidence`
-   required for `reproduced` and `not-reproduced`; `reason` required for
-   `not-measured` and `no-defect-claimed`). On every open blocking item,
-   including an author's reply, `no-defect-claimed` is refused and a
-   measurement attributed to another finding is not a substitute: only that
-   exact finding's `not-reproduced` evidence and published affirmative
-   citations at the verified head discharge it; reply-free resolved maintainer
-   blocking threads not tied to a standing change request accept either
-   `not-reproduced` or `no-defect-claimed` with a resolving-commit OID matching
-   host `context.json` `commits` (or failing closed when host commits are
-   unavailable) in `reason` or a published citation in `report.md`):
-   `verify-pr-check.mjs` refuses `merge-ready`
-   when any blocking finding is omitted, marked `reproduced` or `not-measured`,
-   or lacks a matching URL/comment-ID reference — plus the explicit finding
-   number (for example `finding 2` or `第 2 项`, or a compact combined list
-   such as `findings 1, 2` / `第 1、2 项`) when one comment has multiple
-   blockers — in both `report.md` and `comment.md` (when present) when marked
-   `not-reproduced`, and also refuses `merge-ready` when host `pr.json`
-   recorded `reviewSha256` as `null` (review fetch failed), predates
-   `reviewSha256`, or when a hard review truncation occurred.
+   record every blocking review item (keyed 1-to-1 by canonical GitHub URL:
+   unresolved review threads, resolved maintainer blocking threads, standing
+   change requests, and maintainer or trusted-bot formal review bodies or
+   top-level comments carrying explicit `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
+   or non-zero line-leading severity labels outside code blocks, inline code,
+   and HTML comments) in `assertions.json` under `reviewCoverage` as an entry
+   carrying `url`, `status`, and `evidence` or `reason`, where `status` is one
+   of `reproduced`, `not-reproduced`, `not-measured`, or `no-defect-claimed`
+   (`evidence` required for `reproduced` and `not-reproduced`; `reason`
+   required for `not-measured` and `no-defect-claimed`). On every open blocking
+   item, `no-defect-claimed` is refused: only `not-reproduced` with evidence
+   and published URL/anchor citations at the verified head discharges it;
+   resolved maintainer blocking threads accept either `not-reproduced` or
+   `no-defect-claimed` with a resolving-commit OID matching host `context.json`
+   `commits` (or failing closed when host commits are unavailable) in `reason`
+   or a published citation in `report.md`. `verify-pr-check.mjs` refuses
+   `merge-ready` when any blocking item is omitted, marked `reproduced` or
+   `not-measured`, or lacks a matching URL/comment-ID reference in both
+   `report.md` and `comment.md` (when present) when marked `not-reproduced`,
+   and also refuses `merge-ready` when host `pr.json` recorded `reviewSha256`
+   as `null` (review fetch failed), predates `reviewSha256`, or when a hard
+   review truncation occurred.
 5. **Corrections**, when an earlier review round or bot comment described
    the code inaccurately (a wrong ARIA role, a wrong mechanism, a
    misattributed cause). State the correct fact with its evidence and label

@@ -38,6 +38,7 @@ import {
 } from '../verify-pr-fidelity-probe.mjs';
 import {
   DEFAULT_GUARD_MAX_AGE_SEC,
+  FIDELITY_AXES,
   GUARD_VERDICT_SCHEMA,
   REVIEW_COVERAGE_STATUSES,
   checkArtifacts,
@@ -49,11 +50,10 @@ import {
   checkTrustClassification,
   containerNonceErrors,
   executionApprovalErrors,
-  extractBlockingFindings,
   extractBlockingReviewItems,
   hasBlockingSeverityTag,
   isFilesystemRoot,
-  reportMentionsReviewFinding,
+  reportMentionsReviewUrl,
 } from '../../scripts/verify-pr-check.mjs';
 
 const SCRIPT = fileURLToPath(
@@ -6923,7 +6923,7 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
   );
 });
 
-describe('container boundary-gate.json uid check and --review-threads blocking-review coverage gate', () => {
+describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe, and pure structural reviewCoverage', () => {
   const HEAD_OID = '2490bb3f5143c410d6b740f1c258c58d398538fe';
   const BASE_OID = '085e5578303950a9f39ddc7f3adf6d1c7a4b2072';
   const COORDS = { owner: 'QwenLM', repo: 'qwen-code', number: 18581 };
@@ -6940,9259 +6940,1697 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '**Boundary.** Ran inside a detached container.',
         '**Transform.** none.',
         '',
-        '## Existing review findings',
+        '## Evidence',
         '',
-        '- Verified issuecomment-7239376491 on current head.',
-        '- Verified discussion_r100001 on current head.',
-        '- Verified pullrequestreview-900001 on current head.',
+        'Verified against base.',
+        '',
       ].join('\n'),
       verdict: 'merge-ready\n',
       assertions: JSON.stringify({
-        pass: 10,
+        pass: 3,
         fail: 0,
-        total: 10,
+        total: 3,
         transform: 'none',
       }),
       boundary: JSON.stringify({
         mode: 'container',
-        detail: 'docker node:22-bookworm',
+        detail: 'docker --network none node:22-bookworm',
       }),
       boundaryGate: JSON.stringify({
         gate: 'require-isolation',
         passed: true,
-        at: '2026-11-28T13:00:00.000Z',
-        signals: ['/.dockerenv'],
+        at: '2026-11-28T00:00:00.000Z',
+        signals: ['container=docker', '/.dockerenv'],
         observed: ['/.dockerenv'],
         credentialFree: true,
         uid: 1000,
-        nonceSha256: 'a'.repeat(64),
+        nonceSha256: NONCE_SHA256,
       }),
+      containerNonceLog: `container-nonce: ${NONCE}\n`,
       ...overrides,
     };
   }
 
-  it('warns on container uid=0 (root), stays quiet on non-root uid, and rejects malformed uid', () => {
-    const nonRoot = checkArtifacts({
-      files: makePassingFiles(),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-    });
-    expect(nonRoot.errors).toEqual([]);
-    expect(nonRoot.warnings.some((w) => w.includes('uid=0 (root)'))).toBe(
-      false,
-    );
-
-    const asRoot = checkArtifacts({
-      files: makePassingFiles({
-        boundaryGate: JSON.stringify({
-          gate: 'require-isolation',
-          passed: true,
-          at: '2026-11-28T13:00:00.000Z',
-          signals: ['/.dockerenv'],
-          observed: ['/.dockerenv'],
-          credentialFree: true,
-          uid: 0,
-          nonceSha256: 'a'.repeat(64),
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-    });
-    expect(asRoot.errors.join('\n')).toMatch(/root-only/);
-    expect(
-      asRoot.warnings.some((w) =>
-        w.includes('boundary-gate.json records uid=0 (root)'),
-      ),
-    ).toBe(true);
-
-    for (const badUid of [-1, '0', 1.5, null, true]) {
-      const bad = checkBoundary(
-        JSON.stringify({ mode: 'container', detail: 'docker' }),
-        JSON.stringify({
-          gate: 'require-isolation',
-          passed: true,
-          signals: ['/.dockerenv'],
-          observed: ['/.dockerenv'],
-          credentialFree: true,
-          uid: badUid,
-        }),
-      );
-      expect(bad.errors).toContain(
-        'boundary-gate.json uid must be a non-negative integer',
-      );
-    }
-  });
-
-  it('classifies blocking severity tags accurately while ignoring code fences and zero/none headings', () => {
-    expect(
-      hasBlockingSeverityTag(
-        '1. **[P1] 非 root 派生会改写 golden 镜像内文件的 UID/GID。**',
-      ),
-    ).toBe(true);
-    expect(hasBlockingSeverityTag('【P0】数据丢失')).toBe(true);
-    expect(hasBlockingSeverityTag('**[Critical]** race condition')).toBe(true);
-    expect(hasBlockingSeverityTag('### Blocker\n- leaks host files')).toBe(
-      true,
-    );
-    expect(hasBlockingSeverityTag('Severity: P1')).toBe(true);
-    expect(hasBlockingSeverityTag('**P1**：缺少权限检查')).toBe(true);
-
-    // Negative controls: prose, zero/none headings, and fenced code blocks.
-    expect(hasBlockingSeverityTag('This is a critical step in the docs.')).toBe(
-      false,
-    );
-    expect(hasBlockingSeverityTag('**Blockers**: None')).toBe(false);
-    expect(hasBlockingSeverityTag('### Critical (0)')).toBe(false);
-    expect(hasBlockingSeverityTag('### Blockers\n\n- None\n')).toBe(false);
-    expect(
-      hasBlockingSeverityTag(
-        'Example log:\n```text\n[P1] fake log line\nCritical: synthetic\n```\nAll good.',
-      ),
-    ).toBe(false);
-    // Counterexamples: inline triple-backtick span on the same line and an
-    // unclosed fenced snippet inside a blockquote must not swallow later [P1] tags.
-    expect(
-      hasBlockingSeverityTag('```code``` followed by [P1] on same line'),
-    ).toBe(true);
-    expect(
-      hasBlockingSeverityTag(
-        '> Quoted snippet:\n> ```bash\n> echo hi\n\n1. **[P1] Real blocker below blockquote.**',
-      ),
-    ).toBe(true);
-  });
-
-  it('extracts blocking inline threads, change-request bodies, and PR-author OWNER top-level P1 reviews while ignoring verify-pr reports and bot lifecycle notices', () => {
-    const snapshot = {
-      threads: [
-        {
-          resolved: false,
-          outdated: false,
-          comments: [
-            {
-              author: 'reviewer1',
-              association: 'MEMBER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              review:
-                'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-800001',
-              body: '**[Critical]** Missing non-root check.',
-            },
-          ],
-        },
-        {
-          // Resolved thread whose parent review is still a standing CHANGES_REQUESTED stays open.
-          resolved: true,
-          outdated: false,
-          comments: [
-            {
-              author: 'reviewer2',
-              association: 'COLLABORATOR',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100002',
-              review:
-                'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-900001',
-              body: 'P1: symlink target not validated.',
-            },
-          ],
-        },
-        {
-          // Resolved thread with no standing change request is closed.
-          resolved: true,
-          outdated: false,
-          comments: [
-            {
-              author: 'reviewer2',
-              association: 'MEMBER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100003',
-              review:
-                'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-800002',
-              body: '[P1] already fixed and resolved.',
-            },
-          ],
-        },
-        {
-          // Untrusted author is excluded.
-          resolved: false,
-          outdated: false,
-          comments: [
-            {
-              author: 'outsider',
-              association: 'NONE',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100004',
-              review: null,
-              body: '[P0] untrusted note',
-            },
-          ],
-        },
-      ],
-      changeRequests: [
-        {
-          author: 'maintainer1',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-900001',
-          body: 'Requesting changes:\n- [P1] Review body blocker without inline thread.',
-        },
-      ],
-      issueComments: [
-        {
-          // Exact #18581 shape: PR author account posting independent P1 review.
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-          body: '复核了提交 253c0ae1：\n1. **[P1] 非 root 派生会改写 golden 镜像内文件的 UID/GID。**',
-        },
-        {
-          // Author fix reply quoting [P1]: surfaced so reviewCoverage accounts for it explicitly.
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-          body: '感谢复核，已修复：\n1. **[P1] 非 root 派生保留源镜像 UID/GID**',
-        },
-        {
-          // /verify-pr report itself must be excluded even if its body cites [P1].
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239662950',
-          body: 'PR #18581 — **Verdict: merge-ready**\n\nChecked [P1] earlier.\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill b101e34406e5)_',
-        },
-        {
-          // Bot lifecycle comment excluded.
-          author: 'qwen-code-review-bot',
-          association: 'MEMBER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239000000',
-          body: '<!-- qwen-triage lifecycle -->\nStatus: running [P1]',
-        },
-        {
-          // Review comment that merely mentions "Verdict: merge-ready" in prose must NOT be excluded.
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239998370',
-          body: '上一轮给了 Verdict: merge-ready，但实测还有：\n1. **[P1] 派生成功的镜像会静默丢失源镜像中的文件和元数据。**',
-        },
-      ],
-    };
-
-    const res = extractBlockingReviewItems(snapshot, { coordinates: COORDS });
-    expect(res.errors).toEqual([]);
-    // Resolved maintainer blocking thread (discussion_r100003) is still surfaced
-    // with resolved=true so clicking Resolve cannot silently bypass the gate (R1-11).
-    expect(
-      res.items.map((item) => [item.kind, item.url, item.resolved]),
-    ).toEqual([
-      [
-        'change-request',
-        'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-900001',
-        false,
-      ],
-      [
-        'thread',
-        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-        false,
-      ],
-      [
-        'thread',
-        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100002',
-        false,
-      ],
-      [
-        'thread',
-        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100003',
-        true,
-      ],
-      [
-        'issue-comment',
-        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-        false,
-      ],
-      [
-        'issue-comment',
-        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-        false,
-      ],
-      [
-        'issue-comment',
-        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239998370',
-        false,
-      ],
-    ]);
-
-    // Cross-PR snapshot must fail closed when coordinates are provided.
-    const crossPr = extractBlockingReviewItems(snapshot, {
-      coordinates: {
-        owner: 'QwenLM',
-        repo: 'qwen-code',
-        number: 99999,
-      },
-    });
-    expect(crossPr.errors.length).toBeGreaterThan(0);
-    expect(crossPr.errors[0]).toMatch(
-      /targets QwenLM\/qwen-code#18581, not QwenLM\/qwen-code#99999/,
-    );
-  });
-
-  it('blocks merge-ready when blocking review items are omitted, not-measured, reproduced, or uncited in report.md, and passes when fully accounted for', () => {
-    expect(REVIEW_COVERAGE_STATUSES).toEqual([
-      'reproduced',
-      'not-reproduced',
-      'not-measured',
-      'no-defect-claimed',
-    ]);
-    const reviewText = JSON.stringify({
-      threads: [
-        {
-          resolved: false,
-          comments: [
-            {
-              author: 'reviewer1',
-              association: 'MEMBER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              review: null,
-              body: '[P1] check FIFO retention',
-            },
-          ],
-        },
-      ],
+  function makeReviewSnap(overrides = {}) {
+    return JSON.stringify({
+      threads: [],
       changeRequests: [],
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-          body: '1. **[P1] 非 root 派生改写 UID/GID**',
-        },
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-          body: '已修复：\n1. **[P1] 非 root 派生保留 UID/GID**',
-        },
-      ],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+      ...overrides,
     });
+  }
 
-    // 1. Omitting reviewCoverage blocks merge-ready.
-    const omitted = checkArtifacts({
-      files: makePassingFiles(),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(omitted.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /merge-ready omits open blocking thread .*discussion_r100001/,
-        ),
-        expect.stringMatching(
-          /merge-ready omits open blocking issue-comment .*issuecomment-7239376491/,
-        ),
-      ]),
+  function makeSyntheticProbe({
+    headRefOid = HEAD_OID,
+    uid = 1000,
+    sourceRealpath = '/tmp/src-tree',
+    targetRealpath = '/tmp/dst-tree',
+    axesOverrides = {},
+    tamperManifest = false,
+  } = {}) {
+    const shaA = 'a'.repeat(64);
+    const axes = {
+      'file-type': {
+        passed: true,
+        mismatches: 0,
+        logicalBytes: 4096,
+        nonRegularTypesObserved: ['symlink', 'fifo'],
+        fifoSupported: true,
+        missingRequiredTypes: [],
+        ...axesOverrides['file-type'],
+      },
+      'inode-topology': {
+        passed: true,
+        mismatches: 0,
+        logicalBytes: 4096,
+        hardlinkGroupsExpected: 1,
+        hardlinkGroupsPreserved: 1,
+        hardlinkGroupsUnexpected: 0,
+        ...axesOverrides['inode-topology'],
+      },
+      metadata: {
+        passed: true,
+        mismatches: 0,
+        logicalBytes: 4096,
+        xattrsSupported: true,
+        xattrsObservedCount: 1,
+        ...axesOverrides.metadata,
+      },
+      content: {
+        passed: true,
+        mismatches: 0,
+        logicalBytes: 4096,
+        filesChecked: 2,
+        sha256Before: shaA,
+        sha256After: shaA,
+        ...axesOverrides.content,
+      },
+      'sparse-layout': {
+        passed: true,
+        mismatches: 0,
+        logicalBytes: 1048576,
+        allocatedBytes: 4096,
+        sparseFilesChecked: 1,
+        ...axesOverrides['sparse-layout'],
+      },
+    };
+    const canonicalPayload = {
+      schema: FIDELITY_PROBE_SCHEMA,
+      headRefOid,
+      uid,
+      sourceRealpath,
+      targetRealpath,
+      axes,
+    };
+    const manifestSha256 = tamperManifest
+      ? '0'.repeat(64)
+      : createHash('sha256')
+          .update(JSON.stringify(canonicalPayload), 'utf8')
+          .digest('hex');
+    const probe = { ...canonicalPayload, manifestSha256 };
+    const fidelityAxes = FIDELITY_AXES.map((axis) =>
+      axis === 'sparse-layout'
+        ? {
+            axis,
+            measured: true,
+            logicalBytes: axes[axis].logicalBytes,
+            sparse: true,
+            sparseBytes: axes[axis].allocatedBytes,
+            measuredAt: headRefOid,
+          }
+        : {
+            axis,
+            measured: true,
+            logicalBytes: axes[axis].logicalBytes,
+            measuredAt: headRefOid,
+          },
     );
+    return {
+      probe,
+      probeText: JSON.stringify(probe, null, 2),
+      fidelityAxes,
+      transformRecord: {
+        sourcePath: sourceRealpath,
+        targetPath: targetRealpath,
+      },
+      manifestPrefix: manifestSha256.slice(0, 12),
+    };
+  }
 
-    // 2. Non-merge-ready degrades omission to warning so inconclusive/findings can publish.
-    const inconclusiveOmitted = checkArtifacts({
-      files: makePassingFiles({
-        verdict: 'inconclusive\n',
-        report: `PR #18581 (${HEAD_OID}) — **Verdict: inconclusive**\n\n**Boundary.** Container.`,
+  function makeTransformFiles(
+    transformKind,
+    probeBundle,
+    { assertionsOverrides = {}, reportExtra = '', boundaryGateUid = 1000 } = {},
+  ) {
+    return makePassingFiles({
+      report: [
+        `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+        '',
+        '## Methodology',
+        '',
+        '**Boundary.** Ran inside a detached container.',
+        `**Transform.** ${transformKind}.`,
+        '',
+        '## Evidence',
+        '',
+        `Host fidelity probe manifest ${probeBundle.manifestPrefix} verified all five axes.`,
+        reportExtra,
+      ].join('\n'),
+      assertions: JSON.stringify({
+        pass: 5,
+        fail: 0,
+        total: 5,
+        transform: transformKind,
+        transformRecord: probeBundle.transformRecord,
+        fidelityAxesHead: HEAD_OID,
+        fidelityAxes: probeBundle.fidelityAxes,
+        ...assertionsOverrides,
       }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
+      boundaryGate: JSON.stringify({
+        gate: 'require-isolation',
+        passed: true,
+        at: '2026-11-28T00:00:00.000Z',
+        signals: ['container=docker', '/.dockerenv'],
+        observed: ['/.dockerenv'],
+        credentialFree: true,
+        uid: boundaryGateUid,
+        nonceSha256: NONCE_SHA256,
+      }),
     });
-    expect(inconclusiveOmitted.errors).toEqual([]);
-    expect(
-      inconclusiveOmitted.warnings.some((w) =>
-        w.includes('omits open blocking issue-comment'),
-      ),
-    ).toBe(true);
+  }
 
-    // 3. Marking an item not-measured or reproduced blocks merge-ready.
-    const notMeasured = checkArtifacts({
-      files: makePassingFiles({
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'not-reproduced',
-              evidence: 'fifo survived source-anchored diff',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-measured',
-              reason: 'ran as root',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-              status: 'no-defect-claimed',
-              reason: 'author reply summarizing fixes',
-            },
-          ],
+  describe('container boundary-gate.json uid=0 and root-only mutual exclusion', () => {
+    it('passes cleanly for non-root uid=1000 with zero uid warning', () => {
+      const res = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(res.errors).toEqual([]);
+      expect(res.warnings.join('\n')).not.toMatch(/uid=0/);
+    });
+
+    it('blocks merge-ready on uid=0 without notCovered metadata root-only disclosure and warns on non-merge-ready', () => {
+      const gate0 = JSON.stringify({
+        gate: 'require-isolation',
+        passed: true,
+        at: '2026-11-28T00:00:00.000Z',
+        signals: ['container=docker', '/.dockerenv'],
+        observed: ['/.dockerenv'],
+        credentialFree: true,
+        uid: 0,
+        nonceSha256: NONCE_SHA256,
+      });
+
+      const blocked = checkArtifacts({
+        files: makePassingFiles({ boundaryGate: gate0 }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(blocked.warnings.join('\n')).toMatch(/uid=0 \(root\)/);
+      expect(blocked.errors.join('\n')).toMatch(
+        /merge-ready with boundary-gate\.json uid=0 requires \{ kind: "root-only", axis: "metadata", detail \}/,
+      );
+
+      // Rejects content / sparse-layout / missing metadata / blank detail.
+      const badAxes = checkArtifacts({
+        files: makePassingFiles({
+          boundaryGate: gate0,
+          assertions: JSON.stringify({
+            pass: 3,
+            fail: 0,
+            total: 3,
+            transform: 'none',
+            notCovered: [
+              { kind: 'root-only', axis: 'content', detail: 'bad axis' },
+              { kind: 'root-only', axis: 'file-type', detail: '   ' },
+            ],
+          }),
         }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(notMeasured.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/issuecomment-7239376491 marked not-measured/),
-      ]),
-    );
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(badAxes.errors.join('\n')).toMatch(
+        /root-only entry for axis "content" is invalid/,
+      );
+      expect(badAxes.errors.join('\n')).toMatch(
+        /root-only entry for axis "file-type" is invalid/,
+      );
+      expect(badAxes.errors.join('\n')).toMatch(
+        /requires \{ kind: "root-only", axis: "metadata", detail \}/,
+      );
 
-    // 4. Marking not-reproduced without citing the comment/thread in report.md blocks merge-ready.
-    const uncited = checkArtifacts({
-      files: makePassingFiles({
-        report: `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n**Boundary.** Container.\nVerified discussion_r100001 only.`,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'not-reproduced',
-              evidence: 'fifo survived',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-reproduced',
-              evidence: 'non-root uid preserved',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-              status: 'no-defect-claimed',
-              reason: 'author reply',
-            },
-          ],
+      // Passes once metadata root-only is disclosed.
+      const disclosed = checkArtifacts({
+        files: makePassingFiles({
+          boundaryGate: gate0,
+          assertions: JSON.stringify({
+            pass: 3,
+            fail: 0,
+            total: 3,
+            transform: 'none',
+            notCovered: [
+              {
+                kind: 'root-only',
+                axis: 'metadata',
+                detail:
+                  'container ran as uid=0; non-root chown warnings skipped',
+              },
+            ],
+          }),
         }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(uncited.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /report\.md does not reference verified blocking issue-comment .*issuecomment-7239376491/,
-        ),
-      ]),
-    );
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(disclosed.errors).toEqual([]);
+      expect(disclosed.warnings.join('\n')).toMatch(/uid=0 \(root\)/);
 
-    // 5. Complete coverage with evidence + report citations on all three open blockers passes cleanly (S-14).
-    const valid = checkArtifacts({
-      files: makePassingFiles({
-        report: [
-          `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready** — 10 passed · 0 failed · 10 total`,
-          '',
-          'Covered https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001, https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491, and https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608.',
-          '',
-          '## Methodology',
-          '',
-          '**Boundary.** Non-root container.',
-          '**Transform.** none.',
-          '',
-        ].join('\n'),
-        comment: [
-          `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready** — 10 passed · 0 failed · 10 total`,
-          '',
-          'Covered https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001, https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491, and https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608.',
-          '',
-          '## Methodology',
-          '',
-          '**Boundary.** Non-root container.',
-          '**Transform.** none.',
-          '',
-          '_— test-model via Qwen Code /verify-pr (v0.1.2; skill 0123456789ab)_',
-          '',
-        ].join('\n'),
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          transform: 'none',
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'not-reproduced',
-              evidence: 'real e2fsprogs source-anchored diff passed',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-reproduced',
-              evidence: 'non-root uid=1000 derive preserved 14001:14002',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-              status: 'not-reproduced',
-              evidence: 'verified fix summary claims at HEAD',
-            },
-          ],
+      // Non-merge-ready warns without blocking.
+      const nonMr = checkArtifacts({
+        files: makePassingFiles({
+          boundaryGate: gate0,
+          verdict: 'findings\n',
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: findings**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+          ].join('\n'),
+          assertions: JSON.stringify({
+            pass: 2,
+            fail: 1,
+            total: 3,
+            failures: [{ id: 'f1', attribution: 'pr', detail: 'bug' }],
+          }),
         }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+      });
+      expect(nonMr.errors).toEqual([]);
+      expect(nonMr.warnings.join('\n')).toMatch(/uid=0 \(root\)/);
     });
-    expect(valid.errors).toEqual([]);
 
-    // 5b. Open blocking item cannot be dismissed as no-defect-claimed by citing another item.
-    const dismissedOpen = checkArtifacts({
-      files: makePassingFiles({
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'not-reproduced',
-              evidence: 'real e2fsprogs source-anchored diff passed',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-reproduced',
-              evidence: 'non-root uid=1000 derive preserved 14001:14002',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-              status: 'no-defect-claimed',
-              reason: 'author fix-summary reply to issuecomment-7239376491',
-            },
-          ],
+    it('rejects contradicting fidelityAxes measured:true and notCovered kind:"root-only" on any uid', () => {
+      const bundle = makeSyntheticProbe({ uid: 1000 });
+      const res = checkArtifacts({
+        files: makeTransformFiles('extract-repack', bundle, {
+          assertionsOverrides: {
+            notCovered: [
+              {
+                kind: 'root-only',
+                axis: 'metadata',
+                detail: 'contradicts measured:true',
+              },
+            ],
+          },
         }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: bundle.probeText,
+      });
+      expect(res.errors.join('\n')).toMatch(
+        /contradicts itself: axis "metadata" cannot be both measured:true in fidelityAxes and disclosed as kind:"root-only"/,
+      );
     });
-    expect(dismissedOpen.errors.join('\n')).toMatch(
-      /merge-ready cannot dismiss open blocking/,
-    );
-
-    // 6. Malformed reviewCoverage entries (duplicate URL, missing evidence, missing reason) fail closed.
-    const malformed = checkArtifacts({
-      files: makePassingFiles({
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-reproduced',
-              evidence: '   ',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
-              status: 'no-defect-claimed',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'not-reproduced',
-              evidence: 'ok',
-            },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
-              status: 'no-defect-claimed',
-              reason: 'dup',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-    });
-    expect(malformed.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/needs a non-empty evidence string/),
-        expect.stringMatching(/needs a non-empty reason string/),
-        expect.stringMatching(/duplicate url/),
-      ]),
-    );
-    expect(checkReviewThreads('{bad json').errors).toEqual([
-      '--review-threads is not valid JSON',
-    ]);
   });
 
-  it('enforces CLI host-trust boundaries, digest binding, planted-file refusal, and blocking review coverage end to end', () => {
-    const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-review-gate-'));
-    try {
-      const cloneDir = join(baseDir, 'pr-clone');
-      const roundDir = join(cloneDir, 'tmp', 'pr18581-verify-20261128-130000');
-      const hostDir = join(baseDir, 'host-cache');
-      const guardDir = join(baseDir, 'host-guard');
-      mkdirSync(join(roundDir, 'evidence'), { recursive: true });
-      mkdirSync(hostDir, { recursive: true });
-      mkdirSync(guardDir, { recursive: true });
+  describe('transform declaration and host fidelityTriggerPaths gate', () => {
+    it('requires matching assertions.json transform and visible report.md **Transform.** line under merge-ready', () => {
+      const missingJson = checkArtifacts({
+        files: makePassingFiles({
+          assertions: JSON.stringify({ pass: 3, fail: 0, total: 3 }),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(missingJson.errors.join('\n')).toMatch(
+        /merge-ready requires assertions\.json transform/,
+      );
 
-      const nonce = 'nonce-review-gate-test';
-      const nonceSha = sha256(nonce);
-      writeFileSync(join(roundDir, 'run.log'), `container-nonce: ${nonce}\n`);
-      writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
-      writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
-      writeFileSync(
-        join(roundDir, 'report.md'),
-        `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nChecked issuecomment-7239376491.\n`,
-      );
-      writeFileSync(
-        join(roundDir, 'boundary.json'),
-        JSON.stringify({
-          mode: 'container',
-          detail: 'docker node:22-bookworm',
+      const missingReport = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '<details><summary>note</summary>**Transform.** none.</details>',
+            '```md',
+            '**Transform.** none.',
+            '```',
+          ].join('\n'),
         }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(missingReport.errors.join('\n')).toMatch(
+        /report\.md Methodology must include a \*\*Transform\.\*\* line/,
       );
-      writeFileSync(
-        join(roundDir, 'boundary-gate.json'),
-        JSON.stringify({
-          gate: 'require-isolation',
-          passed: true,
-          at: new Date().toISOString(),
-          signals: ['/.dockerenv'],
-          observed: ['/.dockerenv'],
-          credentialFree: true,
-          uid: 1000,
-          nonceSha256: nonceSha,
+
+      const conflicting = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** none. **Transform.** extract-repack.',
+          ].join('\n'),
         }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(conflicting.errors.join('\n')).toMatch(
+        /conflicting \*\*Transform\.\*\* declarations/,
       );
+
+      const mismatch = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** extract-repack.',
+          ].join('\n'),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(mismatch.errors.join('\n')).toMatch(
+        /report\.md \*\*Transform\.\*\* declares "extract-repack" but assertions\.json declares transform="none"/,
+      );
+    });
+
+    it('fails closed on transform="none" when fidelityTriggerPaths is non-empty, null, or omitted on a review-bound context, while preserving single-error reviewSha256=null routing', () => {
+      const triggered = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: ['scripts/build-rootfs-image.sh'],
+      });
+      expect(triggered.errors.join('\n')).toMatch(
+        /host --context recorded extract-repack \/ image-derivation diff paths \(scripts\/build-rootfs-image\.sh\)/,
+      );
+
+      const nullPaths = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: EMPTY_REVIEW_SHA256,
+        reviewThreadsText: EMPTY_REVIEW_TEXT,
+        fidelityTriggerPaths: null,
+      });
+      expect(nullPaths.errors.join('\n')).toMatch(
+        /fidelityTriggerPaths is missing or null/,
+      );
+
+      const omittedOnReviewBound = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: EMPTY_REVIEW_SHA256,
+        reviewThreadsText: EMPTY_REVIEW_TEXT,
+        fidelityTriggerPaths: undefined,
+      });
+      expect(omittedOnReviewBound.errors.join('\n')).toMatch(
+        /fidelityTriggerPaths is missing or null/,
+      );
+
+      // When expectedReviewSha256 is null, only the reviewSha256=null refusal fires
+      // (preserving CI awk single-error classification for failed review fetch).
+      const reviewFetchFailed = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: null,
+        fidelityTriggerPaths: null,
+      });
+      expect(reviewFetchFailed.errors).toHaveLength(1);
+      expect(reviewFetchFailed.errors[0]).toMatch(
+        /^merge-ready is not allowed when host --context recorded reviewSha256=null/,
+      );
+
+      const extraAxes = checkArtifacts({
+        files: makePassingFiles({
+          assertions: JSON.stringify({
+            pass: 3,
+            fail: 0,
+            total: 3,
+            transform: 'none',
+            fidelityAxes: [
+              { axis: 'content', measured: true, logicalBytes: 128 },
+            ],
+          }),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(extraAxes.errors.join('\n')).toMatch(
+        /declares transform="none", but also carries non-empty fidelityAxes/,
+      );
+    });
+  });
+
+  describe('five-axis fidelity probe binding (real Linux trees and CLI)', () => {
+    it('accepts valid extract-repack and full-differential-oracle rounds bound to a host probe, and rejects every tampering vector', () => {
+      for (const kind of ['extract-repack', 'full-differential-oracle']) {
+        const bundle = makeSyntheticProbe();
+        const ok = checkArtifacts({
+          files: makeTransformFiles(kind, bundle),
+          expectedBase: BASE_OID,
+          expectedHead: HEAD_OID,
+          coordinates: COORDS,
+          fidelityTriggerPaths: ['scripts/repack-rootfs.mjs'],
+          fidelityProbeText: bundle.probeText,
+        });
+        expect(ok.errors, kind).toEqual([]);
+      }
+
+      // Missing probe & missing transformRecord fail closed.
+      const b0 = makeSyntheticProbe();
+      const noProbe = checkArtifacts({
+        files: makeTransformFiles('extract-repack', b0, {
+          assertionsOverrides: { transformRecord: undefined },
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+      });
+      expect(noProbe.errors.join('\n')).toMatch(
+        /requires assertions\.json transformRecord/,
+      );
+      expect(noProbe.errors.join('\n')).toMatch(
+        /requires a host-bound --fidelity-probe/,
+      );
+
+      // Tampered manifestSha256 fails closed.
+      const tampered = makeSyntheticProbe({ tamperManifest: true });
+      const resTamper = checkArtifacts({
+        files: makeTransformFiles('extract-repack', tampered),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: tampered.probeText,
+      });
+      expect(resTamper.errors.join('\n')).toMatch(
+        /manifestSha256 does not match its payload/,
+      );
+
+      // Manifest prefix hidden inside HTML comment does not bind visible report.md.
+      const hiddenManifest = checkArtifacts({
+        files: {
+          ...makeTransformFiles('extract-repack', b0),
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** extract-repack.',
+            '',
+            `<!-- ${b0.manifestPrefix} -->`,
+          ].join('\n'),
+        },
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: b0.probeText,
+      });
+      expect(hiddenManifest.errors.join('\n')).toMatch(
+        /report\.md must cite the host fidelity probe manifestSha256 prefix/,
+      );
+
+      // Overlapping source/target or mismatched transformRecord paths fail closed.
+      const selfCompare = makeSyntheticProbe({
+        sourceRealpath: '/tmp/same',
+        targetRealpath: '/tmp/same/sub',
+      });
+      const resSelf = checkArtifacts({
+        files: makeTransformFiles('extract-repack', selfCompare),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: selfCompare.probeText,
+      });
+      expect(resSelf.errors.join('\n')).toMatch(
+        /must be distinct non-overlapping directories/,
+      );
+
+      const pathMismatch = checkArtifacts({
+        files: makeTransformFiles('extract-repack', b0, {
+          assertionsOverrides: {
+            transformRecord: {
+              sourcePath: '/tmp/other-src',
+              targetPath: '/tmp/other-dst',
+            },
+          },
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: b0.probeText,
+      });
+      expect(pathMismatch.errors.join('\n')).toMatch(
+        /do not match assertions\.json transformRecord/,
+      );
+
+      // Probe uid=0 refuses metadata axis certification.
+      const rootProbe = makeSyntheticProbe({ uid: 0 });
+      const resRootProbe = checkArtifacts({
+        files: makeTransformFiles('extract-repack', rootProbe, {
+          boundaryGateUid: 1000,
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: rootProbe.probeText,
+      });
+      expect(resRootProbe.errors.join('\n')).toMatch(
+        /disagrees with boundary-gate\.json uid/,
+      );
+      expect(resRootProbe.errors.join('\n')).toMatch(
+        /probe ran as uid=0 \(root\)/,
+      );
+
+      // Missing xattrs, missing fifo, broken hardlink, bad sha, vacuous sparse, head mismatch, duplicate/unknown axis.
+      const badAxesProbe = makeSyntheticProbe({
+        headRefOid: 'c'.repeat(40),
+        axesOverrides: {
+          'file-type': {
+            nonRegularTypesObserved: ['symlink'],
+            fifoSupported: true,
+          },
+          'inode-topology': {
+            hardlinkGroupsExpected: 1,
+            hardlinkGroupsPreserved: 0,
+          },
+          metadata: { xattrsSupported: false, xattrsObservedCount: 0 },
+          content: { sha256After: 'f'.repeat(64) },
+          'sparse-layout': { logicalBytes: 4096, allocatedBytes: 4096 },
+        },
+      });
+      const resBadAxes = checkArtifacts({
+        files: makeTransformFiles('extract-repack', badAxesProbe, {
+          assertionsOverrides: {
+            fidelityAxesHead: HEAD_OID,
+            fidelityAxes: badAxesProbe.fidelityAxes.map((row) => ({
+              ...row,
+              measuredAt: HEAD_OID,
+            })),
+          },
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: badAxesProbe.probeText,
+      });
+      const joined = resBadAxes.errors.join('\n');
+      expect(joined).toMatch(/headRefOid .* does not match verified head/);
+      expect(joined).toMatch(/binding failed for axis "file-type"/);
+      expect(joined).toMatch(/binding failed for axis "inode-topology"/);
+      expect(joined).toMatch(
+        /binding failed for axis "metadata".*extended attributes/,
+      );
+      expect(joined).toMatch(/binding failed for axis "content"/);
+      expect(joined).toMatch(/binding failed for axis "sparse-layout"/);
+
+      const dupUnknown = checkArtifacts({
+        files: makeTransformFiles('extract-repack', b0, {
+          assertionsOverrides: {
+            fidelityAxes: [
+              ...b0.fidelityAxes,
+              {
+                axis: 'content',
+                measured: true,
+                logicalBytes: 4096,
+                measuredAt: HEAD_OID,
+              },
+              {
+                axis: 'bogus-axis',
+                measured: true,
+                logicalBytes: 4096,
+                measuredAt: HEAD_OID,
+              },
+            ],
+          },
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: b0.probeText,
+      });
+      expect(dupUnknown.errors.join('\n')).toMatch(/duplicate axis "content"/);
+      expect(dupUnknown.errors.join('\n')).toMatch(/invalid axis "bogus-axis"/);
+    });
+
+    it('runs measureFidelityTrees on real trees and verifies CLI --fidelity-probe + --fidelity-probe-sha256 binding and planted-file refusal', () => {
+      const root = mkdtempSync(join(tmpdir(), 'verify-pr-fidelity-cli-'));
+      tmpDirs.push(root);
+      const src = join(root, 'src');
+      const dst = join(root, 'dst');
+      mkdirSync(src);
+      mkdirSync(dst);
+
+      const fixedTime = new Date('2026-11-28T00:00:00.000Z');
+      for (const dir of [src, dst]) {
+        writeFileSync(join(dir, 'hello.txt'), 'alpha-beta-gamma\n');
+        chmodSync(join(dir, 'hello.txt'), 0o640);
+        linkSync(join(dir, 'hello.txt'), join(dir, 'hello-hardlink.txt'));
+        symlinkSync('hello.txt', join(dir, 'hello-sym'));
+        const sparseFd = openSync(join(dir, 'sparse.bin'), 'w');
+        try {
+          truncateSync(join(dir, 'sparse.bin'), 2 * 1024 * 1024);
+          writeSync(sparseFd, Buffer.from('SPARSE'), 0, 6, 0);
+        } finally {
+          closeSync(sparseFd);
+        }
+        execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
+        execFileSync('touch', [
+          '-d',
+          fixedTime.toISOString(),
+          join(dir, 'hello.txt'),
+          join(dir, 'sparse.bin'),
+          join(dir, 'pipe.fifo'),
+        ]);
+      }
+
+      // Attach a real user xattr via python3 os.setxattr (same syscall family as verify-pr-fidelity-probe.mjs).
+      const setXattr = spawnSync('python3', [
+        '-c',
+        'import os, sys\nfor p in sys.argv[1:]:\n  os.setxattr(p, "user.qwen_verify", b"v1")',
+        join(src, 'hello.txt'),
+        join(dst, 'hello.txt'),
+      ]);
+      const xattrAttached = setXattr.status === 0;
+
+      const measured = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD_OID,
+      });
+      const probeText = `${JSON.stringify(measured, null, 2)}\n`;
+      const probePath = join(root, 'fidelity-probe.json');
+      const probeSha = sha256(probeText);
+      writeFileSync(probePath, probeText);
+
+      const rev = writeEmptyReviewBinding(root);
+      const ctxText = JSON.stringify({
+        repo: 'QwenLM/qwen-code',
+        pr: 18581,
+        baseRefOid: BASE_OID,
+        headRefOid: HEAD_OID,
+        reviewSha256: rev.reviewSha256,
+        fidelityTriggerPaths: ['scripts/repack-rootfs.mjs'],
+        trustClassification: {
+          prTrust: 'local-owner',
+          executionClass: 'trusted-shared-kernel',
+          headRefOid: HEAD_OID,
+        },
+      });
+      const ctxPath = join(root, 'pr.json');
+      writeFileSync(ctxPath, ctxText);
+      const ctxSha = sha256(ctxText);
+
+      const artDir = join(root, 'artifacts');
+      mkdirSync(artDir);
+      const gateJson = JSON.stringify({
+        gate: 'require-isolation',
+        passed: true,
+        at: '2026-11-28T00:00:00.000Z',
+        signals: ['container=docker', '/.dockerenv'],
+        observed: ['/.dockerenv'],
+        credentialFree: true,
+        uid: measured.uid,
+        nonceSha256: NONCE_SHA256,
+      });
       writeFileSync(
-        join(roundDir, 'assertions.json'),
+        join(artDir, 'report.md'),
+        [
+          `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+          '',
+          '## Methodology',
+          '',
+          '**Boundary.** Ran inside a detached container.',
+          '**Transform.** extract-repack.',
+          '',
+          `Manifest ${measured.manifestSha256.slice(0, 12)} bound.`,
+        ].join('\n'),
+      );
+      writeFileSync(join(artDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(artDir, 'assertions.json'),
         JSON.stringify({
           pass: 5,
           fail: 0,
           total: 5,
-          transform: 'none',
-          reviewCoverage: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              status: 'not-reproduced',
-              evidence: 'verified non-root uid=1000 preserved inode ownership',
-            },
-          ],
-        }),
-      );
-
-      const reviewText = JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-            body: '1. **[P1] 非 root 派生改写 UID/GID**',
-          },
-        ],
-      });
-      const reviewPath = join(hostDir, 'review-threads.json');
-      writeFileSync(reviewPath, reviewText);
-      const reviewSha = sha256(reviewText);
-
-      const ctxText = JSON.stringify({
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        baseRefOid: BASE_OID,
-        headRefOid: HEAD_OID,
-        reviewSha256: reviewSha,
-        fidelityTriggerPaths: [],
-        trustClassification: {
-          prTrust: 'local-owner',
-          executionClass: 'trusted-shared-kernel',
-          headRefOid: HEAD_OID,
-        },
-      });
-      const ctxPath = join(hostDir, 'pr.json');
-      writeFileSync(ctxPath, ctxText);
-      const ctxSha = sha256(ctxText);
-
-      const nowIso = new Date().toISOString();
-      const guardText = JSON.stringify({
-        schema: GUARD_VERDICT_SCHEMA,
-        clean: true,
-        reasons: [],
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        startHeadRefOid: HEAD_OID,
-        nowHeadRefOid: HEAD_OID,
-        startState: 'OPEN',
-        nowState: 'OPEN',
-        startCapturedAt: nowIso,
-        nowCapturedAt: nowIso,
-        comparedAt: nowIso,
-      });
-      const guardPath = join(guardDir, 'guard-verdict.json');
-      writeFileSync(guardPath, guardText);
-      const guardSha = sha256(guardText);
-
-      const run = (extraArgs) =>
-        spawnSync(
-          process.execPath,
-          [
-            SCRIPT,
-            '--context',
-            ctxPath,
-            '--context-sha256',
-            ctxSha,
-            '--context-root',
-            cloneDir,
-            ...extraArgs,
-            roundDir,
-          ],
-          { encoding: 'utf8' },
-        );
-
-      // Happy path with --require-guard + --review-threads + matching digest.
-      const ok = run([
-        '--require-guard',
-        '--guard',
-        guardPath,
-        '--guard-sha256',
-        guardSha,
-        '--review-threads',
-        reviewPath,
-        '--review-threads-sha256',
-        reviewSha,
-      ]);
-      expect(ok.status).toBe(0);
-
-      // Usage error: --review-threads-sha256 without --review-threads exits 2.
-      const digestOnly = run(['--review-threads-sha256', reviewSha]);
-      expect(digestOnly.status).toBe(2);
-
-      // Tampered digest fails closed.
-      const badDigest = run([
-        '--review-threads',
-        reviewPath,
-        '--review-threads-sha256',
-        '0'.repeat(64),
-      ]);
-      expect(badDigest.status).toBe(1);
-      expect(badDigest.stderr).toMatch(
-        /does not match --review-threads-sha256/,
-      );
-
-      // --require-guard + --review-threads without digest fails closed.
-      const noDigestUnderGuard = run([
-        '--require-guard',
-        '--guard',
-        guardPath,
-        '--guard-sha256',
-        guardSha,
-        '--review-threads',
-        reviewPath,
-      ]);
-      expect(noDigestUnderGuard.status).toBe(1);
-      expect(noDigestUnderGuard.stdout).toMatch(
-        /--require-guard requires --review-threads-sha256/,
-      );
-
-      // In-clone review-threads path refused.
-      const inCloneReview = join(
-        cloneDir,
-        'tmp',
-        'pr18581-review-threads.json',
-      );
-      writeFileSync(inCloneReview, reviewText);
-      const inClone = run([
-        '--review-threads',
-        inCloneReview,
-        '--review-threads-sha256',
-        reviewSha,
-      ]);
-      expect(inClone.status).toBe(1);
-      expect(inClone.stderr).toMatch(
-        /must not point inside the PR-writable worktree/,
-      );
-
-      // Symlink and hardlink refused.
-      if (process.platform !== 'win32') {
-        const symReview = join(hostDir, 'review-sym.json');
-        symlinkSync(reviewPath, symReview);
-        const symRes = run([
-          '--review-threads',
-          symReview,
-          '--review-threads-sha256',
-          reviewSha,
-        ]);
-        expect(symRes.status).toBe(1);
-        expect(symRes.stderr).toMatch(/missing or unreadable/);
-        unlinkSync(symReview);
-
-        const hardReview = join(hostDir, 'review-hard.json');
-        linkSync(reviewPath, hardReview);
-        const hardRes = run([
-          '--review-threads',
-          hardReview,
-          '--review-threads-sha256',
-          reviewSha,
-        ]);
-        expect(hardRes.status).toBe(1);
-        expect(hardRes.stderr).toMatch(/is a hard link/);
-        unlinkSync(hardReview);
-      }
-
-      // Guest-planted review-threads.json inside the artifact directory is always refused.
-      const planted = join(roundDir, 'review-threads.json');
-      writeFileSync(planted, reviewText);
-      const plantedRes = run([
-        '--review-threads',
-        reviewPath,
-        '--review-threads-sha256',
-        reviewSha,
-      ]);
-      expect(plantedRes.status).toBe(1);
-      expect(plantedRes.stdout).toMatch(
-        /review-threads\.json must not reside inside the PR-writable artifact directory/,
-      );
-      unlinkSync(planted);
-
-      // Adding a new unmeasured blocking comment (like 7239998370) blocks merge-ready.
-      const withNewP1 = JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-            body: '1. **[P1] 非 root 派生改写 UID/GID**',
-          },
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239998370',
-            body: '1. **[P1] 派生成功的镜像会静默丢失源镜像中的文件和元数据。**',
-          },
-        ],
-      });
-      const reviewPath2 = join(hostDir, 'review-threads-2.json');
-      writeFileSync(reviewPath2, withNewP1);
-      const reviewSha2 = sha256(withNewP1);
-      const ctxText2 = JSON.stringify({
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        baseRefOid: BASE_OID,
-        headRefOid: HEAD_OID,
-        reviewSha256: reviewSha2,
-        fidelityTriggerPaths: [],
-        trustClassification: {
-          prTrust: 'local-owner',
-          executionClass: 'trusted-shared-kernel',
-          headRefOid: HEAD_OID,
-        },
-      });
-      const ctxPath2 = join(hostDir, 'pr-2.json');
-      writeFileSync(ctxPath2, ctxText2);
-      const blockedRes = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          ctxPath2,
-          '--context-sha256',
-          sha256(ctxText2),
-          '--context-root',
-          cloneDir,
-          '--require-guard',
-          '--guard',
-          guardPath,
-          '--guard-sha256',
-          guardSha,
-          '--review-threads',
-          reviewPath2,
-          '--review-threads-sha256',
-          reviewSha2,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(blockedRes.status).toBe(1);
-      expect(blockedRes.stdout).toMatch(
-        /merge-ready omits open blocking issue-comment .*issuecomment-7239998370/,
-      );
-    } finally {
-      rmSync(baseDir, { recursive: true, force: true });
-    }
-  });
-
-  it('extracts per-row table P1 cells and multiple numbered P1 findings using exact PR #18549 review bodies while ignoring count-zero tables and backtick prose mentions', () => {
-    // Exact GitHub body from QwenLM/qwen-code#18549#issuecomment-7233760331 (2 P1s in a Markdown table).
-    const tableReviewBody = [
-      '复审 `bae35ab242c9`，建议暂缓合并。',
-      '',
-      '| 优先级 | 最终刷新期间发生的更新 | 首次发布检查 | 立即重试 |',
-      '| --- | --- | --- | --- |',
-      '| P1 | 共有 101 条正式评审。第二次读取行内评论时，最早一条正式评审的正文更新为 P1。 | 退出 0，报告 `merge-ready` | 退出 1，报告 `reviews: 1 was edited (body changed)` |',
-      '| P1 | 共有 169 条行内评论。最后一次分页已读完前 100 条，读取后 69 条时，前一页的一条评论更新为 P1。 | 退出 0，报告 `merge-ready` | 退出 1，指出该条行内评论已编辑 |',
-      '',
-      '1. **超过 100 条正式评审时，较早的评审失去最终复核。**',
-      '2. **行内评论的最后一次分页仍可能拼出过时内容。**',
-    ].join('\n');
-
-    const tableFindings = extractBlockingFindings(tableReviewBody);
-    expect(tableFindings).toHaveLength(2);
-    expect(tableFindings[0].excerpt).toContain('101 条正式评审');
-    expect(tableFindings[1].excerpt).toContain('169 条行内评论');
-
-    // Exact GitHub body from QwenLM/qwen-code#18549#issuecomment-7231584332 (2 numbered [P1] + 1 [P3]).
-    const multiP1Body = [
-      '复审提交 `933bdde16ca2`。建议暂缓合并。',
-      '',
-      '1. **[P1] 同一 PR 的两轮本地评审会共用起始快照。** 新开的本地信任轮次不持有进行中标记。',
-      '',
-      '2. **[P1] 最终抓取进行期间的推送会被漏掉。** 抓取先读取一次 PR 的 head 和状态。',
-      '',
-      '3. **[P3] 单独调用快照工具时，写入失败仍会留下可用的旧快照。**',
-    ].join('\n');
-
-    const multiFindings = extractBlockingFindings(multiP1Body);
-    expect(multiFindings).toHaveLength(2);
-    expect(multiFindings[0].excerpt).toContain('共用起始快照');
-    expect(multiFindings[1].excerpt).toContain('推送会被漏掉');
-
-    // Heading-led blocker bullet list (triage stage=2 shape).
-    const headingBullets = extractBlockingFindings(
-      '**Blockers**\n\n- `a.mjs` — misses rollback.\n- `b.mjs` — drops upload.\n\n**Non-blocking**\n\n- nit',
-    );
-    expect(headingBullets).toHaveLength(2);
-
-    // Negative controls: zero-count severity summary table, prose mentioning `[P1]` in backticks,
-    // and summary table paired with explicit findings below (no double count).
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count |\n| --- | --- |\n| Critical | 0 |\n| Suggestion | 2 |',
-      ),
-    ).toEqual([]);
-    expect(
-      extractBlockingFindings(
-        'A maintainer who asks for changes without a `[P1]` tag still has a review.',
-      ),
-    ).toEqual([]);
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count |\n| --- | --- |\n| Critical | 2 |\n\n1. **[Critical] Bug A**\n2. **[Critical] Bug B**',
-      ),
-    ).toHaveLength(2);
-    // Standalone count-summary table with non-zero Critical count still falls back to 1 blocker.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count |\n| --- | --- |\n| Critical | 2 |',
-      ),
-    ).toHaveLength(1);
-    // Bold-wrapped emoji in a severity cell must still normalize cleanly.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Detail |\n| --- | --- |\n| **🔴 Critical** | Drops FIFOs |',
-      ),
-    ).toHaveLength(1);
-    // Markdown link text `[P1](url)` and hidden HTML comments must not trigger blockers.
-    expect(
-      extractBlockingFindings(
-        'See [P1](https://example.com/issue) for context.',
-      ),
-    ).toEqual([]);
-    expect(
-      extractBlockingFindings('<!-- [P1] hidden note -->\nLooks good.'),
-    ).toEqual([]);
-    // Mirrored bilingual <details><summary>中文说明</summary> deduplicates when
-    // both sides carry positive identity evidence (shared ID or shared file),
-    // while token-less / ID-less prose rows never collapse by position alone (R1-5).
-    expect(
-      extractBlockingFindings(
-        '**Blockers**\n\n- R1-1: Bug A\n- R1-2: Bug B\n\n<details>\n<summary>中文说明</summary>\n\n**Blockers**\n\n- R1-1: 翻译 A\n- R1-2: 翻译 B\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '**Blockers**\n\n- Bug A\n- Bug B\n\n<details>\n<summary>中文说明</summary>\n\n**Blockers**\n\n- 翻译 A\n- 翻译 B\n\n</details>',
-      ),
-    ).toHaveLength(4);
-    expect(
-      extractBlockingFindings(
-        'Summary only.\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 仅写在折叠块里的阻塞项**\n\n</details>',
-      ),
-    ).toHaveLength(1);
-    // Counterexamples: inline backtick `<!--` and unclosed `<!--` must never
-    // swallow subsequent [P1] findings, and unclosed <details><summary>中文说明</summary>
-    // must not swallow findings written later in the same comment.
-    expect(
-      extractBlockingFindings(
-        'Verify `<!-- qwen-verify` header cannot be forged.\n\n1. **[P1] Real blocker after backtick HTML comment.**',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'Note <!-- unclosed marker\n\n1. **[P1] Real blocker after unclosed HTML comment.**',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1] First blocker**\n\n<details><summary>中文说明</summary>\n\n2. **[P1] Second blocker after unclosed details**',
-      ),
-    ).toHaveLength(2);
-
-    // Verify extractBlockingReviewItems assigns distinct finding 1..2 on both #18549 comments.
-    const extracted = extractBlockingReviewItems(
-      {
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18549#issuecomment-7233760331',
-            body: tableReviewBody,
-          },
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18549#issuecomment-7231584332',
-            body: multiP1Body,
-          },
-        ],
-      },
-      { coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18549 } },
-    );
-    expect(extracted.errors).toEqual([]);
-    expect(
-      extracted.items.map((item) => [
-        item.url.split('#')[1],
-        item.finding,
-        item.findingCount,
-      ]),
-    ).toEqual([
-      ['issuecomment-7233760331', 1, 2],
-      ['issuecomment-7233760331', 2, 2],
-      ['issuecomment-7231584332', 1, 2],
-      ['issuecomment-7231584332', 2, 2],
-    ]);
-  });
-
-  it('requires per-finding coverage for multi-P1 comments and enforces citations in both report.md and comment.md', () => {
-    const multiUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7231584332';
-    const reviewText = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: multiUrl,
-          body: '1. **[P1] Shared start snapshot**\n2. **[P1] Missed mid-fetch push**',
-        },
-      ],
-    });
-    const baseReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified issuecomment-7231584332 findings 1 and 2.`;
-    const validComment = `${baseReport}\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
-
-    // 1. A bare { url } without finding index cannot cover a multi-finding comment.
-    const bareOnly = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        comment: validComment,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: multiUrl,
-              status: 'not-reproduced',
-              evidence: 'only checked finding 1',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(bareOnly.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/finding 1 of 2/),
-        expect.stringMatching(/finding 2 of 2/),
-      ]),
-    );
-
-    // 2. Covering finding 1 and marking finding 2 not-measured fails closed (and does NOT error as duplicate URL).
-    const secondUnmeasured = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        comment: validComment,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: multiUrl,
-              finding: 1,
-              status: 'not-reproduced',
-              evidence: 'per-round dirs isolated',
-            },
-            {
-              url: multiUrl,
-              finding: 2,
-              status: 'not-measured',
-              reason: 'pending push race probe',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(secondUnmeasured.errors.some((e) => e.includes('duplicate'))).toBe(
-      false,
-    );
-    expect(secondUnmeasured.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/finding 2\) marked not-measured/),
-      ]),
-    );
-
-    // 3. Covering both findings passes when BOTH report.md and comment.md cite the comment.
-    const bothCoveredAssertions = JSON.stringify({
-      pass: 10,
-      fail: 0,
-      total: 10,
-      transform: 'none',
-      reviewCoverage: [
-        {
-          url: multiUrl,
-          finding: 1,
-          status: 'not-reproduced',
-          evidence: 'per-round dirs isolated',
-        },
-        {
-          url: multiUrl,
-          finding: 2,
-          status: 'not-reproduced',
-          evidence: 'post-pagination head recheck caught push',
-        },
-      ],
-    });
-    const bothPass = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        comment: validComment,
-        assertions: bothCoveredAssertions,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(bothPass.errors).toEqual([]);
-
-    // 4. Stripping the citation from comment.md while keeping it in report.md fails closed!
-    const strippedComment = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\nSummary only.\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
-    const missingInComment = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        comment: strippedComment,
-        assertions: bothCoveredAssertions,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(missingInComment.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /comment\.md does not reference verified blocking/,
-        ),
-      ]),
-    );
-
-    // 4b. Hiding the comment citation AND finding numbers inside an invisible HTML comment must not satisfy comment.md check.
-    const htmlHiddenComment = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\n<!-- issuecomment-7231584332 findings 1 and 2 -->\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
-    const hiddenInComment = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        comment: htmlHiddenComment,
-        assertions: bothCoveredAssertions,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-      reviewThreadsText: reviewText,
-    });
-    expect(hiddenInComment.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /comment\.md does not reference verified blocking/,
-        ),
-      ]),
-    );
-
-    // 5. Mixing bare and finding-indexed entries for the same URL fails closed.
-    const mixed = checkArtifacts({
-      files: makePassingFiles({
-        report: baseReport,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            { url: multiUrl, status: 'not-reproduced', evidence: 'a' },
-            {
-              url: multiUrl,
-              finding: 1,
-              status: 'not-reproduced',
-              evidence: 'b',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: COORDS,
-    });
-    expect(mixed.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/mixes bare and finding-indexed entries/),
-      ]),
-    );
-  });
-
-  it('blocks substituting another PR empty review snapshot via host context reviewSha256 and blocks merge-ready when reviewSha256 is null', () => {
-    const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-empty-replay-'));
-    try {
-      const cloneDir = join(baseDir, 'pr-clone');
-      const roundDir = join(cloneDir, 'tmp', 'pr18581-verify-20261128-140000');
-      const hostDir = join(baseDir, 'host-cache');
-      const guardDir = join(baseDir, 'host-guard');
-      mkdirSync(join(roundDir, 'evidence'), { recursive: true });
-      mkdirSync(hostDir, { recursive: true });
-      mkdirSync(guardDir, { recursive: true });
-
-      const nonce = 'nonce-empty-replay-test';
-      writeFileSync(join(roundDir, 'run.log'), `container-nonce: ${nonce}\n`);
-      writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
-      writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
-      writeFileSync(
-        join(roundDir, 'report.md'),
-        `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      );
-      writeFileSync(
-        join(roundDir, 'boundary.json'),
-        JSON.stringify({
-          mode: 'container',
-          detail: 'docker node:22-bookworm',
+          transform: 'extract-repack',
+          transformRecord: buildAssertionsTransformRecord(measured),
+          fidelityAxesHead: HEAD_OID,
+          fidelityAxes: buildAssertionsFidelityAxes(measured),
         }),
       );
       writeFileSync(
-        join(roundDir, 'boundary-gate.json'),
-        JSON.stringify({
-          gate: 'require-isolation',
-          passed: true,
-          at: new Date().toISOString(),
-          signals: ['/.dockerenv'],
-          observed: ['/.dockerenv'],
-          credentialFree: true,
-          uid: 1000,
-          nonceSha256: sha256(nonce),
-        }),
+        join(artDir, 'boundary.json'),
+        JSON.stringify({ mode: 'container', detail: 'docker --network none' }),
       );
-      writeFileSync(
-        join(roundDir, 'assertions.json'),
-        JSON.stringify({ pass: 5, fail: 0, total: 5 }),
-      );
+      writeFileSync(join(artDir, 'boundary-gate.json'), gateJson);
+      writeFileSync(join(artDir, 'run.log'), `container-nonce: ${NONCE}\n`);
 
-      // PR A had an empty review snapshot; PR B actually has a P1 blocker.
-      const emptyReviewText = `${JSON.stringify({ threads: [], changeRequests: [], issueComments: [], issueCommentCount: 0 }, null, 2)}\n`;
-      const realReviewText = `${JSON.stringify(
-        {
-          threads: [],
-          changeRequests: [],
-          issueComments: [
-            {
-              author: 'wenshao',
-              association: 'OWNER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-              body: '1. **[P1] Real blocker on target PR**',
-            },
-          ],
-          issueCommentCount: 1,
-        },
-        null,
-        2,
-      )}\n`;
-      const emptyReviewPath = join(hostDir, 'other-pr-empty-review.json');
-      writeFileSync(emptyReviewPath, emptyReviewText);
-      const emptyReviewSha = sha256(emptyReviewText);
-      const realReviewSha = sha256(realReviewText);
-
-      // Host context for PR #18581 binds realReviewSha.
-      const ctxText = JSON.stringify({
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        baseRefOid: BASE_OID,
-        headRefOid: HEAD_OID,
-        reviewSha256: realReviewSha,
-        fidelityTriggerPaths: [],
-        trustClassification: {
-          prTrust: 'local-owner',
-          executionClass: 'trusted-shared-kernel',
-          headRefOid: HEAD_OID,
-        },
-      });
-      const ctxPath = join(hostDir, 'pr.json');
-      writeFileSync(ctxPath, ctxText);
-      const ctxSha = sha256(ctxText);
-
-      const nowIso = new Date().toISOString();
-      const guardText = JSON.stringify({
-        schema: GUARD_VERDICT_SCHEMA,
-        clean: true,
-        reasons: [],
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        startHeadRefOid: HEAD_OID,
-        nowHeadRefOid: HEAD_OID,
-        startState: 'OPEN',
-        nowState: 'OPEN',
-        startCapturedAt: nowIso,
-        nowCapturedAt: nowIso,
-        comparedAt: nowIso,
-      });
-      const guardPath = join(guardDir, 'guard-verdict.json');
-      writeFileSync(guardPath, guardText);
-      const guardSha = sha256(guardText);
-
-      // 1. Substituting PR A's empty snapshot + PR A's matching sha fails against PR B's bound context reviewSha256!
-      const crossEmpty = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          ctxPath,
-          '--context-sha256',
-          ctxSha,
-          '--context-root',
-          cloneDir,
-          '--require-guard',
-          '--guard',
-          guardPath,
-          '--guard-sha256',
-          guardSha,
-          '--review-threads',
-          emptyReviewPath,
-          '--review-threads-sha256',
-          emptyReviewSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(crossEmpty.status).toBe(1);
-      expect(crossEmpty.stdout).toMatch(
-        /does not match reviewSha256 recorded in the bound host --context snapshot/,
-      );
-
-      // 2. Omitting --review-threads entirely under --require-guard when context binds reviewSha256 fails closed!
-      const droppedFlag = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          ctxPath,
-          '--context-sha256',
-          ctxSha,
-          '--context-root',
-          cloneDir,
-          '--require-guard',
-          '--guard',
-          guardPath,
-          '--guard-sha256',
-          guardSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(droppedFlag.status).toBe(1);
-      expect(droppedFlag.stdout).toMatch(
-        /--require-guard requires --review-threads matching reviewSha256 recorded in the bound host --context snapshot/,
-      );
-
-      // 3. When prepare failed to fetch review state (reviewSha256: null), merge-ready is refused (inconclusive passes).
-      const nullCtxText = JSON.stringify({
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        baseRefOid: BASE_OID,
-        headRefOid: HEAD_OID,
-        reviewSha256: null,
-        trustClassification: {
-          prTrust: 'local-owner',
-          executionClass: 'trusted-shared-kernel',
-          headRefOid: HEAD_OID,
-        },
-      });
-      const nullCtxPath = join(hostDir, 'pr-null-review.json');
-      writeFileSync(nullCtxPath, nullCtxText);
-      const nullCtxSha = sha256(nullCtxText);
-
-      const nullMergeReady = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          nullCtxPath,
-          '--context-sha256',
-          nullCtxSha,
-          '--context-root',
-          cloneDir,
-          '--require-guard',
-          '--guard',
-          guardPath,
-          '--guard-sha256',
-          guardSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(nullMergeReady.status).toBe(1);
-      expect(nullMergeReady.stdout).toMatch(
-        /merge-ready is not allowed when host --context recorded reviewSha256=null/,
-      );
-
-      // Passing --review-threads under reviewSha256=null, without --context, or with a
-      // --context missing reviewSha256 must all fail closed (R1-3 / R1-10).
-      const reviewUnderNull = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          nullCtxPath,
-          '--context-sha256',
-          nullCtxSha,
-          '--context-root',
-          cloneDir,
-          '--review-threads',
-          emptyReviewPath,
-          '--review-threads-sha256',
-          emptyReviewSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(reviewUnderNull.status).toBe(1);
-      expect(reviewUnderNull.stdout).toMatch(
-        /bound host --context snapshot recorded reviewSha256=null/,
-      );
-
-      const reviewWithoutContext = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--review-threads',
-          emptyReviewPath,
-          '--review-threads-sha256',
-          emptyReviewSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(reviewWithoutContext.status).toBe(1);
-      expect(reviewWithoutContext.stdout).toMatch(
-        /--review-threads requires a bound host --context snapshot/,
-      );
-
-      const noKeyCtxText = JSON.stringify({
-        repo: 'QwenLM/qwen-code',
-        pr: 18581,
-        baseRefOid: BASE_OID,
-        headRefOid: HEAD_OID,
-      });
-      const noKeyCtxPath = join(hostDir, 'pr-no-review-key.json');
-      writeFileSync(noKeyCtxPath, noKeyCtxText);
-      const reviewMissingKey = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          noKeyCtxPath,
-          '--context-sha256',
-          sha256(noKeyCtxText),
-          '--context-root',
-          cloneDir,
-          '--review-threads',
-          emptyReviewPath,
-          '--review-threads-sha256',
-          emptyReviewSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(reviewMissingKey.status).toBe(1);
-      expect(reviewMissingKey.stdout).toMatch(
-        /--review-threads requires host --context .* to carry reviewSha256/,
-      );
-
-      writeFileSync(join(roundDir, 'verdict.txt'), 'inconclusive\n');
-      writeFileSync(
-        join(roundDir, 'report.md'),
-        `PR #18581 (${HEAD_OID}) — **Verdict: inconclusive**\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      );
-      const nullInconclusive = spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          '--context',
-          nullCtxPath,
-          '--context-sha256',
-          nullCtxSha,
-          '--context-root',
-          cloneDir,
-          '--require-guard',
-          '--guard',
-          guardPath,
-          '--guard-sha256',
-          guardSha,
-          roundDir,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(nullInconclusive.status).toBe(0);
-    } finally {
-      rmSync(baseDir, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps blocker-list scope across indented continuation paragraphs/code blocks, preserves Severity|Findings description tables, keeps unique Chinese-fold findings, and enforces per-finding citations', () => {
-    // 1. Indented continuation paragraph and indented fenced code block inside ### Blockers must not drop item 2.
-    const blockersWithRepro = [
-      '### Blockers',
-      '',
-      '1. First blocker title',
-      '',
-      '   Repro paragraph indented by three spaces.',
-      '',
-      '   ```bash',
-      '   node scripts/verify-pr-check.mjs /tmp/demo',
-      '   ```',
-      '',
-      '2. Second blocker title',
-      '',
-      '### Non-blocking',
-      '',
-      '1. Minor wording nit',
-    ].join('\n');
-    const listFindings = extractBlockingFindings(blockersWithRepro);
-    expect(listFindings).toHaveLength(2);
-    expect(listFindings[0].excerpt).toContain('First blocker title');
-    expect(listFindings[1].excerpt).toContain('Second blocker title');
-
-    // Quoted blocker list with empty `>` blank line + indented continuation also keeps both items.
-    const quotedListFindings = extractBlockingFindings(
-      '> ### Blockers\n>\n> 1. Quoted first\n>\n>    Indented continuation\n>\n> 2. Quoted second',
-    );
-    expect(quotedListFindings).toHaveLength(2);
-
-    // 2. Severity | Findings table with prose descriptions + external [P1] keeps ALL 3 findings.
-    const findingsColTable = [
-      '| Severity | Findings |',
-      '| --- | --- |',
-      '| P1 | Drops FIFOs silently |',
-      '| P1 | Splits hard links |',
-      '',
-      '- **[P1]** External third blocker outside the table.',
-    ].join('\n');
-    expect(extractBlockingFindings(findingsColTable)).toHaveLength(3);
-    // Numeric zero count in a `Findings` column still skips as a summary row.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Findings |\n| --- | --- |\n| Critical | 0 |',
-      ),
-    ).toEqual([]);
-    // Severity | Count | Description table with prose description column keeps every row.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count | Description |\n| --- | --- | --- |\n| P1 | 1 | Drops xattrs |\n\n1. **[P1]** External finding.',
-      ),
-    ).toHaveLength(2);
-
-    // 3. Extra independent P1 inside <details><summary>中文说明</summary> is preserved alongside the main P1.
-    const extraInChineseFold = [
-      '1. **[P1] `verify-pr-prepare.mjs` omits `containerUid`.**',
-      '',
-      '<details>',
-      '<summary>中文说明</summary>',
-      '',
-      '1. **[P1] `verify-pr-prepare.mjs` 遗漏 `containerUid`。**',
-      '2. **[P1] `verify-pr-check.mjs` 仅在中文补充区记录的独立阻塞项。**',
-      '',
-      '</details>',
-    ].join('\n');
-    const mergedExtra = extractBlockingFindings(extraInChineseFold);
-    expect(mergedExtra).toHaveLength(2);
-    expect(mergedExtra[1].excerpt).toContain('独立阻塞项');
-
-    // Disjoint technical-token P1s (1 in EN, 1 different topic in 中文说明) are NOT falsely merged.
-    const disjointBilingual = [
-      '1. **[P1] `verify-pr-prepare.mjs` leaks nonce.**',
-      '',
-      '<details>',
-      '<summary>中文说明</summary>',
-      '',
-      '1. **[P1] `verify-pr-guard.mjs` misses mid-fetch push.**',
-      '',
-      '</details>',
-    ].join('\n');
-    expect(extractBlockingFindings(disjointBilingual)).toHaveLength(2);
-
-    // 4. Per-finding citation checks in both report.md and comment.md.
-    const multiUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7231584332';
-    // Citing only "第 1 项" with the shared URL satisfies finding 1 but MUST NOT satisfy finding 2.
-    const onlyFinding1Comment = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\n第 1 项已核实，见 ${multiUrl}。\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
-    expect(
-      reportMentionsReviewFinding(onlyFinding1Comment, multiUrl, 1, 2),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(onlyFinding1Comment, multiUrl, 2, 2),
-    ).toBe(false);
-
-    // "finding 1/2" means finding 1 of 2 and MUST NOT satisfy finding 2.
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${multiUrl} (finding 1/2).`,
-        multiUrl,
-        2,
-        2,
-      ),
-    ).toBe(false);
-
-    // Compact combined disclosure ("第 1、2 项" / "findings 1, 2" / "findings 1-2") satisfies both.
-    const combinedChineseComment = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\n第 1、2 项均已核实，见 ${multiUrl}。\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill 123456789abc)_`;
-    expect(
-      reportMentionsReviewFinding(combinedChineseComment, multiUrl, 1, 2),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(combinedChineseComment, multiUrl, 2, 2),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified issuecomment-7231584332 (findings 1-2).`,
-        multiUrl,
-        2,
-        2,
-      ),
-    ).toBe(true);
-
-    // Cross-comment isolation: finding 2 mentioned for ANOTHER comment must NOT satisfy this comment.
-    const crossCommentDoc = [
-      '- Verified issuecomment-1111111 (findings 1 and 2).',
-      '- Verified issuecomment-7231584332 (finding 1 only).',
-    ].join('\n');
-    expect(reportMentionsReviewFinding(crossCommentDoc, multiUrl, 1, 2)).toBe(
-      true,
-    );
-    expect(reportMentionsReviewFinding(crossCommentDoc, multiUrl, 2, 2)).toBe(
-      false,
-    );
-    // Same-line bare numeric comment IDs must also stay isolated per clause.
-    expect(
-      reportMentionsReviewFinding(
-        'Verified 7239376491 (findings 1 and 2); 7231584332 (finding 1 only).',
-        multiUrl,
-        2,
-        2,
-      ),
-    ).toBe(false);
-
-    // End-to-end checkArtifacts: report.md cites both findings, comment.md cites only "第 1 项" -> fails closed!
-    const reviewText = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: multiUrl,
-          body: '1. **[P1] Shared start snapshot**\n2. **[P1] Missed mid-fetch push**',
-        },
-      ],
-    });
-    const fullAssertions = JSON.stringify({
-      pass: 10,
-      fail: 0,
-      total: 10,
-      transform: 'none',
-      reviewCoverage: [
-        {
-          url: multiUrl,
-          finding: 1,
-          status: 'not-reproduced',
-          evidence: 'per-round dirs isolated',
-        },
-        {
-          url: multiUrl,
-          finding: 2,
-          status: 'not-reproduced',
-          evidence: 'post-pagination head recheck caught push',
-        },
-      ],
-    });
-    const fullReport = `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified ${multiUrl} (findings 1 and 2).`;
-
-    const missingFinding2InComment = checkArtifacts({
-      files: makePassingFiles({
-        report: fullReport,
-        comment: onlyFinding1Comment,
-        assertions: fullAssertions,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: reviewText,
-    });
-    expect(missingFinding2InComment.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /comment\.md does not reference verified blocking .*finding 2 of 2/,
-        ),
-      ]),
-    );
-
-    const bothDisclosedInComment = checkArtifacts({
-      files: makePassingFiles({
-        report: fullReport,
-        comment: combinedChineseComment,
-        assertions: fullAssertions,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: reviewText,
-    });
-    expect(bothDisclosedInComment.errors).toEqual([]);
-  });
-
-  it('prevents merging differently numbered same-file bilingual findings, preserves descriptive tables with dash/zero counts, supports lazy list continuations, isolates period-separated same-line comments, and parses Oxford-comma enumerations', () => {
-    // 1. Conflicting explicit item numbers (1 vs 2) mentioning the SAME file (`codec.ts`) must NOT merge.
-    const sameFileDifferentNumbers = [
-      '1. **[P1] `codec.ts` drops notes on export.**',
-      '',
-      '<details>',
-      '<summary>中文说明</summary>',
-      '',
-      '2. **[P1] `codec.ts` 重试导入会重复创建订单。**',
-      '',
-      '</details>',
-    ].join('\n');
-    expect(extractBlockingFindings(sameFileDifferentNumbers)).toHaveLength(2);
-
-    // Conflicting explicit finding IDs (R2-F1 vs R2-F2) mentioning the same file must NOT merge either.
-    const conflictingFindingIds = [
-      '1. **[P1] R2-F1 `codec.ts` drops notes on export.**',
-      '',
-      '<details>',
-      '<summary>中文说明</summary>',
-      '',
-      '1. **[P1] R2-F2 `codec.ts` 重试导入会重复创建订单。**',
-      '',
-      '</details>',
-    ].join('\n');
-    expect(extractBlockingFindings(conflictingFindingIds)).toHaveLength(2);
-
-    // 2. Severity | Count | Description tables with Count = "—" or "0" MUST keep rows with descriptions or inline [P1].
-    const dashCountTable = [
-      '| Severity | Count | Description |',
-      '| --- | --- | --- |',
-      '| P1 | — | [P1] 重新打开发票会创建重复记录 |',
-    ].join('\n');
-    expect(extractBlockingFindings(dashCountTable)).toHaveLength(1);
-
-    const zeroCountWithDescriptionTable = [
-      '| Severity | Count | Description |',
-      '| --- | --- | --- |',
-      '| P1 | 0 | 输入两张发票，导出零行 |',
-    ].join('\n');
-    expect(extractBlockingFindings(zeroCountWithDescriptionTable)).toHaveLength(
-      1,
-    );
-
-    // Pure 2-column zero-count summary table with NO description column still skips cleanly.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count |\n| --- | --- |\n| P1 | 0 |\n| Critical | — |',
-      ),
-    ).toEqual([]);
-
-    // 3. CommonMark lazy paragraph continuation (zero-indent line wrap with no blank line) keeps item 2 under ### Blockers.
-    const lazyContinuationList = [
-      '### Blockers',
-      '',
-      '1. First blocker title wraps onto',
-      'the next line with zero indentation.',
-      '2. Second blocker title',
-    ].join('\n');
-    const lazyFindings = extractBlockingFindings(lazyContinuationList);
-    expect(lazyFindings).toHaveLength(2);
-    expect(lazyFindings[0].excerpt).toContain('First blocker title');
-    expect(lazyFindings[1].excerpt).toContain('Second blocker title');
-
-    // Paragraph-interrupting ATX heading terminates ### Blockers, while a
-    // column-0 quote line inside the section (quoting item 1's error log)
-    // keeps following list items inside the section (R1-1).
-    const interruptedByHeading = [
-      '### Blockers',
-      '1. Real blocker',
-      '### Non-blocking',
-      '1. Minor nit',
-    ].join('\n');
-    expect(extractBlockingFindings(interruptedByHeading)).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n1. Real blocker\n> error log for item 1\n2. Second blocker',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n1. Real blocker\n> trailing quote only',
-      ),
-    ).toHaveLength(1);
-
-    // 4. Period-separated, comma-separated, and punctuation-free same-line comments must NOT borrow finding numbers.
-    const urlA =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7240861153';
-    const urlB =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
-
-    const periodLine = `${urlA} findings 1 and 2. ${urlB} finding 1.`;
-    expect(reportMentionsReviewFinding(periodLine, urlA, 1, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(periodLine, urlA, 2, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(periodLine, urlB, 1, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(periodLine, urlB, 2, 2)).toBe(false);
-
-    // Mixed-order period-separated sentences (findings-first then anchor-first) require sentence splitting.
-    const mixedOrderPeriod = `Findings 1 and 2 of ${urlA}. ${urlB} finding 1.`;
-    expect(reportMentionsReviewFinding(mixedOrderPeriod, urlB, 1, 2)).toBe(
-      true,
-    );
-    expect(reportMentionsReviewFinding(mixedOrderPeriod, urlB, 2, 2)).toBe(
-      false,
-    );
-
-    // Oxford-comma enumeration on A followed by comma + B finding 1 keeps all 3 for A and only 1 for B!
-    const oxfordAndB = `${urlA} findings 1, 2, and 3, and ${urlB} finding 1.`;
-    expect(reportMentionsReviewFinding(oxfordAndB, urlA, 1, 3)).toBe(true);
-    expect(reportMentionsReviewFinding(oxfordAndB, urlA, 2, 3)).toBe(true);
-    expect(reportMentionsReviewFinding(oxfordAndB, urlA, 3, 3)).toBe(true);
-    expect(reportMentionsReviewFinding(oxfordAndB, urlB, 1, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(oxfordAndB, urlB, 2, 2)).toBe(false);
-
-    // Punctuation-free same-line `A findings 1 and 2 B` must NOT lend A's findings to B.
-    const bareAdjacent = `${urlA} findings 1 and 2 ${urlB}`;
-    expect(reportMentionsReviewFinding(bareAdjacent, urlB, 1, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(bareAdjacent, urlB, 2, 2)).toBe(false);
-
-    // 5. Oxford-comma English and Chinese enumerations cover all listed items.
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${urlB} (findings 1, 2, and 3).`,
-        urlB,
-        3,
-        3,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${urlB} (findings 1, 2, & 3).`,
-        urlB,
-        3,
-        3,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `已核实 ${urlB}（第 1、2、和 3 项）。`,
-        urlB,
-        3,
-        3,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${urlB} (#1, #2, and #3).`,
-        urlB,
-        3,
-        3,
-      ),
-    ).toBe(true);
-  });
-
-  it('addresses all 5 #7242507211 findings and all 14 R1-1 Markdown extraction entrances (table-driven)', () => {
-    // 7242507211 #1: Repo ledger IDs R1-1 vs R1-2 citing the same file (`codec.ts`) must NOT merge.
-    expect(
-      extractBlockingFindings(
-        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2: `codec.ts` 重试导入会重复创建订单。\n\n</details>',
-      ),
-    ).toHaveLength(2);
-
-    // 7242507211 #2: CommonMark lazy continuation inside a blockquoted blocker list keeps item 2.
-    expect(
-      extractBlockingFindings(
-        '> ### Blockers\n>\n> 1. Export loses notes\nwhen there is a blank line.\n> 2. Retry creates duplicate orders.',
-      ),
-    ).toHaveLength(2);
-
-    // 7242507211 #4: Pure count table `| Severity | Count |` with `| [P1] | 0 |` yields 0 items.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Count |\n| --- | --- |\n| [P1] | 0 |',
-      ),
-    ).toEqual([]);
-
-    // 7242507211 #3 & #5: Atomic Markdown link labels `[finding 2](urlB)` and
-    // two parallel English findings-first clauses separated by `, and`.
-    const urlA =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7240861153';
-    const urlB =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
-    const linkOverlap = `[review A](${urlA}) finding 1 and [finding 2](${urlB})`;
-    expect(reportMentionsReviewFinding(linkOverlap, urlA, 1, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(linkOverlap, urlA, 2, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(linkOverlap, urlB, 2, 2)).toBe(true);
-
-    const parallelFindingsFirst = `findings 1, 2, and 3 of [review A](${urlA}), and findings 1, 2, and 3 of [review B](${urlB})`;
-    for (const k of [1, 2, 3]) {
-      expect(
-        reportMentionsReviewFinding(parallelFindingsFirst, urlA, k, 3),
-      ).toBe(true);
-      expect(
-        reportMentionsReviewFinding(parallelFindingsFirst, urlB, k, 3),
-      ).toBe(true);
-    }
-
-    // All 14 R1-1 extraction entrances (table-driven).
-    const r1Entrances = [
-      ['**Severity:** P1 — hard-link loss on derive', 1],
-      ['| 影响 | 描述 |\n|---|---|\n| P1 | 派生镜像会静默丢失源文件 |', 1],
-      ['### Blockers (2)\n- a\n- b', 2],
-      ['**Blockers:** None', 0],
-      ['### **P1** text without separator', 1],
-      ['| Severity | Detail |\n|---|---|\n| P1 (critical) | Drops FIFO |', 1],
-      ['### Blockers\n\nTwo issues block merge:\n\n- bug a\n- bug b', 2],
-      ['### Blockers\n\n1. First bug\n> quoted error line\n2. Second bug', 2],
-      [
-        '1. **[P1] `a.ts` `exportNotes` drops notes.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] `a.ts` `exportNotes` 丢备注。**\n<details><summary>note</summary>x</details>\n\n</details>\n\n2. **[P1] `b.ts` leaks token.**',
-        2,
-      ],
-      [
-        '### Blockers\n\n- Top blocker\n\t- Tab-indented detail\n- Second blocker',
-        2,
-      ],
-      ['### Blockers\n\n1. None', 0],
-      [
-        '### Blockers\n\n| Severity | Detail |\n|---|---|\n| P1 | Drops FIFO |',
-        1,
-      ],
-      [
-        '<!--\n```bash\n-->\n\n1. **[P1] Visible blocker after comment containing fence.**',
-        1,
-      ],
-      [
-        '> 1. **[P1] `a.ts` `exportNotes` drops notes.**\n>\n> <details>\n> <summary>中文说明</summary>\n>\n> 1. **[P1] `a.ts` `exportNotes` 丢备注。**\n>\n> </details>',
-        1,
-      ],
-      // F1 & F2 from #issuecomment-7249902524: CommonMark 4-space/tab indented
-      // code blocks are excluded without breaking paragraph lazy continuations
-      // or nested list items, and `Priority:` / `优先级:` matches `Severity:`.
-      ['Pasted log:\n\n    [P1] an indented code-block line\n\nAll good.', 0],
-      ['> Pasted log:\n>\n>     [P1] quoted indented code\n>\n> Done.', 0],
-      ['Pasted log:\n\n\t[P1] a tab-indented code-block line\n\nAll good.', 0],
-      ['    [P1] indented code at document start', 0],
-      ['- Note\n\n      [P1] 6-space indented code inside list item', 0],
-      [
-        '- Note\n\n```bash\necho hi\n```\n\n    [P1] indented code after closing fence',
-        0,
-      ],
-      [
-        'Please fix\n    [P1] indented lazy paragraph continuation stays visible',
-        1,
-      ],
-      [
-        '- Outer\n  - Inner\n    - **[P1] Real nested 4-space list blocker**',
-        1,
-      ],
-      ['**Priority:** P1 — something broke', 1],
-      ['Priority: Critical — data loss', 1],
-      ['**优先级**：P1 — 派生镜像丢失文件', 1],
-      ['**Priority:** P2 — minor nit', 0],
-      ['This is high priority for P1 teams.', 0],
-      // F1, F2, and M2 from #issuecomment-7250676117:
-      // 7 additional severity spellings + negative controls.
-      ['**P1** export drops notes', 1],
-      ['**P1.** export drops notes', 1],
-      ['1. Ｐ１ 某个问题', 1],
-      ['**Priority** P1 something broke', 1],
-      ['**优先级** P1 某个问题', 1],
-      ['- P1 something broke', 1],
-      ['1. P1（紧急）某个问题', 1],
-      ['- Critical paths in the runtime should be fast.', 0],
-      ['**Priority** P2 something minor', 0],
-      ['- P2 minor nit', 0],
-      ['1. Ｐ２ 某个小问题', 0],
-      // F2: follow-up status table fixed rows are skipped while open/reopened rows stay gated.
-      [
-        '| # | Previous finding | Severity | At `9a77864b` | Evidence |\n| --- | --- | --- | --- | --- |\n| P-F1 | Table cell invisible | P1 | **fixed** (prev round) | verified |\n| P-F2 | Multi-finding collapse | P1 | **open** | still repros |',
-        1,
-      ],
-      // F2 + M5 witnesses: with two `At <oid>` columns the deciding column is the
-      // one naming the round's verified head, in EITHER column order, and all
-      // terminal status states (`fixed`, `superseded`, `declined-with-rationale`,
-      // `已修复`, `已取代`) skip cleanly while `open`, `reopened`, `worsened`, and
-      // `not-measured` stay blocking.
-      [
-        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **fixed** | **reopened** |',
-        1,
-        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
-      ],
-      [
-        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Fixed now | P1 | **open** | **fixed** |',
-        0,
-        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
-      ],
-      // #7252411732 #2: the head's `reopened` status must win even when its column
-      // sits LEFT of the parent commit's `fixed`, and swapping the columns (with
-      // each status travelling with its own SHA) must not change the outcome.
-      [
-        '| # | Previous finding | Severity | At `420f5075d1` | At `3511b654ee` |\n| --- | --- | --- | --- | --- |\n| R-1 | Reopened at head | P1 | **reopened** | **fixed** |',
-        1,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      [
-        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Reopened at head | P1 | **fixed** | **reopened** |',
-        1,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      [
-        '| # | Previous finding | Severity | At `420f5075d1` | At `3511b654ee` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed on both | P1 | **fixed** | **fixed** |',
-        0,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      // Head binding is fail-closed: an unbound round, a head absent from every
-      // column, and a head quoted twice all require EVERY `At <oid>` terminal.
-      [
-        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed now | P1 | **open** | **fixed** |',
-        1,
-      ],
-      [
-        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed now | P1 | **open** | **fixed** |',
-        1,
-        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
-      ],
-      [
-        '| # | Previous finding | Severity | At `420f5075` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Ambiguous head | P1 | **open** | **fixed** |',
-        1,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      [
-        '| # | Previous finding | Severity | At `420f5075d1` |\n| --- | --- | --- | --- |\n| R-1 | Single head column | P1 | **fixed** |',
-        0,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      // A lone column naming an older commit still decides: there is no column
-      // order to disambiguate, and re-gating it would turn every historical
-      // status table into permanent debt once the head advances.
-      [
-        '| # | Previous finding | Severity | At `3511b654ee` |\n| --- | --- | --- | --- |\n| R-1 | Fixed at parent | P1 | **fixed** |',
-        0,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      [
-        '| # | Previous finding | Severity | At `3511b654ee` |\n| --- | --- | --- | --- |\n| R-1 | Reopened at parent | P1 | **reopened** |',
-        1,
-        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
-      ],
-      [
-        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |\n| F3 | Superseded blocker | P1 | **superseded** |\n| F4 | Declined blocker | P1 | **declined-with-rationale** |\n| F5 | Replaced blocker | P1 | 已取代 |',
-        0,
-      ],
-      [
-        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Still unmeasured | P1 | **not-measured** |\n| F2 | Worsened | P1 | **worsened** |',
-        2,
-      ],
-      // Isolated disposition-table disjunct witnesses:
-      // 1) `hasDispositionStatusHeader` only (no `Previous finding` column, no section heading).
-      [
-        '| Finding | Severity | Disposition |\n| --- | --- | --- |\n| Fixed blocker | P1 | **fixed** |\n| Open blocker | P1 | **open** |',
-        1,
-      ],
-      // Bare `Resolution` alone is NOT a disposition confirmation (DNS/Promise/module
-      // resolution tables use `resolved`), whereas `Review resolution` is.
-      [
-        'Note: `Resolution` is the DNS resolution result.\n\n| Domain | Resolution | Severity | Finding |\n| --- | --- | --- | --- |\n| api.internal | resolved | P1 | Stale DNS entry keeps routing traffic to drained pod. |',
-        1,
-      ],
-      [
-        '| Finding | Severity | Review resolution |\n| --- | --- | --- |\n| Fixed blocker | P1 | **resolved** |',
-        0,
-      ],
-      // 2) `inPreviousFindingSection` only (kills M53): ATX & Setext section headings
-      // enable exemption on plain `Status`, while unrelated headings containing
-      // "previous round" or a subsequent heading/`---` never enable or reset it.
-      [
-        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n| Still broken | P1 | **open** |',
-        1,
-      ],
-      [
-        'Previous-finding statuses\n---\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |',
-        0,
-      ],
-      [
-        '## Previous round statuses (verified head `40cb9fb2`)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
-        0,
-      ],
-      [
-        '### Bug in previous round status cleanup\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| New bug | P1 | fixed |',
-        1,
-      ],
-      [
-        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n\n### New findings\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Billing bug | P1 | fixed |',
-        1,
-      ],
-      [
-        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n\n---\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Billing bug | P1 | fixed |',
-        1,
-      ],
-      [
-        '> ## Previous-finding statuses\n>\n> | Finding | Severity | Status |\n> | --- | --- | --- |\n> | Old bug | P1 | **fixed** |\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| New billing bug | P1 | fixed |',
-        1,
-      ],
-      // F3 (D-2): an open general `Status` column cannot be masked by a later
-      // `At <oid>` column, while matching terminal values or blank placeholder `—`
-      // stay exempt, and a blank newer `At <oid>` stays fail-closed.
-      [
-        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **open** | **fixed** |',
-        1,
-      ],
-      [
-        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Reopened | P1 | **fixed** | **reopened** |',
-        1,
-      ],
-      [
-        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Fixed both | P1 | **fixed** | **fixed** |\n| F2 | Placeholder | P1 | — | **fixed** |',
-        0,
-      ],
-      [
-        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Unmeasured at head | P1 | **fixed** | — |',
-        1,
-      ],
-      [
-        '| # | Previous finding | Severity | Status | Resolution |\n| --- | --- | --- | --- | --- |\n| F1 | Contradictory | P1 | **open** | **fixed** |\n| F2 | Consistent | P1 | **resolved** | **fixed** |',
-        1,
-      ],
-      // F3 + F2 (D-1) + negative controls: bare `### P1 ...`, dot siblings
-      // (`### P1. ...`, `- P1. ...`, `1. P1. ...`, `> ### P0. ...`), and CJK
-      // enumeration comma (`- P1、...`) match while `P1.2` / `P1.0` / `P2.` /
-      // `### Critical paths ...` stay 0.
-      ['### P1 total outage', 1],
-      ['## P0 data loss on resume', 1],
-      ['### P1. total outage', 1],
-      ['- P1. something broke', 1],
-      ['1. P1. something broke', 1],
-      ['> ### P0. data loss on resume', 1],
-      ['- P1、导出丢备注', 1],
-      ['### P1、总中断', 1],
-      ['### P1.2 release notes', 0],
-      ['- P1.0 baseline', 0],
-      ['### P2. minor nit', 0],
-      // Under R1-1 default-blocking, `Critical.` followed by text is a severity
-      // label (blocking `Critical. Path traversal...`), while compound-noun
-      // `### Critical paths in the runtime` without a period stays 0.
-      ['### Critical. paths in the runtime', 1],
-      ['### P1.', 0],
-      ['### Critical paths in the runtime', 0],
-      // F2 intentional fail-closed tradeoff pinned explicitly:
-      ['**Critical** thinking is required for this change.', 1],
-      ['- P1 is the top priority for this team.', 1],
-      // M2 & M10 witnesses: annotated Priority/优先级 cells and fullwidth `| Ｐ１ |` table cells.
-      ['| Priority | Item |\n| --- | --- |\n| P1 (critical) | broken |', 1],
-      ['| 优先级 | 问题 |\n| --- | --- |\n| P1（严重） | 丢失文件 |', 1],
-      ['| Priority | Detail |\n| --- | --- |\n| Ｐ１ | 丢失文件 |', 1],
-      // #7251653766 #1 & #7251880752 #2 (F1): business-domain `Status` tables
-      // (even with generic `#`, `ID`, `No.`, `编号` columns) and bare domain
-      // values like `declined`/`verified`/`fixed`/`resolved` must NEVER be
-      // skipped as historical finding-disposition rows, and any row with an
-      // explicit inline `[P1]` stays blocking.
-      [
-        'Note: `Status` is returned by the payment service.\n\n| Severity | Status | Finding |\n| --- | --- | --- |\n| P1 | declined | [P1] Retrying a declined payment charges the customer twice. |',
-        1,
-      ],
-      [
-        '| Severity | Status | Finding |\n| --- | --- | --- |\n| P1 | fixed | Fixed-rate billing charges twice when tax is zero. |',
-        1,
-      ],
-      [
-        'Note: `Status` is the account state.\n\n| ID | Status | Severity | Finding |\n| --- | --- | --- | --- |\n| acct-42 | verified | P1 | An email change is discarded when the user signs in again. |',
-        1,
-      ],
-      [
-        '| ID | Status | Severity | Finding |\n| --- | --- | --- | --- |\n| F1 | verified | P1 | Feature flag F1 drops audit events on reload. |',
-        1,
-      ],
-      [
-        '| # | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 1 | P1 | fixed | Retry loop in the payment service. |',
-        1,
-      ],
-      [
-        '| ID | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 101 | P1 | resolved | Retry loop in the payment service. |',
-        1,
-      ],
-      [
-        '| No. | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 1 | P1 | verified | Retry loop in the payment service. |',
-        1,
-      ],
-      [
-        '| 编号 | 严重度 | 状态 | 发现 |\n| --- | --- | --- | --- |\n| 1 | P1 | 已修复 | 支付服务重试循环。 |',
-        1,
-      ],
-      [
-        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Payment retry | P1 | declined |',
-        1,
-      ],
-      [
-        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | [P1] Explicit inline blocker | P1 | **fixed** |',
-        1,
-      ],
-      // #7251653766 #2 & #7251880752 #1 (F0): body cross-references (`另见 R1-1` /
-      // `see R1-1`) must NEVER mask conflicting leading finding IDs (`R1-1` vs
-      // `R1-2`), and table finding-ID columns in ANY position (e.g. col 3) must
-      // be read via header metadata while cross-reference columns (`Related`)
-      // never spoof row identity.
-      [
-        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2: `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
-        2,
-      ],
-      [
-        '**[Critical]** R1-1：`codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2：`codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1] R1-1:** `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1] R1-2:** `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
-        2,
-      ],
-      [
-        '`[P1]` R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n`[P1]` R1-2: `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
-        2,
-      ],
-      [
-        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-1: `codec.ts` 导出时丢备注。\n\n</details>',
-        1,
-      ],
-      [
-        '**[Critical]** R1-1: `alpha.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n- **[Critical]** `beta.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-2 | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | 导出时丢失备注。 |\n\n</details>',
-        1,
-      ],
-      [
-        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-2 | 重试导入会重复创建订单（另见 BUG-1）。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | # | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | [R1-1](https://github.com/QwenLM/qwen-code/pull/18609#discussion_r1) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | [R1-2](https://github.com/QwenLM/qwen-code/pull/18609#discussion_r2) | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Finding |\n| --- | --- | --- |\n| P1 | `codec.ts` | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding |\n| --- | --- | --- |\n| P1 | `codec.ts` | R1-2: 重试导入会重复创建订单（另见 R1-1）。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Related | Finding |\n| --- | --- | --- | --- |\n| P1 | `alpha.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Related | Finding |\n| --- | --- | --- | --- |\n| P1 | `beta.ts` | R1-1 | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Notes | Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-1 (carry) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | Finding-ID | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-2 (carry) | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Notes | Severity | File | # | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-1 (carry) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | 编号 | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-2 (carry) | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | ID | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-2 | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      // #7252411732 #1: a business identifier in a generic `ID` column must never
-      // outrank the canonical finding id leading the description, and a numbered
-      // ID column (`#`/`ID`/`Finding ID`) makes rows `1` and `2` distinct findings
-      // while two languages both numbering the same item `1` still merge.
-      [
-        '| Severity | Finding | ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | ID |\n| --- | --- | --- |\n| P1 | R1-2: 重试导入会重复创建订单。 | acct-42 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | Finding | ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | ID |\n| --- | --- | --- |\n| P1 | R1-1: 导出时漏掉发票备注。 | acct-42 |\n\n</details>',
-        1,
-      ],
-      [
-        '| Severity | Finding | Account ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | Account ID |\n| --- | --- | --- |\n| P1 | R1-2: 重试导入会重复创建订单。 | acct-42 |\n\n</details>',
-        2,
-      ],
-      [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n| 2 | P1 | `codec.ts` retry import creates a duplicate order. |',
-        2,
-      ],
-      [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
-        1,
-      ],
-      [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 2 | P1 | `codec.ts` 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 2 | P1 | `codec.ts` 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      // Item numbers are compared numerically in both column kinds, so `01` and
-      // `1` name the same item across languages.
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
-        1,
-      ],
-      [
-        '| # | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` `exportNotes` omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` `exportNotes` 导出时漏掉发票备注。 |\n\n</details>',
-        1,
-      ],
-      // A canonical id in the ID column still outranks a different id leading the
-      // description, and a business `ID` value never becomes a pairing token.
-      [
-        '| ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
-        1,
-      ],
-      // Identity is compared per source in BOTH directions: a shared annotation
-      // must not merge rows whose explicit `Finding ID` cells differ, and a shared
-      // explicit id must not merge rows whose descriptions lead different ids.
-      [
-        '| Notes | Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | BUG-2 | 重试导入重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-2: 重试导入重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: 导出时丢备注。 |\n\n</details>',
-        1,
-      ],
-      // #7252840164 #1: a shared prior-finding column (`Prior finding`/`历史发现`
-      // = `R1-8`) is a historical reference, never the row's own identity and
-      // never a pairing token, and current ids in differently named columns
-      // (`Finding ID` vs `编号`) are still compared with each other.
-      [
-        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-2 | R1-8 | P1 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` 导出丢备注。 |\n\n</details>',
-        1,
-      ],
-      [
-        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | R1-9: `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | R1-10: `import.ts` 重试重复。 |\n\n</details>',
-        2,
-      ],
-      // #7252840164 #2: a shared business account in an ID column is not a
-      // pairing token, so two disjoint P1 findings stay distinct with or without
-      // the column, while a true translation of the same finding still merges.
-      [
-        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` drops notes. |\n\n</details>',
-        1,
-      ],
-      [
-        '| Severity | Finding |\n| --- | --- |\n| P1 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 |\n| --- | --- |\n| P1 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
-        1,
-      ],
-      // An ID column never shadows the description's own id: the same id in the
-      // column with different ids leading the descriptions is still a conflict,
-      // for a generic `ID`/`编号` header and an explicit `Finding ID` alike.
-      [
-        '| ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-3: `codec.ts` 重试导入重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-3: `codec.ts` 重试导入重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      // The current id is compared across differently named columns even when the
-      // rows share every other token (`Finding ID` vs the generic `编号`).
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
-        2,
-      ],
-      // A business value that the whole-row technical-word patterns would match
-      // (`acct_42`) is excluded from pairing just like `acct-42`.
-      [
-        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct_42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct_42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      // #7252501065 F3: every sentence delimiter after a leading id terminates it,
-      // with or without a following space, so `R1-2，…` / `R1-2、…` / `R1-2, …` /
-      // `R1-2; …` / `R1-2:…` still conflict with the EN `R1-1`, while the same id
-      // with any delimiter is still a translation.
-      ...['：', '，', '、', ', ', '; ', ':', '；'].map((sep) => [
-        `**[P1]** R1-1: \`codec.ts\` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2${sep}\`codec.ts\` 重试导入会重复创建订单。\n\n</details>`,
-        2,
-      ]),
-      [
-        '**[P1]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1，`codec.ts` 导出时丢备注。\n\n</details>',
-        1,
-      ],
-      [
-        '**[P1]** R1-1, `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2, `codec.ts` 重试导入会重复创建订单。\n\n</details>',
-        2,
-      ],
-      // A longer hyphen run still reads as no identity (`R1-1-extra` is not
-      // `R1-1`), so it cannot conflict with the EN id; the rows then pair by
-      // their shared file token like any unnumbered same-file pair.
-      [
-        '**[P1]** R1-2: `codec.ts` `exportNotes` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1-extra: `codec.ts` `exportNotes` 导出时丢备注。\n\n</details>',
-        1,
-      ],
-      // A decimal after the id (`R1-1.5`) is not a terminator either: no
-      // identity, so it cannot conflict with the EN id.
-      [
-        '**[P1]** R1-2: `codec.ts` `exportNotes` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1.5: `codec.ts` `exportNotes` 导出时丢备注。\n\n</details>',
-        1,
-      ],
-      // #7252501065 F4: a historical `# | Finding | Severity | Status` table under a
-      // synonymous previous-finding heading is exempt again (ATX and CJK), while a
-      // current-round heading (`## Review items`) or prose mentioning earlier items
-      // stays gated.
-      [
-        '## Earlier review items\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
-        0,
-      ],
-      [
-        '## Previously addressed findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |\n| F2 | Still open | P1 | **open** |',
-        1,
-      ],
-      [
-        '## Earlier findings (3511b654 → 420f5075)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
-        0,
-      ],
-      [
-        '## 历史问题\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | 旧问题 | P1 | **fixed** |',
-        0,
-      ],
-      [
-        '## Review items\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Bug | P1 | fixed |',
-        1,
-      ],
-      [
-        '### Fixes for earlier review items found in the audit\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Bug | P1 | fixed |',
-        1,
-      ],
-      // #7253428634 #1: when `Previous finding` is the ONLY id column it states
-      // the item that row dispositions, so the two lists are compared by that
-      // id (3 distinct items here, 2 when both sides list the same items).
-      // Alongside a separate finding-ID column it stays a mere reference.
-      [
-        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-2 | P1 | reopened |\n| R1-3 | P1 | reopened |\n\n</details>',
-        3,
-      ],
-      [
-        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n</details>',
-        2,
-      ],
-      // #7253428634 #2: a sentence-initial fix-note listing several earlier ids
-      // (`R1-8, R1-9 were fixed` / `R1-8、R1-9 已修复`) is not the new finding's
-      // identity, while a single leading id plus a comma still is.
-      [
-        '**[P1]** R1-8, R1-9 were fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8、R1-9 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** `export.ts` drops notes (R1-8, R1-9 were fixed).\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `import.ts` 重试重复创建订单（R1-8、R1-9 已修复）。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8 and R1-9 were fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 和 R1-9 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      // A single id as the SUBJECT of a fix predicate is a note too, while a
-      // delimiter after the id keeps the identity and `fixed-rate` is not the
-      // predicate `fixed`.
-      [
-        '**[P1]** R1-8 was fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: `codec.ts` drops notes. Also check `retry.ts`.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `codec.ts` 重试重复创建订单。另见 `retry.ts`。\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | Finding |\n| --- | --- |\n| P1 | R1-1 fixed-rate billing charges twice in `billing.ts`. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 |\n| --- | --- |\n| P1 | R1-2 固定费率计费在 `billing.ts` 中重复扣款。 |\n\n</details>',
-        2,
-      ],
-      // #7253428634 #3: a business `… ID` header (`Account ID`) is excluded from
-      // pairing exactly like the bare `ID`, so renaming the column cannot change
-      // the number of distinct defects; a true translation still merges.
-      [
-        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` `exportNotes` 导出丢备注。 |\n\n</details>',
-        1,
-      ],
-      [
-        '| Severity | 账户编号 | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 账户编号 | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
-        2,
-      ],
-      // #7253428634 #4 (P2): a custom id in an explicit finding-ID column pairs a
-      // translation of the same item, so a fold translating only some listed
-      // items is not counted twice; `Bug ID`/`缺陷编号` are finding-id headers too.
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-101 | P1 | Export omits the invoice notes. |\n| BUG-102 | P1 | Retry import creates a duplicate order. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-102 | P1 | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-101 | P1 | Export omits the invoice notes. |\n| BUG-102 | P1 | Retry import creates a duplicate order. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-101 | P1 | 导出时漏掉发票备注。 |\n| BUG-102 | P1 | 重试导入会重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Bug ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 缺陷编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
-        2,
-      ],
-      // Canonical ids conflict ACROSS sources too: a prose-led `R1-1` and a
-      // table's explicit `R1-2` share no claim kind, so the canonical leading id
-      // is what keeps them apart.
-      [
-        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
-        1,
-      ],
-      // #7253958675 #1: a finding-id header keeps every separator spelling —
-      // `finding_id`, `finding-id` and `Finding ID` are all finding-id columns,
-      // never business ones.
-      ...['finding_id', 'finding-id', 'Finding ID'].map((header) => [
-        `| ${header} | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | \`codec.ts\` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| ${header} | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | \`codec.ts\` 重试导入重复创建订单。 |\n\n</details>`,
-        2,
-      ]),
-      // #7253958675 #2: a `Prior finding` column is the row identity ONLY in a
-      // disposition table; in an ordinary findings table it is a shared
-      // reference and must not pair two different defects.
-      [
-        '| Prior finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试创建重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-2 | P1 | reopened |\n| R1-3 | P1 | reopened |\n\n</details>',
-        3,
-      ],
-      // #7253958675 #3: a delimiter after the id separates it from the
-      // description, so a description opening with `Closed`/`Verified` keeps the
-      // id, while a bare id followed by the predicate is still a note (also when
-      // wrapped in emphasis).
-      [
-        '**[P1]** R1-1: Closed sessions in `session.ts` lose notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `session.ts` 重试时重复创建会话。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Verified accounts in `auth.ts` lose the audit trail.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `auth.ts` 重试时丢失审计记录。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Closed sessions in `session.ts` lose notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: `session.ts` 中已关闭会话导出时丢备注。\n\n</details>',
-        1,
-      ],
-      [
-        '**[P1]** **R1-8** was fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** **R1-8** 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      // #7254132874 #1: a historical-status PHRASE ends its clause, whatever
-      // delimiter precedes it — parentheses, colon or nothing — while a
-      // description that merely opens with the same word keeps its id.
-      [
-        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`import.ts` 重试产生重复订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8: fixed last round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: 已修复。`import.ts` 重试产生重复订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8: resolved in 9a77864b. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: 已解决。`import.ts` 重试产生重复订单。\n\n</details>',
-        2,
-      ],
-      // Both sides carrying the qualifier isolates the qualifier clause: without
-      // it both rows would keep `R1-8` and merge on that shared id.
-      [
-        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 (fixed last round) `import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8: resolved in 9a77864b. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: resolved in 9a77864b. `import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      // A CJK status phrase ends at `。`, which is not a word character: the
-      // `(?![\w-])` guard admits it where a `\b` boundary would not.
-      [
-        '**[P1]** R1-8 已修复。`export.ts` 导出丢备注。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8 (fixed last round) `export.ts` `exportNotes` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`export.ts` 的 `exportNotes` 导出时丢备注。\n\n</details>',
-        1,
-      ],
-      [
-        '**[P1]** R1-1: 已修复的重试逻辑在 `retry.ts` 仍重复创建订单。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `retry.ts` 导出时丢备注。\n\n</details>',
-        2,
-      ],
-      // #7254132874 #2: a historical-findings section keeps the row id even with
-      // no status column (`Previous findings (still open)`), while an ordinary
-      // table's prior column stays a reference and a separate finding-ID column
-      // still wins inside such a section.
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates orders. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>',
-        3,
-      ],
-      [
-        '## Previous findings (still open)\n\n| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 发现编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-2 | R1-8 | P1 | `import.ts` 重试重复创建订单。 |\n\n</details>',
-        2,
-      ],
-      // Cross-rule interactions: a business column beside the historical id, a
-      // generic `#` column outranking the prior column inside a history section,
-      // a description opening with `Resolved` + noun, and the section state
-      // resetting at a later heading.
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Account ID | Severity | Finding |\n| --- | --- | --- | --- |\n| R1-1 | acct-42 | P1 | `codec.ts` drops notes. |\n| R1-2 | acct-42 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 历史发现 | Account ID | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| R1-2 | acct-42 | P1 | `codec.ts` 重试重复。 |\n| R1-3 | acct-42 | P1 | `codec.ts` 空金额存零。 |\n\n</details>',
-        3,
-      ],
-      [
-        '## Previous findings (still open)\n\n| # | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` `exportNotes` drops notes. |\n| 2 | R1-8 | P1 | `codec.ts` `importOrders` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` `exportNotes` 导出丢备注。 |\n| 2 | R1-8 | P1 | `codec.ts` `importOrders` 重试重复。 |\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Resolved orders in `orders.ts` lose the refund line.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `orders.ts` 重试时丢失退款行。\n\n</details>',
-        2,
-      ],
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n### New findings\n\n| Prior finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试重复创建订单。 |',
-        2,
-      ],
-      // #7254772792 #1: a status NOTE is a clause made only of status and
-      // function words — a longer EN qualifier or a CJK qualifier before the
-      // predicate still reads as a note, while an enumeration comma inside a
-      // description does not end the clause. Symmetric sides pin each branch.
-      [
-        '**[P1]** R1-8 was fixed in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已在上一轮修复。`import.ts` 重试产生重复订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8 已在上一轮修复。`export.ts` 导出丢备注。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已在上一轮修复。`import.ts` 重试产生重复订单。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-8 was fixed in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 was fixed in the previous round. `import.ts` retry duplicates.\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `orders.ts` 导出时丢地址。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: Closed, cancelled, and expired orders in `orders.ts` 导出丢地址。\n\n</details>',
-        2,
-      ],
-      [
-        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: `orders.ts` 中已关闭、已取消与已过期订单重复扣款。\n\n</details>',
-        1,
-      ],
-      // Positive-evidence default: the same id on both sides does NOT merge
-      // rows whose technical subjects are disjoint — different files are
-      // different defects, whatever the id or the fix-note says.
-      [
-        '**[P1]** R1-1: in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: in the previous round. `import.ts` retry duplicates.\n\n</details>',
-        2,
-      ],
-      // #7254772792 #2: a translation fold inherits the historical section it
-      // sits in, and its own heading still overrides that inheritance.
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates orders. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>',
-        3,
-      ],
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n### New findings\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试创建重复订单。 |\n\n</details>',
-        2,
-      ],
-      [
-        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n| R1-2 | P1 | `codec.ts` 重试重复。 |\n\n</details>',
-        2,
-      ],
-    ];
-    for (const [body, expectedCount, opts] of r1Entrances) {
-      expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);
-    }
-  });
-
-  it('closes R1-2..R1-7 and R1-9..R1-12: all thread comments, truncation, reviewBodies, merge-ready-only report exemption, bilingual anti-absorption, citation edge cases, closed-thread not-measured, non-author no-defect-claimed, and fail-closed shape pins', () => {
-    const u1 =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-123456';
-    const u2 =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
-
-    // R1-2: [P1] in thread.comments[1] yields 1 item; truncation refuses merge-ready;
-    // missing issueComments or missing association fails closed.
-    const replyP1Snap = {
-      threads: [
-        {
-          resolved: false,
-          commentCount: 2,
-          comments: [
-            {
-              author: 'reviewer1',
-              association: 'MEMBER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r111',
-              review: null,
-              body: 'Nit: rename variable.',
-            },
-            {
-              author: 'maintainer1',
-              association: 'OWNER',
-              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r112',
-              review: null,
-              body: '[P1] Second comment in thread uncovers real data loss.',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      issueComments: [],
-    };
-    const replyP1Res = extractBlockingReviewItems(replyP1Snap, {
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-    });
-    expect(replyP1Res.errors).toEqual([]);
-    expect(replyP1Res.items.map((i) => i.url)).toEqual([
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r112',
-    ]);
-
-    const truncatedCheck = checkArtifacts({
-      files: makePassingFiles({
-        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        issueComments: [],
-        issueCommentCount: 130,
-      }),
-    });
-    expect(truncatedCheck.errors).toEqual(
-      expect.arrayContaining([expect.stringMatching(/snapshot is truncated/)]),
-    );
-
-    expect(
-      extractBlockingReviewItems({ threads: [], changeRequests: [] }).errors,
-    ).toContain('--review-threads snapshot issueComments must be an array');
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        issueComments: [{ author: 'm', url: u2, body: '[P1] missing assoc' }],
-      }).errors,
-    ).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/missing required association string/),
-      ]),
-    );
-
-    // R1-3: expectedReviewSha256 digest with omitted reviewThreadsText refuses merge-ready even without --require-guard.
-    const omittedSnapshot = checkArtifacts({
-      files: makePassingFiles(),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      expectedReviewSha256: 'b'.repeat(64),
-      fidelityTriggerPaths: [],
-    });
-    expect(omittedSnapshot.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/merge-ready requires --review-threads/),
-      ]),
-    );
-
-    // R1-4: Type-2 HTML comment closed on fence-looking line hides URL; pasted checker error
-    // cannot satisfy citation; 8-digit date 20251129 is NOT a foreign anchor; section-headed
-    // `### Finding 2 of 2` passes; `a|b` in wrapped prose passes; 6-digit id isolates cleanly;
-    // escaped backtick \`[P1]\` renders as visible blocker.
-    expect(
-      reportMentionsReviewFinding(
-        `<!--\n${u2} findings 1 and 2\n\`\`\` -->\nClean summary.`,
-        u2,
-        1,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `  error report.md does not reference verified blocking issue-comment ${u2} (finding 2 of 2)`,
-        u2,
-        2,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${u2} on 20251129 (findings 1 and 2).`,
-        u2,
-        2,
-        2,
-        { knownUrls: [u2] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `### Finding 2 of 2\n\nCitation: ${u2}`,
-        u2,
-        2,
-        2,
-        { knownUrls: [u2] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${u2} handling a|b\nfor findings 1 and 2.`,
-        u2,
-        2,
-        2,
-        { knownUrls: [u2] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `${u2} findings 1 and 2. ${u1} finding 1.`,
-        u1,
-        2,
-        2,
-        { knownUrls: [u1, u2] },
-      ),
-    ).toBe(false);
-    expect(
-      extractBlockingFindings(
-        'Literal \\`[P1]\\` escaped backticks still block.',
-      ),
-    ).toHaveLength(1);
-
-    // R1-5: Shared URL / bare number 18609 must NOT absorb disjoint fold blocker;
-    // reversed 2x2 fold stays 2 (no phantom); 2 EN + 1 unrelated prose fold item stays 3.
-    expect(
-      extractBlockingFindings(
-        `1. **[P1] \`verify-pr-prepare.mjs\` leaks nonce (see ${u2}).**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] \`verify-pr-guard.mjs\` drops push (see ${u2}).**\n\n</details>`,
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1] Issue 18609 breaks parser.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致数据丢失。**\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1] Issue 18609 breaks `alpha.ts`.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致 `beta.ts` 数据丢失。**\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1] `alpha.ts` drops `FIFO`.**\n2. **[P1] `beta.ts` `splitHardlinks` splits links.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] `beta.ts` `splitHardlinks` 拆散硬链接。**\n- **[P1] `alpha.ts` 丢弃 `FIFO`。**\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1] Export drops notes.**\n2. **[P1] Import duplicates rows.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] 仅写在中文里的第三条独立问题。**\n\n</details>',
-      ),
-    ).toHaveLength(3);
-
-    // R1-6: `/verify-pr` report with Verdict: blocked carrying [P1] MUST NOT be exempted.
-    const blockedReportSnap = {
-      threads: [],
-      changeRequests: [],
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: u2,
-          body: 'PR #18609 — **Verdict: blocked**\n\n1. **[P1] Real blocker found by verifier.**\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill b101e34406e5)_',
-        },
-      ],
-    };
-    expect(
-      extractBlockingReviewItems(blockedReportSnap, {
-        coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      }).items,
-    ).toHaveLength(1);
-
-    // R1-7: COMMENTED review body carrying [P1] yields 1 review-body item and refuses uncovered merge-ready.
-    const commentedReviewSnap = {
-      threads: [],
-      changeRequests: [],
-      reviewBodies: [
-        {
-          author: 'colleague',
-          association: 'MEMBER',
-          state: 'COMMENTED',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-555555',
-          body: '[P1] data loss on resume',
-        },
-      ],
-      issueComments: [],
-    };
-    const r7Check = checkArtifacts({
-      files: makePassingFiles({
-        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: JSON.stringify(commentedReviewSnap),
-    });
-    expect(r7Check.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /merge-ready omits open blocking review-body .*pullrequestreview-555555/,
-        ),
-      ]),
-    );
-
-    // R1-9: Closed non-blocking thread recorded `not-measured` passes merge-ready when all open blockers are `not-reproduced`.
-    const r9Check = checkArtifacts({
-      files: makePassingFiles({
-        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nVerified ${u2}.`,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          transform: 'none',
-          reviewCoverage: [
-            { url: u2, status: 'not-reproduced', evidence: 'verified' },
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200002',
-              status: 'not-measured',
-              reason: 'closed non-blocking nit thread',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: JSON.stringify({
-        threads: [
-          {
-            resolved: true,
-            comments: [
-              {
-                author: 'reviewer1',
-                association: 'MEMBER',
-                url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200002',
-                review: null,
-                body: 'Nit: typo in comment.',
-              },
-            ],
-          },
-        ],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'reviewer1',
-            association: 'MEMBER',
-            url: u2,
-            body: '[P1] open blocker',
-          },
-        ],
-      }),
-    });
-    expect(r9Check.errors).toEqual([]);
-
-    // R1-12: an OPEN blocking item is refused as `no-defect-claimed` regardless
-    // of who authored the comment — there is no authorship exemption.
-    const r12Refused = checkArtifacts({
-      files: makePassingFiles({
-        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            {
-              url: u2,
-              status: 'no-defect-claimed',
-              reason: 'addressed by design',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      reviewThreadsText: JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'other-maintainer',
-            association: 'MEMBER',
-            url: u2,
-            body: '[P1] real bug',
-          },
-        ],
-      }),
-    });
-    expect(r12Refused.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(
-          /cannot dismiss open blocking issue-comment .* as no-defect-claimed/,
-        ),
-      ]),
-    );
-
-    // R1-10: Pin remaining fail-closed branches (non-PR URL, non-object/non-array/missing-url shapes,
-    // `reproduced` under merge-ready, and --review-threads passed under reviewSha256=null or without --context).
-    expect(
-      extractBlockingReviewItems(
-        {
-          threads: [],
-          changeRequests: [],
-          issueComments: [
-            {
-              author: 'm',
-              association: 'OWNER',
-              url: 'https://example.com/not-a-pr',
-              body: '[P1] bad url',
-            },
-          ],
-        },
-        { coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 } },
-      ).errors,
-    ).toEqual(expect.arrayContaining([expect.stringMatching(/non-PR URL/)]));
-    expect(extractBlockingReviewItems(null).errors).toContain(
-      '--review-threads snapshot must be a JSON object',
-    );
-    expect(
-      extractBlockingReviewItems({
-        threads: 'bad',
-        changeRequests: 'bad',
-        issueComments: 'bad',
-      }).errors,
-    ).toHaveLength(3);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          { author: 'm', association: 'OWNER', url: '', body: '[P1] no url' },
-        ],
-      }).errors,
-    ).toContain(
-      '--review-threads contains a blocking issue comment with no url',
-    );
-    const reproducedCheck = checkArtifacts({
-      files: makePassingFiles({
-        assertions: JSON.stringify({
-          pass: 10,
-          fail: 0,
-          total: 10,
-          reviewCoverage: [
-            { url: u2, status: 'reproduced', evidence: 'still fails' },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD_OID,
-    });
-    expect(reproducedCheck.errors).toEqual(
-      expect.arrayContaining([expect.stringMatching(/marked reproduced/)]),
-    );
-  });
-});
-
-// Shape cross-product, not repro-plus-mirror: expectations are derived from
-// intent (different technical subjects or different stated ids => distinct;
-// same subject and compatible ids => one translation), so a regression anywhere
-// in the dimension space fails here instead of waiting for a sampled repro.
-describe('bilingual pairing shape cross-product', () => {
-  const fold = (en, zh) =>
-    `${en}\n\n<details>\n<summary>中文说明</summary>\n\n${zh}\n\n</details>`;
-  const LEADINS = [
-    ['', ''],
-    ['R1-8 was fixed. ', 'R1-8 已修复。'],
-    ['R1-8 was fixed, but ', 'R1-8 已修复，但'],
-    ['R1-8 was fixed; ', 'R1-8 已修复；'],
-    ['R1-8 (fixed last round) ', 'R1-8（已修复）'],
-    ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
-    ['R1-8 was fixed in 9a77864b. ', 'R1-8 已在 9a77864b 修复。'],
-    ['R1-8 was fixed in `9a77864b`. ', 'R1-8 已在 `9a77864b` 修复。'],
-    ['R1-8 was fixed in the previous round. ', 'R1-8 已在上一轮修复。'],
-    ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
-    ['Closed, cancelled, and expired orders ', '已关闭、已取消与已过期订单'],
-    ['Closed sessions ', '已关闭的会话'],
-  ];
-  const IDS = [
-    ['R1-1: ', 'R1-1: ', false],
-    ['R1-1: ', 'R1-2: ', true],
-    ['', '', false],
-  ];
-  const SUBJECTS = [
-    [
-      'in `export.ts` `exportNotes` lose notes',
-      '在 `export.ts` 的 `exportNotes` 导出丢备注',
-      false,
-    ],
-    [
-      'in `export.ts` `exportNotes` lose notes',
-      '在 `import.ts` `importOrders` 重试重复创建订单',
-      true,
-    ],
-    ['lose the invoice notes', '丢失发票备注', false],
-  ];
-  it('never merges distinct subjects or distinct stated ids across the prose shape space', () => {
-    let cases = 0;
-    for (const [leadEn, leadZh] of LEADINS) {
-      for (const [idEn, idZh, idConflict] of IDS) {
-        for (const [subEn, subZh, subConflict] of SUBJECTS) {
-          const hasPositiveIdentity =
-            (idEn !== '' && idEn === idZh) || subEn.includes('`');
-          const want =
-            idConflict || subConflict || !hasPositiveIdentity ? 2 : 1;
-          const body = fold(
-            `**[P1]** ${leadEn}${idEn}${subEn}.`,
-            `**[P1]** ${leadZh}${idZh}${subZh}。`,
-          );
-          expect(
-            extractBlockingFindings(body).length,
-            JSON.stringify({ leadEn, idEn, idZh, subZh, want }),
-          ).toBe(want);
-          cases += 1;
-        }
-      }
-    }
-    expect(cases).toBe(108);
-  });
-
-  it('keeps id-column roles and section context consistent across the table shape space', () => {
-    const HEADERS = [
-      [
-        'finding-id',
-        '| Finding ID | Severity | Finding |',
-        '| 发现编号 | 严重度 | 发现 |',
-        true,
-      ],
-      [
-        'underscore',
-        '| finding_id | Severity | Finding |',
-        '| finding_id | 严重度 | 发现 |',
-        true,
-      ],
-      [
-        'prior-only',
-        '| Previous finding | Severity | Finding |',
-        '| 历史发现 | 严重度 | 发现 |',
-        'history',
-      ],
-      [
-        'business',
-        '| Severity | Account ID | Finding |',
-        '| 严重度 | Account ID | 发现 |',
-        false,
-      ],
-    ];
-    const SEP = '| --- | --- | --- |';
-    const SUBJECTS = [
-      [
-        '`export.ts` `exportNotes` drops notes',
-        '`export.ts` `exportNotes` 导出丢备注',
-        false,
-      ],
-      [
-        '`export.ts` `exportNotes` drops notes',
-        '`import.ts` `importOrders` 重试重复创建订单',
-        true,
-      ],
-    ];
-    const IDS = [
-      ['BUG-1', 'BUG-1', false],
-      ['BUG-1', 'BUG-2', true],
-    ];
-    const SECTIONS = [
-      ['', false],
-      ['## Previous findings (still open)\n\n', true],
-    ];
-    let cases = 0;
-    for (const [, hEn, hZh, idRole] of HEADERS) {
-      for (const [idEn, idZh, idConflict] of IDS) {
-        for (const [subEn, subZh, subConflict] of SUBJECTS) {
-          for (const [pre, inHistory] of SECTIONS) {
-            const identifies =
-              idRole === true || (idRole === 'history' && inHistory);
-            const want = subConflict || (identifies && idConflict) ? 2 : 1;
-            const rowEn = hEn.includes('Account ID')
-              ? `| P1 | ${idEn} | ${subEn} |`
-              : `| ${idEn} | P1 | ${subEn} |`;
-            const rowZh = hZh.includes('Account ID')
-              ? `| P1 | ${idZh} | ${subZh} |`
-              : `| ${idZh} | P1 | ${subZh} |`;
-            const body = fold(
-              `${pre}${hEn}\n${SEP}\n${rowEn}`,
-              `${hZh}\n${SEP}\n${rowZh}`,
-            );
-            expect(
-              extractBlockingFindings(body).length,
-              JSON.stringify({ hEn, idEn, idZh, subZh, pre, want }),
-            ).toBe(want);
-            cases += 1;
-          }
-        }
-      }
-    }
-    expect(cases).toBe(32);
-  });
-
-  it('initialises each translation fold from its own enclosing section', () => {
-    // #7255165584 #3: a heading inside the FIRST fold must not decide the
-    // section state of the SECOND fold.
-    const body =
-      '### 当前发现\n\n<details>\n<summary>中文说明</summary>\n\n| 发现 | 严重度 |\n| --- | --- |\n| 无关项 | P1 |\n\n</details>\n\n' +
-      '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n' +
-      '| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates. |\n\n' +
-      '<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n' +
-      '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>';
-    const found = extractBlockingFindings(body);
-    expect(found).toHaveLength(4);
-    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
-  });
-});
-
-// Full family sweep: lead-ins about earlier items, "see also" references and
-// path spellings must never change the count; only the CURRENT defect's id and
-// subjects decide it. Expectations come from intent, so any regression in the
-// dimension space fails here rather than waiting for a sampled repro.
-describe('lead-in / reference / subject family', () => {
-  const fold = (en, zh) =>
-    `${en}\n\n<details>\n<summary>中文说明</summary>\n\n${zh}\n\n</details>`;
-  const LEAD = [
-    ['', ''],
-    ['R1-8 was fixed. ', 'R1-8 已修复。'],
-    ['R1-8 was fixed, but ', 'R1-8 已修复，但'],
-    ['R1-8 was fixed; ', 'R1-8 已修复；'],
-    ['R1-8 (fixed last round) ', 'R1-8（已修复）'],
-    ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
-    ['R1-8 was fixed in 9a77864b. ', 'R1-8 已在 9a77864b 修复。'],
-    ['R1-8 was fixed in `9a77864b`. ', 'R1-8 已在 `9a77864b` 修复。'],
-    ['R1-8 was fixed in the previous round. ', 'R1-8 已在上一轮修复。'],
-    ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
-    ['R1-8 was fixed in `legacy.ts`. ', 'R1-8 已在 `legacy.ts` 修复。'],
-  ];
-  const CUR = [
-    ['R2-1: ', 'R2-1: ', false],
-    ['R2-1: ', 'R2-2: ', true],
-    ['', '', false],
-  ];
-  const REF = [
-    ['', ''],
-    [' (see also R2-2)', '（另见 R2-2）'],
-    [' (see also R2-2)', '（另见 R2-1）'],
-    [' (see also R1-8)', ''],
-  ];
-  const SUB = [
-    [
-      'in `export.ts` `exportNotes` lose notes',
-      '在 `export.ts` 的 `exportNotes` 导出丢备注',
-      false,
-    ],
-    [
-      'in `export.ts` `exportNotes` lose notes',
-      '在 `import.ts` `importOrders` 重试重复创建订单',
-      true,
-    ],
-    [
-      'in `src/codec.ts` `parseCodec` lose notes',
-      '在 `codec.ts` 的 `parseCodec` 导出丢备注',
-      false,
-    ],
-    ['lose the invoice notes', '丢失发票备注', false],
-  ];
-  it('counts by the current defect across 528 prose shapes', () => {
-    let cases = 0;
-    for (const [le, lz] of LEAD)
-      for (const [ce, cz, idConflict] of CUR)
-        for (const [re, rz] of REF)
-          for (const [se, sz, subConflict] of SUB) {
-            const hasPositiveIdentity =
-              (ce !== '' && ce === cz) || se.includes('`');
-            const want =
-              idConflict || subConflict || !hasPositiveIdentity ? 2 : 1;
-            const body = fold(
-              `**[P1]** ${le}${ce}${se}${re}.`,
-              `**[P1]** ${lz}${cz}${sz}${rz}。`,
-            );
-            expect(
-              extractBlockingFindings(body).length,
-              JSON.stringify({ le, ce, cz, re, sz, want }),
-            ).toBe(want);
-            cases += 1;
-          }
-    expect(cases).toBe(528);
-  });
-
-  it('counts by the current defect across 648 table shapes', () => {
-    const SEP = '| --- | --- | --- |';
-    const HEADERS = [
-      [
-        '| Finding ID | Severity | Finding |',
-        '| 发现编号 | 严重度 | 发现 |',
-        'id',
-      ],
-      [
-        '| Previous finding | Severity | Finding |',
-        '| 历史发现 | 严重度 | 发现 |',
-        'prior',
-      ],
-      ['| Severity | Finding | Detail |', '| 严重度 | 发现 | 细节 |', 'none'],
-    ];
-    const IDS = [
-      ['R2-1', 'R2-1', false],
-      ['R2-1', 'R2-2', true],
-    ];
-    const SECT = [
-      ['', false],
-      ['## Previous findings (still open)\n\n', true],
-    ];
-    const TLEAD = [LEAD[0], LEAD[1], LEAD[2], LEAD[4], LEAD[7], LEAD[10]];
-    const TREF = [REF[0], REF[1], REF[2]];
-    const TSUB = [
-      [
-        '`export.ts` `exportNotes` drops notes',
-        '`export.ts` `exportNotes` 导出丢备注',
-        false,
-      ],
-      [
-        '`export.ts` `exportNotes` drops notes',
-        '`import.ts` `importOrders` 重试重复创建订单',
-        true,
-      ],
-      [
-        '`src/codec.ts` `parseCodec` drops notes',
-        '`codec.ts` `parseCodec` 导出丢备注',
-        false,
-      ],
-    ];
-    let cases = 0;
-    for (const [hEn, hZh, role] of HEADERS)
-      for (const [idEn, idZh, idConflict] of IDS)
-        for (const [le, lz] of TLEAD)
-          for (const [re, rz] of TREF)
-            for (const [se, sz, subConflict] of TSUB)
-              for (const [pre, inHistory] of SECT) {
-                const identifies =
-                  role === 'id' || (role === 'prior' && inHistory);
-                const want = subConflict || (identifies && idConflict) ? 2 : 1;
-                const rowEn =
-                  role === 'none'
-                    ? `| P1 | ${le}${se}${re} | x |`
-                    : `| ${idEn} | P1 | ${le}${se}${re} |`;
-                const rowZh =
-                  role === 'none'
-                    ? `| P1 | ${lz}${sz}${rz} | x |`
-                    : `| ${idZh} | P1 | ${lz}${sz}${rz} |`;
-                const body = fold(
-                  `${pre}${hEn}\n${SEP}\n${rowEn}`,
-                  `${hZh}\n${SEP}\n${rowZh}`,
-                );
-                expect(
-                  extractBlockingFindings(body).length,
-                  JSON.stringify({ hEn, idEn, idZh, le, re, sz, pre, want }),
-                ).toBe(want);
-                cases += 1;
-              }
-    expect(cases).toBe(648);
-  });
-
-  it('never absorbs an unpaired item when the two sides list different counts', () => {
-    // N-vs-M: with no ids and no technical subjects left after the lead-in is
-    // stripped, nothing may pair — the extra item must stay unverified.
-    const leads = [
-      ['', ''],
-      ['R1-8 was fixed. ', 'R1-8 已修复。'],
-      ['R1-8 was fixed in `legacy.ts`. ', 'R1-8 已在 `legacy.ts` 修复。'],
-      ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
-      ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
-    ];
-    for (const [le, lz] of leads) {
-      const body =
-        `**[P1]** ${le}导出发票丢备注。\n\n**[P1]** ${le}保存设置后丢失键盘焦点。\n\n` +
-        `<details>\n<summary>中文说明</summary>\n\n**[P1]** ${lz}重复导入会生成两份订单。\n\n</details>`;
-      expect(extractBlockingFindings(body).length, JSON.stringify({ le })).toBe(
-        3,
-      );
-    }
-  });
-
-  it('keeps a heading inside one fold out of the next fold inherited state', () => {
-    const hist = (h, rows) => `${h}\n| --- | --- | --- |\n${rows.join('\n')}`;
-    const body =
-      '<details>\n<summary>中文说明</summary>\n\n### 概览\n\n说明文字。\n\n</details>\n\n' +
-      '## Previous findings (still open)\n\n' +
-      hist('| Previous finding | Severity | Finding |', [
-        '| R1-1 | P1 | `codec.ts` drops notes. |',
-        '| R1-2 | P1 | `codec.ts` retry duplicates. |',
-      ]) +
-      '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-      hist('| 历史发现 | 严重度 | 发现 |', [
-        '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |',
-        '| R1-3 | P1 | `codec.ts` 把空金额存为零。 |',
-      ]) +
-      '\n\n</details>';
-    const found = extractBlockingFindings(body);
-    expect(found.length).toBe(3);
-    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
-  });
-});
-
-// Regression family for the current-statement boundary: repository paths,
-// per-cell ids, trailing references and blockquoted folds.
-describe('current-statement boundary family', () => {
-  const fold = (en, zh) =>
-    en +
-    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-    zh +
-    '\n\n</details>';
-  const hist = (h, rows) => h + '\n| --- | --- | --- |\n' + rows.join('\n');
-  it('treats two different repository paths as different subjects', () => {
-    for (const [left, right] of [
-      ['scripts/build.js', 'packages/sdk-typescript/scripts/build.js'],
-      ['./scripts/build.js', './packages/sdk-typescript/scripts/build.js'],
-      ['./package.json', './packages/cli/package.json'],
-      ['./package.json', 'packages/cli/package.json'],
-      ['././package.json', './packages/cli/package.json'],
-      ['./codec.ts', 'src/codec.ts'],
-      ['/package.json', '/packages/cli/package.json'],
-      ['.\\package.json', '.\\packages\\cli\\package.json'],
-    ]) {
-      expect(
-        extractBlockingFindings(
-          fold(
-            '**[P1]** `' + left + '` ignores compile failures.',
-            '**[P1]** `' + right + '` omits type declarations.',
-          ),
-        ).length,
-        left + ' vs ' + right,
-      ).toBe(2);
-      if (!left.includes('\\')) {
-        expect(
-          extractBlockingFindings(
-            fold(
-              '**[P1]** ' + left + ' ignores compile failures.',
-              '**[P1]** ' + right + ' omits type declarations.',
-            ),
-          ).length,
-          'bare ' + left + ' vs ' + right,
-        ).toBe(2);
-      }
-    }
-    for (const [left, right] of [
-      ['src/codec.ts', 'codec.ts'],
-      ['./src/codec.ts', 'codec.ts'],
-      ['./package.json', 'package.json'],
-      ['packages/cli/./package.json', 'packages/cli/package.json'],
-    ]) {
-      expect(
-        extractBlockingFindings(
-          fold(
-            '**[P1]** R2-1: `' + left + '` drops notes.',
-            '**[P1]** R2-1: `' + right + '` 导出丢备注。',
-          ),
-        ).length,
-        'same ' + left + ' vs ' + right,
-      ).toBe(1);
-    }
-  });
-  it('keeps the current id stated inside a description cell and drops lead-in ids when absent', () => {
-    const body = fold(
-      '| Severity | Finding |\n| --- | --- |\n| P1 | R1-8 已修复。R2-1: `codec.ts` 导出丢备注。 |',
-      '| 严重度 | 发现 |\n| --- | --- |\n| P1 | R1-8 已修复。R2-2: `codec.ts` 重试重复下单。 |',
-    );
-    expect(extractBlockingFindings(body).length).toBe(2);
-
-    // Without a current id, a lead-in id in a description cell must not merge
-    // unrelated business findings across an unequal-length table.
-    const tableNvm = fold(
-      '| Severity | Finding |\n| --- | --- |\n' +
-        '| P1 | R1-8 was fixed. Exporting invoices drops notes. |\n' +
-        '| P1 | Saving settings loses keyboard focus. |',
-      '| 严重度 | 发现 |\n| --- | --- |\n' +
-        '| P1 | R1-8 已修复。重复导入会生成两份订单。 |',
-    );
-    expect(extractBlockingFindings(tableNvm).length).toBe(3);
-
-    // One-sided lead-in on a true translation must not trigger an identity conflict.
-    const oneSided = fold(
-      '**[P1]** R1-8 was fixed. R2-1: `codec.ts` drops notes.',
-      '**[P1]** R2-1: `codec.ts` 导出丢备注。',
-    );
-    expect(extractBlockingFindings(oneSided).length).toBe(1);
-  });
-  it('keeps text after mid-sentence parenthetical and inline references', () => {
-    for (const [en, zh] of [
-      [
-        'In export (see R1-8), `export.ts` drops notes.',
-        '重试时（另见 R1-8），`import.ts` 重复下单。',
-      ],
-      [
-        'On retry (from previous round, see R1-8) `export.ts` drops notes.',
-        '重试时（上轮问题，另见 R1-8）`import.ts` 重复下单。',
-      ],
-      [
-        'On retry (in `export.ts`, see R1-8) drops notes.',
-        '重试时（在 `import.ts` 中，另见 R1-8）重复下单。',
-      ],
-      [
-        'On retry (details: see R1-8) `export.ts` drops notes.',
-        '重试时（详情：另见 R1-8）`import.ts` 重复下单。',
-      ],
-      [
-        '`export.ts` drops notes. Note: R1-8: fixed in `legacy.ts`.',
-        '`import.ts` 重试重复下单。注：R1-8：已在 `legacy.ts` 修复。',
-      ],
-    ]) {
-      expect(
-        extractBlockingFindings(fold('**[P1]** ' + en, '**[P1]** ' + zh))
-          .length,
-        en,
-      ).toBe(2);
-    }
-    expect(
-      extractBlockingFindings(
-        fold(
-          '**[P1]** In export (see R1-8), `export.ts` `exportNotes` drops notes.',
-          '**[P1]** 导出时（另见 R1-8），`export.ts` 的 `exportNotes` 丢备注。',
-        ),
-      ).length,
-    ).toBe(1);
-  });
-  it('distinguishes attributive status adjectives and CJK verbs from completed-fix lead-ins', () => {
-    for (const titleEn of [
-      'Closed sessions in `export.ts` lose notes.',
-      'Closed in background tabs in `export.ts` lose state. Users must reload.',
-      'Fixed width table in `export.ts` overflows.',
-      'Fixed in-memory cache in `export.ts` leaks.',
-      'Resolved symlinks in `export.ts` escape root.',
-      'Verified head check in `export.ts` skips detached HEAD.',
-    ]) {
-      const prose = fold(
-        '**[P1]** R1-8 was fixed. R2-1: ' + titleEn,
-        '**[P1]** R1-8 已修复。R2-2：`export.ts` 重试会重复创建订单。',
-      );
-      expect(extractBlockingFindings(prose).length, titleEn).toBe(2);
-    }
-    for (const titleZh of [
-      '关闭会话时 `export.ts` 丢备注。',
-      '已关闭的会话在 `export.ts` 丢备注。',
-      '已修复缓存导致 `export.ts` 崩溃。',
-    ]) {
-      const prose = fold(
-        '**[P1]** R1-8 was fixed. R2-1: `export.ts` drops notes.',
-        '**[P1]** R1-8 已修复。R2-2：' + titleZh,
-      );
-      expect(extractBlockingFindings(prose).length, titleZh).toBe(2);
-    }
-    // Multiline plain and blockquoted list items keep their indented continuations.
-    for (const prefix of ['', '> ']) {
-      const multi = fold(
-        prefix +
-          '- **[P1]** R1-8 was fixed.\n' +
-          prefix +
-          '  R2-1: Closed sessions in `export.ts` lose notes.',
-        prefix +
-          '- **[P1]** R1-8 已修复。\n' +
-          prefix +
-          '  R2-2: `export.ts` 重试重复下单。',
-      );
-      expect(extractBlockingFindings(multi).length, prefix || 'plain').toBe(2);
-    }
-    // Identifiers starting with `P1` (`P100`) are not severity labels.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '| Severity | Finding |\n| --- | --- |\n| P1 | P100-err fails in export. |',
-          '| 严重度 | 发现 |\n| --- | --- |\n| P1 | P100-err 在导出时失败。 |',
-        ),
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '| Severity | Finding |\n| --- | --- |\n| P1 | P100-err fails in export. |',
-          '| 严重度 | 发现 |\n| --- | --- |\n| P1 | P200-err 在导入时失败。 |',
-        ),
-      ).length,
-    ).toBe(2);
-  });
-  it('never lets a trailing reference decide the current id', () => {
-    for (const [en, zh] of [
-      ['See also R1-8: fixed last round.', '另见 R1-8：上轮已修复。'],
-      ['See also R1-8.', '另见 R1-8。'],
-    ]) {
-      const body = fold(
-        '**[P1]** `export.ts` drops notes. ' + en,
-        '**[P1]** `import.ts` 重试重复下单。' + zh,
-      );
-      expect(extractBlockingFindings(body).length, en).toBe(2);
-    }
-  });
-  it('truncates a reference tail only when it names an earlier item', () => {
-    // Unequal counts: the equal-length mirror pass must not pair by position.
-    for (const [en, zh] of [
-      [
-        'Reviewers cannot see `codec.ts` `parseNotes` after export.',
-        '导出后审阅者看不到 `codec.ts` 的 `parseNotes` 备注。',
-      ],
-      [
-        'The `refField` of `codec.ts` is dropped.',
-        '`codec.ts` 的 `refField` 字段被丢弃。',
-      ],
-    ]) {
-      const body = fold(
-        '**[P1]** ' + en + '\n\n**[P1]** `other.ts` retries duplicate orders.',
-        '**[P1]** ' + zh,
-      );
-      expect(extractBlockingFindings(body).length, en).toBe(2);
-    }
-  });
-  it('keeps the enclosing history heading inside a blockquote', () => {
-    const q = (x) =>
-      x
-        .split('\n')
-        .map((l) => '> ' + l)
-        .join('\n');
-    const body =
-      '> ## Previous findings (still open)\n>\n' +
-      q(
-        hist('| Previous finding | Severity | Finding |', [
-          '| R1-1 | P1 | `codec.ts` drops notes. |',
-          '| R1-2 | P1 | `codec.ts` retry duplicates. |',
-        ]),
-      ) +
-      '\n>\n> <details>\n> <summary>中文说明</summary>\n>\n' +
-      q(
-        hist('| 历史发现 | 严重度 | 发现 |', [
-          '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |',
-          '| R1-3 | P1 | `codec.ts` 把空金额存为零。 |',
-        ]),
-      ) +
-      '\n>\n> </details>';
-    const found = extractBlockingFindings(body);
-    expect(found.length).toBe(3);
-    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
-  });
-  it('splits independent blocking continuations and nested sub-items across both list paths', () => {
-    for (const sev of [
-      'P1: ',
-      'P1：',
-      'P1 - ',
-      'P0: ',
-      'Critical: ',
-      'Blocker: ',
-      '[P1] ',
-      '**[P1]** ',
-      '`[P1]` ',
-      '**P1** ',
-      'Severity: P1 — ',
-      '优先级：P1 - ',
-      '【P1】',
-      '［P1］',
-    ]) {
-      const item2 = sev + 'R2-2: `import.ts` retries duplicate orders.';
-      // Plain list + hard line break + indented independent blocking continuation.
-      const plain = extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.  \n  ' + item2,
-      );
-      expect(plain.length, 'plain:' + sev).toBe(2);
-      expect(
-        plain.some((f) => f.excerpt.includes('R2-2')),
-        'plain-r22:' + sev,
-      ).toBe(true);
-
-      // ### Blockers + indented blocking sub-item (2-space and tab).
-      for (const indent of ['  - ', '\t- ']) {
-        const sub = extractBlockingFindings(
-          '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.\n' +
-            indent +
-            item2,
-        );
-        expect(sub.length, 'sub:' + indent + sev).toBe(2);
-        expect(
-          sub.some((f) => f.excerpt.includes('R2-2')),
-          'sub-r22:' + indent + sev,
-        ).toBe(true);
-      }
-
-      // ### Blockers + hard-break indented non-list continuation.
-      const blockersHb = extractBlockingFindings(
-        '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.  \n  ' + item2,
-      );
-      expect(blockersHb.length, 'blockersHb:' + sev).toBe(2);
-    }
-
-    // Standalone blocker before a list under ### Blockers is kept alongside untagged list items.
-    const preList = extractBlockingFindings(
-      '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\n- [P1] R2-2: `import.ts` retries duplicate orders.\n- R2-3: `sync.ts` drops cursor.',
-    );
-    expect(preList.length).toBe(3);
-
-    // Ordinary repro details and bare severity annotations stay attached to their parent item.
-    for (const detail of [
-      '  Repro: run export and inspect output.',
-      '  - Repro: run export and inspect output.',
-      '  - Severity: P1',
-      '  - **Severity:** P1',
-      '  - Severity: [P1]',
-      '  - 优先级：P1',
-      '  Severity: P1',
-      '  P1:',
-    ]) {
-      expect(
-        extractBlockingFindings(
-          '- **[P1]** R2-1: `export.ts` drops notes.  \n' + detail,
-        ).length,
-        'plain-keep:' + detail,
-      ).toBe(1);
-      expect(
-        extractBlockingFindings(
-          '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.\n' + detail,
-        ).length,
-        'blockers-keep:' + detail,
-      ).toBe(1);
-    }
-
-    // An untagged parent with a child `- Severity: P1` still reports 1 finding.
-    expect(
-      extractBlockingFindings(
-        '- R2-1: `export.ts` drops notes.\n  - Severity: P1',
-      ).length,
-    ).toBe(1);
-
-    // A `[P1]` ATX heading immediately after a `### Blockers` list terminates
-    // that list instead of pulling later non-blocking bullets into it.
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n- [P1] R2-1: `export.ts` drops notes.\n### [P1] R2-2: `import.ts` retries duplicate orders.\n- Non-blocking note',
-      ).length,
-    ).toBe(2);
-  });
-  it('splits bare-tag sub-items with deeper continuations, keeps repro steps out of pairing, and spans multi-paragraph blocker intros', () => {
-    // 1. Bare severity tag on a sub-item line with its finding body on a deeper
-    //    continuation line (including `P1:` / `P0:` and blank-line separated).
-    for (const tag of ['[P1]', 'P1:', 'P0:', 'Severity: P1', '【P1】']) {
-      const found = extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.\n  - ' +
-          tag +
-          '\n    R2-2: `import.ts` retries duplicate orders.',
-      );
-      expect(found.length, 'bare-sub:' + tag).toBe(2);
-      expect(
-        found.some((f) => f.excerpt.includes('R2-2')),
-        'bare-sub-excerpt:' + tag,
-      ).toBe(true);
-    }
-    expect(
-      extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.\n  - [P1]\n\n    R2-2: `import.ts` retries duplicate orders.',
-      ).length,
-    ).toBe(2);
-    // Bilingual bare `P1:` sub-items carrying distinct next-line ids must not merge.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** R2-1: `export.ts` drops notes.\n  - P1:\n    R2-2: `import.ts` retries duplicate orders.',
-          '- **[P1]** R2-1: `export.ts` 导出丢备注。\n  - P1:\n    R2-3: `other.ts` 覆盖缓存。',
-        ),
-      ).length,
-    ).toBe(3);
-
-    // 2. Shared repro steps / generic test commands never merge distinct defects,
-    //    while matching true translations still merge to 1.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `export.ts` drops notes.\n  - Repro: run `pnpm test`',
-          '- **[P1]** `import.ts` 重试重复下单。\n  - 复现：运行 `pnpm test`',
-        ),
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `export.ts` returns `merge-ready` while dropping notes.',
-          '- **[P1]** `import.ts` 重试重复下单时仍返回 `merge-ready`。',
-        ),
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `export.ts` `exportNotes` drops notes.\n  - Repro: run `pnpm test`',
-          '- **[P1]** `export.ts` `exportNotes` 导出丢备注。\n  - 复现：运行 `pnpm test`',
-        ),
-      ).length,
-    ).toBe(1);
-
-    // 3. Multi-paragraph standalone blockers under `### Blockers` preserve the
-    //    heading scope for following untagged list items without pulling in
-    //    later non-blocking sections.
-    const multiPara = extractBlockingFindings(
-      '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\nP1: R2-2: `import.ts` retries duplicate orders.\n\n- R2-3: `sync.ts` drops cursor.',
-    );
-    expect(multiPara.length).toBe(3);
-    expect(multiPara.some((f) => f.excerpt.includes('R2-3'))).toBe(true);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\nNon-blocking nits:\n\n- Rename `foo` to `bar`.',
-      ).length,
-    ).toBe(1);
-
-    // 4. Repro steps citing mid-sentence `[P1]` UI text and trailing repro
-    //    bullets after a blocker paragraph stay with the preceding finding,
-    //    while `Observed: [P1] R2-2: …`, `Repro: **[P1]** …`, nested location
-    //    bullets (`File:`/`文件：`), failing commands in defect bodies
-    //    (`npm run build` vs `npm test`), and colon-ending business defect
-    //    parents are preserved.
-    expect(
-      extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Repro: click the [P1] filter in the UI.',
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\n- Repro: run `pnpm test`',
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Observed: [P1] R2-2: `import.ts` retries duplicate orders.',
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Repro: **[P1]** `import.ts` retries duplicate orders.',
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** Exporting invoices drops notes.\n  - File: `export.ts`',
-          '- **[P1]** 重试导入重复下单。\n  - 文件：`import.ts`',
-        ),
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** Exporting invoices via `exportNotes` drops notes.\n  - Repro:\n    1. Run `pnpm test`\n  - File: `export.ts`',
-          '- **[P1]** `exportNotes` 导出发票丢备注。\n  - 复现：\n    1. 运行 `pnpm test`\n  - 文件：`export.ts`',
-        ),
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `npm run build` produces an empty package.',
-          '- **[P1]** `npm test` 跳过全部测试。',
-        ),
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `npm run build` produces an empty package.',
-          '- **[P1]** `npm run build` 生成空包。',
-        ),
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\n- Exporting invoices deletes customer notes:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
-      ).length,
-    ).toBe(2);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\n- `export.ts` drops notes when payload is empty:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
-      ).length,
-    ).toBe(2);
-  });
-});
-
-describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () => {
-  const fold = (en, zh) =>
-    en +
-    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-    zh +
-    '\n\n</details>';
-
-  it('R2-1: exempts real CI verify passed reports and running notices while keeping findings/blocked reports in scope', () => {
-    const passedReport = [
-      '<!-- qwen-triage:verify -->',
-      '<!-- qwen-triage:verify-run=46276507368 -->',
-      '<!-- qwen-triage:verify-head=' + HEAD + ' -->',
-      '',
-      '**Sandboxed verification: ✅ passed** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46276507368)',
-      '',
-      '- [P1] R2-1: verified not reproduced on head.',
-      '',
-      '— _Qwen Code · sandboxed verification_',
-    ].join('\n');
-    const runningNotice = [
-      '<!-- qwen-triage:verify -->',
-      '<!-- qwen-triage:verify-state=running -->',
-      '<!-- qwen-triage:verify-run=46271422277 -->',
-      '',
-      'Sandboxed verification started (checking [P1] items).',
-    ].join('\n');
-    const findingsReport = [
-      '<!-- qwen-triage:verify -->',
-      '<!-- qwen-triage:verify-run=46276507369 -->',
-      '',
-      '**Sandboxed verification: ✅ passed with findings** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46276507369)',
-      '',
-      '- [P1] R2-1: `export.ts` still drops notes.',
-      '',
-      '— _Qwen Code · sandboxed verification_',
-    ].join('\n');
-    const blockedReport = [
-      '<!-- qwen-triage:verify -->',
-      '<!-- qwen-triage:verify-run=46276507370 -->',
-      '',
-      'Verdict: blocked',
-      '',
-      '- [P1] R2-2: `import.ts` duplicates orders.',
-      '',
-      '— _Qwen Code · sandboxed verification_',
-    ].join('\n');
-
-    const res = extractBlockingReviewItems({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 4,
-      issueComments: [
-        {
-          author: 'qwen-code-review-bot',
-          association: 'MEMBER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100001',
-          body: passedReport,
-        },
-        {
-          author: 'qwen-code-review-bot',
-          association: 'MEMBER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100002',
-          body: runningNotice,
-        },
-        {
-          author: 'qwen-code-review-bot',
-          association: 'MEMBER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100003',
-          body: findingsReport,
-        },
-        {
-          author: 'qwen-code-review-bot',
-          association: 'MEMBER',
-          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100004',
-          body: blockedReport,
-        },
-      ],
-    });
-    expect(res.errors).toEqual([]);
-    expect(res.items.map((x) => x.url)).toEqual([
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100003',
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100004',
-    ]);
-  });
-
-  it('R1-4: ignores fenced pasted checker diagnostics and enforces trailing non-digit boundaries on comment anchors', () => {
-    const url =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
-    const reviewText = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        {
-          author: 'maintainer-a',
-          association: 'MEMBER',
-          url,
-          body: '**[P1]** `export.ts` drops notes.',
-        },
-      ],
-    });
-    const assertions = JSON.stringify({
-      pass: 4,
-      fail: 0,
-      total: 4,
-      reviewCoverage: [
-        {
-          url,
-          status: 'not-reproduced',
-          evidence: 'verified on head',
-        },
-      ],
-    });
-    // Fenced pasted checker error lines must NOT satisfy the citation gate.
-    for (const pasted of [
-      `\`\`\`\n  error merge-ready omits resolved blocking issue-comment ${url}\n\`\`\``,
-      `\`\`\`\n  warn assertions.json reviewCoverage omits open blocking issue-comment ${url}\n\`\`\``,
-      `\`\`\`\n  error merge-ready cannot dismiss open blocking issue-comment ${url} as no-defect-claimed\n\`\`\``,
-      // Extended ID (trailing digit `9`) must NOT satisfy the shorter ID.
-      `Verified https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-72393764919: not-reproduced.`,
-    ]) {
-      const checkRes = checkArtifacts({
-        files: validFiles({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n${pasted}\n\n## Methodology\n\n**Boundary.** Container.\n`,
-          assertions,
-        }),
-        evidence: ['01-ab.png'],
-        reviewThreadsText: reviewText,
-      });
-      expect(checkRes.errors.length, pasted).toBeGreaterThan(0);
-      expect(checkRes.errors.join('\n'), pasted).toMatch(
-        /report\.md does not reference verified blocking/,
-      );
-    }
-  });
-
-  it('R1-12 & R1-10: refuses open-blocker no-defect-claimed regardless of authorship, without borrowing measurements from another comment', () => {
-    const blockerUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
-    const replyUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239531608';
-
-    // End-to-end via CLI main() with host --context declaring PR author = wenshao:
-    // wenshao's own open [P1] review CANNOT be dismissed with no-defect-claimed.
-    const base = mkdtempSync(join(tmpdir(), 'verify-pr-r1-12-'));
-    tmpDirs.push(base);
-    const revText = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: blockerUrl,
-          body: '**[P1]** `export.ts` drops notes.',
-        },
-      ],
-    });
-    const revSha = createHash('sha256').update(revText).digest('hex');
-    const revPath = join(base, 'review-threads.json');
-    writeFileSync(revPath, revText);
-    const ctxText = JSON.stringify({
-      repo: 'QwenLM/qwen-code',
-      pr: 18609,
-      headRefOid: HEAD,
-      author: { login: 'wenshao' },
-      reviewSha256: revSha,
-      fidelityTriggerPaths: [],
-      trustClassification: TRUSTED_OWNER_TC,
-    });
-    const ctxSha = createHash('sha256').update(ctxText).digest('hex');
-    const ctxPath = join(base, 'pr.json');
-    writeFileSync(ctxPath, ctxText);
-    const artDir = makeArtifactDir(
-      validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: blockerUrl,
-              status: 'no-defect-claimed',
-              reason: 'addressed by design',
-            },
-          ],
-        }),
-      }),
-      ['01-ab.png'],
-    );
-    const cliSameAuthor = spawnSync(
-      process.execPath,
-      [
+      const baseCliArgs = [
         SCRIPT,
         '--context',
         ctxPath,
         '--context-sha256',
         ctxSha,
-        '--review-threads',
-        revPath,
-        '--review-threads-sha256',
-        revSha,
-        artDir,
-      ],
-      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
-    );
-    expect(cliSameAuthor.status, cliSameAuthor.stdout).toBe(1);
-    expect(cliSameAuthor.stdout).toMatch(
-      /merge-ready cannot dismiss open blocking/,
-    );
+        ...rev.reviewArgs,
+      ];
 
-    // The refusal does not depend on any authorship field (no fail-open).
-    const nullAuthorRes = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: blockerUrl,
-              status: 'no-defect-claimed',
-              reason: 'self-referencing ' + blockerUrl,
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: revText,
-    });
-    expect(nullAuthorRes.errors.length).toBeGreaterThan(0);
-    expect(nullAuthorRes.errors.join('\n')).toMatch(
-      /merge-ready cannot dismiss open blocking/,
-    );
-
-    // Verification of another comment does not waive this comment's finding.
-    const twoCommentsRev = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 2,
-      issueComments: [
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: blockerUrl,
-          body: '**[P1]** `export.ts` drops notes.',
-        },
-        {
-          author: 'wenshao',
-          association: 'OWNER',
-          url: replyUrl,
-          body: 'Fixed [P1] from previous comment.',
-        },
-      ],
-    });
-    const dedupedRes = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\nVerified ${blockerUrl}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n`,
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: blockerUrl,
-              status: 'not-reproduced',
-              evidence: 'verified on head',
-            },
-            {
-              url: replyUrl,
-              status: 'no-defect-claimed',
-              reason: 'author fix-summary reply to issuecomment-7239376491',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: twoCommentsRev,
-    });
-    expect(dedupedRes.errors.join('\n')).toMatch(
-      /merge-ready cannot dismiss open blocking/,
-    );
-  });
-
-  it('R1-3: refuses merge-ready when a bound host --context snapshot omits reviewSha256 (and warns on inconclusive)', () => {
-    const base = mkdtempSync(join(tmpdir(), 'verify-pr-r1-3-'));
-    tmpDirs.push(base);
-    const legacyCtxText = JSON.stringify({
-      repo: 'QwenLM/qwen-code',
-      pr: 18609,
-      headRefOid: HEAD,
-    });
-    const legacyCtxSha = createHash('sha256')
-      .update(legacyCtxText)
-      .digest('hex');
-    const legacyCtxPath = join(base, 'legacy-pr.json');
-    writeFileSync(legacyCtxPath, legacyCtxText);
-
-    const mergeDir = makeArtifactDir(validFiles(), ['01-ab.png']);
-    const refused = spawnSync(
-      process.execPath,
-      [
-        SCRIPT,
-        '--context',
-        legacyCtxPath,
-        '--context-sha256',
-        legacyCtxSha,
-        mergeDir,
-      ],
-      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
-    );
-    expect(refused.status).toBe(1);
-    expect(refused.stdout).toMatch(/predates reviewSha256/);
-
-    const incDir = makeArtifactDir(
-      validFiles({
-        verdict: 'inconclusive\n',
-        report: `Verdict: inconclusive · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      ['01-ab.png'],
-    );
-    const warned = spawnSync(
-      process.execPath,
-      [
-        SCRIPT,
-        '--context',
-        legacyCtxPath,
-        '--context-sha256',
-        legacyCtxSha,
-        incDir,
-      ],
-      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
-    );
-    expect(warned.status, warned.stdout + warned.stderr).toBe(0);
-    expect(warned.stdout).toMatch(/predates reviewSha256/);
-  });
-
-  it('R1-1: extracts emoji/dotted tags, preserves zero-bearing defect prose, handles ### Blockers intros before tables/<details>/- None, and distinguishes category headers from business defect parents', () => {
-    expect(extractBlockingFindings('🔴 P1 — maintainer blocker')).toHaveLength(
-      1,
-    );
-    expect(extractBlockingFindings('❗ P1: maintainer blocker')).toHaveLength(
-      1,
-    );
-    expect(extractBlockingFindings('P1. maintainer blocker')).toHaveLength(1);
-    expect(extractBlockingFindings('P1.5 is not a blocker')).toHaveLength(0);
-    expect(
-      extractBlockingFindings('### 🚧 Blockers\n\n- bug a\n- bug b'),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('- **Severity: P1** — cache hits: 0'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('- [P1] R2-1: retry reports cache hits (0)'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\nTwo issues:\n\n| Severity | Detail |\n| --- | --- |\n| P1 | Drops FIFO |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\nSee below:\n\n<details>\n<summary>Details</summary>\n\n- [P1] Real bug\n\n</details>',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('### Blockers\n\nChecked:\n\n- None'),
-    ).toHaveLength(0);
-    // Short category header over >=2 nested [P1] items yields 2, while
-    // colon-ending business defect parent stays preserved (2).
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\n- Export issues:\n  - [P1] R2-1: `export.ts` drops notes.\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\n- Exporting invoices deletes customer notes:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
-      ),
-    ).toHaveLength(2);
-  });
-
-  it('R1-5: never merges unrelated findings sharing only a generic project command or Expected:/预期： sub-line while keeping disjoint broken commands distinct', () => {
-    // Unequal counts (2 English + 1 independent Chinese defect) sharing only
-    // `Expected: pnpm run test:unit` / `预期：pnpm run test:unit` must yield 3.
-    const body = fold(
-      [
-        '- **[P1]** Exporting invoices drops notes.',
-        '  - Expected: `pnpm run test:unit` passes.',
-        '- **[P1]** Saving settings loses keyboard focus.',
-      ].join('\n'),
-      [
-        '- **[P1]** 重复导入生成两份订单。',
-        '  - 预期：`pnpm run test:unit` 通过。',
-      ].join('\n'),
-    );
-    expect(extractBlockingFindings(body).length).toBe(3);
-    // Even without an `Expected:` prefix, sharing only a generic project
-    // command (`pnpm run test:unit`) must not trigger a Pass-1 merge.
-    const bodyDirect = fold(
-      [
-        '- **[P1]** Exporting invoices drops notes (check via `pnpm run test:unit`).',
-        '- **[P1]** Saving settings loses keyboard focus.',
-      ].join('\n'),
-      '- **[P1]** 重复导入生成两份订单（通过 `pnpm run test:unit` 检查）。',
-    );
-    expect(extractBlockingFindings(bodyDirect).length).toBe(3);
-    // Disjoint broken commands in defect bodies still stay distinct, and equal
-    // broken commands in a 1-to-1 mirror still pair cleanly.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `npm run build` produces an empty package.',
-          '- **[P1]** `npm test` 跳过全部测试。',
-        ),
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** `npm run build` produces an empty package.',
-          '- **[P1]** `npm run build` 生成空包。',
-        ),
-      ),
-    ).toHaveLength(1);
-  });
-
-  it('R2-4, R2-5 & R1-10: handles reviewCount > 100 with non-full reviewBodies, issueCommentCount > 100 Not-covered disclosure, thread commentCount hard truncation, and resolved-thread no-defect-claimed rationale', () => {
-    // 1. reviewCount: 150 with complete small reviewBodies (excess bot reviews):
-    //    R3-5 requires Not covered disclosure across every window-truncation
-    //    channel — refused if undisclosed, allowed once disclosed (prose or
-    //    structured assertions.json notCovered).
-    const excessBotReviews = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 150,
-      reviewBodies: [],
-      issueCommentCount: 2,
-      issueComments: [],
-    });
-    const res150Undisclosed = checkArtifacts({
-      files: validFiles(),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: excessBotReviews,
-    });
-    expect(res150Undisclosed.errors.length).toBeGreaterThan(0);
-    expect(res150Undisclosed.errors.join('\n')).toMatch(/notCovered/);
-    expect(res150Undisclosed.warnings.join('\n')).toMatch(/reviews truncated/);
-
-    const res150Disclosed = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\nOnly the latest 100 formal reviews were snapshotted (150 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: excessBotReviews,
-    });
-    // R2-4 (round 5): prose alone is advisory; only the structured entry passes.
-    expect(res150Disclosed.errors.join('\n')).toMatch(/notCovered/);
-    expect(res150Disclosed.warnings.join('\n')).toMatch(/reviews truncated/);
-
-    const res150Structured = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          transform: 'none',
-          notCovered: [
-            {
-              kind: 'reviews',
-              detail: '150 formal reviews total; latest 100 snapshotted',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: excessBotReviews,
-    });
-    expect(res150Structured.errors).toEqual([]);
-
-    // 2. issueCommentCount: 104 without Not covered disclosure -> refused; with disclosure -> allowed!
-    const issue104 = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 104,
-      issueComments: [],
-    });
-    const res104Undisclosed = checkArtifacts({
-      files: validFiles(),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: issue104,
-    });
-    expect(res104Undisclosed.errors.length).toBeGreaterThan(0);
-    expect(res104Undisclosed.errors.join('\n')).toMatch(/notCovered/);
-
-    const res104Elsewhere = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Verification\n\nTested truncation handling.\n\n## Not covered\n\nNone.\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: issue104,
-    });
-    expect(res104Elsewhere.errors.length).toBeGreaterThan(0);
-    expect(res104Elsewhere.errors.join('\n')).toMatch(/notCovered/);
-
-    const res104Disclosed = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: issue104,
-    });
-    // R2-4 (round 5): prose alone is advisory; the structured entry below passes.
-    expect(res104Disclosed.errors.join('\n')).toMatch(/notCovered/);
-
-    // 3. Per-thread commentCount > comments.length -> hard refusal (degrade to inconclusive, no unsatisfiable paginated-audit prompt).
-    const threadTrunc = JSON.stringify({
-      threads: [
-        {
-          path: 'src/a.ts',
-          line: 10,
-          resolved: false,
-          commentCount: 55,
-          comments: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r100001',
-              author: 'm',
-              association: 'MEMBER',
-              body: 'looks fine',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-    });
-    const resThreadTrunc = checkArtifacts({
-      files: validFiles(),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: threadTrunc,
-    });
-    expect(resThreadTrunc.errors.length).toBeGreaterThan(0);
-    expect(resThreadTrunc.errors.join('\n')).toMatch(
-      /degrade verdict to inconclusive/,
-    );
-    expect(resThreadTrunc.errors.join('\n')).not.toMatch(
-      /audit the full paginated review history/,
-    );
-
-    // 4. R2-5 & R1-10: resolved maintainer blocking thread with no-defect-claimed
-    //    requires a resolving-commit OID in reason or a published citation in report.md.
-    const resolvedUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200001';
-    const resolvedThreadRev = JSON.stringify({
-      threads: [
-        {
-          path: 'src/codec.ts',
-          line: 12,
-          resolved: true,
-          commentCount: 1,
-          comments: [
-            {
-              url: resolvedUrl,
-              author: 'maintainer-b',
-              association: 'MEMBER',
-              body: '**[P1]** `codec.ts` drops notes.',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-    });
-    const bareDismiss = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: resolvedUrl,
-              status: 'no-defect-claimed',
-              reason: 'looks fixed',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: resolvedThreadRev,
-    });
-    expect(bareDismiss.errors.length).toBeGreaterThan(0);
-    expect(bareDismiss.errors.join('\n')).toMatch(/resolving-commit OID/);
-
-    const oidDismiss = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          transform: 'none',
-          reviewCoverage: [
-            {
-              url: resolvedUrl,
-              status: 'no-defect-claimed',
-              reason: 'resolved in commit 9a77864b and verified',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: resolvedThreadRev,
-    });
-    expect(oidDismiss.errors).toEqual([]);
-
-    // 5. R2-5: a resolved thread whose blocking comment belongs to a standing
-    //    CHANGES_REQUESTED review is reclassified as open (refuses no-defect-claimed
-    //    even with a commit OID).
-    const crUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-900001';
-    const standingCrResolvedRev = JSON.stringify({
-      threads: [
-        {
-          path: 'src/codec.ts',
-          line: 12,
-          resolved: true,
-          commentCount: 1,
-          comments: [
-            {
-              url: resolvedUrl,
-              review: crUrl,
-              author: 'maintainer-b',
-              association: 'MEMBER',
-              body: '**[P1]** `codec.ts` drops notes.',
-            },
-          ],
-        },
-      ],
-      changeRequests: [
-        {
-          url: crUrl,
-          author: 'maintainer-b',
-          association: 'MEMBER',
-          body: 'Please address inline comment.',
-        },
-      ],
-      reviewCount: 1,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-    });
-    const standingCrRes = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: resolvedUrl,
-              status: 'no-defect-claimed',
-              reason: 'resolved in commit 9a77864b',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: standingCrResolvedRev,
-    });
-    expect(standingCrRes.errors.length).toBeGreaterThan(0);
-    expect(standingCrRes.errors.join('\n')).toMatch(
-      /merge-ready cannot dismiss open blocking/,
-    );
-  });
-});
-
-describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
-  const fold = (en, zh) =>
-    en +
-    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-    zh +
-    '\n\n</details>';
-
-  it('R3-2: evaluates long emoji/alert runs in linear time without ReDoS backtracking', () => {
-    const t0 = Date.now();
-    expect(hasBlockingSeverityTag('🎉'.repeat(40))).toBe(false);
-    expect(hasBlockingSeverityTag('❗'.repeat(40))).toBe(false);
-    expect(hasBlockingSeverityTag('⚠ '.repeat(40))).toBe(false);
-    expect(hasBlockingSeverityTag('🔴❗⚠'.repeat(20))).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(500);
-    expect(extractBlockingFindings('🔴 P1 — maintainer blocker')).toHaveLength(
-      1,
-    );
-  });
-
-  it('R1-1: closes list-first-child fence, 4-space paragraph fence, linked severity cell, emphasized history heading and mixed fullwidth tags', () => {
-    // 1. List-item first-child fenced code block hides pasted `[P1]` code, and
-    //    under `### Blockers` does not turn the heading into a phantom finding.
-    expect(
-      extractBlockingFindings('- ```\n  [P1] pasted code line\n  ```'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n\n- ```\n  [P1] pasted code line\n  ```',
-      ),
-    ).toHaveLength(0);
-    // 2. 4-space indented ``` immediately following a paragraph is paragraph text, not a fence.
-    expect(
-      extractBlockingFindings(
-        'Prose:\n    ```\n    [P1] rendered as paragraph\n    ```',
-      ),
-    ).toHaveLength(1);
-    // 3. Linked severity cell in a table extracts 1; same table inside a fence extracts 0.
-    expect(
-      extractBlockingFindings(
-        '| Severity | Desc |\n| --- | --- |\n| [P1](https://example.com/x) | real blocker |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '```\n| Severity | Desc |\n| --- | --- |\n| [P1](https://example.com/x) | real blocker |\n```',
-      ),
-    ).toHaveLength(0);
-    // 4. Emphasized `## **Previous findings**` opens the historical section so fixed rows are skipped.
-    expect(
-      extractBlockingFindings(
-        '## **Previous findings**\n\n| ID | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| R1-1 | P1 | fixed | `a.ts` |\n| R1-2 | P1 | reopened | `b.ts` |',
-      ),
-    ).toHaveLength(1);
-    // 5. Mixed fullwidth IME spellings (`［P１］`, `［Ｃｒｉｔｉｃａｌ］`) extract as blocking.
-    expect(extractBlockingFindings('［P１］ `a.ts` drops notes')).toHaveLength(
-      1,
-    );
-    expect(
-      extractBlockingFindings('［Ｃｒｉｔｉｃａｌ］ `b.ts` crashes'),
-    ).toHaveLength(1);
-  });
-
-  it('R1-5: rejects bare R2/P2 pairing tokens, handles CJK `已被修复`, and preserves code-span opening backticks after colon-id unwrap', () => {
-    // (a) Bare `R2` and `P2` must not pair an independent fold P1 with main P1s.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** Exporting invoices drops notes (seen in R2, see P2).\n- **[P1]** Saving settings loses keyboard focus.',
-          '- **[P1]** 重复导入生成两份订单（见 R2、P2）。',
-        ),
-      ),
-    ).toHaveLength(3);
-    // (b) `R1-8 已被修复。` strips the historical lead-in so R2-1 keeps its identity.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '**[P1]** R1-8 was fixed. R2-1: `codec.ts` drops notes.',
-          '**[P1]** R1-8 已被修复。R2-1：`codec.ts` 导出丢备注。',
-        ),
-      ),
-    ).toHaveLength(1);
-    // (c) `**[P1] R2-1:** `useRetry` and `cache` ...` keeps the opening backtick.
-    expect(
-      extractBlockingFindings(
-        fold(
-          '**[P1] R2-1:** `useRetry` and `cache` drop notes.',
-          '**[P1]** `useRetry` 与 `cache` 丢备注。',
-        ),
-      ),
-    ).toHaveLength(1);
-  });
-
-  it('R1-4: records comment.review in knownUrls and bounds enclosing headings to immediately preceding heading lines', () => {
-    const ownUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
-    const foreignReviewUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-3000000123';
-    const threadCommentUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r1000000001';
-    const extracted = extractBlockingReviewItems({
-      threads: [
-        {
-          path: 'src/a.ts',
-          line: 1,
-          resolved: false,
-          commentCount: 1,
-          comments: [
-            {
-              url: threadCommentUrl,
-              review: foreignReviewUrl,
-              author: 'm',
-              association: 'MEMBER',
-              body: 'looks fine',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        {
-          author: 'm',
-          association: 'MEMBER',
-          url: ownUrl,
-          body: '- **[P1]** `a.ts` drops notes.\n- **[P1]** `b.ts` retries.',
-        },
-      ],
-    });
-    expect(extracted.knownUrls).toContain(foreignReviewUrl);
-    // (a) Bare `review 3000000123 finding 2` is now recognized as foreign.
-    const reportForeign = `Checked ${ownUrl} (finding 1).\n\nVerified review 3000000123 finding 2: not-reproduced.\n`;
-    expect(
-      reportMentionsReviewFinding(reportForeign, ownUrl, 2, 2, {
-        knownUrls: extracted.knownUrls,
-      }),
-    ).toBe(false);
-
-    // (b) Heading several paragraphs above a bare URL must NOT donate numbers,
-    //     while an immediately preceding heading (`### Finding 2 of 2\n\nCitation: <url>`) still does.
-    const distantHeading = [
-      '### Round 2 re-review of review A — findings 1 and 2',
-      '',
-      'First unrelated paragraph.',
-      '',
-      'Second unrelated paragraph.',
-      '',
-      `See ${ownUrl}.`,
-    ].join('\n');
-    expect(
-      reportMentionsReviewFinding(distantHeading, ownUrl, 1, 2, {
-        knownUrls: extracted.knownUrls,
-      }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `### Finding 2 of 2\n\nCitation: ${ownUrl}\n`,
-        ownUrl,
-        2,
-        2,
-        { knownUrls: extracted.knownUrls },
-      ),
-    ).toBe(true);
-  });
-
-  it('R2-4 & R3-4: rejects unrelated log truncation under Not covered, accepts nested subheading disclosure, and rejects date/hex-word OIDs on resolved threads', () => {
-    const issue104 = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 104,
-      issueComments: [],
-    });
-    // Unrelated truncation sentence under `## Not covered` must NOT satisfy the 100-comment disclosure gate.
-    const unrelatedTrunc = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\n- Harness log output beyond the 2000-line truncation was not re-read.\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: issue104,
-    });
-    expect(unrelatedTrunc.errors.length).toBeGreaterThan(0);
-    expect(unrelatedTrunc.errors.join('\n')).toMatch(/notCovered/);
-
-    // A nested `### Review threads` subheading is still parsed, but prose alone
-    // no longer satisfies the gate (R2-4, round 5).
-    const nestedDisclosure = checkArtifacts({
-      files: validFiles({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\n### Review threads\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: issue104,
-    });
-    expect(nestedDisclosure.errors.join('\n')).toMatch(/notCovered/);
-
-    // R3-4: dates (`20251129`), build numbers (`12345678`), and hex-alphabet
-    // words (`defaced`) must NOT satisfy the resolved-thread resolving-commit OID guard.
-    const resolvedUrl =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r300001';
-    const resolvedRev = JSON.stringify({
-      threads: [
-        {
-          path: 'src/codec.ts',
-          line: 12,
-          resolved: true,
-          commentCount: 1,
-          comments: [
-            {
-              url: resolvedUrl,
-              author: 'maintainer-b',
-              association: 'MEMBER',
-              body: '**[P1]** `codec.ts` drops notes.',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-    });
-    for (const badReason of [
-      'resolved on 20251129 and verified',
-      'checked on 2025-11-29 build 12345678',
-      'the defaced logic was replaced',
-    ]) {
-      const r = checkArtifacts({
-        files: validFiles({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            reviewCoverage: [
-              {
-                url: resolvedUrl,
-                status: 'no-defect-claimed',
-                reason: badReason,
-              },
-            ],
-          }),
-        }),
-        evidence: ['01-ab.png'],
-        reviewThreadsText: resolvedRev,
-      });
-      expect(r.errors.length, badReason).toBeGreaterThan(0);
-      expect(r.errors.join('\n'), badReason).toMatch(/resolving-commit OID/);
-    }
-    const full40Hex = checkArtifacts({
-      files: validFiles({
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          transform: 'none',
-          reviewCoverage: [
-            {
-              url: resolvedUrl,
-              status: 'no-defect-claimed',
-              reason: `fixed at ${HEAD}`,
-            },
-          ],
-        }),
-      }),
-      evidence: ['01-ab.png'],
-      reviewThreadsText: resolvedRev,
-    });
-    expect(full40Hex.errors).toEqual([]);
-  });
-
-  it('R3-6: pins verifiedHead wiring through checkArtifacts for two-column `At <oid>` disposition tables', () => {
-    const parentOid = '1'.repeat(40);
-    const shortParent = parentOid.slice(0, 7);
-    const shortHead = HEAD.slice(0, 7);
-    const url =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7299999001';
-    const makeTableReview = (headStatus) =>
-      JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        reviewCount: 0,
-        reviewBodies: [],
-        issueCommentCount: 1,
-        issueComments: [
-          {
-            author: 'maintainer-a',
-            association: 'MEMBER',
-            url,
-            body: `| ID | Severity | At \`${shortParent}\` | At \`${shortHead}\` | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | open | ${headStatus} | \`codec.ts\` drops notes |`,
-          },
+      const runReal = spawnSync(
+        process.execPath,
+        [
+          ...baseCliArgs,
+          '--fidelity-probe',
+          probePath,
+          '--fidelity-probe-sha256',
+          probeSha,
+          artDir,
         ],
+        { encoding: 'utf8' },
+      );
+
+      if (measured.uid !== 0 && xattrAttached) {
+        expect(runReal.status, runReal.stdout + runReal.stderr).toBe(0);
+      } else if (measured.uid === 0) {
+        expect(runReal.status).toBe(1);
+        expect(runReal.stdout).toMatch(/probe ran as uid=0/);
+      } else {
+        expect(runReal.status).toBe(1);
+        expect(runReal.stdout).toMatch(/extended attributes/);
+      }
+
+      // Wrong --fidelity-probe-sha256 exits 1.
+      const wrongSha = spawnSync(
+        process.execPath,
+        [
+          ...baseCliArgs,
+          '--fidelity-probe',
+          probePath,
+          '--fidelity-probe-sha256',
+          '0'.repeat(64),
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(wrongSha.status).toBe(1);
+      expect(wrongSha.stderr).toMatch(/does not match --fidelity-probe-sha256/);
+
+      // Planted fidelity-probe.json inside PR-writable artifact directory is refused.
+      writeFileSync(join(artDir, 'fidelity-probe.json'), probeText);
+      const planted = spawnSync(
+        process.execPath,
+        [
+          ...baseCliArgs,
+          '--fidelity-probe',
+          probePath,
+          '--fidelity-probe-sha256',
+          probeSha,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(planted.status).toBe(1);
+      expect(planted.stdout + planted.stderr).toMatch(
+        /fidelity-probe\.json must not reside inside the PR-writable artifact directory/,
+      );
+
+      // Verify verify-pr-fidelity-probe.mjs CLI and per-axis degradation detection.
+      const probeCli = fileURLToPath(
+        new URL('../../scripts/verify-pr-fidelity-probe.mjs', import.meta.url),
+      );
+      const cliOut = join(root, 'cli-probe.json');
+      const probeCliRes = spawnSync(
+        process.execPath,
+        [
+          probeCli,
+          '--source',
+          src,
+          '--target',
+          dst,
+          '--head',
+          HEAD_OID,
+          '--out',
+          cliOut,
+        ],
+        { encoding: 'utf8' },
+      );
+      if (measured.uid !== 0 && xattrAttached) {
+        expect(
+          probeCliRes.status,
+          probeCliRes.stdout + probeCliRes.stderr,
+        ).toBe(0);
+        expect(probeCliRes.stdout).toMatch(/probe-sha256/);
+        expect(existsSync(cliOut)).toBe(true);
+      }
+
+      // Per-axis real degradation: drop FIFO, split hardlink, tamper xattr/content, de-sparsify.
+      unlinkSync(join(dst, 'pipe.fifo'));
+      unlinkSync(join(dst, 'hello-hardlink.txt'));
+      writeFileSync(join(dst, 'hello-hardlink.txt'), 'alpha-beta-gamma\n');
+      writeFileSync(join(dst, 'hello.txt'), 'MODIFIED\n');
+      writeFileSync(join(dst, 'sparse.bin'), Buffer.alloc(64 * 1024, 1));
+      const degraded = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD_OID,
       });
-
-    // When expectedHead matches the `fixed` column, no blocking finding remains.
-    const fixedAtHead = checkArtifacts({
-      files: validFiles(),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD,
-      reviewThreadsText: makeTableReview('fixed'),
+      expect(degraded.axes['file-type'].passed).toBe(false);
+      expect(degraded.axes['inode-topology'].passed).toBe(false);
+      expect(degraded.axes.metadata.passed).toBe(false);
+      expect(degraded.axes.content.passed).toBe(false);
+      expect(degraded.axes['sparse-layout'].passed).toBe(false);
     });
-    expect(fixedAtHead.errors).toEqual([]);
-
-    // When expectedHead matches a `reopened` column, merge-ready is refused.
-    const reopenedAtHead = checkArtifacts({
-      files: validFiles(),
-      evidence: ['01-ab.png'],
-      expectedHead: HEAD,
-      reviewThreadsText: makeTableReview('reopened'),
-    });
-    expect(reopenedAtHead.errors.length).toBeGreaterThan(0);
-    expect(reopenedAtHead.errors.join('\n')).toMatch(
-      /merge-ready omits open blocking/,
-    );
-  });
-});
-describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', () => {
-  const HEAD_OID = 'a'.repeat(40);
-  const fold = (en, zh) =>
-    en +
-    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-    zh +
-    '\n\n</details>';
-  const A = 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111';
-  const B = 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-222';
-  const emptyReview = (over = {}) =>
-    JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-      ...over,
-    });
-  const passingFiles = (over = {}) => ({
-    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-    verdict: 'merge-ready\n',
-    assertions: JSON.stringify({
-      pass: 4,
-      fail: 0,
-      total: 4,
-      transform: 'none',
-    }),
-    boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
-    boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
-    ...over,
   });
 
-  it('R1-1: task-list, italic and inline-HTML severities are recognised', () => {
-    for (const body of [
-      '- [ ] **P1** session leak',
-      '- [ ] P1: leak',
-      '- [x] **P1** session leak',
-      '*P1*: leak',
-      '_P1_: leak',
-      '<b>P1</b>: leak',
-      '<strong>P1</strong>: leak',
-      '<em>P1</em>: leak',
-    ]) {
-      expect(extractBlockingFindings(body).length, body).toBe(1);
-    }
-    expect(extractBlockingFindings('P1. rdump drops FIFOs').length).toBe(1);
-  });
+  describe('pure structural blocking review extraction, URL citations, and reviewCoverage', () => {
+    it('hasBlockingSeverityTag matches explicit tags only outside comments, fenced blocks, inline code, links, zero-counts, and clean verify/lifecycle comments', () => {
+      // Positive structural tags.
+      expect(hasBlockingSeverityTag('**[P0]** data loss on abort')).toBe(true);
+      expect(hasBlockingSeverityTag('[P1] race condition in flush')).toBe(true);
+      expect(hasBlockingSeverityTag('[Critical] auth bypass')).toBe(true);
+      expect(hasBlockingSeverityTag('【Blocker】缺失校验')).toBe(true);
+      expect(hasBlockingSeverityTag('［Ｐ１］全角严重度标签')).toBe(true);
+      expect(hasBlockingSeverityTag('- **Critical:** null deref')).toBe(true);
+      expect(hasBlockingSeverityTag('### P1 — missing digest binding')).toBe(
+        true,
+      );
+      expect(hasBlockingSeverityTag('> Blocker: still broken')).toBe(true);
 
-  it('R1-1: an unterminated inline <!-- stops at the paragraph boundary', () => {
-    expect(
-      extractBlockingFindings(
-        'Note <!-- unfinished\n\n**[P1] Real blocker.**\n\nLater --> tail',
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        '<!-- hidden\n**[P1] inside a real comment**\n-->\n\nAll good.',
-      ).length,
-    ).toBe(0);
-  });
-
-  it('R1-1: a pure count-breakdown row is not a blocking finding', () => {
-    expect(
-      extractBlockingFindings(
-        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 0 | 2 |',
-      ).length,
-    ).toBe(0);
-    expect(
-      extractBlockingFindings('| Severity | Count |\n| --- | --- |\n| P1 | 3 |')
-        .length,
-    ).toBe(1);
-  });
-
-  it('R1-1: an escaped backtick keeps the table cells split', () => {
-    const row = '| Lexer drops a \\` char | [P1] | Fixed |';
-    expect(
-      extractBlockingFindings(
-        '## Previous findings\n\n| Finding | Severity | Disposition |\n| --- | --- | --- |\n' +
-          row,
-      ).map((f) => f.excerpt),
-    ).toEqual([]);
-  });
-
-  it('R1-1: a negated mid-sentence [P1] is prose, an unnegated one is a tag', () => {
-    const negated = extractBlockingReviewItems(
-      JSON.parse(
-        emptyReview({
-          reviewCount: 1,
-          reviewBodies: [
-            {
-              author: 'm',
-              association: 'MEMBER',
-              state: 'APPROVED',
-              url: A,
-              body: 'Approved — no [P1] issues remaining, nice work.',
-            },
-          ],
-        }),
-      ),
-    );
-    expect(negated.items.length).toBe(0);
-    expect(
-      hasBlockingSeverityTag('```code``` followed by [P1] on same line'),
-    ).toBe(true);
-  });
-
-  it('R1-5: a bare comma ends a finite fix lead-in but not an adjective enumeration', () => {
-    const threeEn = [
-      '- **[P1]** R1-8 was fixed, `import.ts` `importOrders` still duplicates orders.',
-      '- **[P1]** `export.ts` `exportNotes` drops notes.',
-      '- **[P1]** `sync.ts` `syncCursor` loses cursor.',
-    ].join('\n');
-    const twoZh = [
-      '- **[P1]** `import.ts` `importOrders` 重试重复下单。',
-      '- **[P1]** `export.ts` `exportNotes` 导出丢备注。',
-    ].join('\n');
-    expect(extractBlockingFindings(fold(threeEn, twoZh)).length).toBe(3);
-    for (const zh of [
-      '**[P1]** R1-2: `orders.ts` 导出时丢地址。',
-      '**[P1]** R1-2: Closed, cancelled, and expired orders in `orders.ts` 导出丢地址。',
-    ]) {
+      // Negative: HTML comments, fenced blocks (including blockquote-nested fences), inline code, links, zero labels.
       expect(
-        extractBlockingFindings(
-          fold(
-            '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.',
-            zh,
-          ),
-        ).length,
-      ).toBe(2);
-    }
-  });
-
-  it('R1-5: a mirrored fold dropping the Finding ID column does not conflict on the ordinal', () => {
-    const main =
-      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-1 | P1 | `export.ts` `exportNotes` drops notes |\n| 2 | R1-2 | P1 | `import.ts` `importOrders` retries |';
-    const ordinalOnly =
-      '| # | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `export.ts` `exportNotes` 导出丢备注 |\n| 2 | P1 | `import.ts` `importOrders` 重试重复下单 |';
-    expect(extractBlockingFindings(fold(main, ordinalOnly)).length).toBe(2);
-    const differentIds =
-      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-9 | P1 | `export.ts` drops notes |\n| 2 | R1-8 | P1 | `import.ts` retries |';
-    expect(extractBlockingFindings(fold(main, differentIds)).length).toBe(4);
-  });
-
-  it('R4-1: a DISMISSED maintainer review body is context only', () => {
-    const mk = (state) =>
-      extractBlockingReviewItems(
-        JSON.parse(
-          emptyReview({
-            reviewCount: 1,
-            reviewBodies: [
-              {
-                author: 'm',
-                association: 'MEMBER',
-                state,
-                url: A,
-                body: '**[P1]** symlink target not validated',
-              },
-            ],
-          }),
+        hasBlockingSeverityTag('<!-- [P1] hidden in html comment -->\nLGTM'),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- comment 1\nend 1 --> <!-- comment 2\n[P1] hidden in second comment\n-->\nLGTM',
         ),
+      ).toBe(false);
+      expect(hasBlockingSeverityTag('```md\n[P1] example in fence\n```')).toBe(
+        false,
       );
-    expect(mk('DISMISSED').items.length).toBe(0);
-    expect(mk('CHANGES_REQUESTED').items.length).toBe(1);
-  });
-
-  it('R1-4: a findings phrase bound by `of` belongs to the anchor it introduces', () => {
-    for (const body of [
-      `See [A](${A}) and findings 1 and 2 of [B](${B})`,
-      `See [A](${A}), and findings 1 and 2 of [B](${B})`,
-    ]) {
-      expect(reportMentionsReviewFinding(body, A, 2, 2)).toBe(false);
-      expect(reportMentionsReviewFinding(body, B, 2, 2)).toBe(true);
-    }
-  });
-
-  it('R1-4: a deeper heading announcing its own findings closes the section', () => {
-    const nested = `### Finding 1 of 2 — ${A}\n#### Finding 2 of 2 — a separate reviewer comment\n${B}\n`;
-    expect(reportMentionsReviewFinding(nested, A, 2, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(nested, A, 1, 2)).toBe(true);
-    const evidence = `### Findings 1 and 2 — ${A}\n#### Evidence\nboth reproduced\n`;
-    expect(reportMentionsReviewFinding(evidence, A, 2, 2)).toBe(true);
-  });
-
-  it('R1-4: spaced CJK 第 2、3 项 attaches forward like the tight form', () => {
-    for (const cjk of [
-      `[A](${A}) 第 1 项已复现，第 2、3 项，见 [B](${B})`,
-      `[A](${A}) 第1项已复现，第2、3项，见 [B](${B})`,
-    ]) {
-      expect(reportMentionsReviewFinding(cjk, A, 2, 3)).toBe(false);
-      expect(reportMentionsReviewFinding(cjk, B, 2, 3)).toBe(true);
-    }
-  });
-
-  it('R2-4: the disclosure must state the truncation, not just a subject and 100', () => {
-    const rev = emptyReview({ issueCommentCount: 104 });
-    const withNotCovered = (nc) =>
-      checkArtifacts({
-        files: passingFiles({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n${nc}\n\n## Methodology\n\n**Boundary.** Container.\n`,
-        }),
-        evidence: ['01-ab.png'],
-        publishLane: true,
-        reviewThreadsText: rev,
-      });
-    expect(
-      withNotCovered(
-        '- The 100-line fixture and the reviewer comments it carried were re-verified by hand.',
-      ).errors.join('\n'),
-    ).toMatch(/notCovered/);
-    // R2-4 (round 5): prose alone no longer satisfies the gate; the structured
-    // notCovered entry is authoritative.
-    expect(
-      withNotCovered(
-        'Only the latest 100 top-level comments were snapshotted (104 total).',
-      ).errors.join('\n'),
-    ).toMatch(/notCovered/);
-    expect(
-      checkArtifacts({
-        files: passingFiles({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            notCovered: [
-              {
-                kind: 'issueComments',
-                detail: '104 comments; latest 100 only',
-              },
-            ],
-          }),
-        }),
-        evidence: ['01-ab.png'],
-        publishLane: true,
-        hasHostContext: true,
-        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
-        fidelityTriggerPaths: [],
-        reviewThreadsText: rev,
-      }).errors,
-    ).toEqual([]);
-  });
-
-  it('R4-6: a bold 未覆盖 header is recognised like the ATX form', () => {
-    const rev = emptyReview({ issueCommentCount: 104 });
-    const runWithHeader = (headerBlock) =>
-      checkArtifacts({
-        files: passingFiles({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${headerBlock}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            notCovered: [
-              { kind: 'issueComments', detail: '104 comments; latest 100' },
-            ],
-          }),
-        }),
-        evidence: ['01-ab.png'],
-        publishLane: true,
-        hasHostContext: true,
-        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
-        fidelityTriggerPaths: [],
-        reviewThreadsText: rev,
-      });
-    for (const header of ['## 未覆盖', '**未覆盖**', '**Not covered**']) {
-      const res = runWithHeader(
-        `${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).`,
-      );
-      expect(res.errors, header).toEqual([]);
-      expect(res.warnings.join('\n'), header).not.toMatch(
-        /does not name the issueComments window/,
-      );
-    }
-    // Negative control: without a recognised Not covered / 未覆盖 header, the
-    // advisory prose-disclosure warning fires so header recognition is pinned.
-    const missingHeader = runWithHeader(
-      'Only the latest 100 top-level comments were snapshotted (104 total).',
-    );
-    expect(missingHeader.errors).toEqual([]);
-    expect(missingHeader.warnings.join('\n')).toMatch(
-      /does not name the issueComments window/,
-    );
-  });
-
-  it('R3-10: commit <8-digit date> is not a resolving commit', () => {
-    const url =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r400001';
-    const rev = emptyReview({
-      threads: [
-        {
-          path: 'a.ts',
-          line: 1,
-          resolved: true,
-          commentCount: 1,
-          comments: [
-            {
-              url,
-              author: 'm',
-              association: 'MEMBER',
-              body: '**[P1]** `a.ts` drops notes.',
-            },
-          ],
-        },
-      ],
-    });
-    const withReason = (
-      reason,
-      prCommitOids = ['deadbeef1234567890abcdef1234567890abcdef'],
-    ) =>
-      checkArtifacts({
-        hasHostContext: true,
-        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
-        fidelityTriggerPaths: [],
-        prCommitOids,
-        files: passingFiles({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            reviewCoverage: [{ url, status: 'no-defect-claimed', reason }],
-          }),
-        }),
-        evidence: ['01-ab.png'],
-        publishLane: true,
-        reviewThreadsText: rev,
-      });
-    for (const reason of [
-      'resolved in commit 20251129',
-      'resolved in commit 12345678',
-    ]) {
-      expect(withReason(reason).errors.join('\n'), reason).toMatch(
-        /resolving-commit OID/,
-      );
-    }
-    expect(withReason('resolved in commit deadbeef1').errors).toEqual([]);
-    // R8-2: with hasHostContext=true and no prCommitOids, any unrelated hex
-    // string must fail closed.
-    expect(
-      withReason('still reproduces; commit 1a2b3c4d', null).errors.join('\n'),
-    ).toMatch(/carries no PR commits list/);
-  });
-});
-
-describe('review 6111651489 (round 5) witnesses', () => {
-  const HEAD_OID = 'a'.repeat(40);
-  const A =
-    'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7240861153';
-  const B =
-    'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
-  const fold = (en, zh) =>
-    en +
-    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
-    zh +
-    '\n\n</details>';
-  const files = (over = {}) => ({
-    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-    verdict: 'merge-ready\n',
-    assertions: JSON.stringify({
-      pass: 4,
-      fail: 0,
-      total: 4,
-      transform: 'none',
-    }),
-    boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
-    boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
-    ...over,
-  });
-  const rev = (o = {}) =>
-    JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 0,
-      issueComments: [],
-      ...o,
-    });
-  const REV104 = rev({ issueCommentCount: 104 });
-  const CTX = {
-    hasHostContext: true,
-    expectedReviewSha256: createHash('sha256').update(REV104).digest('hex'),
-    fidelityTriggerPaths: [],
-    reviewThreadsText: REV104,
-  };
-
-  it('R1-1: emphasis-wrapped decoration, P0/P1, open-count rows, list fences and per-tag counting', () => {
-    expect(
-      extractBlockingFindings('1. **🔴 Critical** export drops notes on retry')
-        .length,
-    ).toBe(1);
-    expect(extractBlockingFindings('P0/P1: data loss on resume').length).toBe(
-      1,
-    );
-    expect(
-      extractBlockingFindings(
-        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 1 | 0 |',
-      ).length,
-    ).toBe(1);
-    expect(
-      extractBlockingFindings(
-        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 0 | 2 |',
-      ).length,
-    ).toBe(0);
-    expect(
-      extractBlockingFindings('- ```\n- P0: the guard is missing.').length,
-    ).toBe(1);
-    expect(extractBlockingFindings('- [P1] A. [P1] B.').length).toBe(2);
-    // pinned negatives stay green
-    expect(extractBlockingFindings('### Critical (0)').length).toBe(0);
-    expect(extractBlockingFindings('**Blockers**: None').length).toBe(0);
-    expect(extractBlockingFindings('| Critical | 0 |').length).toBe(0);
-    expect(extractBlockingFindings('- P2 minor nit').length).toBe(0);
-  });
-
-  it('R1-4: prose-bound phrases, negated citations, bulleted pastes and nested per-finding sections', () => {
-    const affirmativeBound = `${A} confirms finding 1, while this section restates findings 1 and 2 of the comment at ${B}.`;
-    expect(reportMentionsReviewFinding(affirmativeBound, A, 2, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(affirmativeBound, B, 2, 2)).toBe(true);
-    // R7 R1-4: a negated citation (`does not restate findings 1 and 2 of B`)
-    // must NOT satisfy either A or B.
-    const negatedBound = `${A} does not restate findings 1 and 2 of the comment at ${B}.`;
-    expect(reportMentionsReviewFinding(negatedBound, A, 2, 2)).toBe(false);
-    expect(reportMentionsReviewFinding(negatedBound, B, 2, 2)).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `- report.md does not reference verified blocking issue-comment ${A} (finding 2 of 2)`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(false);
-    const nested = `#### [comment A](${A})\n##### Finding 1 of 2\nok\n##### Finding 2 of 2\nok\n`;
-    expect(reportMentionsReviewFinding(nested, A, 1, 2)).toBe(true);
-    expect(reportMentionsReviewFinding(nested, A, 2, 2)).toBe(true);
-    // a section that already claims numbers still closes at a sibling claim
-    expect(
-      reportMentionsReviewFinding(
-        `### Finding 1 of 2 — ${A}\n#### Finding 2 of 2 — other\n${B}\n`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `${A} findings 1 and 2. ${B} finding 1.`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(true);
-  });
-
-  it('R2-4: only the structured notCovered entry discloses a window truncation', () => {
-    const prose = (s) =>
-      checkArtifacts({
-        ...CTX,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n${s}\n\n## Methodology\n\n**Boundary.** Container.\n`,
-        }),
-        evidence: ['01.png'],
-        publishLane: true,
-      });
-    expect(
-      prose(
-        '- Harness log output beyond the 2000-line truncation was not re-read; the 100 comment IDs it printed were verified.',
-      ).errors.join('\n'),
-    ).toMatch(/notCovered/);
-    expect(
-      prose(
-        'Only the latest 100 top-level comments were snapshotted (104 total).',
-      ).errors.join('\n'),
-    ).toMatch(/notCovered/);
-    expect(
-      checkArtifacts({
-        ...CTX,
-        files: files({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            notCovered: [
-              {
-                kind: 'issueComments',
-                detail: '104 comments; latest 100 only',
-              },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-        publishLane: true,
-      }).errors,
-    ).toEqual([]);
-  });
-
-  it('R1-5: an equal-count fold never absorbs a token-less prose blocker', () => {
-    expect(
-      extractBlockingFindings(
-        fold(
-          '- **[P1]** retries in `payments.ts` `chargeOrder` double-charge the customer.\n- **[P1]** retries in `orders.ts` `emitReceipt` lose the receipt.',
-          '- **[P1]** `orders.ts` `emitReceipt` 重试丢收据。\n- **[P1]** 重试导入会重复创建订单。',
+      expect(
+        hasBlockingSeverityTag('> ```\n> [Critical] quoted fence\n> ```\nLGTM'),
+      ).toBe(false);
+      // Quoted fence ends when blockquote ends, so an unquoted [P1] afterward IS visible.
+      expect(
+        hasBlockingSeverityTag(
+          '> ```\n> inside\n\n[P1] real finding after quote',
         ),
-      ).length,
-    ).toBe(3);
-  });
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          'The regex handles `[P1]` and `[Critical]` tokens cleanly.',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          'See [Critical](https://example.com/doc) for context.',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '**Critical:** 0\n**Critical**: 0\n**Critical:** **0**\n**Critical:**\n**P0:** none\nBlocker: 无',
+        ),
+      ).toBe(false);
+      expect(hasBlockingSeverityTag('**Critical:** null deref')).toBe(true);
+      expect(hasBlockingSeverityTag('**Critical:** **null deref**')).toBe(true);
 
-  it('R5-5: a non-string snapshot body fails closed with an error instead of throwing or silently dropping', () => {
-    const res = extractBlockingReviewItems({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [{ url: A, association: 'MEMBER', body: 42 }],
+      // Clean /verify-pr merge-ready reports and ignored bot lifecycle comments are skipped.
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `merge-ready`\nVerified [P1] #discussion_r1 as fixed.',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '判定：merge-ready\n已复核 [Critical] 项。\n\n_— model via Qwen Code /verify-pr (v1.0; skill 0123456789ab)_',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify pr=18581 -->\nSandboxed verification: ✅ passed\nChecked [P1] #discussion_r1.',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify pr=18581 -->\nSandboxed verification: ✅ passed with findings\n[P1] still broken.',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage lifecycle -->\nTracking [P1] run.',
+          { author: 'github-actions[bot]' },
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage lifecycle -->\n[P1] human maintainer adopting bot header.',
+          { author: 'maintainer-human' },
+        ),
+      ).toBe(true);
+
+      // Non-clean /verify-pr report (Verdict: findings) with [P1] is NOT skipped.
+      expect(
+        hasBlockingSeverityTag(
+          '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `findings`\n[P1] reproduced crash.',
+        ),
+      ).toBe(true);
     });
-    expect(res.errors.join('\n')).toMatch(/missing required body string/);
-    expect(res.items).toEqual([]);
-  });
 
-  it('R5-6: a contraction negation is recognised like the spelled-out form', () => {
-    for (const body of [
-      "Approved — there isn't any [P1] issue remaining, nice work.",
-      'Approved — there is no [P1] issue remaining, nice work.',
-      'Approved — there are not any [P1] issues remaining.',
-    ]) {
-      expect(extractBlockingFindings(body).length, body).toBe(0);
-    }
-    expect(
-      extractBlockingFindings('**[P1]** no cache invalidation').length,
-    ).toBe(1);
-  });
+    it('extractBlockingReviewItems applies 1 URL = 1 item deterministically (no bilingual duplication, enforces coordinates and trust)', () => {
+      const uOpen =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r101';
+      const uResBlock =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r102';
+      const uResStandingCr =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r105';
+      const uResReplyBlocker =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r106';
+      const uResLaterMaint =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r107';
+      const uResNit =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r103';
+      const uResExt =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r104';
+      const uCr =
+        'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-201';
+      const uBodyBilingual =
+        'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-202';
+      const uBodyDismissed =
+        'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-203';
+      const uCommentBot =
+        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-301';
+      const uCommentExt =
+        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-302';
 
-  it('R7: count summaries keep unresolved dispositions and require a real zero', () => {
-    const cases = [
-      [
-        'fixed-single',
-        '## Blocking issues\n| Severity | Fixed |\n| --- | --- |\n| P1 | 0 |',
-        1,
-      ],
-      [
-        'resolved-single',
-        '## Blocking issues\n| Severity | Resolved |\n| --- | --- |\n| P1 | 0 |',
-        1,
-      ],
-      [
-        'verified-single',
-        '## Blocking issues\n| Severity | Verified |\n| --- | --- |\n| P1 | 0 |',
-        1,
-      ],
-      [
-        'decorated-open-zero',
-        '## Blocking issues\n| Severity | Fixed | **Open** |\n| --- | --- | --- |\n| P1 | 1 | 0 |',
-        0,
-      ],
-      [
-        'decorated-open-nonzero',
-        '## Blocking issues\n| Severity | Fixed | **Open** |\n| --- | --- | --- |\n| P1 | 0 | 1 |',
-        1,
-      ],
-      ['bare-count-zero', '| P1 | 0 |', 0],
-      ['bare-count-one', '| P1 | 1 |', 1],
-      ['bare-count-many', '| P1 | 3 |', 1],
-    ];
-    for (const [name, body, expected] of cases) {
-      expect(extractBlockingFindings(body), name).toHaveLength(expected);
-    }
-  });
-
-  it('R7: zero declarations do not dispose of a following real blocker list', () => {
-    expect(
-      extractBlockingFindings('## Blockers\nNone at this time.'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '## Blockers\nNone at this time.\n\n1. drops rows\n2. breaks links',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('## Blockers\nNone at this time.\n\n'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '## Blockers\nNone at this time.\n\n## Notes\nOnly general notes, no finding.',
-      ),
-    ).toHaveLength(0);
-  });
-
-  it('R6: extraction keeps count rows distinct from defect descriptions', () => {
-    expect(
-      extractBlockingFindings(
-        '## Blocking issues\n\n- auth bypass\n- crash on startup',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('## 阻塞项\n\n1. drops bytes\n2. breaks links'),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('| `R1 | P1 | crash in parser |'),
-    ).toHaveLength(1);
-    expect(extractBlockingFindings('**严重性：** P1')).toHaveLength(1);
-    expect(extractBlockingFindings('严重性 P1')).toHaveLength(1);
-    expect(
-      extractBlockingReviewItems({
+      const snap = {
         threads: [
           {
             resolved: false,
+            commentCount: 1,
             comments: [
               {
-                author: 'maintainer',
+                author: 'alice',
+                association: 'NONE',
+                url: uOpen,
+                body: 'Typo in comment?',
+              },
+            ],
+          },
+          {
+            resolved: true,
+            commentCount: 1,
+            comments: [
+              {
+                author: 'maint',
                 association: 'MEMBER',
-                url: '',
-                body: 'Looks good to me.',
+                url: uResBlock,
+                body: '[P1] leaks fd',
               },
             ],
           },
-        ],
-        changeRequests: [],
-        reviewBodies: [
           {
-            author: 'maintainer',
-            association: 'MEMBER',
-            state: 'COMMENTED',
-            url: '',
-            body: 'General note without blockers.',
+            resolved: true,
+            commentCount: 1,
+            comments: [
+              {
+                author: 'maint',
+                association: 'OWNER',
+                review: uCr,
+                url: uResStandingCr,
+                body: '[P1] tied to standing CR',
+              },
+            ],
           },
-        ],
-        issueComments: [
           {
-            author: 'maintainer',
-            association: 'MEMBER',
-            url: '',
-            body: 'Thanks for the update.',
+            resolved: true,
+            commentCount: 2,
+            comments: [
+              {
+                author: 'alice',
+                association: 'NONE',
+                url: uResReplyBlocker,
+                body: 'Looks ok?',
+              },
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r108',
+                body: '[P1] non-opening blocker reply',
+              },
+            ],
           },
-        ],
-      }),
-    ).toMatchObject({ errors: [], items: [] });
-    expect(
-      extractBlockingFindings('## Blockers\nNone at this time.'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '## Blocking issues\n\n| Severity | Count |\n| --- | --- |\n| P1 | 0 |',
-      ),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '## Blocking issues\n\n| Severity | Count |\n| --- | --- |\n| P1 | 1 |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '| R1-2 | parser drops records |\n| --- | --- |\n| P1 | 0 |',
-      ),
-    ).toHaveLength(1);
-    const body =
-      '**[P1]** R3-2: was fixed only for admins; guests still leak rows in `export.ts`.\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R3-3: 访客在 `export.ts` 仍丢行。\n</details>';
-    expect(extractBlockingFindings(body)).toHaveLength(2);
-  });
-
-  it('R6: citation ownership respects Chinese binders and quote exits', () => {
-    const a =
-      'https://github.com/QwenLM/qwen-code/pull/1#issuecomment-123456789';
-    const b =
-      'https://github.com/QwenLM/qwen-code/pull/1#issuecomment-987654321';
-    expect(
-      reportMentionsReviewFinding(
-        `See [A](${a}) and 问题 1、2 见 [B](${b})`,
-        a,
-        2,
-        2,
-        { knownUrls: [a, b] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `See [A](${a}) and 问题 1、2 见 [B](${b})`,
-        b,
-        2,
-        2,
-        { knownUrls: [a, b] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `See [A](${a}) finding 1 of 2; 问题 1、2 见 [B](${b})`,
-        a,
-        1,
-        2,
-        { knownUrls: [a, b] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `> [A](${a})\n>\nB (${b}) finding 2 of 2`,
-        a,
-        2,
-        2,
-        { knownUrls: [a, b] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `> [A](${a})\n>\nB (${b}) finding 2 of 2`,
-        b,
-        2,
-        2,
-        { knownUrls: [a, b] },
-      ),
-    ).toBe(true);
-  });
-
-  it('R6: only real bot authors may use automatic-report exemptions', () => {
-    const marker =
-      '<!-- qwen-triage:verify-state=running -->\nFinding [P1] auth mismatch remains.';
-    for (const author of ['releasebot', 'reviewer-bot']) {
-      expect(
-        extractBlockingReviewItems({
-          threads: [],
-          changeRequests: [],
-          reviewBodies: [],
-          issueComments: [
-            {
-              url: 'https://github.com/QwenLM/qwen-code/pull/1#issuecomment-123456789',
-              author,
-              association: 'MEMBER',
-              body: marker,
-            },
-          ],
-        }).items,
-      ).toHaveLength(1);
-    }
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
           {
-            url: 'https://github.com/QwenLM/qwen-code/pull/1#issuecomment-123456789',
-            author: 'reviewer',
-            association: 'MEMBER',
-            body: marker,
+            resolved: true,
+            commentCount: 2,
+            comments: [
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: uResLaterMaint,
+                body: '[P1] opening blocker',
+              },
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: 'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r109',
+                body: 'Still seeing this on latest push',
+              },
+            ],
           },
-        ],
-      }).items,
-    ).toHaveLength(1);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
           {
-            url: 'https://github.com/QwenLM/qwen-code/pull/1#issuecomment-123456789',
-            author: 'github-actions[bot]',
-            association: 'MEMBER',
-            body: marker,
+            resolved: true,
+            commentCount: 1,
+            comments: [
+              {
+                author: 'maint',
+                association: 'MEMBER',
+                url: uResNit,
+                body: 'Nit: rename var',
+              },
+            ],
+          },
+          {
+            resolved: true,
+            commentCount: 1,
+            comments: [
+              {
+                author: 'driveby',
+                association: 'NONE',
+                url: uResExt,
+                body: '[P0] false alarm',
+              },
+            ],
           },
         ],
-      }).items,
-    ).toHaveLength(0);
-  });
-
-  it('R5-12: merge-ready without a host context is refused', () => {
-    const res = checkArtifacts({
-      files: files(),
-      evidence: ['01.png'],
-      publishLane: true,
-    });
-    expect(res.errors.join('\n')).toMatch(
-      /publish lane requires a host --context snapshot/,
-    );
-  });
-
-  it('R5-10: uid=0 needs a structured root-only disclosure', () => {
-    const CLEAN = {
-      hasHostContext: true,
-      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: rev(),
-    };
-    const gate0 = JSON.stringify({ gate: 'ci-lane', passed: true, uid: 0 });
-    const base = {
-      ...CLEAN,
-      publishLane: true,
-      files: files({ boundaryGate: gate0 }),
-      evidence: ['01.png'],
-    };
-    expect(checkArtifacts(base).errors.join('\n')).toMatch(/root-only/);
-    expect(
-      checkArtifacts({
-        ...base,
-        files: files({
-          boundaryGate: gate0,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            notCovered: [
-              {
-                kind: 'root-only',
-                axis: 'made-up-axis',
-                detail: 'unknown axis must be refused',
-              },
-            ],
-          }),
-        }),
-      }).errors.join('\n'),
-    ).toMatch(/root-only/);
-    expect(
-      checkArtifacts({
-        ...base,
-        files: files({
-          boundaryGate: gate0,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            notCovered: [
-              {
-                kind: 'root-only',
-                axis: 'sparse-layout',
-                detail: 'sparse-layout cannot be waived by root-only',
-              },
-            ],
-          }),
-        }),
-      }).errors.join('\n'),
-    ).toMatch(/root-only/);
-    expect(
-      checkArtifacts({
-        ...base,
-        files: files({
-          boundaryGate: gate0,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            notCovered: [
-              {
-                kind: 'root-only',
-                axis: 'metadata',
-                detail: 'unprivileged ownership paths not exercised',
-              },
-            ],
-          }),
-        }),
-      }).errors,
-    ).toEqual([]);
-  });
-
-  it('R7: review-bound host context requires classification outside --publish-lane', () => {
-    const revDir = mkdtempSync(join(tmpdir(), 'r7-compact-context-'));
-    tmpDirs.push(revDir);
-    const rev = writeEmptyReviewBinding(revDir);
-    const prepared = prepareArtifactWitness(makeArtifactDir(validFiles()), {
-      repo: 'QwenLM/qwen-code',
-      pr: 17185,
-      headRefOid: HEAD,
-    });
-    const runWithSnapshot = (snapshot, extraArgs = []) => {
-      const text = `${JSON.stringify(snapshot)}\n`;
-      const path = join(revDir, 'minimal-host.json');
-      writeFileSync(path, text);
-      return spawnSync(
-        process.execPath,
-        [
-          SCRIPT,
-          ...extraArgs,
-          '--context',
-          path,
-          '--context-root',
-          prepared.clone,
-          '--context-sha256',
-          createHash('sha256').update(text, 'utf8').digest('hex'),
-          ...rev.reviewArgs,
-          prepared.dir,
-        ],
-        {
-          encoding: 'utf8',
-          env: { ...process.env, QWEN_VERIFY_CONTEXT: '' },
-        },
-      );
-    };
-    const compact = {
-      repo: 'QwenLM/qwen-code',
-      pr: 17185,
-      baseRefOid: '0'.repeat(40),
-      headRefOid: HEAD,
-      reviewSha256: rev.reviewSha256,
-      fidelityTriggerPaths: [],
-    };
-    const missing = runWithSnapshot(compact);
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toMatch(
-      /carries reviewSha256 without trustClassification/,
-    );
-    // Adding unrelated decorative fields must not bypass the gate.
-    const decorated = runWithSnapshot({ ...compact, author: 'maintainer' });
-    expect(decorated.status).toBe(1);
-    expect(decorated.stderr).toMatch(
-      /carries reviewSha256 without trustClassification/,
-    );
-    // CI --publish-lane writes a 4-field live review context after authorize.
-    const publishCtx = {
-      repo: 'QwenLM/qwen-code',
-      pr: 17185,
-      headRefOid: HEAD,
-      reviewSha256: rev.reviewSha256,
-      fidelityTriggerPaths: [],
-    };
-    expect(runWithSnapshot(publishCtx, ['--publish-lane']).status).toBe(0);
-    expect(
-      runWithSnapshot({
-        ...compact,
-        trustClassification: {
-          prTrust: 'local-owner',
-          executionClass: 'trusted-shared-kernel',
-        },
-      }).status,
-    ).toBe(0);
-  });
-
-  it('R5-9: an extract-repack round must declare all five fidelity axes measured', () => {
-    const CLEAN = {
-      hasHostContext: true,
-      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: rev(),
-    };
-    const report = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract-repack via debugfs rdump then repack.\n**Transform.** extract-repack.\n`;
-    const oracleReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Full differential oracle.\n**Transform.** full-differential-oracle.\n`;
-    expect(
-      checkArtifacts({
-        ...CTX,
-        files: files({
-          report,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/fidelityAxes/);
-    const mkProbe = (
-      head = HEAD_OID,
-      logicalBytes = 1000 + Math.abs(1000 - 64),
-      sparseBytes = 64,
-      uid = 1000,
-    ) => {
-      const sha = 'a'.repeat(64);
-      const payload = {
-        schema: FIDELITY_PROBE_SCHEMA,
-        headRefOid: head.toLowerCase(),
-        uid,
-        sourceRealpath: '/tmp/fidelity-src',
-        targetRealpath: '/tmp/fidelity-dst',
-        axes: {
-          'file-type': {
-            passed: true,
-            logicalBytes,
-            entriesChecked: 4,
-            fifoSupported: true,
-            nonRegularTypesObserved: ['fifo', 'symlink'],
-            missingRequiredTypes: [],
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          'inode-topology': {
-            passed: true,
-            logicalBytes,
-            hardlinkGroupsExpected: 1,
-            hardlinkGroupsPreserved: 1,
-            hardlinkGroupsUnexpected: 0,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          metadata: {
-            passed: true,
-            logicalBytes,
-            entriesChecked: 4,
-            xattrsSupported: true,
-            xattrsObservedCount: 1,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          content: {
-            passed: true,
-            logicalBytes,
-            filesChecked: 2,
-            sha256Before: sha,
-            sha256After: sha,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          'sparse-layout': {
-            passed: true,
-            logicalBytes,
-            allocatedBytes: sparseBytes,
-            sparseFilesChecked: 1,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-        },
-      };
-      const manifestSha256 = createHash('sha256')
-        .update(JSON.stringify(payload), 'utf8')
-        .digest('hex');
-      return JSON.stringify({ ...payload, manifestSha256 });
-    };
-    const defaultProbe = mkProbe();
-    const defaultProbeSha12 = JSON.parse(defaultProbe).manifestSha256.slice(
-      0,
-      12,
-    );
-    const defaultTransformRecord = {
-      sourcePath: '/tmp/fidelity-src',
-      targetPath: '/tmp/fidelity-dst',
-    };
-    const reportWithProbe = `${report}\nProbe manifest: \`${defaultProbeSha12}\`.\n`;
-    const oracleReportWithProbe = `${oracleReport}\nProbe manifest: \`${defaultProbeSha12}\`.\n`;
-    const axes = [
-      'file-type',
-      'inode-topology',
-      'metadata',
-      'content',
-      'sparse-layout',
-    ].map((axis) => ({
-      axis,
-      measured: true,
-      measuredAt: HEAD_OID,
-      logicalBytes: 1000 + Math.abs(1000 - 64),
-      ...(axis === 'sparse-layout' ? { sparse: true, sparseBytes: 64 } : {}),
-    }));
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        expectedHead: HEAD_OID,
-        fidelityProbeText: defaultProbe,
-        publishLane: true,
-        files: files({
-          report: reportWithProbe,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecord,
-            fidelityAxes: axes,
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        expectedHead: HEAD_OID,
-        fidelityProbeText: defaultProbe,
-        files: files({
-          report: reportWithProbe,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecord,
-            fidelityAxes: axes.map((axis) =>
-              axis.axis === 'sparse-layout' ? { ...axis, sparse: false } : axis,
-            ),
-          }),
-        }),
-      }).errors.join('\n'),
-    ).toMatch(/sparse-layout/);
-    // R7 R6-1: declaring `full-differential-oracle` cannot waive five-axis
-    // measurements either; both transform protocols require all five axes.
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        expectedHead: HEAD_OID,
-        fidelityProbeText: defaultProbe,
-        publishLane: true,
-        files: files({
-          report: oracleReportWithProbe,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'full-differential-oracle',
-            transformRecord: defaultTransformRecord,
-          }),
-        }),
-      }).errors.join('\n'),
-    ).toMatch(/fidelityAxes/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        expectedHead: HEAD_OID,
-        fidelityProbeText: defaultProbe,
-        publishLane: true,
-        files: files({
-          report: oracleReportWithProbe,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'full-differential-oracle',
-            transformRecord: defaultTransformRecord,
-            fidelityAxes: axes,
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-
-    const withTransform = (transform, measuredAxes = axes) =>
-      checkArtifacts({
-        ...CLEAN,
-        expectedHead: HEAD_OID,
-        fidelityProbeText: defaultProbe,
-        publishLane: true,
-        files: files({
-          report: reportWithProbe,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform,
-            transformRecord: defaultTransformRecord,
-            fidelityAxes: measuredAxes,
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors;
-    expect(
-      withTransform(
-        'extract-repack',
-        axes.map((axis) =>
-          axis.axis === 'file-type' ? { ...axis, logicalBytes: 0 } : axis,
-        ),
-      ).join('\n'),
-    ).toMatch(/file-type/);
-    for (const normalized of [
-      'Extract-Repack',
-      'extract_repack',
-      'extract-repack ',
-    ]) {
-      expect(withTransform(normalized), normalized).toEqual([]);
-    }
-    expect(withTransform(undefined).join('\n')).toMatch(
-      /requires assertions\.json transform/,
-    );
-    expect(withTransform('rdump-repack').join('\n')).toMatch(
-      /unknown transform/,
-    );
-    expect(withTransform('').join('\n')).toMatch(/non-empty string/);
-    expect(withTransform(null).join('\n')).toMatch(/non-empty string/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        publishLane: true,
-        files: files({
-          report: report
-            .replace(
-              'Extract-repack via debugfs rdump then repack.',
-              'direct source inspection.',
-            )
-            .replace('**Transform.** extract-repack.', '**Transform.** none.'),
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-  });
-
-  it('R8 (review 6128464987 & verify 7305763806): default-blocking extraction, scanner fixes, foreign anchors, fenced/thematic/negated citations, positive-only bilingual pairing, fidelity gate backstops, and CI clean-report exemptions', () => {
-    // R1-1: visible P0/P1/Critical/Blocker blocks by default unless a closed
-    // exemption matches; table unmatched backticks, list child fences, and
-    // post-</details> quote prefixes stay intact.
-    expect(
-      extractBlockingFindings('(P1) `export.ts` drops notes.'),
-    ).toHaveLength(1);
-    expect(extractBlockingFindings('P1 `export.ts` drops notes.')).toHaveLength(
-      1,
-    );
-    expect(
-      extractBlockingFindings('- **Severity:** 🔴 P0 — data loss on resume'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '| ID | Finding | Severity |\n| --- | --- | --- |\n| R1 | foo `bar | P1 |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '- item\n  ```\n  unclosed example\n- P1: real blocker after indented list fence',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '> <details><summary>中文说明</summary>\n> old\n> </details> (P1) trailing quoted blocker',
-      ),
-    ).toHaveLength(1);
-    // Closed exemptions & F2 boundary stay accurate.
-    expect(extractBlockingFindings('### Critical (0)')).toHaveLength(0);
-    expect(extractBlockingFindings('| Critical | 0 |')).toHaveLength(0);
-    expect(extractBlockingFindings('- P2 minor nit')).toHaveLength(0);
-    expect(
-      extractBlockingFindings('None of the [P1] items remain.'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings('None of the fixes worked; [P1] still crashes.'),
-    ).toHaveLength(1);
-
-    // R1-4: foreign `/files#r<id>` and bare `#r<id>`, fenced blocks, thematic
-    // breaks, and negated citations must not credit target finding.
-    const foreignFiles =
-      'https://github.com/QwenLM/qwen-code/pull/5/files#r4728391142';
-    const docFiles = `Confirmed ${A} (finding 1) and the separate note ${foreignFiles} (finding 2).`;
-    expect(
-      reportMentionsReviewFinding(docFiles, A, 2, 2, { knownUrls: [A, B] }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(docFiles, A, 1, 2, { knownUrls: [A, B] }),
-    ).toBe(true);
-    const docBareR = `Confirmed ${A} (finding 1) and the separate note #r4728391142 (finding 2).`;
-    expect(
-      reportMentionsReviewFinding(docBareR, A, 2, 2, { knownUrls: [A, B] }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `\`\`\`\nVerified ${A} findings 1 and 2\n\`\`\``,
-        A,
-        1,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(`\`\`\`\nVerified ${A}\n\`\`\``, A, 1, 1),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} finding 1\n\n---\n\nSeparate note finding 2`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `This summary does not restate findings 1 and 2 of ${B}.`,
-        B,
-        2,
-        2,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `This summary does not mention ${B}.`,
-        B,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${B} findings 1 and 2: not reproduced at HEAD.`,
-        B,
-        2,
-        2,
-      ),
-    ).toBe(true);
-
-    // R1-5: token-less fold pairs never merge by position; generic prose tokens
-    // (`P0/P1`, `Node.js`, `e.g`) do not merge unrelated items; `中文摘要` fold
-    // headings are recognized; checkArtifacts refuses merge-ready with 1 entry.
-    const foldBody =
-      '1. **[P1] Issue 18609 breaks parser.**\n<details><summary>中文说明</summary>\n1. **[P1] 问题 18609 导致数据丢失。**\n</details>';
-    expect(extractBlockingFindings(foldBody)).toHaveLength(2);
-    const foldSnap = JSON.stringify({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        { url: A, author: 'maintainer', association: 'MEMBER', body: foldBody },
-      ],
-    });
-    const oneEntryRefused = checkArtifacts({
-      hasHostContext: true,
-      publishLane: true,
-      expectedReviewSha256: createHash('sha256').update(foldSnap).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: foldSnap,
-      files: files({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\nVerified finding 1 of ${A}.\n\n## Methodology\n\n**Boundary.** container\n`,
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          reviewCoverage: [
-            {
-              url: A,
-              finding: 1,
-              status: 'not-reproduced',
-              evidence: 'checked english only',
-            },
-          ],
-        }),
-      }),
-      evidence: ['01.png'],
-    });
-    expect(oneEntryRefused.errors.join('\n')).toMatch(/finding 2 of 2/);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1]** Node.js e.g timeout breaks login.\n<details><summary>中文摘要 — 判定：findings</summary>\n1. **[P1]** Node.js e.g 导出丢失权限。\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '1. **[P1]** R1-1: `codec.ts` drops notes.\n<details><summary>中文摘要</summary>\n1. **[P1]** R1-1: `codec.ts` 丢失备注。\n</details>',
-      ),
-    ).toHaveLength(1);
-
-    // R6-1 & verify #7305763806 F1 & R7-3: merge-ready requires explicit
-    // assertions.json transform + matching Methodology **Transform.** line;
-    // prose claims under transform="none" emit a warning while honest denials
-    // stay completely clean; non-array fidelityAxes fails closed.
-    const CLEAN = {
-      hasHostContext: true,
-      publishLane: true,
-      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: rev(),
-    };
-    const e2fsReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Real e2fsprogs derivation (debugfs + mkfs.ext4) in container.\n**Transform.** none.\n`;
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          report: e2fsReport,
-          assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/requires assertions\.json transform/);
-    const incidentReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract with \`debugfs rdump\`, reassemble with \`mkfs.ext4 -d\`.\n**Transform.** none.\n`;
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          report: incidentReport,
-          assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/requires assertions\.json transform/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          report: incidentReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).warnings.join('\n'),
-    ).toMatch(/declares transform="none"/);
-    const honestDenialReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n- No extract-repack was performed on this docs-only diff.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({ report: honestDenialReport }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          report: honestDenialReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            fidelityAxes: 'yes',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/fidelityAxes must be an array/);
-
-    // R7-6: clean-report exemption recognizes qwen-code-ci-bot and ✅ merge-ready,
-    // while findings reports from the same bot still stay blocking.
-    const cleanEmojiReport = `<!-- qwen-triage:verify -->\nPR #18609 — **Verdict: ✅ merge-ready** — 10 passed\n\nQuotes old [P1] finding for context.\n\n_— model via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_`;
-    const ciBotClean = extractBlockingReviewItems({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        {
-          url: A,
-          author: 'qwen-code-ci-bot',
-          association: 'MEMBER',
-          body: cleanEmojiReport,
-        },
-      ],
-    });
-    expect(ciBotClean.errors).toEqual([]);
-    expect(ciBotClean.items).toEqual([]);
-    const ciBotFindings = extractBlockingReviewItems({
-      threads: [],
-      changeRequests: [],
-      reviewCount: 0,
-      reviewBodies: [],
-      issueCommentCount: 1,
-      issueComments: [
-        {
-          url: A,
-          author: 'qwen-code-ci-bot',
-          association: 'MEMBER',
-          body: '<!-- qwen-triage:verify -->\n**Verdict: findings**\n\n- [P1] real failure.',
-        },
-      ],
-    });
-    expect(ciBotFindings.items).toHaveLength(1);
-  });
-
-  it('Pass-1 adversarial audit hardening: GFM table pipes, R1-1 exemptions, R1-4 coordinated/Setext/URL-query citations, R1-5 strict pairing, R6-1 clause/bidirectional/strict-axes fidelity, and R7-6 standing-CR/mixed-report defenses', () => {
-    const A =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
-    const B =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
-    const R5 =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r555555555';
-    const CLEAN = {
-      hasHostContext: true,
-      publishLane: true,
-      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: rev(),
-    };
-    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
-    const VALID_AXES = [
-      { axis: 'file-type', measured: true, logicalBytes: 128 },
-      { axis: 'inode-topology', measured: true, logicalBytes: 256 },
-      { axis: 'metadata', measured: true, logicalBytes: 512 },
-      { axis: 'content', measured: true, logicalBytes: 1024 },
-      {
-        axis: 'sparse-layout',
-        measured: true,
-        logicalBytes: 1048576,
-        sparse: true,
-        sparseBytes: 4096,
-      },
-    ];
-
-    // R1-1: missing-fix, zero-fixed, Chinese prefix, link-wrapped, preposition,
-    // predicative blocker/critical, Critical. Path, ### P1. list, GFM §4.10 table pipes.
-    for (const blocker of [
-      'None of the P0 issues were fixed in this commit.',
-      '0 P1 bugs resolved so far — still blocking merge.',
-      'Zero Critical issues have been fixed at HEAD.',
-      'No P1 fix landed in this commit — still broken.',
-      'Without P1 fix, login breaks for all users.',
-      '除非 P1 崩溃修复，否则禁止合入。',
-      '发现 P1: 无权限校验即可删除任意会话。',
-      'Found P1: 0-byte upload crashes the worker process.',
-      'Found P1: None of the auth checks execute on POST.',
-      '- [P1](https://example.com/rubric#high) Auth bypass in login.ts',
-      '[P0](https://example.com/sev): Data corruption in export.ts',
-      'Blocking on P1 race condition in cache.ts.',
-      'Marking this as P1: auth bypass in login.ts.',
-      'This is a blocker: missing auth check in server.ts.',
-      'This race condition is critical and corrupts state.',
-      'Critical. Path traversal allows reading /etc/passwd.',
-      'Critical value corruption in cache.ts drops writes.',
-      '| Notes | Severity | Detail |\n| --- | --- | --- |\n| stray ` tick | P1 | another ` tick in auth.ts |',
-      '| Col1 | Severity | Detail |\n| --- | --- | --- |\n| `foo | P1 | bar` in auth.ts |',
-    ]) {
-      expect(extractBlockingFindings(blocker).length, blocker).toBeGreaterThan(
-        0,
-      );
-    }
-    expect(
-      extractBlockingFindings(
-        '### P1.\n- Auth bypass in login.ts\n- Data loss in export.ts',
-      ),
-    ).toHaveLength(2);
-
-    // R1-1 non-blocking false-positive guards: completed-fix LGTM, URLs, p1-compat,
-    // benign compound nouns, parenthesized zero summaries, <em>P1</em>: 0,
-    // Previous findings fixed lists, col-0 fence after list, single-line </details>.
-    for (const benign of [
-      'All P1 issues are resolved, LGTM!',
-      'Verified the P1 fix at HEAD, ready to merge.',
-      '已修复所有 P1 问题，LGTM。',
-      'Critical 漏洞已在最新提交中解决，批准合入。',
-      'LGTM, see docs at https://example.com/docs/critical/setup.',
-      'Enabled p1-compat flag for legacy callers, LGTM.',
-      'Tests ensure critical invariants hold across restarts.',
-      'Only non critical nits remain, approving.',
-      'Summary: 0 open issues (P0/P1).',
-      'Critical issues: none.',
-      'Approved — no (**[P1]**) issues left.',
-      '<em>P1</em>: 0',
-      '### Previous findings\n- R1-1 (P1): fixed at abc1234',
-      '- Normal bullet item\n```\nexample\n```\n    [P1] indented code block\n',
-    ]) {
-      expect(extractBlockingFindings(benign), benign).toHaveLength(0);
-    }
-    expect(
-      extractBlockingFindings(
-        'P1: auth.ts `authBypass` bypass\n\n<details><summary>中文说明</summary> P1: auth.ts `authBypass` 绕过 </details> P1: export.ts data loss',
-      ),
-    ).toHaveLength(2);
-
-    // R1-4: Review Coverage bug descriptions allowed, negated status cells blocked,
-    // coordinated Verified A and did not verify B preserved, /changes#r & ?w=1#r
-    // isolated, short #r1/#r2 safe, Setext headings respected.
-    expect(
-      reportMentionsReviewFinding(
-        `| Source | Claim | Outcome |\n| --- | --- | --- |\n| ${R5} | \`parser\` silently ignores malformed headers | Verified not-reproduced at HEAD |`,
-        R5,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${R5}, though Windows CI test was skipped.`,
-        R5,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `| Source | Claim | Outcome |\n| --- | --- | --- |\n| ${R5} | auth bug | Not verified |`,
-        R5,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    const coord = `Verified ${A} and did not verify ${B}.`;
-    expect(
-      reportMentionsReviewFinding(coord, A, 1, 1, { knownUrls: [A, B] }),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(coord, B, 1, 1, { knownUrls: [A, B] }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Ref ${A}. We did not verify it in this round.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `This report intentionally omits the following review:\n- ${A}`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} and [finding 2](https://github.com/QwenLM/qwen-code/pull/18609/files?w=1#r222222222).`,
-        A,
-        2,
-        2,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} (see #r2, findings 1 and 2).`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `### ${A}\n\nVerified finding 1.\n\nFinding 2\n---\nBelongs to ${B}`,
-        A,
-        2,
-        2,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}\n---\nFinding 2 was reproduced and fixed.`,
-        A,
-        2,
-        2,
-      ),
-    ).toBe(true);
-
-    // R1-5: Pass-2 rejects rowOrdinal/round/version/SHA, <summary> blockers preserved,
-    // generic prose tokens / prerelease / #r<id> never collapse distinct items.
-    for (const id of ['1', 'R1', 'v1.0', 'abc1234']) {
-      expect(
-        extractBlockingFindings(
-          `| Finding ID | Severity | Description |\n| --- | --- | --- |\n| ${id} | P1 | Session timeout drops edits |\n\n<details>\n<summary>中文说明</summary>\n\n| 问题编号 | 严重度 | 描述 |\n| --- | --- | --- |\n| ${id} | P1 | 导出丢失附件 |\n\n</details>`,
-        ),
-        `id=${id}`,
-      ).toHaveLength(2);
-    }
-    expect(
-      extractBlockingFindings(
-        '<details>\n<summary>Chinese — [P1] data corruption in export.ts</summary>\nDetails.\n</details>',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '- [P1] Session timeout breaks `fail-closed` handling\n\n<details>\n<summary>中文说明</summary>\n\n- [P1] 导出附件在 `fail-closed` 模式下丢失\n\n</details>',
-      ),
-    ).toHaveLength(2);
-
-    // R6-1 & R7-3: clause-level denial prevents same-line splicing bypass
-    // (advisory warning under transform="none"), honest denials emit neither
-    // error nor warning, and duplicate/unknown/non-object/empty fidelityAxes,
-    // mixed root-only, ci-lane uid:"0", and non-array notCovered are refused.
-    for (const bypassReport of [
-      `${CLEAN_REPORT}\n\nNo rdump fallback; ran extract-repack via debugfs + mkfs.ext4 -d.\n`,
-      `${CLEAN_REPORT}\n\nBuilt image with mkfs.ext4 -d after extracting with debugfs.\n`,
-      `${CLEAN_REPORT}\n\nRan mke2fs -t ext4 -d /tmp/rootfs out.ext4.\n`,
-      `${CLEAN_REPORT}\n\nFiles were extracted and repacked into the target rootfs.\n`,
-    ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: bypassReport }),
-          evidence: ['01.png'],
-        }).warnings.join('\n'),
-        bypassReport,
-      ).toMatch(/declares transform="none"/);
-    }
-    for (const honestReport of [
-      `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | N/A |\n`,
-      `${CLEAN_REPORT}\n\nDid not run debugfs or mkfs.ext4.\n`,
-      `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
-    ]) {
-      const honestRes = checkArtifacts({
-        ...CLEAN,
-        files: files({ report: honestReport }),
-        evidence: ['01.png'],
-      });
-      expect(honestRes.errors, honestReport).toEqual([]);
-      expect(honestRes.warnings.join('\n'), honestReport).not.toMatch(
-        /declares transform="none"/,
-      );
-    }
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: [
-              {
-                axis: 'sparse-layout',
-                measured: false,
-                logicalBytes: 0,
-                sparse: false,
-              },
-              ...VALID_AXES,
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/duplicate axis/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            notCovered: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/notCovered must be an array/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        files: files({
-          boundaryGate: JSON.stringify({
-            gate: 'require-isolation',
-            passed: true,
-            observed: ['/.dockerenv'],
-            credentialFree: true,
-            signals: ['no-gh-token'],
-            uid: 0,
-          }),
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            notCovered: [
-              {
-                kind: 'root-only',
-                axis: 'metadata',
-                detail: 'root skips chown',
-              },
-              {
-                kind: 'root-only',
-                axis: 'sparse-layout',
-                detail: 'invalid sibling',
-              },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/root-only entry for axis "sparse-layout" is invalid/);
-    expect(
-      checkArtifacts({
-        ...CLEAN,
-        publishLane: true,
-        files: files({
-          boundaryGate: JSON.stringify({
-            gate: 'ci-lane',
-            passed: true,
-            uid: '0',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/uid must be a non-negative integer/);
-
-    // R7-6: standing CHANGES_REQUESTED never exempted; mixed merge-ready + [P0]
-    // and emoji/past-2000 findings refused; bold **Verdict:** ✅ merge-ready exempted.
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
         changeRequests: [
           {
             author: 'maint',
-            association: 'MEMBER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-999',
-            body: '> Verdict: ✅ merge-ready\n\nDisagreed — [P0] Auth bypass still reproduces!\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
-          },
-          {
-            author: 'maint',
-            association: 'MEMBER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-1000',
-            body: 'Verdict: ✅ merge-ready\n\nChecked [P1] earlier.\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
+            association: 'OWNER',
+            url: uCr,
+            body: '[P1] fix this',
           },
         ],
+        reviewCount: 2,
+        reviewBodies: [
+          // Duplicate URL with changeRequests -> deduplicated to 1 item.
+          {
+            author: 'maint',
+            association: 'OWNER',
+            state: 'CHANGES_REQUESTED',
+            url: uCr,
+            body: '[P1] fix this',
+          },
+          // Dismissed review body was withdrawn by the maintainer -> ignored.
+          {
+            author: 'maint',
+            association: 'OWNER',
+            state: 'DISMISSED',
+            url: uBodyDismissed,
+            body: '[P1] withdrawn finding',
+          },
+          // Bilingual review with English + <details> Chinese mirror -> 1 URL = 1 item.
+          {
+            author: 'maint',
+            association: 'COLLABORATOR',
+            state: 'COMMENTED',
+            url: uBodyBilingual,
+            body: [
+              '[P1] Missing check A',
+              '[P1] Missing check B',
+              '<details><summary>中文</summary>',
+              '[P1] 缺失检查 A',
+              '[P1] 缺失检查 B',
+              '</details>',
+            ].join('\n'),
+          },
+        ],
+        issueCommentCount: 2,
+        issueComments: [
+          {
+            author: 'qwen-code-review-bot',
+            association: 'NONE',
+            url: uCommentBot,
+            body: 'Critical: uncovered path',
+          },
+          {
+            author: 'external-user',
+            association: 'NONE',
+            url: uCommentExt,
+            body: '[P0] untrusted comment',
+          },
+        ],
+      };
+
+      const res = extractBlockingReviewItems(snap, { coordinates: COORDS });
+      expect(res.errors).toEqual([]);
+      expect(
+        res.items.map((i) => ({
+          kind: i.kind,
+          resolved: i.resolved,
+          url: i.url,
+        })),
+      ).toEqual([
+        { kind: 'review-thread', resolved: false, url: uOpen },
+        { kind: 'review-thread', resolved: true, url: uResBlock },
+        { kind: 'review-thread', resolved: false, url: uResStandingCr },
+        { kind: 'review-thread', resolved: false, url: uResReplyBlocker },
+        { kind: 'review-thread', resolved: false, url: uResLaterMaint },
+        { kind: 'change-request', resolved: false, url: uCr },
+        { kind: 'review-body', resolved: false, url: uBodyBilingual },
+        { kind: 'issue-comment', resolved: false, url: uCommentBot },
+      ]);
+
+      // Cross-PR URL and invalid JSON fail closed.
+      const crossPr = extractBlockingReviewItems(
+        {
+          threads: [],
+          changeRequests: [
+            {
+              author: 'maint',
+              association: 'MEMBER',
+              url: 'https://github.com/QwenLM/qwen-code/pull/99999#pullrequestreview-1',
+              body: '[P1] wrong PR',
+            },
+          ],
+          reviewBodies: [],
+          issueComments: [],
+        },
+        { coordinates: COORDS },
+      );
+      expect(crossPr.errors.join('\n')).toMatch(
+        /does not belong to QwenLM\/qwen-code#18581/,
+      );
+      expect(checkReviewThreads('{not-json').errors).toEqual([
+        '--review-threads is not valid JSON',
+      ]);
+      const malformedEntries = extractBlockingReviewItems({
+        threads: [{ resolved: false, comments: [] }],
+        changeRequests: [{ author: 'maint', association: 'MEMBER', url: '' }],
         reviewBodies: [],
         issueComments: [],
-      }).items,
-    ).toHaveLength(2);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            author: 'maint',
-            association: 'MEMBER',
-            url: A,
-            body: 'Verdict: ✅ merge-ready\n\n- [P0] Auth bypass in login.ts still reproduces!\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
-          },
-          {
-            author: 'qwen-code-ci-bot',
-            association: 'MEMBER',
-            url: B,
-            body: `<!-- qwen-triage:verify -->\n**Sandboxed verification: ✅ passed**\n\n${'x'.repeat(2100)}\n\nVerdict: ❌ findings\n\n- [P1] Real bug.\n\n— _Qwen Code · sandboxed verification_`,
-          },
-        ],
-      }).items,
-    ).toHaveLength(2);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            author: 'maint',
-            association: 'MEMBER',
-            url: A,
-            body: '**Verdict:** ✅ merge-ready\n\nVerified previous P1 issue in auth.ts is fixed.\n\n_— qwen via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_',
-          },
-        ],
-      }).items,
-    ).toEqual([]);
-  });
+      });
+      expect(malformedEntries.errors).toEqual([
+        '--review-threads thread is missing a comment URL',
+        '--review-threads changeRequest is missing a URL',
+      ]);
+    });
 
-  it('Pass-2 adversarial audit hardening: URL punctuation boundary, shared active-defect cues, copula-less LGTM, scoped caveats, predicate/parenthesized anchor slicing, clean-report tables/fences, and header-aware/context-aware fidelity detection', () => {
-    const A =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
-    const B =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
-    const C =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r333333333';
-    const CLEAN = {
-      hasHostContext: true,
-      publishLane: true,
-      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: rev(),
-    };
-    const CLEAN_REPORT = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
-
-    // Pass-2 A-C1: URL followed immediately by ASCII/CJK punctuation + [P1]/[P0]
-    for (const urlTag of [
-      'see https://github.com/o/r/pull/1#issuecomment-111111,[P1] auth bypass',
-      'see https://github.com/o/r/pull/1/files#r123456.[P1] auth bypass',
-      '参考 https://github.com/o/r/pull/1，[P0] 认证绕过',
-      '详见 https://x.test/docs。[P1] 认证绕过',
-      'see https://x.test/a;[P1] auth bypass',
-    ]) {
-      expect(extractBlockingFindings(urlTag).length, urlTag).toBeGreaterThan(0);
-    }
-
-    // Pass-2 A-C2 & A-m1/m2/m3: Previous findings active defects, plural defects/P0s/P1s, org-noun defect attacks
-    for (const active of [
-      '## Previous findings\n- [P0] R1-1: auth bypass fixed in comment, real exploit remains',
-      '## Previous findings\n- [P0] R1-1: the guard was fixed but the hole persists',
-      '## Previous findings\n- [P1] R1-2: overflow resolved on paper, binary unpatched',
-      '## Previous findings\n- [P1] R1-3: race addressed in docs, exploit outstanding',
-      'None of the P0s were fixed in this commit.',
-      '0 P1s fixed so far — still blocking merge.',
-      '2 P1s remain open.',
-      'This PR introduces critical section races.',
-      'P1 queue starvation blocks worker shutdown.',
-    ]) {
-      expect(extractBlockingFindings(active).length, active).toBeGreaterThan(0);
-    }
-
-    // Pass-2 A-M3 & A-m5: copula-less LGTM shorthands & parenthesized completed-fix fold summary
-    for (const benign of [
-      'All P0/P1 fixed, LGTM!',
-      'P1 fixed',
-      'All Critical resolved',
-      'All P1 blockers resolved',
-      'P1 issues resolved',
-      '0 open P1s.',
-    ]) {
-      expect(extractBlockingFindings(benign), benign).toHaveLength(0);
-    }
-    expect(
-      extractBlockingFindings(
-        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明（P0/P1 已修复）</summary>\n\n**[P1]** R1-1: `codec.ts` 丢失备注。\n\n</details>',
-      ),
-    ).toHaveLength(1);
-
-    // Pass-2 A-M2, M5, M6, M7, M8: scoped caveats, leading-label negation,
-    // intervening/parenthesized predicates, and bare-following list intros.
-    for (const validCaveat of [
-      `Verified ${A}. We did not test it on Windows.`,
-      `Verified ${A} (fixed). CI did not cover it in legacy mode.`,
-      `Verified ${A}. We did not check it under root.`,
-    ]) {
+    it('reportMentionsReviewUrl enforces anchor digit boundary and ignores comments/fences while matching backticked anchors', () => {
+      const url =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r12';
+      expect(reportMentionsReviewUrl(`Verified ${url}.`, url)).toBe(true);
       expect(
-        reportMentionsReviewFinding(validCaveat, A, 1, 1),
-        validCaveat,
+        reportMentionsReviewUrl('Verified `#discussion_r12` on head.', url),
       ).toBe(true);
-    }
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}. Finding 1 of 2. We did not test it on Windows.`,
-        A,
-        1,
-        2,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Not verified: [A](${A}) and [B](${B})`,
-        A,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Not verified: [A](${A}) and [B](${B})`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified [A](${A}) — did not verify [B](${B})`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified [A](${A}) and [B](${B}) (did not verify [C](${C}))`,
-        C,
-        1,
-        1,
-        { knownUrls: [A, B, C] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Did not verify [A](${A}) / verified [B](${B})`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Did not verify [A](${A}) — verified [B](${B})`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `We did not verify the following:\n- ${A}`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(`Not covered this round:\n- ${A}`, A, 1, 1),
-    ).toBe(false);
-
-    // Pass-2 A-M4 & A-M9: clean-report exemption refuses active-defect remains,
-    // prose P1: defects, active blocking tables, and fenced fake Verdict headers.
-    for (const spoofed of [
-      'Verdict: merge-ready\n\n- [P0] Auth bypass: fixed typo in comment, real exploit remains\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\nWe found a P1: auth bypass in the parser.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\n| ID | Severity | Detail |\n| --- | --- | --- |\n| 1 | P0 | auth bypass |\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      '```\nVerdict: merge-ready\n```\n\nWe found a P1: auth bypass in the parser.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-    ]) {
       expect(
-        extractBlockingReviewItems({
-          threads: [],
-          changeRequests: [],
-          reviewBodies: [],
-          issueComments: [
-            { author: 'maint', association: 'MEMBER', url: A, body: spoofed },
-          ],
-        }).items,
-        spoofed.slice(0, 50),
-      ).toHaveLength(1);
-    }
-
-    // Pass-2 B-M1, B-M2, B-M3: context-aware inline-code stripping, column-header-aware
-    // table denial, and expanded honest denial verbs / parenthesized denials
-    // (advisory warning under transform="none").
-    for (const bypass of [
-      `${CLEAN_REPORT}\n\nPerformed \`extract-repack\` on rootfs.ext4.\n`,
-      `${CLEAN_REPORT}\n\nWe used the \`extract-repack\` protocol to derive the image.\n`,
-      `${CLEAN_REPORT}\n\n| Transform | Fidelity loss |\n| --- | --- |\n| extract-repack | No |\n`,
-      `${CLEAN_REPORT}\n\n| Transform | Regressions |\n| --- | --- |\n| extract-repack | None |\n`,
-    ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: bypass }),
-          evidence: ['01.png'],
-        }).warnings.join('\n'),
-        bypass,
-      ).toMatch(/declares transform="none"/);
-    }
-    for (const honest of [
-      `${CLEAN_REPORT}\n\nWe inspected the image with debugfs. We did not create any mkfs.ext4 image.\n`,
-      `${CLEAN_REPORT}\n\ndebugfs was used for inspection only; no image was built with mkfs.ext4.\n`,
-      `${CLEAN_REPORT}\n\nNo transform (extract-repack) was used.\n`,
-      `${CLEAN_REPORT}\n\n| Step | Used |\n| --- | --- |\n| extract-repack | No |\n`,
-      `${CLEAN_REPORT}\n\nUpdated the \`extract-repack\` documentation wording only.\n`,
-    ]) {
-      const honestRes = checkArtifacts({
-        ...CLEAN,
-        files: files({ report: honest }),
-        evidence: ['01.png'],
-      });
-      expect(honestRes.errors, honest).toEqual([]);
-      expect(honestRes.warnings.join('\n'), honest).not.toMatch(
-        /declares transform="none"/,
-      );
-    }
-
-    // Pass-3 hardening: mid-line clean-report defect, attributive resolved/fixed
-    // adjective, contrastive `, but ... still works`, PR/report non-caveat,
-    // table sibling-command/affirmation preservation, bare/CJK contrastive
-    // clause splitting, backticked denial, and closed doc-edit verb allowlist.
-    for (const spoofed3 of [
-      'Verdict: merge-ready\n\nWe found a P1 in the auth flow.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\nP1: The resolved configuration leaks memory.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\nP1: The fixed buffer overflows.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-    ]) {
-      expect(
-        extractBlockingReviewItems({
-          threads: [],
-          changeRequests: [],
-          reviewBodies: [],
-          issueComments: [
-            { author: 'maint', association: 'MEMBER', url: A, body: spoofed3 },
-          ],
-        }).items,
-        spoofed3.slice(0, 60),
-      ).toHaveLength(1);
-    }
-    expect(
-      extractBlockingFindings(
-        'All P1 issues are resolved, but the exploit still works.',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('P1 fixed, but the crash persists.'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'All P1 issues are resolved, but there are 2 P2 suggestions.',
-      ),
-    ).toHaveLength(0);
-    expect(
-      reportMentionsReviewFinding(
-        `Ref ${A}. We did not verify it against the PR.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Ref ${A}. We did not verify it in the report.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    for (const fidelityBypass3 of [
-      `${CLEAN_REPORT}\n\n| Transform | Status | Notes |\n| --- | --- | --- |\n| extract-repack | N/A | ran debugfs + mkfs.ext4 -d |\n`,
-      `${CLEAN_REPORT}\n\n| Step | Used | Status |\n| --- | --- | --- |\n| extract-repack | Yes | N/A |\n`,
-      `${CLEAN_REPORT}\n\nNo extract-repack was used but we ran debugfs + mkfs.ext4 -d.\n`,
-      `${CLEAN_REPORT}\n\nAlthough mkfs.ext4 -d was not used directly, we ran extract-repack via debugfs.\n`,
-      `${CLEAN_REPORT}\n\n未执行 extract-repack，但我们运行了 debugfs 与 mkfs.ext4 -d。\n`,
-      `${CLEAN_REPORT}\n\nThe \`extract-repack\` option was exercised against the guest disk.\n`,
-    ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: fidelityBypass3 }),
-          evidence: ['01.png'],
-        }).warnings.join('\n'),
-        fidelityBypass3,
-      ).toMatch(/declares transform="none"/);
-    }
-    for (const fidelityHonest3 of [
-      `${CLEAN_REPORT}\n\n| Step | \`Used\` |\n| --- | --- |\n| extract-repack | No |\n`,
-      `${CLEAN_REPORT}\n\nWe do not use \`extract-repack\`; the schema field stays.\n`,
-      `${CLEAN_REPORT}\n\nRemoved the \`extract-repack\` option from the docs.\n`,
-      `${CLEAN_REPORT}\n\nVerified directly without extract-repack.\n`,
-      `${CLEAN_REPORT}\n\nVerified directly without \`extract-repack\`.\n`,
-    ]) {
-      const honestRes = checkArtifacts({
-        ...CLEAN,
-        files: files({ report: fidelityHonest3 }),
-        evidence: ['01.png'],
-      });
-      expect(honestRes.errors, fidelityHonest3).toEqual([]);
-      expect(honestRes.warnings.join('\n'), fidelityHonest3).not.toMatch(
-        /declares transform="none"/,
-      );
-    }
-
-    // Pass-4 hardening: comma-coordinated negation, `without verifying`, closed
-    // platform-caveat allowlist, in-place `without <toolB>` stripping,
-    // concessive `Although` / `然而`, table sibling tool co-occurrence, CJK
-    // missing-fix without `\b`, singular passive `No P1 was fixed`, `, while`,
-    // plural `Blockers`, table escaped backticks, and compound clean-report lines.
-    expect(
-      reportMentionsReviewFinding(`We did not verify ${A}, ${B}.`, B, 1, 1, {
-        knownUrls: [A, B],
-      }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(`Not verified: ${A}, ${B}.`, B, 1, 1, {
-        knownUrls: [A, B],
-      }),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} without verifying ${B}.`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    for (const blanket of [
-      `Ref ${A}. We did not verify it in the current round.`,
-      `Ref ${A}. We did not verify it against PR #18609.`,
-      `Ref ${A}. We did not verify it in full.`,
-      `Ref ${A}. It was skipped.`,
-      `未验证：\n- ${A}`,
-    ]) {
-      expect(reportMentionsReviewFinding(blanket, A, 1, 1), blanket).toBe(
+        reportMentionsReviewUrl('Verified #discussion_r123 on head.', url),
+      ).toBe(false);
+      expect(reportMentionsReviewUrl(`<!-- ${url} -->\nClean.`, url)).toBe(
         false,
       );
-    }
-    for (const blocker4 of [
-      '没有 P1 修复落地。',
-      'No P1 was fixed in this commit.',
-      'All P1 issues are fixed, while the exploit still works.',
-      'All P1 issues are fixed, but the server crashes on startup.',
-      'All P1 issues are fixed, but auth.ts still crashes.',
-      'see https://x.test/a,P1: auth bypass',
-      'see https://x.test/a;P1: auth bypass',
-      'We found 2 Blockers in auth.ts.',
-      '| Desc | Severity | Status |\n| --- | --- | --- |\n| bug | \\`[P1]\\` | open |',
-    ]) {
-      expect(
-        extractBlockingFindings(blocker4).length,
-        blocker4,
-      ).toBeGreaterThan(0);
-    }
-    for (const spoofed4 of [
-      '**Verdict:** ✅ merge-ready\n\n- [P1] R2-1: verified fixed, and [P0] auth bypass drops sessions.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      '**Verdict:** ✅ merge-ready\n\n- [P1] R2-1: R1-1 was fixed, but R2-1 leaks tokens in auth.ts.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed; R2-1 leaks tokens.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed but R2-1 leaks tokens.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\n- [P1] R2-1: R1-1 was fixed. R2-1 leaks tokens in auth.ts.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-      'Verdict: merge-ready\n\n### Blocking issues\n- auth bypass in login.ts\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-    ]) {
-      expect(
-        extractBlockingReviewItems({
-          threads: [],
-          changeRequests: [],
-          reviewBodies: [],
-          issueComments: [
-            { author: 'maint', association: 'MEMBER', url: A, body: spoofed4 },
-          ],
-        }).items.length,
-        spoofed4.slice(0, 60),
-      ).toBeGreaterThan(0);
-    }
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            author: 'maint',
-            association: 'MEMBER',
-            url: A,
-            body: 'Verdict: merge-ready\n\n### Blocking issues\n\nNone at this time.\n\n_— qwen via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-          },
-        ],
-      }).items,
-    ).toEqual([]);
-    expect(
-      extractBlockingFindings('所有 P1 已修复，但服务器启动崩溃。'),
-    ).toHaveLength(1);
-    for (const fidelityBypass4 of [
-      `${CLEAN_REPORT}\n\nPerformed extract-repack without mke2fs.\n`,
-      `${CLEAN_REPORT}\n\nPerformed extract-repack with no mke2fs.\n`,
-      `${CLEAN_REPORT}\n\nRan debugfs rdump and mkfs.ext4 -d (not mke2fs).\n`,
-      `${CLEAN_REPORT}\n\nRan debugfs -w and mkfs.ext4 -d without rdump.\n`,
-      `${CLEAN_REPORT}\n\nAlthough no extract-repack was declared, debugfs rdump and mkfs.ext4 -d were run.\n`,
-      `${CLEAN_REPORT}\n\n本轮未执行 extract-repack，然而我们运行了 debugfs 与 mkfs.ext4 -d。\n`,
-      `${CLEAN_REPORT}\n\n| Check | Status | Tooling |\n| --- | --- | --- |\n| rootfs | N/A | debugfs rdump + mkfs.ext4 |\n`,
-      `${CLEAN_REPORT}\n\n| Transform | Status | Notes |\n| --- | --- | --- |\n| extract-repack | N/A | verified extract-repack output |\n`,
-      `${CLEAN_REPORT}\n\nVerified the \`extract-repack\` label on the updated fixture image.\n`,
-    ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN,
-          files: files({ report: fidelityBypass4 }),
-          evidence: ['01.png'],
-        }).warnings.join('\n'),
-        fidelityBypass4,
-      ).toMatch(/declares transform="none"/);
-    }
-
-    // ReDoS / O(N) guard: deeply nested blockquote prefixes and long repeated
-    // severity lines must complete in linear time (never exponential hang).
-    const t0 = performance.now();
-    expect(
-      extractBlockingFindings(`${'> '.repeat(200)}${'a'.repeat(5000)}`),
-    ).toEqual([]);
-    expect(extractBlockingFindings('P1, '.repeat(2500))).toHaveLength(1);
-    expect(performance.now() - t0).toBeLessThan(1000);
-  });
-
-  it('R9 (review 6139399919): closes R1-1 (5 holes), R1-4 (verb inversion & A/B split), R1-5 (U+0130 details & Closed on main thread), R6-1 (mandatory transform + Methodology agreement), R8-1 (head-bound axes + root-only metadata/no-content/mutual-exclusion), and R8-2 (follow-up blocking thread replies stay open)', () => {
-    const A =
-      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111111111';
-    const B =
-      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r222222222';
-    const HEAD_R9 = '2490bb3f' + 'a'.repeat(32);
-    const OLD_R9 = '253c0ae1' + 'b'.repeat(32);
-    const BASE_R9 = 'c'.repeat(40);
-    const CLEAN_REV = rev();
-    const CLEAN_R9 = {
-      hasHostContext: true,
-      publishLane: true,
-      expectedBase: BASE_R9,
-      expectedHead: HEAD_R9,
-      expectedReviewSha256: createHash('sha256')
-        .update(CLEAN_REV)
-        .digest('hex'),
-      fidelityTriggerPaths: [],
-      reviewThreadsText: CLEAN_REV,
-    };
-
-    // R1-1 (5 witnesses + negative controls)
-    expect(
-      extractBlockingFindings(
-        'All P1 findings are fixed but the auth bypass works.',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'All P1 issues are resolved, but there are 2 P2 suggestions.',
-      ),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings('### Blocking issues (2 open)\n- bug A\n- bug B'),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('### Blocking issues (0 open)\n- benign note'),
-    ).toHaveLength(0);
-    expect(extractBlockingFindings('- **P1** A. **P0** B.')).toHaveLength(2);
-    expect(
-      extractBlockingFindings('- **P1** (0). **P0** real bug in auth.ts'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('- No **P1** issues; **P0** real bug in auth.ts'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('- [P1] Critical auth bypass in login.ts'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('阻塞项：认证绕过 in login.ts'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('发现阻塞项：认证绕过 in login.ts'),
-    ).toHaveLength(1);
-    expect(extractBlockingFindings('无阻塞项：已全部修复')).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        'This is the same [P1](https://example.com/1) as last round and it is NOT fixed.',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'See [P1](https://example.com/issue) for context.',
-      ),
-    ).toHaveLength(0);
-
-    // R1-4 (inverted first-person/report negation verbs + A/B finding split)
-    for (const neg of [
-      `We did not review ${A}`,
-      `I never opened the referenced thread ${A}`,
-      `I have not looked at the comment ${A} yet`,
-    ]) {
-      expect(reportMentionsReviewFinding(neg, A, 1, 1), neg).toBe(false);
-    }
-    expect(
-      reportMentionsReviewFinding(`We did not reproduce ${A}`, A, 1, 1),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}: we did not need to change auth.ts because HEAD already handles it.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}: we did not change this behavior.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}; we did not break it.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    const abSplit = `${B} findings 1 and 2 were verified and ${A} findings 3 and 4 were verified.`;
-    expect(
-      [1, 2, 3, 4].map((n) =>
-        reportMentionsReviewFinding(abSplit, A, n, 4, { knownUrls: [A, B] }),
-      ),
-    ).toEqual([false, false, true, true]);
-    expect(
-      [1, 2, 3, 4].map((n) =>
-        reportMentionsReviewFinding(abSplit, B, n, 4, { knownUrls: [A, B] }),
-      ),
-    ).toEqual([true, true, false, false]);
-
-    // R1-5 (U+0130 lowercase length expansion in </details> + bare Closed participle)
-    expect(
-      extractBlockingFindings(
-        '<details><summary>中文说明</summary> 中文İİİ</details> [P1] beta auth bypass',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '**[P1]** R2-1: Closed on the main thread; the worker leaks handles.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 主线程关闭后，worker 泄漏句柄。\n\n</details>',
-      ),
-    ).toHaveLength(1);
-
-    // R6-1 (mandatory transform + Methodology **Transform.** agreement + warning demotion)
-    const noTransformRes = checkArtifacts({
-      ...CLEAN_R9,
-      files: files({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n`,
-        assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
-      }),
-      evidence: ['01.png'],
+      expect(reportMentionsReviewUrl(`\`\`\`\n${url}\n\`\`\``, url)).toBe(
+        false,
+      );
     });
-    expect(noTransformRes.errors.join('\n')).toMatch(
-      /requires assertions\.json transform/,
-    );
-    expect(noTransformRes.errors.join('\n')).toMatch(/\*\*Transform\.\*\*/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(
-      /declares "extract-repack" but assertions\.json declares transform="none"/,
-    );
-    const honestNone = checkArtifacts({
-      ...CLEAN_R9,
-      files: files({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nExtract-repack was not used in this round.\n`,
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          transform: 'none',
-        }),
-      }),
-      evidence: ['01.png'],
-    });
-    expect(honestNone.errors).toEqual([]);
-    expect(honestNone.warnings.join('\n')).not.toMatch(
-      /declares transform="none"/,
-    );
-    // Mid-sentence mention of **Transform.** is not a Transform declaration line.
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\nThe checker requires **Transform.** none on clean rounds.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/\*\*Transform\.\*\*/);
 
-    // R8-1 (head-bound fidelityAxes + root-only metadata/no-content/mutual-exclusion)
-    const mkAxes = (measuredAt) => [
-      {
-        axis: 'file-type',
-        measured: true,
-        logicalBytes: 64,
-        ...(measuredAt ? { measuredAt } : {}),
-      },
-      {
-        axis: 'inode-topology',
-        measured: true,
-        logicalBytes: 64,
-        ...(measuredAt ? { measuredAt } : {}),
-      },
-      {
-        axis: 'metadata',
-        measured: true,
-        logicalBytes: 64,
-        ...(measuredAt ? { measuredAt } : {}),
-      },
-      {
-        axis: 'content',
-        measured: true,
-        logicalBytes: 64,
-        ...(measuredAt ? { measuredAt } : {}),
-      },
-      {
-        axis: 'sparse-layout',
-        measured: true,
-        logicalBytes: 1048576,
-        sparse: true,
-        sparseBytes: 4096,
-        ...(measuredAt ? { measuredAt } : {}),
-      },
-    ];
-    const mkProbeR9 = (head = HEAD_R9, uid = 1000) => {
-      const sha = 'b'.repeat(64);
-      const payload = {
-        schema: FIDELITY_PROBE_SCHEMA,
-        headRefOid: head.toLowerCase(),
-        uid,
-        sourceRealpath: '/tmp/r9-src',
-        targetRealpath: '/tmp/r9-dst',
-        axes: {
-          'file-type': {
-            passed: true,
-            logicalBytes: 64,
-            entriesChecked: 4,
-            fifoSupported: true,
-            nonRegularTypesObserved: ['fifo', 'symlink'],
-            missingRequiredTypes: [],
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          'inode-topology': {
-            passed: true,
-            logicalBytes: 64,
-            hardlinkGroupsExpected: 1,
-            hardlinkGroupsPreserved: 1,
-            hardlinkGroupsUnexpected: 0,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          metadata: {
-            passed: true,
-            logicalBytes: 64,
-            entriesChecked: 4,
-            xattrsSupported: true,
-            xattrsObservedCount: 1,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          content: {
-            passed: true,
-            logicalBytes: 64,
-            filesChecked: 2,
-            sha256Before: sha,
-            sha256After: sha,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-          'sparse-layout': {
-            passed: true,
-            logicalBytes: 1048576,
-            allocatedBytes: 4096,
-            sparseFilesChecked: 1,
-            mismatches: 0,
-            mismatchDetails: [],
-          },
-        },
-      };
-      const manifestSha256 = createHash('sha256')
-        .update(JSON.stringify(payload), 'utf8')
-        .digest('hex');
-      return JSON.stringify({ ...payload, manifestSha256 });
-    };
-    const defaultProbeR9 = mkProbeR9(HEAD_R9);
-    const defaultProbeR9Sha12 = JSON.parse(defaultProbeR9).manifestSha256.slice(
-      0,
-      12,
-    );
-    const defaultTransformRecordR9 = {
-      sourcePath: '/tmp/r9-src',
-      targetPath: '/tmp/r9-dst',
-    };
-    const erReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack (probe \`${defaultProbeR9Sha12}\`).\n`;
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        fidelityProbeText: defaultProbeR9,
-        files: files({
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecordR9,
-            fidelityAxes: mkAxes(HEAD_R9),
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    // Verify F4 / M2: valid five-axis extract-repack with NO host probe fails closed.
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecordR9,
-            fidelityAxes: mkAxes(HEAD_R9),
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/requires a host-bound --fidelity-probe/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: mkAxes(OLD_R9),
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/does not match verified head/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: mkAxes(null),
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/measuredAt/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-          boundaryGate: JSON.stringify({
-            gate: 'ci-lane',
-            passed: true,
-            uid: 0,
-          }),
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            notCovered: [
-              { kind: 'root-only', axis: 'content', detail: 'invalid axis' },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/content cannot discharge/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: erReport,
-          boundaryGate: JSON.stringify({
-            gate: 'ci-lane',
-            passed: true,
-            uid: 0,
-          }),
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: mkAxes(HEAD_R9),
-            notCovered: [
-              {
-                kind: 'root-only',
-                axis: 'metadata',
-                detail: 'root skips chown',
-              },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/contradicts itself/);
-
-    // R8-2 (resolved thread with follow-up maintainer blocking reply stays OPEN)
-    const r82Snap = rev({
-      threads: [
-        {
-          resolved: true,
-          outdated: false,
-          path: 'src/auth.ts',
-          line: 10,
-          originalLine: 10,
-          commentCount: 2,
-          comments: [
-            {
-              author: 'maint',
-              association: 'MEMBER',
-              url: A,
-              review: null,
-              body: '- [P1] Initial auth bypass.',
-            },
-            {
-              author: 'maint',
-              association: 'MEMBER',
-              url: B,
-              review: null,
-              body: '- [P1] Still reproduces at 1a2b3c4d: the bypass survives.',
-            },
-          ],
-        },
-      ],
-    });
-    const r82Items = extractBlockingReviewItems(JSON.parse(r82Snap)).items;
-    expect(r82Items).toHaveLength(2);
-    expect(r82Items.every((i) => i.resolved === false)).toBe(true);
-    // R8-2 structural reopen: a reply-free resolved thread keeps `resolved:
-    // true`; ANY later maintainer reply (regardless of prose) keeps the thread
-    // structurally OPEN (`resolved: false`).
-    const replyFreeItems = extractBlockingReviewItems({
-      threads: [
-        {
-          resolved: true,
-          path: 'src/auth.ts',
-          line: 10,
-          commentCount: 1,
-          comments: [
-            {
-              author: 'maint',
-              association: 'MEMBER',
-              url: A,
-              review: null,
-              body: '- [P1] Initial auth bypass.',
-            },
-          ],
-        },
-      ],
-      changeRequests: [],
-      reviewBodies: [],
-      issueComments: [],
-    }).items;
-    expect(replyFreeItems).toHaveLength(1);
-    expect(replyFreeItems[0].resolved).toBe(true);
-    for (const laterMaintainerBody of [
-      'Confirmed a regression: the same PoC deadlocks on head 1a2b3c4d.',
-      'Thanks, fixed. Still, tidy the comment.',
-      'Verified at HEAD: no longer reproduces, resolving.',
-    ]) {
-      const reopenedItems = extractBlockingReviewItems({
+    it('enforces reviewCoverage statuses, resolving-commit OID verification, report/comment citations, and window/hard truncations', () => {
+      const uOpen =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r501';
+      const uRes =
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r502';
+      const snap = makeReviewSnap({
         threads: [
           {
-            resolved: true,
-            path: 'src/auth.ts',
-            line: 10,
-            commentCount: 2,
+            resolved: false,
+            commentCount: 1,
             comments: [
               {
                 author: 'maint',
                 association: 'MEMBER',
-                url: A,
-                review: null,
-                body: '- [P1] Initial auth bypass.',
+                url: uOpen,
+                body: '[P1] open bug',
               },
+            ],
+          },
+          {
+            resolved: true,
+            commentCount: 1,
+            comments: [
               {
                 author: 'maint',
                 association: 'MEMBER',
-                url: B,
-                review: null,
-                body: laterMaintainerBody,
+                url: uRes,
+                body: '[P1] resolved bug',
               },
             ],
           },
         ],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [],
-      }).items;
-      expect(reopenedItems).toHaveLength(1);
-      expect(reopenedItems[0].resolved, laterMaintainerBody).toBe(false);
-    }
-    expect(
-      checkArtifacts({
+      });
+      const revSha = sha256(snap);
+      const realCommit = '1234abcd5678ef901234abcd5678ef901234abcd';
+
+      // 1. Omitting blocking items blocks merge-ready with exact downstream error prefix.
+      const omitted = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
         hasHostContext: true,
-        publishLane: true,
-        expectedBase: BASE_R9,
-        expectedHead: HEAD_R9,
-        expectedReviewSha256: createHash('sha256')
-          .update(r82Snap)
-          .digest('hex'),
+        expectedReviewSha256: revSha,
+        reviewThreadsText: snap,
         fidelityTriggerPaths: [],
-        reviewThreadsText: r82Snap,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+        prCommitOids: [realCommit],
+      });
+      expect(omitted.errors).toContainEqual(
+        expect.stringMatching(
+          /^merge-ready omits open blocking review-thread /,
+        ),
+      );
+      expect(omitted.errors).toContainEqual(
+        expect.stringMatching(
+          /^merge-ready omits resolved blocking review-thread /,
+        ),
+      );
+
+      // 2. Open item cannot be no-defect-claimed, reproduced, or not-measured;
+      //    resolved item with bogus commit OID & no report citation is rejected.
+      const badDispositions = checkArtifacts({
+        files: makePassingFiles({
           assertions: JSON.stringify({
-            pass: 4,
+            pass: 3,
             fail: 0,
-            total: 4,
+            total: 3,
+            transform: 'none',
+            reviewCoverage: [
+              { url: uOpen, status: 'no-defect-claimed', reason: 'not a bug' },
+              {
+                url: uRes,
+                status: 'no-defect-claimed',
+                reason: 'fixed in commit deadbeef9999',
+              },
+            ],
+          }),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: revSha,
+        reviewThreadsText: snap,
+        fidelityTriggerPaths: [],
+        prCommitOids: [realCommit],
+      });
+      expect(badDispositions.errors.join('\n')).toMatch(
+        /cannot dismiss open blocking review-thread .* as no-defect-claimed/,
+      );
+      expect(badDispositions.errors.join('\n')).toMatch(
+        /does not match any commit in host --context/,
+      );
+
+      // 3. not-reproduced requires citation in report.md AND comment.md (when present).
+      const uncited = checkArtifacts({
+        files: makePassingFiles({
+          comment: 'Short summary without review anchor.\n',
+          assertions: JSON.stringify({
+            pass: 3,
+            fail: 0,
+            total: 3,
             transform: 'none',
             reviewCoverage: [
               {
-                url: A,
-                status: 'no-defect-claimed',
-                reason: 'commit 1a2b3c4d',
+                url: uOpen,
+                status: 'not-reproduced',
+                evidence: 're-ran test on head',
               },
               {
-                url: B,
+                url: uRes,
                 status: 'no-defect-claimed',
-                reason: 'commit 1a2b3c4d',
+                reason: `addressed in commit ${realCommit.slice(0, 10)}`,
               },
             ],
           }),
         }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/cannot dismiss open blocking/);
-
-    // Round-29 M1–M7 + Minors hardening:
-    // M1: localBetween keeps negation before `(` and `/` (`did not verify (B)`, `did not check / verify B`)
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} and did not verify (${B}).`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A} and did not check / verify ${B}.`,
-        B,
-        1,
-        1,
-        { knownUrls: [A, B] },
-      ),
-    ).toBe(false);
-    // M2: inverted citation negation allows double-negatives (`did not mock/skip it`,
-    // Chinese `没有再复现`/`未跳过该阻塞项`/`未修改该文件…该问题`) and catches adverbs/hyphens/passive
-    for (const okCite of [
-      `Verified ${A}: we did not mock it.`,
-      `Verified ${A}: we did not skip it.`,
-      `已验证 ${A}，没有再复现该问题。`,
-      `已验证 ${A}，未跳过该阻塞项。`,
-      `已验证 ${A}，未修改该文件即可验证该问题。`,
-    ]) {
-      expect(reportMentionsReviewFinding(okCite, A, 1, 1), okCite).toBe(true);
-    }
-    for (const badCite of [
-      `We did not actually verify ${A}.`,
-      `We did not re-check ${A}.`,
-      `${A} was not inspected in this round.`,
-    ]) {
-      expect(reportMentionsReviewFinding(badCite, A, 1, 1), badCite).toBe(
-        false,
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: revSha,
+        reviewThreadsText: snap,
+        fidelityTriggerPaths: [],
+        prCommitOids: [realCommit],
+      });
+      expect(uncited.errors.join('\n')).toMatch(
+        /report\.md does not reference verified blocking/,
       );
-    }
-    // M3 & Minor 2: TOC `2. Methodology` does not hijack real Methodology, Setext `--`,
-    // same-line dual declarations, and `none/extract-repack` unknown transform
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n1. Summary\n2. Methodology\n3. Findings\n\nMethodology\n--\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      expect(uncited.errors.join('\n')).toMatch(
+        /comment\.md does not reference verified blocking/,
+      );
+
+      // 4. Full valid coverage passes with zero errors.
+      const valid = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** none.',
+            '',
+            'Verified #discussion_r501 on head.',
+          ].join('\n'),
+          comment: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '',
+            `Verified ${uOpen}.`,
+            '',
+            '_— model via Qwen Code /verify-pr (v1.0; skill 0123456789ab)_',
+          ].join('\n'),
           assertions: JSON.stringify({
-            pass: 4,
+            pass: 3,
             fail: 0,
-            total: 4,
+            total: 3,
             transform: 'none',
+            reviewCoverage: [
+              {
+                url: uOpen,
+                status: 'not-reproduced',
+                evidence: 'verified on head',
+              },
+              {
+                url: uRes,
+                status: 'no-defect-claimed',
+                reason: `fixed in commit ${realCommit.slice(0, 10)}`,
+              },
+            ],
           }),
         }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none. **Transform.** extract-repack.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/conflicting \*\*Transform\.\*\*/);
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none/extract-repack.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/unknown transform/);
-    // R8-2 structural reopen: ANY later maintainer reply keeps the thread OPEN.
-    for (const reopenReply of [
-      '> still reproduces\n\nFixed now, resolving.',
-      'Verified: no longer fails and not broken at HEAD.',
-      "This commit didn't fix it — same bug hits on retry.",
-      '复测后还是报错，依然存在。',
-    ]) {
-      const items = extractBlockingReviewItems({
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: revSha,
+        reviewThreadsText: snap,
+        fidelityTriggerPaths: [],
+        prCommitOids: [realCommit],
+      });
+      expect(valid.errors).toEqual([]);
+
+      // 5. Hard truncation blocks merge-ready unconditionally; window truncation requires structured notCovered.
+      const hardTruncSnap = makeReviewSnap({
         threads: [
           {
             resolved: true,
-            path: 'a.ts',
-            line: 1,
-            commentCount: 2,
+            commentCount: 60,
             comments: [
-              {
-                author: 'm',
-                association: 'MEMBER',
-                url: A,
-                review: null,
-                body: '[P1] bug',
-              },
-              {
-                author: 'm',
-                association: 'MEMBER',
-                url: B,
-                review: null,
-                body: reopenReply,
-              },
+              { author: 'maint', association: 'MEMBER', url: uRes, body: 'ok' },
             ],
           },
         ],
-        changeRequests: [],
-        reviewBodies: [],
+      });
+      const hardTrunc = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: sha256(hardTruncSnap),
+        reviewThreadsText: hardTruncSnap,
+        fidelityTriggerPaths: [],
+      });
+      expect(hardTrunc.errors[0]).toMatch(
+        /^merge-ready is not allowed when --review-threads snapshot is truncated/,
+      );
+
+      const winTruncSnap = makeReviewSnap({
+        issueCommentCount: 120,
         issueComments: [],
-      }).items;
-      expect(items).toHaveLength(1);
-      expect(items[0].resolved, reopenReply).toBe(false);
-    }
-    // M6 & Minor 1: `as a minor follow-up`, `although`, `See [P1](url)` with defect,
-    // mid-line `**阻塞项**：`, `零/未发现/无新增阻塞项`, comma-separated `P1: A, P0: B`,
-    // adjacent `**P1** **Critical**` not inflated, and `is closed on` keeps ID
-    expect(
-      extractBlockingFindings(
-        'All P1 issues are fixed, although the auth bypass stays as a minor follow-up.',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'See [P1](https://x.test/1) auth bypass breaks login.',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('这里有一个 **阻塞项**：认证绕过 in login.ts'),
-    ).toHaveLength(1);
-    for (const zeroZh of [
-      '零阻塞项：none',
-      '未发现阻塞项：0',
-      '无新增阻塞项：无',
-    ]) {
-      expect(extractBlockingFindings(zeroZh), zeroZh).toHaveLength(0);
-    }
-    expect(
-      extractBlockingFindings('P1: auth bypass, P0: data loss'),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings('- **P1** **Critical** auth bypass in login.ts'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '**[P1]** R2-1: is closed on the main thread; the worker leaks handles.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 主线程关闭后，worker 泄漏句柄。\n\n</details>',
-      ),
-    ).toHaveLength(1);
-    // M7 & Minor 4: uppercase measuredAt matches lowercase head; deferred 7886:
-    // transform rounds require explicit expectedHead (never scraping report prose).
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        fidelityProbeText: defaultProbeR9,
-        files: files({
-          report: erReport,
+      });
+      const winMissing = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: sha256(winTruncSnap),
+        reviewThreadsText: winTruncSnap,
+        fidelityTriggerPaths: [],
+      });
+      expect(winMissing.errors[0]).toMatch(
+        /^merge-ready requires \{ kind: "issueComments", detail \} in assertions\.json notCovered for the detected window truncation:/,
+      );
+
+      const winCovered = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** none.',
+            '',
+            '**未覆盖**',
+            '- 顶层评论共 120 条，GraphQL 快照仅抓取最新 100 条。',
+          ].join('\n'),
           assertions: JSON.stringify({
-            pass: 4,
+            pass: 3,
             fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecordR9,
-            fidelityAxes: mkAxes(HEAD_R9.toUpperCase()),
+            total: 3,
+            transform: 'none',
+            notCovered: [
+              {
+                kind: 'issueComments',
+                detail: '120 total comments; GraphQL window holds latest 100',
+              },
+            ],
           }),
         }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-    expect(
-      checkArtifacts({
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        hasHostContext: true,
+        expectedReviewSha256: sha256(winTruncSnap),
+        reviewThreadsText: winTruncSnap,
+        fidelityTriggerPaths: [],
+      });
+      expect(winCovered.errors).toEqual([]);
+      expect(winCovered.warnings.join('\n')).not.toMatch(
+        /Not covered section does not name/,
+      );
+
+      // 6. Malformed reviewCoverage & publishLane/context binding gates.
+      const malformedCov = checkArtifacts({
+        files: makePassingFiles({
+          assertions: JSON.stringify({
+            pass: 3,
+            fail: 0,
+            total: 3,
+            transform: 'none',
+            reviewCoverage: [
+              { url: uOpen, status: 'not-reproduced', evidence: '' },
+              { url: uOpen, status: 'reproduced', evidence: 'dup' },
+              { url: uRes, status: 'not-measured', reason: '' },
+              { url: '', status: 'bogus' },
+            ],
+          }),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(malformedCov.errors.join('\n')).toMatch(
+        /needs a non-empty evidence string/,
+      );
+      expect(malformedCov.errors.join('\n')).toMatch(
+        /needs a non-empty reason string/,
+      );
+      expect(malformedCov.errors.join('\n')).toMatch(
+        /each need a non-empty url and status/,
+      );
+
+      expect(REVIEW_COVERAGE_STATUSES).toEqual([
+        'reproduced',
+        'not-reproduced',
+        'not-measured',
+        'no-defect-claimed',
+      ]);
+
+      const noHostPublish = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        publishLane: true,
         hasHostContext: false,
-        publishLane: false,
-        expectedReviewSha256: CLEAN_R9.expectedReviewSha256,
-        fidelityTriggerPaths: [],
-        reviewThreadsText: CLEAN_REV,
-        fidelityProbeText: defaultProbeR9,
-        files: files({
-          boundaryGate: JSON.stringify({
-            gate: 'require-isolation',
-            passed: true,
-            observed: ['/.dockerenv'],
-            credentialFree: true,
-            signals: ['/.dockerenv'],
-          }),
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            transformRecord: defaultTransformRecordR9,
-            fidelityAxes: mkAxes(HEAD_R9),
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/requires a verified headRefOid/);
-
-    // R10 (review 6143649002 + verify 7330981564): R1-1 (6 holes), F1 (6 table
-    // shapes), F2 (1-space category header), S1 (Previous findings table), R1-5
-    // (parenthetical fix note), R1-4 + F3 (negated citation & but not), R6-1
-    // (emphasis/<details> Transform + host fidelityTriggerPaths), R8-1 (real
-    // five-axis fidelity-probe.json binding & CLI --fidelity-probe), R8-2
-    // (cafebabe & host prCommitOids), R9-1 (null report no crash).
-
-    // R1-1 & F1 & F2 & S1
-    expect(extractBlockingFindings('No P1 blockers remain. LGTM')).toHaveLength(
-      0,
-    );
-    expect(
-      extractBlockingFindings('- Reproduction steps: click the [P1] filter'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '- [P1] Bug\n  - Reproduction steps: click the [P1] filter',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('### P1\n\nAll clear, zero issues found.'),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '| Detail | Severity |\n|---|---|\n| critical | P2 |',
-      ),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            url: A,
-            author: 'maintainer-a',
-            association: 'MEMBER',
-            body: 'Verdict: merge-ready\n\n> [P1] unaddressed auth bypass\n\n_— model via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-          },
-        ],
-      }).items,
-    ).toHaveLength(1);
-    for (const redLabel of [
-      '🔴 Critical path breaks auth',
-      '🔴 export drops notes',
-      '| 🔴 export drops notes |',
-    ]) {
-      expect(extractBlockingFindings(redLabel), redLabel).toHaveLength(1);
-    }
-    for (const f1Table of [
-      '| Detail |\n|---|\n| **P1** export drops notes |',
-      '| Detail |\n|---|\n| drops notes (P1) |',
-      '| Detail |\n|---|\n| P1: export drops notes |',
-      '| Detail |\n|---|\n| 🔴 export drops notes |',
-      '| Detail |\n|---|\n| `P1 export drops notes |',
-      '| File | Detail |\n|---|---|\n| export.ts | drops notes (P1) |',
-      '## Previous findings (still open)\n\n| # | Detail |\n|---|---|\n| 1 | auth bypass (P1) |',
-    ]) {
-      expect(extractBlockingFindings(f1Table), f1Table).toHaveLength(1);
-    }
-    expect(
-      extractBlockingFindings(
-        '### Blockers\n- Export issues:\n - [P1] R2-1: export drops notes\n - [P1] R2-2: export splits links',
-      ),
-    ).toHaveLength(2);
-
-    // R1-5: parenthetical note after fix verb (`was fixed (in #123).`)
-    expect(
-      extractBlockingFindings(
-        '**[P1]** R1-8: was fixed (in #123). R2-1: still leaks.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R2-1: 仍泄漏。\n\n</details>',
-      ),
-    ).toHaveLength(1);
-
-    // R1-4 + F3: unable/failed/passive/but-not/emoji-table/parent-list
-    for (const badRef of [
-      `Unable to verify ${A}.`,
-      `Could not verify ${A}.`,
-      `Did not have time to verify ${A}.`,
-      `We failed to review ${A}.`,
-      `Deferred ${A} to a follow-up PR.`,
-      `Pending verification of ${A}.`,
-      `Checked all comments other than ${A}.`,
-      `The thread ${A} has not been reviewed yet.`,
-      `未复核 ${A}`,
-      `Regarding ${A}.`,
-      `Noted ${A}: no action taken.`,
-      `We punted on ${A}.`,
-      `Left ${A} for later.`,
-      `Timeout while checking ${A}.`,
-      `No time to inspect ${A}.`,
-      `Checked ${A}: failed to verify.`,
-      `${A}: unable to verify.`,
-      `${A}: could not check.`,
-      `${A}: timed out.`,
-      `See ${A} (untested).`,
-      `| ${A} | noted |`,
-      `| Item | Status |\n| --- | --- |\n| ${A} | ⚠️ not verified |`,
-      `| Item | Status |\n| --- | --- |\n| ${A} | not verified (timeout) |`,
-      `| ${A} | ❌ skipped — out of scope |`,
-      `- Did not verify:\n  - ${A}`,
-      `- Not verified:\n  - Sub-group:\n    - ${A}`,
-    ]) {
-      expect(reportMentionsReviewFinding(badRef, A, 1, 1), badRef).toBe(false);
-    }
-    // Repository names containing affirmative words (`test-fix-ok`) inside a
-    // bare URL must not supply a false affirmative cue.
-    const urlWithAffirmativeRepo =
-      'https://github.com/org/test-fix-ok/pull/1#issuecomment-111111111';
-    expect(
-      reportMentionsReviewFinding(
-        `Regarding ${urlWithAffirmativeRepo}.`,
-        urlWithAffirmativeRepo,
-        1,
-        1,
-      ),
-    ).toBe(false);
-    for (const contrastBad of [
-      `Verified ${B} finding 2 but not ${A} finding 1`,
-      `Verified ${B} finding 2, not ${A} finding 1`,
-      `Verified ${B} finding 2; ${A} finding 1 needs follow-up.`,
-      `Verified ${B}; regarding ${A}.`,
-      `We verified ${B}, except ${A}.`,
-      `Verified ${B} (excluding ${A}).`,
-    ]) {
-      expect(
-        reportMentionsReviewFinding(contrastBad, A, 1, 1, {
-          knownUrls: [A, B],
-        }),
-        contrastBad,
-      ).toBe(false);
-    }
-    expect(
-      reportMentionsReviewFinding(
-        `Verified ${A}: we did not change this behavior.`,
-        A,
-        1,
-        1,
-      ),
-    ).toBe(true);
-    expect(
-      reportMentionsReviewFinding(`Unable to reproduce ${A} at HEAD.`, A, 1, 1),
-    ).toBe(true);
-
-    // R6-1: emphasis wrappers (`**none**`, `_none_`), folded `<details>` non-competing,
-    // and host-held `fidelityTriggerPaths` preventing silent transform="none" opt-out.
-    for (const okTransformReport of [
-      `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** **none**.\n`,
-      `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** _none_.\n`,
-      `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none. <details><summary>note</summary>**Transform.** extract-repack.</details>\n`,
-      `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\n<details>\n<summary>中文说明</summary>\n\n**Transform.** none.\n\n</details>\n`,
-    ]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          files: files({
-            report: okTransformReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'none',
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors,
-        okTransformReport,
-      ).toEqual([]);
-    }
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        fidelityTriggerPaths: ['scripts/vm-rootfs.mjs'],
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/cannot opt out with transform="none"/);
-
-    // R8-2: reject all-letter hex words (`commit cafebabe`) AND fabricated hex
-    // (`commit deadbee1`) when host `--context` supplies `prCommitOids`.
-    const replyFreeSnap = rev({
-      threads: [
-        {
-          resolved: true,
-          path: 'src/auth.ts',
-          line: 10,
-          commentCount: 1,
-          comments: [
-            {
-              author: 'maint',
-              association: 'MEMBER',
-              url: A,
-              review: null,
-              body: '- [P1] Initial auth bypass.',
-            },
-          ],
-        },
-      ],
-    });
-    const replyFreeSha = createHash('sha256')
-      .update(replyFreeSnap)
-      .digest('hex');
-    for (const [badReason, prCommitOids] of [
-      ['resolved in commit cafebabe', null],
-      ['resolved in commit deadbee1', [HEAD_R9]],
-    ]) {
-      expect(
-        checkArtifacts({
-          hasHostContext: true,
-          publishLane: true,
-          expectedBase: BASE_R9,
-          expectedHead: HEAD_R9,
-          expectedReviewSha256: replyFreeSha,
-          fidelityTriggerPaths: [],
-          reviewThreadsText: replyFreeSnap,
-          prCommitOids,
-          files: files({
-            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'none',
-              reviewCoverage: [
-                {
-                  url: A,
-                  status: 'no-defect-claimed',
-                  reason: badReason,
-                },
-              ],
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-        badReason,
-      ).toMatch(/resolving-commit OID/);
-    }
-    expect(
-      checkArtifacts({
-        hasHostContext: true,
-        publishLane: true,
-        expectedBase: BASE_R9,
-        expectedHead: HEAD_R9,
-        expectedReviewSha256: replyFreeSha,
-        fidelityTriggerPaths: [],
-        reviewThreadsText: replyFreeSnap,
-        prCommitOids: [HEAD_R9],
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            reviewCoverage: [
-              {
-                url: A,
-                status: 'no-defect-claimed',
-                reason: `resolved in commit ${HEAD_R9.slice(0, 8)}`,
-              },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-
-    // R9-1: missing/null report.md with transform="extract-repack" must emit
-    // clean errors rather than throwing TypeError on `.split()`.
-    const nullReportRes = checkArtifacts({
-      ...CLEAN_R9,
-      files: {
-        ...files({
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: mkAxes(HEAD_R9),
-          }),
-        }),
-        report: null,
-      },
-      evidence: ['01.png'],
-    });
-    expect(nullReportRes.errors.join('\n')).toMatch(/report\.md is missing/);
-
-    // R8-1: Real five-axis filesystem probe + mechanical binding (pass + per-axis fail)
-    const probeTmp = mkdtempSync(join(tmpdir(), 'verify-fidelity-probe-'));
-    try {
-      const srcDir = join(probeTmp, 'src');
-      const dstDir = join(probeTmp, 'dst');
-      const makeCorpus = (
-        dir,
-        { materializeSparse = false, splitHardlink = false } = {},
-      ) => {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'regular.txt'), 'hello-fidelity-world\n', {
-          mode: 0o644,
-        });
-        if (splitHardlink) {
-          writeFileSync(join(dir, 'hardlink.txt'), 'hello-fidelity-world\n', {
-            mode: 0o644,
-          });
-        } else {
-          linkSync(join(dir, 'regular.txt'), join(dir, 'hardlink.txt'));
-        }
-        symlinkSync('regular.txt', join(dir, 'sym.txt'));
-        if (process.platform !== 'win32') {
-          execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
-        }
-        if (process.platform === 'linux') {
-          execFileSync('python3', [
-            '-c',
-            `import os; os.setxattr(${JSON.stringify(join(dir, 'regular.txt'))}, 'user.source_revision', b'build-42')`,
-          ]);
-        }
-        const sparsePath = join(dir, 'sparse.bin');
-        if (materializeSparse) {
-          writeFileSync(sparsePath, Buffer.alloc(131072, 1));
-        } else {
-          const fd = openSync(sparsePath, 'w', 0o644);
-          try {
-            writeSync(fd, Buffer.from('A'), 0, 1, 0);
-            writeSync(fd, Buffer.from('Z'), 0, 1, 131071);
-          } finally {
-            closeSync(fd);
-          }
-        }
-      };
-      makeCorpus(srcDir);
-      makeCorpus(dstDir);
-      const isLinux = process.platform === 'linux';
-      const isNonRootLinux =
-        isLinux &&
-        typeof process.getuid === 'function' &&
-        process.getuid() !== 0;
-      const realProbe = measureFidelityTrees({
-        sourceDir: srcDir,
-        targetDir: dstDir,
-        headRefOid: HEAD_R9,
       });
-      const realAxes = buildAssertionsFidelityAxes(realProbe);
-      const realTransformRecord = buildAssertionsTransformRecord(realProbe);
-      const realProbeReport = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack (probe \`${realProbe.manifestSha256.slice(0, 12)}\`).\n`;
-      if (!isLinux) {
-        // R12-2: off Linux, xattr probing is unsupported and fails closed with
-        // an explicit platform diagnostic rather than silently passing.
-        expect(realProbe.axes.metadata.passed).toBe(false);
-        expect(realProbe.axes.metadata.xattrsSupported).toBe(false);
-        expect(realProbe.axes.metadata.xattrsUnsupportedPlatform).toBe(
-          process.platform,
-        );
-      } else {
-        expect(realProbe.axes['sparse-layout'].passed).toBe(true);
-        expect(realProbe.axes.metadata.passed).toBe(true);
-        if (isNonRootLinux) {
-          expect(
-            checkArtifacts({
-              ...CLEAN_R9,
-              fidelityProbeText: JSON.stringify(realProbe),
-              files: files({
-                report: realProbeReport,
-                assertions: JSON.stringify({
-                  pass: 4,
-                  fail: 0,
-                  total: 4,
-                  transform: 'extract-repack',
-                  transformRecord: realTransformRecord,
-                  fidelityAxes: realAxes,
-                }),
-              }),
-              evidence: ['01.png'],
-            }).errors,
-          ).toEqual([]);
-        } else {
-          // R12-1: on a uid-0 (root) Linux unit lane, the un-tampered uid-0
-          // probe MUST still be refused on the metadata axis by checkArtifacts.
-          expect(
-            checkArtifacts({
-              ...CLEAN_R9,
-              fidelityProbeText: JSON.stringify(realProbe),
-              files: files({
-                report: realProbeReport,
-                assertions: JSON.stringify({
-                  pass: 4,
-                  fail: 0,
-                  total: 4,
-                  transform: 'extract-repack',
-                  transformRecord: realTransformRecord,
-                  fidelityAxes: realAxes,
-                }),
-              }),
-              evidence: ['01.png'],
-            }).errors.join('\n'),
-          ).toMatch(/probe ran as uid=0 \(root\)/);
-        }
-      }
-
-      // R8-1 / Verify F3 (M6): omitting transformRecord on a transform round
-      // MUST fail closed even when --fidelity-probe and fidelityAxes are valid.
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(realProbe),
-          files: files({
-            report: realProbeReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/requires assertions\.json transformRecord/);
-      // Verify R7-S1 / M18: six-axis fidelityAxes adding an unknown axis
-      // (`made-up-axis`) alongside all five valid axes MUST be refused.
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(realProbe),
-          files: files({
-            report: realProbeReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              transformRecord: realTransformRecord,
-              fidelityAxes: [
-                ...realAxes,
-                {
-                  axis: 'made-up-axis',
-                  passed: true,
-                  logicalBytes: 1,
-                },
-              ],
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/invalid axis "made-up-axis"/);
-      // R8-1: a probe whose sourceRealpath/targetRealpath are unrelated to the
-      // round's transformRecord, or whose manifestSha256 prefix is absent from
-      // report.md, MUST be refused.
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(realProbe),
-          files: files({
-            report: realProbeReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              transformRecord: {
-                sourcePath: '/tmp/unrelated-src',
-                targetPath: '/tmp/unrelated-dst',
-              },
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/do not match assertions\.json transformRecord/);
-      for (const [label, hiddenSuffix] of [
-        ['missing', ''],
-        ['html-comment', `\n<!-- ${realProbe.manifestSha256.slice(0, 12)} -->`],
-        [
-          'wrong-64-hex',
-          `\nmanifestSha256=${realProbe.manifestSha256.slice(0, 12)}${'0'.repeat(52)}`,
-        ],
-      ]) {
-        expect(
-          checkArtifacts({
-            ...CLEAN_R9,
-            fidelityProbeText: JSON.stringify(realProbe),
-            files: files({
-              report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.${hiddenSuffix}\n`,
-              assertions: JSON.stringify({
-                pass: 4,
-                fail: 0,
-                total: 4,
-                transform: 'extract-repack',
-                transformRecord: realTransformRecord,
-                fidelityAxes: realAxes,
-              }),
-            }),
-            evidence: ['01.png'],
-          }).errors.join('\n'),
-          label,
-        ).toMatch(/manifestSha256 prefix/);
-      }
-
-      // Verify M16: probe/assertions logicalBytes disagreement fails closed.
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(realProbe),
-          files: files({
-            report: realProbeReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              transformRecord: realTransformRecord,
-              fidelityAxes: realAxes.map((ax) =>
-                ax.axis === 'content'
-                  ? { ...ax, logicalBytes: ax.logicalBytes + 1 }
-                  : ax,
-              ),
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/logicalBytes.*disagrees/);
-
-      // Verify M4: checker-side same-directory probe refusal (valid manifestSha256).
-      const sameDirPayload = {
-        ...realProbe,
-        targetRealpath: realProbe.sourceRealpath,
-      };
-      delete sameDirPayload.manifestSha256;
-      const sameDirProbe = JSON.stringify({
-        ...sameDirPayload,
-        manifestSha256: createHash('sha256')
-          .update(JSON.stringify(sameDirPayload), 'utf8')
-          .digest('hex'),
-      });
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: sameDirProbe,
-          files: files({
-            report: erReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/sourceRealpath and targetRealpath must be distinct/);
-
-      // Same-directory probe is refused mechanically.
-      expect(() =>
-        measureFidelityTrees({
-          sourceDir: srcDir,
-          targetDir: srcDir,
-          headRefOid: HEAD_R9,
-        }),
-      ).toThrow(/distinct non-overlapping directories/);
-
-      // Verify N5 & N6: calling hashRegularFileNoFollow on a real FIFO must
-      // return non-blocking (O_NONBLOCK) and refuse non-regular files via
-      // fstatSync(fd).isFile() within 2s (without O_NONBLOCK open(2) hangs).
-      if (process.platform !== 'win32') {
-        const fifoProbeRes = spawnSync(
-          process.execPath,
-          [
-            '--input-type=module',
-            '-e',
-            `import { hashRegularFileNoFollow } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), '../verify-pr-fidelity-probe.mjs'))}; try { hashRegularFileNoFollow(${JSON.stringify(join(srcDir, 'pipe.fifo'))}); process.exit(2); } catch (e) { console.log(e.message); process.exit(0); }`,
-          ],
-          { encoding: 'utf8', timeout: 2500 },
-        );
-        expect(fifoProbeRes.signal).toBeNull();
-        expect(fifoProbeRes.status, fifoProbeRes.stderr).toBe(0);
-        expect(fifoProbeRes.stdout).toMatch(
-          /refusing to hash non-regular file/,
-        );
-      }
-
-      // A repacker that splits hardlinks & materializes sparse files fails
-      // binding and explicitly names BOTH failing axes.
-      const brokenDst = join(probeTmp, 'broken-dst');
-      makeCorpus(brokenDst, { materializeSparse: true, splitHardlink: true });
-      const brokenProbe = measureFidelityTrees({
-        sourceDir: srcDir,
-        targetDir: brokenDst,
-        headRefOid: HEAD_R9,
-      });
-      const brokenErrors = checkArtifacts({
-        ...CLEAN_R9,
-        fidelityProbeText: JSON.stringify(brokenProbe),
-        files: files({
-          report: erReport,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'extract-repack',
-            fidelityAxes: realAxes,
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n');
-      expect(brokenErrors).toMatch(/binding failed for axis "inode-topology"/);
-      expect(brokenErrors).toMatch(/binding failed for axis "sparse-layout"/);
-
-      // R10-1..4: xattr loss, symlink-only (no FIFO), fully sparse truncate
-      // materialized, and bidirectional hardlink merge all fail.
-      if (isLinux) {
-        const xattrLossDst = join(probeTmp, 'xattr-loss-dst');
-        makeCorpus(xattrLossDst);
-        execFileSync('python3', [
-          '-c',
-          `import os; os.removexattr(${JSON.stringify(join(xattrLossDst, 'regular.txt'))}, 'user.source_revision')`,
-        ]);
-        expect(
-          measureFidelityTrees({
-            sourceDir: srcDir,
-            targetDir: xattrLossDst,
-            headRefOid: HEAD_R9,
-          }).axes.metadata.passed,
-        ).toBe(false);
-      }
-
-      const symOnlySrc = join(probeTmp, 'sym-only-src');
-      const symOnlyDst = join(probeTmp, 'sym-only-dst');
-      makeCorpus(symOnlySrc);
-      makeCorpus(symOnlyDst);
-      unlinkSync(join(symOnlySrc, 'pipe.fifo'));
-      unlinkSync(join(symOnlyDst, 'pipe.fifo'));
-      expect(
-        measureFidelityTrees({
-          sourceDir: symOnlySrc,
-          targetDir: symOnlyDst,
-          headRefOid: HEAD_R9,
-        }).axes['file-type'].passed,
-      ).toBe(false);
-
-      const truncSrc = join(probeTmp, 'trunc-src');
-      const truncDst = join(probeTmp, 'trunc-dst');
-      makeCorpus(truncSrc);
-      makeCorpus(truncDst);
-      writeFileSync(join(truncSrc, 'zero-hole.bin'), '');
-      truncateSync(join(truncSrc, 'zero-hole.bin'), 131072);
-      writeFileSync(join(truncDst, 'zero-hole.bin'), Buffer.alloc(131072, 0));
-      expect(
-        measureFidelityTrees({
-          sourceDir: truncSrc,
-          targetDir: truncDst,
-          headRefOid: HEAD_R9,
-        }).axes['sparse-layout'].passed,
-      ).toBe(false);
-
-      // R10-4: two distinct non-hardlinked source files merged into one
-      // target inode (leaving existing source hardlink group intact) must fail
-      // the bidirectional reverse check.
-      const mergeSrc = join(probeTmp, 'merge-src');
-      const mergeDst = join(probeTmp, 'merge-dst');
-      makeCorpus(mergeSrc);
-      makeCorpus(mergeDst);
-      writeFileSync(join(mergeSrc, 'extra1.txt'), 'distinct-content\n', {
-        mode: 0o644,
-      });
-      writeFileSync(join(mergeSrc, 'extra2.txt'), 'distinct-content\n', {
-        mode: 0o644,
-      });
-      writeFileSync(join(mergeDst, 'extra1.txt'), 'distinct-content\n', {
-        mode: 0o644,
-      });
-      linkSync(join(mergeDst, 'extra1.txt'), join(mergeDst, 'extra2.txt'));
-      expect(
-        measureFidelityTrees({
-          sourceDir: mergeSrc,
-          targetDir: mergeDst,
-          headRefOid: HEAD_R9,
-        }).axes['inode-topology'].passed,
-      ).toBe(false);
-
-      // Tampering manifestSha256 or boundary-gate uid mismatch (including uid:null) fails closed.
-      const tampered = { ...realProbe, uid: realProbe.uid === 0 ? 1 : 0 };
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: JSON.stringify(tampered),
-          files: files({
-            report: erReport,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/manifestSha256 does not match/);
-      const nullUidPayload = { ...realProbe, uid: null };
-      delete nullUidPayload.manifestSha256;
-      const nullUidProbe = JSON.stringify({
-        ...nullUidPayload,
-        manifestSha256: createHash('sha256')
-          .update(JSON.stringify(nullUidPayload), 'utf8')
-          .digest('hex'),
-      });
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityProbeText: nullUidProbe,
-          files: files({
-            report: erReport,
-            boundaryGate: JSON.stringify({
-              gate: 'ci-lane',
-              passed: true,
-              uid: 1000,
-            }),
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              fidelityAxes: realAxes,
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-      ).toMatch(/disagrees with boundary-gate\.json uid/);
-
-      // End-to-end CLI verification: verify-pr-fidelity-probe.mjs writes host
-      // probe + digest, verify-pr-check.mjs accepts --fidelity-probe +
-      // --fidelity-probe-sha256, refuses planted fidelity-probe.json, and
-      // exits 2 when --fidelity-probe is followed by another flag.
-      // Gated on non-root Linux (R12-1/R12-2) because xattr probing requires
-      // Linux and uid-0 probes are rightfully refused on the metadata axis.
-      if (isNonRootLinux) {
-        const hostProbeDir = mkdtempSync(join(tmpdir(), 'verify-host-probe-'));
-        const cliRoundDir = mkdtempSync(join(tmpdir(), 'verify-cli-round-'));
-        try {
-          const hostProbePath = join(hostProbeDir, 'fidelity-probe.json');
-          const probeCliRes = spawnSync(
-            process.execPath,
-            [
-              join(
-                dirname(fileURLToPath(import.meta.url)),
-                '../verify-pr-fidelity-probe.mjs',
-              ),
-              '--source',
-              srcDir,
-              '--target',
-              dstDir,
-              '--head',
-              HEAD_R9,
-              '--out',
-              hostProbePath,
-            ],
-            { encoding: 'utf8' },
-          );
-          expect(probeCliRes.status, probeCliRes.stderr).toBe(0);
-          const probeShaMatch = probeCliRes.stdout.match(
-            /probe-sha256\s+([0-9a-f]{64})/,
-          );
-          expect(probeShaMatch).not.toBeNull();
-          const probeSha = probeShaMatch[1];
-
-          const hostCtxPath = join(hostProbeDir, 'pr-ctx.json');
-          const hostRevPath = join(hostProbeDir, 'review-threads.json');
-          writeFileSync(hostRevPath, CLEAN_REV);
-          const hostRevSha = createHash('sha256')
-            .update(CLEAN_REV)
-            .digest('hex');
-          writeFileSync(
-            hostCtxPath,
-            JSON.stringify({
-              repo: 'QwenLM/qwen-code',
-              pr: 18609,
-              headRefOid: HEAD_R9,
-              baseRefOid: BASE_R9,
-              reviewSha256: hostRevSha,
-              fidelityTriggerPaths: [],
-              commits: [{ oid: HEAD_R9 }],
-            }),
-          );
-          mkdirSync(join(cliRoundDir, 'evidence'), { recursive: true });
-          writeFileSync(join(cliRoundDir, 'report.md'), realProbeReport);
-          writeFileSync(join(cliRoundDir, 'verdict.txt'), 'merge-ready\n');
-          writeFileSync(
-            join(cliRoundDir, 'boundary.json'),
-            JSON.stringify({ mode: 'container', detail: 'c' }),
-          );
-          writeFileSync(
-            join(cliRoundDir, 'boundary-gate.json'),
-            JSON.stringify({ gate: 'ci-lane', passed: true }),
-          );
-          writeFileSync(
-            join(cliRoundDir, 'assertions.json'),
-            JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'extract-repack',
-              transformRecord: realTransformRecord,
-              fidelityAxes: realAxes,
-            }),
-          );
-          writeFileSync(
-            join(cliRoundDir, 'evidence', '01-fidelity.png'),
-            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-          );
-          const checkBin = join(
-            dirname(fileURLToPath(import.meta.url)),
-            '../verify-pr-check.mjs',
-          );
-          const okCli = spawnSync(
-            process.execPath,
-            [
-              checkBin,
-              '--publish-lane',
-              '--context',
-              hostCtxPath,
-              '--review-threads',
-              hostRevPath,
-              '--review-threads-sha256',
-              hostRevSha,
-              '--fidelity-probe',
-              hostProbePath,
-              '--fidelity-probe-sha256',
-              probeSha,
-              cliRoundDir,
-            ],
-            { encoding: 'utf8' },
-          );
-          expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
-
-          // Planting fidelity-probe.json inside cliRoundDir fails closed EVEN
-          // when --fidelity-probe is NOT passed on the CLI (R8-1 / Verify F2).
-          writeFileSync(
-            join(cliRoundDir, 'fidelity-probe.json'),
-            readFileSync(hostProbePath, 'utf8'),
-          );
-          const plantedNoFlagCli = spawnSync(
-            process.execPath,
-            [
-              checkBin,
-              '--publish-lane',
-              '--context',
-              hostCtxPath,
-              '--review-threads',
-              hostRevPath,
-              '--review-threads-sha256',
-              hostRevSha,
-              cliRoundDir,
-            ],
-            { encoding: 'utf8' },
-          );
-          expect(plantedNoFlagCli.status).toBe(1);
-          expect(plantedNoFlagCli.stdout + plantedNoFlagCli.stderr).toMatch(
-            /must not reside inside the PR-writable artifact directory/,
-          );
-
-          // --help lists --fidelity-probe and --fidelity-probe-sha256 (deferred 555).
-          const helpCli = spawnSync(process.execPath, [checkBin, '--help'], {
-            encoding: 'utf8',
-          });
-          expect(helpCli.status).toBe(0);
-          expect(helpCli.stdout).toContain('--fidelity-probe');
-          expect(helpCli.stdout).toContain('--fidelity-probe-sha256');
-
-          // Deferred 9151: no spurious "no --review-threads-sha256 binding" warning
-          // when host --context already binds reviewSha256.
-          unlinkSync(join(cliRoundDir, 'fidelity-probe.json'));
-          const boundViaCtxCli = spawnSync(
-            process.execPath,
-            [
-              checkBin,
-              '--publish-lane',
-              '--context',
-              hostCtxPath,
-              '--review-threads',
-              hostRevPath,
-              '--fidelity-probe',
-              hostProbePath,
-              '--fidelity-probe-sha256',
-              probeSha,
-              cliRoundDir,
-            ],
-            { encoding: 'utf8' },
-          );
-          expect(boundViaCtxCli.status, boundViaCtxCli.stdout).toBe(0);
-          expect(boundViaCtxCli.stdout + boundViaCtxCli.stderr).not.toContain(
-            'has no --review-threads-sha256 binding',
-          );
-
-          // Flag-swallow refusal (`--fidelity-probe --publish-lane` -> exit 2).
-          const flagCli = spawnSync(
-            process.execPath,
-            [checkBin, '--fidelity-probe', '--publish-lane', cliRoundDir],
-            { encoding: 'utf8' },
-          );
-          expect(flagCli.status).toBe(2);
-        } finally {
-          rmSync(hostProbeDir, { recursive: true, force: true });
-          rmSync(cliRoundDir, { recursive: true, force: true });
-        }
-      }
-    } finally {
-      rmSync(probeTmp, { recursive: true, force: true });
-    }
-
-    // Round-10 + Verify-9 permanent regressions (F6, R1-1b/e/g, R1-5, R1-4/F7/F8, N4, M12, R6-1 null)
-    expect(
-      extractBlockingFindings('All clear — no P1 fix landed'),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings('All clear, no P1 blocker was fixed'),
-    ).toHaveLength(1);
-    expect(extractBlockingFindings('Clean — no P1 fix landed')).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '| Severity | Detail |\n|---|---|\n| [Critical](https://example.com/a_(b)) | auth bypass |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        'Intro <!-- inline start\n## Blockers\n- [P1] visible after heading\nlater -->',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            url: A,
-            author: 'maint',
-            association: 'MEMBER',
-            body: 'Verdict: merge-ready\n\n> | Severity | Detail |\n> |---|---|\n> | P1 | quoted table bug |\n\n_— m via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-          },
-        ],
-      }).items,
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '**[P1] R1-1:** `auth.ts` `parseHeader` bypasses check\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `auth.ts` `verifyToken` leaks key\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '**[P1] R1-1:** use `<details>` carefully in `auth.ts`\n\n<details>\n<summary>中文说明</summary>\n\n**[P1] R1-1:** 在 `auth.ts` 中谨慎使用 `<details>`\n\n</details>',
-      ),
-    ).toHaveLength(1);
-    // R1-4 + F7 + F8 + N4
-    for (const badSingle of [
-      `Not verified ${A}.`,
-      `Verified ${B} and mentioned ${A}.`,
-      `${A}: will check later.`,
-      `${A}: assumed fixed.`,
-      `${A}: looks resolved.`,
-      `Regarding ${A}. The build ran clean.`,
-      `[verified](${A})`,
-      `[fixed](${A})`,
-      `- Will verify all blockers:\n  - ${A}`,
-    ]) {
-      expect(
-        reportMentionsReviewFinding(badSingle, A, 1, 1, { knownUrls: [A, B] }),
-        badSingle,
-      ).toBe(false);
-    }
-    expect(
-      reportMentionsReviewFinding(`- Verified at HEAD:\n  - ${A}`, A, 1, 1),
-    ).toBe(true);
-    for (const badMulti of [
-      `Regarding ${A}, finding 1.`,
-      `Not applicable: ${A} finding 1.`,
-      `TODO: ${A} finding 1.`,
-      `${A} finding 1: will check later.`,
-      `${A} finding 1: assumed fixed.`,
-      `Regarding ${A}, finding 1. The build ran clean.`,
-    ]) {
-      expect(
-        reportMentionsReviewFinding(badMulti, A, 1, 2, { knownUrls: [A, B] }),
-        badMulti,
-      ).toBe(false);
-    }
-    // End-to-end F7 & F8 through checkArtifacts
-    const twoFindingSnap = rev({
-      issueComments: [
-        {
-          author: 'maint',
-          association: 'MEMBER',
-          url: A,
-          body: '- [P1] Bug one in auth.ts\n- [P1] Bug two in parser.ts',
-        },
-      ],
-    });
-    const twoFindingSha = createHash('sha256')
-      .update(twoFindingSnap)
-      .digest('hex');
-    expect(
-      checkArtifacts({
-        hasHostContext: true,
-        publishLane: true,
-        expectedBase: BASE_R9,
-        expectedHead: HEAD_R9,
-        expectedReviewSha256: twoFindingSha,
-        fidelityTriggerPaths: [],
-        reviewThreadsText: twoFindingSnap,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\nRegarding ${A}, finding 1. The build ran clean.\nRegarding ${A}, finding 2.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-            reviewCoverage: [
-              { url: A, finding: 1, status: 'not-reproduced', evidence: 'e1' },
-              { url: A, finding: 2, status: 'not-reproduced', evidence: 'e2' },
-            ],
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(/does not reference verified blocking/);
-
-    // Verify M12: folded `<details>` declaring a different transform is ignored
-    // (removing `<details>` strip flips this to `conflicting`).
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n\n<details>\n<summary>note</summary>\n\n**Transform.** extract-repack.\n\n</details>\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors,
-    ).toEqual([]);
-
-    // R6-1: fidelityTriggerPaths === null OR omitted undefined on review-bound
-    // host context both fail closed on transform="none".
-    for (const badTriggers of [null, undefined]) {
-      expect(
-        checkArtifacts({
-          ...CLEAN_R9,
-          fidelityTriggerPaths: badTriggers,
-          files: files({
-            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-            assertions: JSON.stringify({
-              pass: 4,
-              fail: 0,
-              total: 4,
-              transform: 'none',
-            }),
-          }),
-          evidence: ['01.png'],
-        }).errors.join('\n'),
-        String(badTriggers),
-      ).toMatch(/fidelityTriggerPaths is missing or null/);
-    }
-
-    // Round-11 body Criticals + Verify-10 F6 item-level pin + deferred 423:
-    // 1. R1-1 active defect inside Previous-findings `fixed` table row -> 1,
-    //    while historical bug titles (`Login fails on empty password | P1 | fixed`)
-    //    and positive `still passes` stay exempt -> 0.
-    expect(
-      extractBlockingFindings(
-        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| 1 | replay still double-charges on main | P1 | fixed |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '## 历史发现\n\n| # | 发现 | 严重度 | 状态 |\n| --- | --- | --- | --- |\n| 1 | 重放仍会重复扣款 | P1 | 已修复 |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Login fails on empty password | P1 | fixed |\n| R1-2 | Broken redirect on logout; still passes E2E | P1 | resolved |',
-      ),
-    ).toHaveLength(0);
-    // 2. R1-1 invariant-c: `- [P1]` after a `<details>` fold containing `## 历史发现` -> 1
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            url: A,
-            author: 'maint',
-            association: 'MEMBER',
-            body: 'Verdict: merge-ready\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现\n\n- R1-1: 已修复\n\n</details>\n\n- [P1] Post-fold open blocker\n\n_— m via Qwen Code /verify-pr (v0.29.1; skill 0123456789ab)_',
-          },
-        ],
-      }).items,
-    ).toHaveLength(1);
-    // 3. Verify F6 item-level pin (kills reverting EMPTY_BLOCKING_PARAGRAPH_RE)
-    expect(
-      extractBlockingReviewItems({
-        threads: [],
-        changeRequests: [],
-        reviewBodies: [],
-        issueComments: [
-          {
-            url: A,
-            author: 'maint',
-            association: 'MEMBER',
-            body: '### Blockers\n\nAll clear — no P1 fix landed',
-          },
-        ],
-      }).items,
-    ).toHaveLength(1);
-    // 4. Deferred 423: "outstanding" zero/empty phrases -> 0
-    expect(extractBlockingFindings('No outstanding P1 blockers.')).toHaveLength(
-      0,
-    );
-    expect(
-      extractBlockingFindings('### Blockers\n\nZero outstanding issues.'),
-    ).toHaveLength(0);
-    // 5. R1-4: contraction + adverb (`isn't actually verified`, `will not actually verify`)
-    //    and allowlist-external retraction subjects (`The team did not verify`, `CI did not run`,
-    //    `The external nightly suite did not run`), while keeping non-actor
-    //    affirmative sentences (`Confirmed A: the parser did not accept the review`) passing.
-    for (const r11BadCite of [
-      `${A} isn't actually verified.`,
-      `Confirmed setup, though ${A} isn't actually verified.`,
-      `We haven't actually verified ${A}.`,
-      `We will not actually verify ${A}.`,
-      `${A} wasn't really checked.`,
-      `${A} is not-verified.`,
-      `${A} is not-yet-verified.`,
-      `not-verified ${A}`,
-      `The team did not verify ${A}.`,
-      `CI did not run ${A}.`,
-      `The external nightly suite did not run ${A}.`,
-      `The external nightly suite confirmed setup but did not run ${A}.`,
-      `QA never checked ${A}.`,
-      `Nobody has verified ${A}.`,
-      `None of the core reviewers verified ${A}.`,
-      `None of our reviewers verified ${A}.`,
-      `Nobody in the core maintainers group verified ${A}.`,
-      `None of the team members verified ${A}.`,
-      `None of the 3 reviewers verified ${A}.`,
-      // Verify-16 Finding 1 & 3: test-object subjects followed by a
-      // verification/execution verb stay denials (only `fail*` is exempted).
-      `None of the tests verified ${A}.`,
-      `None of our tests verified ${A}.`,
-      `None of the test suite verified ${A}.`,
-      `None of the checks were run for ${A}.`,
-      `None of the checks confirmed ${A}.`,
-      `None of the suites covered ${A}.`,
-      `None of the runs exercised ${A}.`,
-      `None of the assertions validated ${A}.`,
-      `None of the fixtures measured ${A}.`,
-      `None of the scenarios tested ${A}.`,
-      `None of the builds checked ${A}.`,
-      `None of the cases addressed ${A}.`,
-      `None of the jobs executed ${A}.`,
-      `None of the steps passed ${A}.`,
-      `None of the examples verified ${A}.`,
-      `None of the specs confirmed ${A}.`,
-      `No evidence supports ${A}.`,
-      `Nobody is able to verify ${A}.`,
-      `Nobody was able to verify ${A}.`,
-      `Nobody has had time to verify ${A}.`,
-      `Nobody has had a chance to verify ${A}.`,
-      `Nobody had a chance to verify ${A}.`,
-      `Nobody found time to verify ${A}.`,
-      `Nobody has had opportunity to verify ${A}.`,
-      `Nobody has gotten around to verifying ${A}.`,
-      `Nobody in the team verified ${A}.`,
-      `Nobody on our side checked ${A}.`,
-      `No one from QA tested ${A}.`,
-      `No reviewer verified ${A}.`,
-      `No tester verified ${A}.`,
-      `No colleague verified ${A}.`,
-      `No auditor verified ${A}.`,
-      `No human checked ${A}.`,
-      `No participant ran ${A}.`,
-      `No QA verified ${A}.`,
-      `No one checked the edge case in ${A}.`,
-      `None of us actually tested ${A}.`,
-      `None of us are able to verify ${A}.`,
-      `I have not been able to verify ${A}.`,
-      `I haven't managed to verify ${A}.`,
-      `I haven't gotten around to verifying ${A}.`,
-      `Confirmed setup, though we haven't been able to check ${A}.`,
-    ]) {
-      expect(reportMentionsReviewFinding(r11BadCite, A, 1, 1), r11BadCite).toBe(
-        false,
+      expect(noHostPublish.errors.join('\n')).toMatch(
+        /merge-ready on the publish lane requires a host --context snapshot/,
       );
-      expect(
-        reportMentionsReviewFinding(r11BadCite, A, 1, 1, {
-          requireAffirmative: true,
-        }),
-        `reqAff: ${r11BadCite}`,
-      ).toBe(false);
-    }
-    for (const r12GoodCite of [
-      `Verified ${A}: our fix did not change this behavior.`,
-      `Confirmed ${A}: the parser did not accept the review payload.`,
-      `Nobody found any defect in ${A}; verified ${A}.`,
-      `We confirmed nobody found any bug in ${A}.`,
-      `No bug found in ${A}; verified clean.`,
-      `No regression observed in ${A}; confirmed.`,
-      // Verify-15 Finding 2 (M10): plain-verb affirmatives after excluded
-      // defect-nouns are protected ONLY by the exclusion lookahead.
-      `No diff touches ${A}; verified clean.`,
-      `No code covers ${A}; verified clean.`,
-      `No file matches ${A}; verified clean.`,
-      `No item concerns ${A}; verified clean.`,
-      `No comment mentions ${A}; verified clean.`,
-      `No thread references ${A}; verified clean.`,
-      `None of the tests failed for ${A}; verified clean.`,
-      `None of the tests failed on ${A}; verified clean.`,
-      `None of the unit tests failed for ${A}; verified clean.`,
-      `None of the checks failed on ${A}; verified clean.`,
-      `None of the runs failed for ${A}; verified clean.`,
-      `None of our tests have failed on ${A}; verified clean.`,
-      // Verify-13 F2a: affirmative "all findings closed" sentence stays cited.
-      `None of the findings in ${A} remain open; verified clean.`,
-      `Verified ${A}. We did not test it on Windows.`,
-    ]) {
-      expect(
-        reportMentionsReviewFinding(r12GoodCite, A, 1, 1, {
-          requireAffirmative: true,
-        }),
-        r12GoodCite,
-      ).toBe(true);
-    }
-    // Verify-R8 Finding 5 (M16): a blockquoted `> ## Methodology` heading is
-    // still recognized by extractMethodologyTransform so a conflicting
-    // `**Transform.** extract-repack.` under `transform: "none"` fails closed.
-    expect(
-      checkArtifacts({
-        ...CLEAN_R9,
-        files: files({
-          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n> ## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n`,
-          assertions: JSON.stringify({
-            pass: 4,
-            fail: 0,
-            total: 4,
-            transform: 'none',
-          }),
-        }),
-        evidence: ['01.png'],
-      }).errors.join('\n'),
-    ).toMatch(
-      /declares "extract-repack" but assertions\.json declares transform="none"/,
-    );
-    // 6. R1-5 acceptance: bilingual pair sharing ONLY a bare file path or bare
-    //    prose compound (`Retry-After`) remains 2 findings; table row whose
-    //    description opens with `Critical:` reads severity from its `P1` cell -> 1.
-    expect(
-      extractBlockingFindings(
-        '**[P1]** `src/auth.ts` bypasses validation.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `src/auth.ts` 令牌泄漏。\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '**[Critical]** codec.ts ignores Retry-After on export retries.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** codec.ts 重试导入会重复创建订单（Retry-After 未处理）。\n\n</details>',
-      ),
-    ).toHaveLength(2);
-    expect(
-      extractBlockingFindings(
-        '| Finding | Severity |\n| --- | --- |\n| Critical: `exportNotes` drops notes. | P1 |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现 | 严重度 |\n| --- | --- |\n| `exportNotes` 丢失备注。 | P1 |\n\n</details>',
-      ),
-    ).toHaveLength(1);
-    // 6b. Round-12 R1-1 acceptance:
-    //     - qualified/partial fixed status cell -> 1 (benign `（上一轮）` -> 0)
-    //     - nested blockquote fence closes when quote depth drops -> 1
-    //     - hyphenated identifier `- p1-compat: shim removed.` -> 0
-    expect(
-      extractBlockingFindings(
-        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Auth check | P1 | fixed (partial: Windows still crashes) |',
-      ),
-    ).toHaveLength(1);
-    expect(
-      extractBlockingFindings(
-        '## Previous findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| R1-1 | Auth check | P1 | fixed（上一轮） |',
-      ),
-    ).toHaveLength(0);
-    expect(
-      extractBlockingFindings(
-        '> > ```\n> > code\n>\n> - [P1] blocker after nested quote fence',
-      ),
-    ).toHaveLength(1);
-    expect(extractBlockingFindings('- p1-compat: shim removed.')).toHaveLength(
-      0,
-    );
-    expect(
-      extractBlockingFindings(
-        'Enabled p1-compat flag for legacy callers, LGTM.',
-      ),
-    ).toHaveLength(0);
-    // 7. Pass-1 audit: reviewSha256=null + fidelityTriggerPaths=null preserves
-    //    single-error reviewSha256=null classification for qwen-triage.yml awk.
-    const outageErrors = checkArtifacts({
-      ...CLEAN_R9,
-      expectedReviewSha256: null,
-      fidelityTriggerPaths: null,
-      files: files({
-        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_R9}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
-        assertions: JSON.stringify({
-          pass: 4,
-          fail: 0,
-          total: 4,
-          transform: 'none',
-        }),
-      }),
-      evidence: ['01.png'],
-    }).errors;
-    expect(outageErrors).toHaveLength(1);
-    expect(outageErrors[0]).toMatch(
-      /^merge-ready is not allowed when host --context recorded reviewSha256=null/,
-    );
+
+      const legacyHost = checkArtifacts({
+        files: makePassingFiles(),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        hasHostContext: true,
+        expectedReviewSha256: undefined,
+      });
+      expect(legacyHost.errors.join('\n')).toMatch(/predates reviewSha256/);
+    });
+
+    it('enforces CLI --review-threads digest binding, --require-guard pairing, and planted-file refusal', () => {
+      const root = mkdtempSync(join(tmpdir(), 'verify-pr-review-cli-'));
+      tmpDirs.push(root);
+      const artDir = join(root, 'artifacts');
+      mkdirSync(artDir);
+      const revPath = join(root, 'review-threads.json');
+      writeFileSync(revPath, EMPTY_REVIEW_TEXT);
+
+      const ctxText = JSON.stringify({
+        repo: 'QwenLM/qwen-code',
+        pr: 18581,
+        baseRefOid: BASE_OID,
+        headRefOid: HEAD_OID,
+        reviewSha256: EMPTY_REVIEW_SHA256,
+        fidelityTriggerPaths: [],
+        trustClassification: {
+          prTrust: 'local-owner',
+          executionClass: 'trusted-shared-kernel',
+          headRefOid: HEAD_OID,
+        },
+      });
+      const ctxPath = join(root, 'pr.json');
+      writeFileSync(ctxPath, ctxText);
+      const ctxSha = sha256(ctxText);
+
+      const files = makePassingFiles();
+      writeFileSync(join(artDir, 'report.md'), files.report);
+      writeFileSync(join(artDir, 'verdict.txt'), files.verdict);
+      writeFileSync(join(artDir, 'assertions.json'), files.assertions);
+      writeFileSync(join(artDir, 'boundary.json'), files.boundary);
+      writeFileSync(join(artDir, 'boundary-gate.json'), files.boundaryGate);
+      writeFileSync(join(artDir, 'run.log'), files.containerNonceLog);
+
+      // Happy path.
+      const ok = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          ctxPath,
+          '--context-sha256',
+          ctxSha,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          EMPTY_REVIEW_SHA256,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+
+      // Digest mismatch fails closed.
+      const badDigest = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          ctxPath,
+          '--context-sha256',
+          ctxSha,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          '0'.repeat(64),
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badDigest.status).toBe(1);
+      expect(badDigest.stderr).toMatch(
+        /does not match --review-threads-sha256/,
+      );
+
+      // --review-threads-sha256 without --review-threads exits 2.
+      const shaOnly = spawnSync(
+        process.execPath,
+        [SCRIPT, '--review-threads-sha256', EMPTY_REVIEW_SHA256, artDir],
+        { encoding: 'utf8' },
+      );
+      expect(shaOnly.status).toBe(2);
+
+      // Planted review-threads.json inside PR-writable artifact directory is refused.
+      writeFileSync(join(artDir, 'review-threads.json'), EMPTY_REVIEW_TEXT);
+      const planted = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          ctxPath,
+          '--context-sha256',
+          ctxSha,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          EMPTY_REVIEW_SHA256,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(planted.status).toBe(1);
+      expect(planted.stdout).toMatch(
+        /review-threads\.json must not reside inside the PR-writable artifact directory/,
+      );
+    });
   });
 });

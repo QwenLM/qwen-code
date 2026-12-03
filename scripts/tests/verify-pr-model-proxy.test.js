@@ -10814,14 +10814,9 @@ describe('local container recipe pins', () => {
     expect(flat).toContain(
       '`prepare` binds the review snapshot via `reviewSha256` inside the host `pr.json` snapshot',
     );
-    expect(flat).toContain(
-      'optional positive integer `finding` (1-based index per extracted blocking block or table row whenever one comment yields multiple blocking items)',
-    );
+    expect(flat).toContain('keyed 1-to-1 by canonical GitHub URL');
     expect(flat).toContain(
       'in both `report.md` and `comment.md` (when present) when marked `not-reproduced`',
-    );
-    expect(flat).toContain(
-      'plus the explicit finding number (for example `finding 2` or `第 2 项`',
     );
   });
 });
