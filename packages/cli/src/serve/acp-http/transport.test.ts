@@ -8547,35 +8547,45 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     await new Promise<void>((r) => srv.close(() => r()));
   });
 
-  it('session/cancel aborts the in-flight prompt and calls the bridge', async () => {
-    let promptSignal: AbortSignal | undefined;
-    bridge.promptBehavior = async (_s, _q, signal) => {
-      promptSignal = signal;
-      await new Promise((r) => setTimeout(r, 300));
-      return { stopReason: 'cancelled' };
-    };
-    const connId = await initialize();
-    await newSession(connId);
-    const sess = await openStream(connId, 'sess-1');
-    await new Promise((r) => setTimeout(r, 40));
-    await post(connId, {
-      jsonrpc: '2.0',
-      id: 50,
-      method: 'session/prompt',
-      params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'hi' }] },
-    });
-    await new Promise((r) => setTimeout(r, 40));
-    await post(connId, {
-      jsonrpc: '2.0',
-      id: 51,
-      method: 'session/cancel',
-      params: { sessionId: 'sess-1' },
-    });
-    await new Promise((r) => setTimeout(r, 40));
-    expect(promptSignal?.aborted).toBe(true);
-    expect(bridge.cancelled).toContain('sess-1');
-    await sess.body?.cancel();
-  });
+  it.each([
+    { meta: undefined, reason: 'qwen:user-cancel' },
+    {
+      meta: { 'qwen.cancelReason': 'interrupted' },
+      reason: 'qwen:prompt-interrupted',
+    },
+  ])(
+    'session/cancel aborts the in-flight prompt with $reason and calls the bridge',
+    async ({ meta, reason }) => {
+      let promptSignal: AbortSignal | undefined;
+      bridge.promptBehavior = async (_s, _q, signal) => {
+        promptSignal = signal;
+        await new Promise((r) => setTimeout(r, 300));
+        return { stopReason: 'cancelled' };
+      };
+      const connId = await initialize();
+      await newSession(connId);
+      const sess = await openStream(connId, 'sess-1');
+      await new Promise((r) => setTimeout(r, 40));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 50,
+        method: 'session/prompt',
+        params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'hi' }] },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 51,
+        method: 'session/cancel',
+        params: { sessionId: 'sess-1', _meta: meta },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(promptSignal?.aborted).toBe(true);
+      expect(promptSignal?.reason).toBe(reason);
+      expect(bridge.cancelled).toContain('sess-1');
+      await sess.body?.cancel();
+    },
+  );
 
   it('session/new rejects bad cwd (non-string + relative) → INVALID_PARAMS', async () => {
     const connId = await initialize();
