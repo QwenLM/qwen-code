@@ -77,6 +77,8 @@ class HarnessWorkPollTest {
         demand = listener.getValue();
         when(harness.acceptsWorkPullClaims("pod-b", "boot-b")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-b", "boot-b")).thenReturn(true);
+        when(harness.servesClaim(any(), any())).thenReturn(true);
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(true);
     }
 
     @AfterEach
@@ -218,6 +220,22 @@ class HarnessWorkPollTest {
         // Well before the waiter's own 5-second recheck.
         assertThat(pending.get(3, TimeUnit.SECONDS).requests()).extracting(HarnessWorkPoll.RequestItem::requestId)
                 .containsExactly("prep-2");
+    }
+
+    @Test
+    void aPollerWithoutNegotiatedPackagePreparationReceivesNoSessionFreeWork() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        when(objects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://bucket.example/object"));
+        work.usePackagePreparationLinks(objects);
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(false);
+        when(requests.deliverUnaddressed("boot-b", 2)).thenReturn(List.of(preparation("prep-4")));
+
+        assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        verify(requests, never()).deliverUnaddressed(anyString(), anyInt());
+
+        when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(true);
+        assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("prep-4");
     }
 
     @Test
@@ -459,6 +477,37 @@ class HarnessWorkPollTest {
         assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "closing", 3, 99, null));
         verify(harness, never()).claimLoad(any(), any(), any());
         verify(placements, never()).claim(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aPollerSkipsEachSessionItDoesNotServeAndClaimsTheNext() throws Exception {
+        var fresh = new Placement("t", "fresh", "ws", null, null, 0, "UNASSIGNED");
+        var released = placement("released", 2);
+        var closing = placement("closing", 2);
+        var unchecked = placement("unchecked", 2);
+        var served = new Placement("t", "served", "ws", null, null, 0, "UNASSIGNED");
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 2);
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(new Candidate(fresh, false),
+                new Candidate(released, true), new Candidate(closing, false, lifecycle),
+                new Candidate(unchecked, false), new Candidate(served, false)));
+        when(harness.servesClaim(new Placement("t", "fresh", "ws", "pod-b", "boot-b", 1, "ACTIVE"), null))
+                .thenReturn(false);
+        when(harness.servesClaim(new Placement("t", "released", "ws", "pod-b", "boot-b", 3, "ACTIVE"), null))
+                .thenReturn(false);
+        when(harness.servesClaim(new Placement("t", "closing", "ws", "pod-b", "boot-b", 3, "ACTIVE"), lifecycle))
+                .thenReturn(false);
+        when(harness.servesClaim(new Placement("t", "unchecked", "ws", "pod-b", "boot-b", 3, "ACTIVE"), null))
+                .thenThrow(new IllegalStateException("store unavailable"));
+        when(placements.claim("t", "served", served, "pod-b", "boot-b")).thenReturn(
+                new Claim(new Placement("t", "served", "ws", "pod-b", "boot-b", 1, "ACTIVE"), 99, false));
+
+        var reply = work.poll("test-token", poll(1, 0)).get(5, TimeUnit.SECONDS);
+
+        assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "served", 1, 99, null));
+        verify(placements).claim(any(), any(), any(), any(), any());
+        verify(placements, never()).claimForLifecycle(any(), any(), any(), any());
+        verify(harness, never()).claimLoad(any(), any(), any());
     }
 
     @Test

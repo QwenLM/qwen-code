@@ -1759,6 +1759,8 @@ export async function loadCliConfig(
    * approval stays accurate for them.
    */
   projectHooksApprovalProvider?: () => ProjectHooksApproval | undefined,
+  /** The path already loaded by the caller, before startup may change cwd. */
+  userSettingsPath?: string,
 ): Promise<Config> {
   const modelConfiguration = hostPolicy?.modelConfiguration;
   if (modelConfiguration) {
@@ -2665,6 +2667,7 @@ export async function loadCliConfig(
     hostPolicy?.readGeneratedUiStartupSetting;
   const configParams: ConfigParameters = {
     sessionId,
+    userSettingsPath,
     modelPreferences,
     workspaceModelPreferences:
       modelPreferences !== undefined && hostPolicy?.workspaceModelPreferences,
