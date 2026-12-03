@@ -1384,6 +1384,43 @@ describe('convertGeminiContentsToResponsesInput', () => {
     ]);
   });
 
+  it.each([
+    [
+      { inlineData: { mimeType: 'image/heic', data: 'AAA' } },
+      '[Unsupported tool-result media type: image/heic]',
+    ],
+    [
+      {
+        fileData: { mimeType: 'image/heic', fileUri: 'https://example.com/a' },
+      },
+      '[Unsupported tool-result file reference: image/heic]',
+    ],
+  ])(
+    'keeps an unsupported attachment disclosure off later media',
+    (part, notice) => {
+      const disclosure = '【媒体降质】shot.heic：原 4096px → 768px';
+      expect(
+        inputOf(
+          toolResponse({ output: 'Loaded files' }, [
+            { text: disclosure },
+            part,
+            png(),
+          ] as FunctionResponsePart[]),
+        ),
+      ).toEqual([
+        outItem(
+          'call_1',
+          `Loaded files\n${disclosure}\n[Attached image media in following user message]`,
+        ),
+        msgItem('user', [
+          inText('(attached media from previous tool call)'),
+          inText(notice),
+          inImage(PNG_URL),
+        ]),
+      ]);
+    },
+  );
+
   describe('Omni audio, video, fileData, modalities, and tool promotion', () => {
     const ALL_MOD = { image: true, audio: true, video: true };
     const inline = (mimeType: string, data: string): Part => ({

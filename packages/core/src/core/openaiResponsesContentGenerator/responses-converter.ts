@@ -1154,7 +1154,6 @@ export function convertGeminiContentsToResponsesInput(
             !isCustomToolOutput
           ) {
             inlineToolImages.push(mediaPart);
-            lastText = undefined;
             return;
           }
           if (lastText !== undefined && isDisclosureText(lastText)) {
@@ -1173,7 +1172,6 @@ export function convertGeminiContentsToResponsesInput(
                 text: lastText,
               });
             }
-            lastText = undefined;
           }
           pendingToolMediaParts.push(mediaPart);
           if (mediaPart.type === 'input_image') {
@@ -1228,6 +1226,7 @@ export function convertGeminiContentsToResponsesInput(
                 text: `[Unsupported tool-result media type: ${placeholderMime}]`,
               });
             }
+            lastText = undefined;
           } else if (frPart.fileData) {
             const converted = convertFileDataToResponsesPart(
               frPart.fileData,
@@ -1256,6 +1255,7 @@ export function convertGeminiContentsToResponsesInput(
                 text: `[Unsupported tool-result file reference: ${placeholderMime}]`,
               });
             }
+            lastText = undefined;
           }
         }
 
