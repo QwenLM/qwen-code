@@ -88,6 +88,43 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
 const releaseStepScript = readWorkflow('.github/scripts/run-release-step.sh');
 
 describe('package scripts', () => {
+  it('runs Oxlint in every package-local lint script that delegates to ESLint', () => {
+    // The root flat config hands the rules in `.oxlintrc.json` to Oxlint and
+    // disables them in ESLint, so an ESLint-only package script reports a clean
+    // run without enforcing them. Packages that ship their own flat config
+    // never load that block and stay ESLint-only.
+    const manifests = new Set();
+    for (const pattern of readPackageJson().workspaces ?? []) {
+      if (pattern.startsWith('!')) continue;
+      if (!pattern.endsWith('/*')) {
+        manifests.add(path.join(root, pattern, 'package.json'));
+        continue;
+      }
+      const parent = path.join(root, pattern.slice(0, -2));
+      if (!existsSync(parent)) continue;
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          manifests.add(path.join(parent, entry.name, 'package.json'));
+        }
+      }
+    }
+
+    const offenders = [];
+    for (const manifest of [...manifests].filter(existsSync)) {
+      const directory = path.dirname(manifest);
+      if (readdirSync(directory).some((n) => /^eslint\.config\./.test(n))) {
+        continue;
+      }
+      const { scripts = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+      for (const name of ['lint', 'lint:fix']) {
+        const script = scripts[name];
+        if (!script || !/\beslint\b/.test(script)) continue;
+        if (!/\boxlint\b/.test(script)) offenders.push(`${manifest}:${name}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps documented CI variable defaults in sync with workflows', () => {
     const guide = readWorkflow('docs/developers/development/ci-variables.md');
     const docRows = new Map(
@@ -1113,6 +1150,29 @@ describe('package scripts', () => {
     expect(created).toContain('new file mode');
   });
 
+  it('keeps the chokidar preflight needle on an added line of every handler', () => {
+    const buildScript = readFileSync(
+      path.join(root, 'scripts/build.js'),
+      'utf8',
+    );
+    const needle = buildScript.match(
+      /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
+    )?.[1];
+    expect(needle).toBeDefined();
+
+    // Unlike the ink sentinel, the chokidar patch edits an existing file, so
+    // the needle only proves the patch is applied while it is an added line.
+    // Deriving it from the patch would not help: the preflight must not read
+    // patches/, which CI build caches and fixture repositories lack.
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
+    expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
+  });
+
   it('keeps the root build above the heap ceiling that broke the CLI compile', () => {
     const { build } = readPackageJson().scripts;
     const cap = heapCap(build);
@@ -1197,7 +1257,7 @@ describe('package scripts', () => {
     expect(paths).not.toContain('packages/vscode-ide-companion');
   });
 
-  it('keeps the Mem0 Extension manifest aligned with release versions', () => {
+  it('keeps the Mem0 and Teams extension manifests aligned with release versions', () => {
     const versionScript = readFileSync(
       path.join(root, 'scripts/version.js'),
       'utf8',
@@ -1207,14 +1267,14 @@ describe('package scripts', () => {
       "'integrations/external-context-mem0/qwen-extension.json'",
     );
     expect(versionScript).toContain(
-      'const mem0Manifest = readJson(mem0ManifestPath);',
+      "'packages/channels/msteams/qwen-extension.json'",
     );
-    expect(versionScript).toContain('mem0Manifest.version = newVersion');
+    expect(versionScript).toContain('for (const manifestPath of [');
+    expect(versionScript).toContain('const manifest = readJson(manifestPath);');
+    expect(versionScript).toContain('manifest.version = newVersion');
+    expect(versionScript).toContain('writeJson(manifestPath, manifest);');
     expect(versionScript).toContain(
-      'writeJson(mem0ManifestPath, mem0Manifest);',
-    );
-    expect(versionScript).toContain(
-      "'npx prettier --experimental-cli --write integrations/external-context-mem0/qwen-extension.json'",
+      'run(`npx prettier --experimental-cli --write ${manifestPath}`);',
     );
   });
 
@@ -1798,6 +1858,11 @@ describe('package scripts', () => {
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
+        'packages/cli/src/test-utils',
+        'packages/core/src/test-utils',
+        'packages/browser-use/src/test-utils',
+      ],
+      'permission-bits.mocked-path.test.ts': [
         'packages/cli/src/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
@@ -3005,7 +3070,7 @@ describe('package scripts', () => {
     );
     expect(setupGitIdx).toBeGreaterThan(exportTokenIdx);
     expect(setupGitIdx).toBeLessThan(
-      releaseStepScript.indexOf('git push --force --set-upstream'),
+      releaseStepScript.indexOf('git push --set-upstream'),
     );
     expect(buildStep).toContain('run-release-step.sh build-package');
   });
@@ -3195,6 +3260,7 @@ describe('package scripts', () => {
       'packages/channels/dws',
       'packages/channels/feishu',
       'packages/channels/github',
+      'packages/channels/msteams',
       'packages/channels/qqbot',
       'packages/channels/telegram',
       'packages/channels/wecom',

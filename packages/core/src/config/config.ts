@@ -16,11 +16,17 @@ import { getInvocationContext } from '../utils/invocation-context.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
-  SUBSCRIPTION_MODELS_CACHED,
   subscriptionModelUnavailable,
+  type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
+import {
+  getModelPreferenceKey,
+  resolveModelPreferenceReasoning,
+  type ModelPreferences,
+} from '../models/model-preferences.js';
 import {
   captureReasoningSnapshot,
   validateReasoningCapabilities,
@@ -46,16 +52,14 @@ import type {
 } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfigSources } from '../core/contentGenerator.js';
 import {
+  getGptReasoningCapabilities,
+  normalizeReasoningEffort,
   setGeneratorReasoningEffort,
   type ReasoningEffort,
 } from '../core/reasoning-effort.js';
+import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
-import {
-  DEFAULT_LOOP_PROTECTION,
-  isLoopProtectionMode,
-} from '../services/loop-protection.js';
-import type { LoopProtectionMode } from '../services/loop-protection.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -126,6 +130,7 @@ import {
   type FileEncodingType,
 } from '../services/fileSystemService.js';
 import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
+import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
 import {
   CronScheduler,
   DEFAULT_RECURRING_MAX_AGE_DAYS,
@@ -218,7 +223,6 @@ import {
 } from '../agents/runtime/workflow-size.js';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { resolveStopHookBlockingCap } from '../hooks/stopHookCap.js';
-import { DEFAULT_MAX_TOOL_CALLS_PER_TURN } from '../services/loopDetectionService.js';
 import { buildContextUsage } from '../hooks/context-usage.js';
 import {
   DEFAULT_OTLP_ENDPOINT,
@@ -274,6 +278,7 @@ import {
   type StopFailureErrorType,
   type TodoItem,
   type TodoStatus,
+  type UserPromptSource,
 } from '../hooks/types.js';
 import { fireNotificationHook } from '../core/toolHookTriggers.js';
 import {
@@ -307,6 +312,7 @@ import { shouldAttemptBrowserLaunch } from '../utils/browser.js';
 import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
+import { isSubpath } from '../utils/paths.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -319,6 +325,7 @@ import {
 // Local config modules
 import {
   BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_SKILL,
   BUNDLED_GENERATED_UI_TOOL,
   type BundledGeneratedUiConfig,
   type BundledGeneratedUiStatus,
@@ -430,9 +437,11 @@ import {
 import {
   getAutoMemoryRoot,
   getAutoMemoryIndexPath,
+  getMemoryBaseDir,
   getTeamAutoMemoryRoot,
   getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
@@ -499,6 +508,17 @@ const DEFAULT_TOOL_SEARCH_THRESHOLD = 0;
 // lock, so the horizon only bounds how long a reader treats an activation
 // without a live lock as possibly current.
 const MANAGED_ACTIVATION_LEASE_MS = 5 * 60 * 1000;
+
+function normalizeVisionBridgeTimeoutMs(
+  timeoutMs: number | undefined,
+): number | undefined {
+  return timeoutMs !== undefined &&
+    Number.isInteger(timeoutMs) &&
+    timeoutMs > 0 &&
+    timeoutMs <= 2_147_483_647
+    ? timeoutMs
+    : undefined;
+}
 
 /** The recorder's view of a Managed Session log. */
 function managedRecordWriter(
@@ -1070,15 +1090,23 @@ export interface SandboxConfig {
  */
 export interface WorktreeSettings {
   /**
+   * Repository-relative directory where general-purpose and Web Shell
+   * managed worktrees are created (default: `.qwen/worktrees`).
+   * Must stay inside the repository: absolute paths, `..`, `.git`,
+   * and `.qwen` directly are rejected.
+   */
+  root?: string;
+  /**
    * Directories under the main repository to symlink into every
    * general-purpose worktree on creation (the `enter_worktree` tool,
    * `agent isolation: "worktree"`, and the `--worktree` startup flag).
    *
    * Paths must be relative to the repo root; absolute paths and any
    * entry containing `..` are rejected by the service. Entries that
-   * resolve to git-internal paths (`.git`, `.qwen`) are also rejected
-   * — symlinking those would either break git inside the worktree or
-   * create a worktrees-inside-worktrees loop. Missing source dirs and
+   * resolve to git-internal paths (`.git`, `.qwen`) or overlap the
+   * configured `worktree.root` are also rejected — symlinking those
+   * would either break git inside the worktree or create a
+   * worktrees-inside-worktrees loop. Missing source dirs and
    * pre-existing destinations are silently skipped.
    */
   symlinkDirectories?: readonly string[];
@@ -1162,6 +1190,7 @@ export type WorkflowAncestorTrustProvider = (
 ) => Promise<readonly boolean[]>;
 
 export interface ConfigParameters {
+  userSettingsPath?: string;
   agentExecutionBackend?: 'container';
   executionEnvironmentFactory?: ExecutionEnvironmentFactory;
   executionEnvironment?: ExecutionEnvironment;
@@ -1327,7 +1356,9 @@ export interface ConfigParameters {
    * same way boot did. See `assembleMcpServers`.
    */
   topTierMcpServers?: Record<string, MCPServerConfig>;
-  bundledGeneratedUi?: BundledGeneratedUiConfig;
+  bundledGeneratedUi?:
+    | BundledGeneratedUiConfig
+    | ((workspaceTrusted: boolean) => BundledGeneratedUiConfig);
   lsp?: {
     enabled?: boolean;
   };
@@ -1647,10 +1678,7 @@ export interface ConfigParameters {
   preventSystemSleep?: boolean;
   skipNextSpeakerCheck?: boolean;
   shellExecutionConfig?: ShellExecutionConfig;
-  skipLoopDetection?: boolean;
-  /** What a firing loop detector does; defaults to `warn`. */
-  loopProtection?: LoopProtectionMode;
-  /** Per-turn tool-call cap; <= 0 disables. See getMaxToolCallsPerTurn. */
+  /** Per-turn tool-call cap; unset or <= 0 means no cap. */
   maxToolCallsPerTurn?: number;
   truncateToolOutputThreshold?: number;
   truncateToolOutputLines?: number;
@@ -1707,6 +1735,9 @@ export interface ConfigParameters {
   inputFile?: string;
   /** Model providers configuration grouped by provider id */
   modelProvidersConfig?: ModelProvidersConfig;
+  modelPreferences?: ModelPreferences;
+  modelPreferenceDefaultEffort?: string;
+  workspaceModelPreferences?: boolean;
   /** Maps custom provider ids to their SDK protocol (AuthType) */
   providerProtocolConfig?: ProviderProtocolConfig;
   /** Agent and multi-agent collaboration settings */
@@ -1849,17 +1880,19 @@ export interface ConfigParameters {
   allowPrivateNetworkHooks?: boolean;
   /**
    * Callback for persisting a permission rule to settings.
-   * Injected by the CLI layer; core uses this to write allow/ask/deny rules
-   * to project or user settings when the user clicks "Always Allow".
+   * Injected by the CLI layer to write allow/ask/deny rules for an approved
+   * tool call.
    *
    * @param scope - 'project' for workspace settings, 'user' for user settings.
    * @param ruleType - 'allow' | 'ask' | 'deny'.
    * @param rule - The raw rule string, e.g. "Bash(git *)" or "Edit".
+   * @param workspaceDir - The project root of the Config that owns the call.
    */
   onPersistPermissionRule?: (
     scope: 'project' | 'user',
     ruleType: 'allow' | 'ask' | 'deny',
     rule: string,
+    workspaceDir: string,
   ) => Promise<void>;
   /** Lifecycle handle for an external settings file watcher. Stopped during shutdown. */
   settingsWatcher?: { stopWatching(): void };
@@ -1874,7 +1907,8 @@ export type TerminalImageRenderSupport =
 export interface ImageGenerationConfig {
   model: string;
   baseUrl: string;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
+  authType?: AuthType.QWEN_SUBSCRIPTION;
 }
 
 function normalizeConfigOutputFormat(
@@ -2088,13 +2122,13 @@ export function normalizeGoalMaxActiveMinutes(value: unknown): number {
 }
 
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_MAX_TOOL_CALLS_PER_TURN;
-  if (!Number.isInteger(resolved)) {
+  if (value == null) return 0;
+  if (!Number.isInteger(value)) {
     throw new FatalConfigError(
-      `Invalid maxToolCallsPerTurn: must be an integer, got ${String(resolved)}`,
+      `Invalid maxToolCallsPerTurn: must be an integer, got ${String(value)}`,
     );
   }
-  return resolved;
+  return value;
 }
 
 /** Maximum number of fallback models allowed in the chain. */
@@ -2503,8 +2537,11 @@ export interface SubSessionSpawnRequest {
    * absent means the caller's workspace. */
   workspace?: string;
   workspaceGeneration?: string;
-  /** A sub-session this caller created earlier, to send the prompt to
-   * instead of creating one. It lives in `workspace`. */
+  /** The named workspace was selected under YOLO without one-time approval. */
+  requiresYolo?: true;
+  /** The authorization was automatic under AUTO and requires that mode still. */
+  requiresAutoMode?: true;
+  /** An existing session in `workspace` to send the prompt to. */
   sessionId?: string;
 }
 
@@ -2512,6 +2549,8 @@ export interface SubSessionWorkspaceBinding {
   workspaceId: string;
   workspaceCwd: string;
   workspaceGeneration: string;
+  /** Derived from launcher identity; used for approval, not launch authorization. */
+  sameWorkspace: boolean;
 }
 
 export type SubSessionWorkspaceResolver = (
@@ -2574,6 +2613,14 @@ export type ReasoningEffortOverride = {
   field: 'enable_thinking' | 'reasoning_effort' | 'thinking_budget';
 };
 
+interface ModelPreferenceDefaults {
+  key: string;
+  reasoning: ContentGeneratorConfig['reasoning'];
+  contextWindowSize: number | undefined;
+  reasoningSource: ContentGeneratorConfigSources['reasoning'];
+  contextWindowSource: ContentGeneratorConfigSources['contextWindowSize'];
+}
+
 class SessionWriterShutdownError extends SessionWriterUnavailableError {}
 
 function containsErrorByIdentity(error: unknown, candidate: unknown): boolean {
@@ -2602,6 +2649,8 @@ export type DerivedConfigOverrides = Partial<
     | 'getCwd'
     | 'getWorkingDir'
     | 'getProjectRoot'
+    | 'requiresAgentToolSettlement'
+    | 'getProjectMemoryOwner'
     | 'getPlanFilePath'
     | 'getWorkspaceContext'
     | 'getFileService'
@@ -2660,6 +2709,7 @@ export interface DerivedAgentConfigHandle {
 
 export interface DerivedWorktreeConfigOptions {
   customIgnoreFiles?: string[];
+  inheritAgentToolSettlement?: boolean;
 }
 
 /**
@@ -2789,6 +2839,8 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    // The in-process agent can dequeue another message as soon as a round ends.
+    requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -2828,7 +2880,7 @@ function getTrustedDerivedApprovalMode(
 }
 
 /**
- * Derives a Config whose workspace-bound state resolves to one worktree.
+ * Derives a Config whose workspace-bound state resolves to one directory.
  * Public getter overrides and Config's private field reads are rebound as a
  * single operation so callers cannot accidentally mix parent and child paths.
  */
@@ -2842,11 +2894,16 @@ export function deriveWorktreeConfig(
     options.customIgnoreFiles,
   );
   const workspaceContext = new WorkspaceContext(worktreePath);
+  const memoryOwner = base.getProjectMemoryOwner();
   const derived = deriveConfig(base, {
     getTargetDir: () => worktreePath,
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    ...(!options.inheritAgentToolSettlement && {
+      requiresAgentToolSettlement: () => true,
+    }),
+    getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -3003,16 +3060,17 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
-  private readonly bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private prepareBundledGeneratedUi?: (
+    workspaceTrusted: boolean,
+  ) => BundledGeneratedUiConfig;
   private bundledGeneratedUiActive = false;
+  // The live `experimental.generatedUi` value; a settings reload can change it.
+  private bundledGeneratedUiSetting: boolean;
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
   private mcpAppHostSupported = false;
-  private bundledGeneratedUiStatus: BundledGeneratedUiStatus = {
-    version: 1,
-    enabled: false,
-    reason: 'setting-disabled',
-  };
+  private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly workflowAncestorTrustProvider:
@@ -3036,7 +3094,6 @@ export class Config {
   private contentGeneratorConfigSources: ContentGeneratorConfigSources = {};
   private contentGenerator?: ContentGenerator;
   private subscriptionPlan?: 'plus' | 'pro';
-  private subscriptionModelIdentity?: string;
   private readonly initialAuthType?: AuthType;
   private initialResolvedAuthType?: AuthType;
   private readonly embeddingModel: string;
@@ -3046,6 +3103,11 @@ export class Config {
   private readonly providerProtocolConfig?: ProviderProtocolConfig;
   private readonly sandbox: SandboxConfig | undefined;
   private targetDir: string;
+  private readonly projectMemoryBaseDir: string;
+  private projectMemoryBinding?: {
+    owner: ProjectMemoryOwner;
+    worktreeRoot?: string;
+  };
   private workspaceContext: WorkspaceContext;
   private readonly debugMode: boolean;
   private readonly inputFormat: InputFormat;
@@ -3394,10 +3456,7 @@ export class Config {
   private teamContext: TeamContext | null = null;
   private readonly agentsSettings: AgentsCollabSettings;
   private readonly worktreeSettings: WorktreeSettings;
-  private readonly skipLoopDetection: boolean;
-  private readonly loopProtection: LoopProtectionMode;
   private readonly maxToolCallsPerTurn: number;
-  private readonly maxToolCallsPerTurnExplicit: boolean;
   private readonly skipStartupContext: boolean;
   private readonly bareMode: boolean;
   private readonly safeMode: boolean;
@@ -3409,11 +3468,7 @@ export class Config {
   private ignoredExtensionRules: string[] = [];
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
-  private readonly onPersistPermissionRuleCallback?: (
-    scope: 'project' | 'user',
-    ruleType: 'allow' | 'ask' | 'deny',
-    rule: string,
-  ) => Promise<void>;
+  private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
   private initialized: boolean = false;
   private initializationPromise?: Promise<void>;
   private initializationSucceeded = false;
@@ -3471,9 +3526,17 @@ export class Config {
   private visionModel?: string;
   private compactionModel?: string;
   private reasoningSnapshot?: ReasoningSnapshot;
+  private modelPreferences?: ModelPreferences;
+  private modelPreferenceDefaultEffort?: ReasoningEffort | 'none';
+  private readonly workspaceModelPreferences: boolean;
+  private modelPreferenceDefaults?: ModelPreferenceDefaults;
+  private modelPreferenceSessionEffort?: {
+    key: string;
+    effort: ReasoningEffort | undefined;
+  };
   private latestReasoningSnapshot?: ReasoningSnapshot;
   private imageModel?: string;
-  private readonly visionBridgeTimeoutMs: number | undefined;
+  private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
   private readonly disableAllHooks: boolean;
   private readonly stopHookBlockingCap: number;
@@ -3498,8 +3561,11 @@ export class Config {
   // other instance updates it. Per-session publishing is not gated on it.
   private readonly ownsModelEnvSlot: boolean = false;
   private readonly settingsWatcher?: { stopWatching(): void };
+  private readonly userSettingsPath: string;
 
   constructor(params: ConfigParameters) {
+    this.userSettingsPath =
+      params.userSettingsPath ?? Storage.getGlobalSettingsPath();
     this.executionEnvironment = params.executionEnvironment;
     if (params.executionEnvironment) {
       this.executionEnvironments = new Set([
@@ -3555,6 +3621,7 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
     this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
     this.explicitIncludeDirectories = Array.from(
@@ -3618,10 +3685,17 @@ export class Config {
     this.mcpServerCommand = params.mcpServerCommand;
     this.mcpServers = params.mcpServers;
     this.topTierMcpServers = params.topTierMcpServers;
-    this.bundledGeneratedUi = Object.freeze({
-      ...params.bundledGeneratedUi,
-      enabled: params.bundledGeneratedUi?.enabled === true,
-    });
+    const bundledGeneratedUi = params.bundledGeneratedUi;
+    if (typeof bundledGeneratedUi === 'function') {
+      this.prepareBundledGeneratedUi = bundledGeneratedUi;
+      this.bundledGeneratedUi = Object.freeze({ enabled: false });
+    } else {
+      this.bundledGeneratedUi = Object.freeze({
+        ...bundledGeneratedUi,
+        enabled: bundledGeneratedUi?.enabled === true,
+      });
+    }
+    this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
     this.lspEnabled = params.lsp?.enabled ?? false;
     this.lspClient = params.lspClient;
     this.allowedMcpServers = params.allowedMcpServers;
@@ -3828,6 +3902,12 @@ export class Config {
     this.folderTrust = params.folderTrust ?? false;
     this.ideMode = params.ideMode ?? false;
     this.modelProvidersConfig = params.modelProvidersConfig;
+    this.modelPreferences = params.modelPreferences;
+    this.workspaceModelPreferences = params.workspaceModelPreferences === true;
+    this.modelPreferenceDefaultEffort =
+      params.modelPreferenceDefaultEffort === 'none'
+        ? 'none'
+        : normalizeReasoningEffort(params.modelPreferenceDefaultEffort);
     this.providerProtocolConfig = params.providerProtocolConfig;
     this.cliVersion = params.cliVersion;
 
@@ -3841,17 +3921,9 @@ export class Config {
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
-    this.skipLoopDetection = params.skipLoopDetection ?? false;
-    // Embedders bypass the CLI's check; an unknown mode would act as `off`.
-    this.loopProtection = isLoopProtectionMode(params.loopProtection)
-      ? params.loopProtection
-      : DEFAULT_LOOP_PROTECTION;
     this.maxToolCallsPerTurn = validateMaxToolCallsPerTurn(
       params.maxToolCallsPerTurn,
     );
-    // Whether the user explicitly set the cap (vs. the resolved default). An
-    // explicit value is honored as a hard cap; the default is adaptive.
-    this.maxToolCallsPerTurnExplicit = params.maxToolCallsPerTurn !== undefined;
     this.skipStartupContext = params.skipStartupContext ?? false;
     this.bareMode = params.bareMode ?? false;
     this.safeMode = params.safeMode ?? isSafeModeEnv();
@@ -4123,13 +4195,9 @@ export class Config {
     // schema still accepts via /config) would throw RangeError or silently
     // degrade to a 1ms timeout, killing every bridge turn. Reject anything the
     // timer can't take and fall back to the built-in default.
-    this.visionBridgeTimeoutMs =
-      params.visionBridgeTimeoutMs !== undefined &&
-      Number.isInteger(params.visionBridgeTimeoutMs) &&
-      params.visionBridgeTimeoutMs > 0 &&
-      params.visionBridgeTimeoutMs <= 2_147_483_647
-        ? params.visionBridgeTimeoutMs
-        : undefined;
+    this.visionBridgeTimeoutMs = normalizeVisionBridgeTimeoutMs(
+      params.visionBridgeTimeoutMs,
+    );
     this.modelFallbacks = normalizeModelFallbacks(params.modelFallbacks);
     this.disableAllHooks = params.disableAllHooks ?? false;
     this.stopHookBlockingCap = resolveStopHookBlockingCap(
@@ -4427,6 +4495,7 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
       !this.executionEnvironment &&
@@ -4512,6 +4581,7 @@ export class Config {
                       input['submitted_prompt'].trim().length > 0
                       ? input['submitted_prompt']
                       : undefined,
+                    input['source'] as UserPromptSource | undefined,
                   );
                   break;
                 case 'UserPromptExpansion':
@@ -4588,6 +4658,7 @@ export class Config {
                       PermissionMode.Default,
                     signal,
                     (input['tool_call_id'] as string) || undefined,
+                    request.registerTimeoutOutput,
                   );
                   break;
                 }
@@ -4646,6 +4717,7 @@ export class Config {
                       | PermissionSuggestion[]
                       | undefined) || undefined,
                     signal,
+                    request.registerTimeoutOutput,
                   );
                   break;
                 case 'PermissionDenied':
@@ -4908,16 +4980,6 @@ export class Config {
       this.subagentManager.loadSessionSubagents(this.sessionSubagents);
     }
 
-    recordStartupEvent('config_initialize_extensions_final_start');
-    if (
-      !this.executionEnvironment &&
-      !this.shellExecutionSandbox &&
-      !this.getBareMode() &&
-      !this.isSafeMode()
-    ) {
-      await this.extensionManager.refreshCache();
-    }
-    recordStartupEvent('config_initialize_extensions_final_end');
     options?.signal?.throwIfAborted();
 
     if (!this.provisionalWorkspace) {
@@ -5068,7 +5130,8 @@ export class Config {
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
           const root = findGitRoot(this.targetDir) ?? this.targetDir;
-          const worktreesDir = path.join(root, '.qwen', 'worktrees');
+          const worktreeRoot = this.getWorktreeRoot();
+          const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
             await fsPromises.access(worktreesDir);
           } catch {
@@ -5082,7 +5145,9 @@ export class Config {
             );
             return;
           }
-          const removed = await cleanupStaleAgentWorktrees(root);
+          const removed = await cleanupStaleAgentWorktrees(root, {
+            worktreeRoot,
+          });
           if (removed > 0) {
             // Only the "actually removed something" path warrants
             // `info` — that's the signal an operator chasing a leak
@@ -5862,13 +5927,18 @@ export class Config {
         this.memoryCorpusRevision = corpusStatus?.revision ?? '';
         this.memoryRecallModeInitialized = true;
       }
+      const projectRoot = this.getProjectRoot();
+      const owner = this.getProjectMemoryOwner();
       const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
         await Promise.all([
-          readAutoMemoryIndexWithStats(this.getProjectRoot()),
+          readAutoMemoryIndexWithStats(projectRoot, owner).catch((error) => {
+            this.debugLogger.warn('Project memory index read failed', error);
+            return null;
+          }),
           readUserAutoMemoryIndexWithStats().catch(() => null),
         ]);
       this.recordAutoMemoryIndexRead(
-        getAutoMemoryIndexPath(this.getProjectRoot()),
+        getAutoMemoryIndexPath(projectRoot, owner),
         managedAutoMemoryIndexRead,
       );
       this.recordAutoMemoryIndexRead(
@@ -5884,7 +5954,7 @@ export class Config {
       // empty" placeholder — the same shape the per-project layer has used
       // since day one — so the cost is one extra index header.
       this.setUserMemory(memoryContent);
-      const memoryDir = getAutoMemoryRoot(this.getProjectRoot());
+      const memoryDir = getAutoMemoryRoot(projectRoot, owner);
       const userSection = {
         memoryDir: getUserAutoMemoryRoot(),
         indexContent: userAutoMemoryIndex,
@@ -5907,6 +5977,7 @@ export class Config {
           managedAutoMemoryIndex,
           userSection,
           teamSection,
+          this.getModelContextWindowSize(),
         );
         this.autoMemoryPrompt = buildResidentAutoMemoryPrompt(
           memoryDir,
@@ -5942,11 +6013,16 @@ export class Config {
     });
   }
 
-  private buildMemoryContextWarning(memoryContent: string): string | undefined {
-    const contextWindowSize =
+  getModelContextWindowSize(): number {
+    return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input');
+      tokenLimit(this.getModel(), 'input')
+    );
+  }
+
+  private buildMemoryContextWarning(memoryContent: string): string | undefined {
+    const contextWindowSize = this.getModelContextWindowSize();
     if (!contextWindowSize || contextWindowSize <= 0 || !memoryContent) {
       return undefined;
     }
@@ -6046,7 +6122,6 @@ export class Config {
     this.contentGeneratorConfigSources = {};
     this.initialResolvedAuthType = undefined;
     this.subscriptionPlan = undefined;
-    this.subscriptionModelIdentity = undefined;
     this.modelsConfig.clearAuth();
     this.toolRegistry?.unregisterTool(ToolNames.WEB_SEARCH);
     this.notifyModelChangeListeners();
@@ -6215,21 +6290,82 @@ export class Config {
     this.initialResolvedAuthType = undefined;
   }
 
+  private refreshSubscriptionReasoningSnapshot(): boolean {
+    const current = this.getReasoningSnapshot();
+    const pending = this.latestReasoningSnapshot;
+    const subscription = captureReasoningSnapshot(
+      this.getAllConfiguredModels().filter(
+        (model) => model.authType === AuthType.QWEN_SUBSCRIPTION,
+      ),
+    );
+    const merge = (snapshot: ReasoningSnapshot): ReasoningSnapshot =>
+      Object.freeze([
+        ...snapshot.filter(
+          (row) => row.authType !== AuthType.QWEN_SUBSCRIPTION,
+        ),
+        ...subscription,
+      ]);
+    this.latestReasoningSnapshot = merge(current);
+    const changed = this.applyReasoningOverrides();
+    this.latestReasoningSnapshot = pending
+      ? merge(pending)
+      : this.reasoningSnapshot;
+    return changed;
+  }
+
+  invalidateSubscriptionModels(): void {
+    this.modelsConfig.invalidateSubscriptionModels();
+    this.notifyModelChangeListeners();
+  }
+
+  copySubscriptionModelsFrom(source: Config): void {
+    const models = source.getSubscriptionModelIds();
+    const metadata = source
+      .getAllConfiguredModels()
+      .filter(
+        (model) =>
+          !model.isRuntimeModel &&
+          model.authType === AuthType.QWEN_SUBSCRIPTION &&
+          models.includes(model.id),
+      )
+      .map((model) => ({
+        id: model.id,
+        name: model.label,
+        description: model.description,
+        modalities: model.modalities,
+        contextWindowSize: model.contextWindowSize,
+        thinkingStrength: model.thinkingStrength,
+      }));
+    this.modelsConfig.setSubscriptionModels(models, metadata);
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+  }
+
+  getSubscriptionModelIds(scene?: SubscriptionScene): string[] {
+    return this.modelsConfig.getSubscriptionModelIds(scene);
+  }
+
+  hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
+    return this.modelsConfig.hasSubscriptionCatalog(scene);
+  }
+
   async refreshSubscriptionModels(signal?: AbortSignal) {
-    const session = new QwenSubscriptionSession();
-    const identity = session.getIdentity();
-    this.subscriptionModelIdentity = undefined;
     const result = await this.modelsConfig.refreshSubscriptionModels(
       signal,
       this.getCliVersion(),
     );
-    if (identity && session.getIdentity() === identity) {
-      this.subscriptionModelIdentity = identity;
-    }
-    const previous = this.warnings.indexOf(SUBSCRIPTION_MODELS_CACHED);
-    if (previous !== -1) this.warnings.splice(previous, 1);
-    if (result.cached) this.warnings.push(SUBSCRIPTION_MODELS_CACHED);
-    this.notifyModelChangeListeners();
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+    return result;
+  }
+
+  async refreshSubscriptionScenes(signal?: AbortSignal) {
+    const result = await this.modelsConfig.refreshSubscriptionScenes(
+      signal,
+      this.getCliVersion(),
+    );
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
     return result;
   }
 
@@ -6245,7 +6381,6 @@ export class Config {
     return this.rebuildContentGenerator(
       authMethod,
       isInitialAuth,
-      true,
       subscriptionFallbackModel,
       allowUnlistedSubscriptionModel,
     );
@@ -6254,7 +6389,6 @@ export class Config {
   private async rebuildContentGenerator(
     authMethod: AuthType,
     isInitialAuth: boolean | undefined,
-    refreshSubscriptionModels: boolean,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
@@ -6262,7 +6396,8 @@ export class Config {
     if (!this.contentGenerator && authMethod === this.initialAuthType) {
       authMethod = this.initialResolvedAuthType ?? authMethod;
     }
-    // The global reasoning effort (settings.model.reasoningEffort, seeded into
+    // For callers without a model preference store, the global reasoning effort
+    // (settings.model.reasoningEffort, seeded into
     // the generation config by the CLI) is NOT a provider field, but
     // syncAfterAuthRefresh → applyResolvedModelDefaults overwrites every
     // MODEL_GENERATION_CONFIG_FIELDS entry — including `reasoning` — with the
@@ -6284,13 +6419,10 @@ export class Config {
 
     let fallbackModel: string | undefined;
     if (authMethod === AuthType.QWEN_SUBSCRIPTION) {
-      const { models } = refreshSubscriptionModels
-        ? await this.refreshSubscriptionModels()
-        : {
-            models: this.modelsConfig
-              .getAvailableModelsForAuthType(authMethod)
-              .map((model) => model.id),
-          };
+      const models = this.modelsConfig
+        .getAvailableModelsForAuthType(authMethod)
+        .filter((model) => model.subscriptionChatModel !== false)
+        .map((model) => model.id);
       const selected = this.modelsConfig.getModel();
       if (selected && !models.includes(selected)) {
         if (
@@ -6300,9 +6432,9 @@ export class Config {
         ) {
           fallbackModel = subscriptionFallbackModel;
         } else if (
-          !isInitialAuth ||
-          !allowUnlistedSubscriptionModel ||
-          priorGeneration.authType !== authMethod
+          !isInitialAuth &&
+          (!allowUnlistedSubscriptionModel ||
+            priorGeneration.authType !== authMethod)
         ) {
           throw new Error(subscriptionModelUnavailable(selected));
         }
@@ -6342,7 +6474,16 @@ export class Config {
         priorReasoningSource.settingsPath === 'model.reasoningEffort') ||
       (priorReasoningSource?.kind === 'programmatic' &&
         priorReasoningSource.detail === 'reasoning selection');
+    const preferenceDefaults = this.captureModelPreferenceDefaults(
+      config,
+      sources,
+    );
+    const useLegacyReasoning =
+      this.modelPreferences === undefined ||
+      (this.workspaceModelPreferences &&
+        !this.modelPreferences[preferenceDefaults?.key ?? '']?.reasoning);
     const preserveReasoningOff =
+      useLegacyReasoning &&
       priorReasoning === false &&
       (requestModel !== newContentGeneratorConfig.model ||
         newContentGeneratorConfig.thinkingMandatory !== true) &&
@@ -6358,6 +6499,12 @@ export class Config {
       if (deepSeekRoute && priorReasoningSource)
         sources['reasoning'] = priorReasoningSource;
     }
+    if (preferenceDefaults) {
+      this.applyModelPreferences(config, sources, preferenceDefaults, {
+        contextWindow: true,
+        reasoning: !useLegacyReasoning,
+      });
+    }
     this.contentGenerator = await createContentGenerator(
       newContentGeneratorConfig,
       this,
@@ -6366,12 +6513,14 @@ export class Config {
     // Only assign to instance properties after successful initialization
     this.contentGeneratorConfig = newContentGeneratorConfig;
     this.contentGeneratorConfigSources = sources;
+    this.modelPreferenceDefaults = preferenceDefaults;
     // Auth flows call refreshAuth directly — no model-change notification
     // fires — and the resolved model can differ from the pre-auth one.
     this.publishModelEnv();
 
     // Re-apply the user's reasoning preference that the provider sync wiped.
     if (
+      useLegacyReasoning &&
       priorReasoning === false &&
       newContentGeneratorConfig.reasoning === false
     ) {
@@ -6381,7 +6530,7 @@ export class Config {
           priorReasoningSource;
       }
     }
-    if (priorReasoningEffort) {
+    if (useLegacyReasoning && priorReasoningEffort) {
       this.setReasoningEffort(priorReasoningEffort);
     }
 
@@ -6728,9 +6877,11 @@ export class Config {
         `with every request, which is the cost a rule exists to avoid. Add ` +
         `\`paths:\` to it, or move the content into the extension's context file.`,
     );
-    const extra = memoryContextWarning
-      ? [...ruleWarnings, memoryContextWarning]
-      : ruleWarnings;
+    const extra = [
+      ...ruleWarnings,
+      ...(memoryContextWarning ? [memoryContextWarning] : []),
+      ...(this.getHookSystem()?.getConfigWarnings() ?? []),
+    ];
     return extra.length > 0 ? [...this.warnings, ...extra] : this.warnings;
   }
 
@@ -7215,6 +7366,193 @@ export class Config {
 
   getCurrentModelRegistryBaseUrl(): string | null | undefined {
     return this.modelsConfig.getCurrentRegistryBaseUrl();
+  }
+
+  getModelPreferenceKey({
+    includeInactive = false,
+  }: { includeInactive?: boolean } = {}): string | undefined {
+    if (!includeInactive) {
+      return this.workspaceModelPreferences
+        ? undefined
+        : this.modelPreferenceDefaults?.key;
+    }
+    if (this.modelPreferenceDefaults) return this.modelPreferenceDefaults.key;
+    const config = this.getContentGeneratorConfig();
+    return config
+      ? this.resolveModelPreferenceKey(
+          config,
+          this.getContentGeneratorConfigSources(),
+        )
+      : undefined;
+  }
+
+  usesWorkspaceModelPreferences(): boolean {
+    return this.workspaceModelPreferences;
+  }
+
+  hasWorkspaceModelReasoningPreference(): boolean {
+    const key = this.modelPreferenceDefaults?.key;
+    return Boolean(
+      this.workspaceModelPreferences &&
+        key &&
+        this.modelPreferences?.[key]?.reasoning,
+    );
+  }
+
+  setWorkspaceModelPreferences(
+    preferences: ModelPreferences,
+    defaultEffort: string | undefined,
+    preserveSessionReasoning = false,
+  ): void {
+    if (!this.workspaceModelPreferences) return;
+    const defaults = this.modelPreferenceDefaults;
+    const previous = defaults && this.modelPreferences?.[defaults.key];
+    this.modelPreferences = preferences;
+    this.modelPreferenceDefaultEffort =
+      defaultEffort === 'none'
+        ? 'none'
+        : normalizeReasoningEffort(defaultEffort);
+    if (!this.contentGeneratorConfig || !defaults) return;
+    const current = preferences[defaults.key];
+    const contextChanged = previous?.contextWindow !== current?.contextWindow;
+    const reasoningChanged =
+      !preserveSessionReasoning &&
+      (previous?.reasoning?.enabled !== current?.reasoning?.enabled ||
+        previous?.reasoning?.effort !== current?.reasoning?.effort);
+    if (!contextChanged && !reasoningChanged) return;
+    this.applyModelPreferences(
+      this.contentGeneratorConfig,
+      this.contentGeneratorConfigSources,
+      defaults,
+      { contextWindow: contextChanged, reasoning: reasoningChanged },
+    );
+    this.notifyModelChangeListeners();
+  }
+
+  getModelPreferenceContextLimit(): number {
+    return (
+      this.modelPreferenceDefaults?.contextWindowSize ??
+      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input')
+    );
+  }
+
+  setModelPreferences(
+    preferences: ModelPreferences,
+    changed?: 'reasoning' | 'contextWindow',
+  ): void {
+    if (this.modelPreferences === undefined) return;
+    this.modelPreferences = preferences;
+    if (!this.contentGeneratorConfig || !this.modelPreferenceDefaults) return;
+    if (changed === 'reasoning') this.modelPreferenceSessionEffort = undefined;
+    this.applyModelPreferences(
+      this.contentGeneratorConfig,
+      this.contentGeneratorConfigSources,
+      this.modelPreferenceDefaults,
+    );
+    this.notifyModelChangeListeners();
+  }
+
+  private captureModelPreferenceDefaults(
+    config: ContentGeneratorConfig,
+    sources: ContentGeneratorConfigSources,
+  ): ModelPreferenceDefaults | undefined {
+    if (this.modelPreferences === undefined) return undefined;
+    const key = this.resolveModelPreferenceKey(config, sources);
+    if (!key) return undefined;
+    return {
+      key,
+      reasoning: config.reasoning,
+      contextWindowSize: config.contextWindowSize,
+      reasoningSource: sources['reasoning'],
+      contextWindowSource: sources['contextWindowSize'],
+    };
+  }
+
+  private resolveModelPreferenceKey(
+    config: ContentGeneratorConfig,
+    sources: ContentGeneratorConfigSources,
+  ): string | undefined {
+    if (!config.authType || !config.model) return undefined;
+    const registryEndpoint = this.getCurrentModelRegistryBaseUrl();
+    const endpointSource = sources['baseUrl']?.kind;
+    const endpoint =
+      endpointSource === 'cli' ||
+      endpointSource === 'env' ||
+      endpointSource === 'settings'
+        ? config.baseUrl
+        : (registryEndpoint ?? config.baseUrl);
+    return getModelPreferenceKey(config.authType, config.model, endpoint);
+  }
+
+  private applyModelPreferences(
+    config: ContentGeneratorConfig,
+    sources: ContentGeneratorConfigSources,
+    defaults: ModelPreferenceDefaults,
+    apply = { contextWindow: true, reasoning: true },
+  ): void {
+    const preference = this.modelPreferences?.[defaults.key];
+    if (apply.contextWindow) {
+      const contextWindow = preference?.contextWindow;
+      const contextLimit =
+        defaults.contextWindowSize ??
+        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input');
+      config.contextWindowSize = defaults.contextWindowSize;
+      sources['contextWindowSize'] = defaults.contextWindowSource;
+      if (
+        contextWindow !== undefined &&
+        Number.isSafeInteger(contextWindow) &&
+        contextWindow > 0 &&
+        contextWindow <= contextLimit
+      ) {
+        config.contextWindowSize = contextWindow;
+        sources['contextWindowSize'] = {
+          kind: 'settings',
+          settingsPath: 'model.preferences',
+        };
+      }
+    }
+    if (!apply.reasoning) return;
+
+    config.reasoning = defaults.reasoning;
+    sources['reasoning'] = defaults.reasoningSource;
+    const sessionEffort = this.modelPreferenceSessionEffort;
+    if (sessionEffort?.key === defaults.key) {
+      setGeneratorReasoningEffort(config, sessionEffort.effort);
+      return;
+    }
+    const reasoningPreference = preference?.reasoning;
+    const requestModel = getRequestModel(config);
+    const capability = resolveReasoningForModel(this, config);
+    const canDisable =
+      (requestModel !== config.model || config.thinkingMandatory !== true) &&
+      capability?.canDisable !== false;
+    config.reasoning = resolveModelPreferenceReasoning(
+      config.reasoning,
+      reasoningPreference,
+      this.modelPreferenceDefaultEffort,
+      canDisable,
+      capability ?? getGptReasoningCapabilities(requestModel),
+    );
+    if (
+      (reasoningPreference?.enabled === false && config.reasoning === false) ||
+      reasoningPreference?.enabled === true ||
+      (reasoningPreference?.effort && config.reasoning !== false)
+    ) {
+      sources['reasoning'] = {
+        kind: 'settings',
+        settingsPath: 'model.preferences',
+      };
+    } else if (
+      !reasoningPreference?.effort &&
+      config.reasoning === false &&
+      this.modelPreferenceDefaultEffort === 'none' &&
+      canDisable
+    ) {
+      sources['reasoning'] = {
+        kind: 'settings',
+        settingsPath: 'model.reasoningEffort',
+      };
+    }
   }
 
   /**
@@ -7761,8 +8099,18 @@ export class Config {
     if (runtimeCfg && runtimeCfg !== this.contentGeneratorConfig) {
       applyEffort(runtimeCfg);
     }
-    // Keep the rebuildable source in sync so a later refreshAuth keeps the tier.
-    applyEffort(this.modelsConfig?.getGenerationConfig());
+    if (this.modelPreferences === undefined || this.workspaceModelPreferences) {
+      // Keep the rebuildable source in sync so a later refreshAuth keeps the tier.
+      applyEffort(this.modelsConfig?.getGenerationConfig());
+    } else if (
+      this.modelPreferenceDefaults &&
+      this.contentGeneratorConfig?.reasoning !== false
+    ) {
+      this.modelPreferenceSessionEffort = {
+        key: this.modelPreferenceDefaults.key,
+        effort,
+      };
+    }
   }
 
   /**
@@ -7898,6 +8246,14 @@ export class Config {
   }
 
   /**
+   * Update the vision bridge timeout at runtime (`/model --vision --timeout`).
+   * Values the constructor would reject fall back to the built-in default.
+   */
+  setVisionBridgeTimeoutMs(timeoutMs: number | undefined): void {
+    this.visionBridgeTimeoutMs = normalizeVisionBridgeTimeoutMs(timeoutMs);
+  }
+
+  /**
    * Set model programmatically (e.g., VLM auto-switch, fallback).
    * Delegates to ModelsConfig.
    */
@@ -7929,12 +8285,15 @@ export class Config {
       return;
     }
 
-    // Reasoning effort is a global, model-independent preference (set via
-    // /effort). Capture it before the rebuild and re-apply after, so switching
-    // models never silently drops the user's chosen effort — neither the
-    // hot-update path (which copies a fixed field set, not `reasoning`) nor the
-    // full refresh path (which rebuilds the config from scratch).
-    const priorReasoningEffort = this.getReasoningEffort();
+    // Callers without model preferences keep the legacy live effort across
+    // both the hot-update path and a full generator rebuild.
+    const priorWorkspacePreference =
+      this.hasWorkspaceModelReasoningPreference();
+    const priorReasoningEffort =
+      this.modelPreferences === undefined ||
+      (this.workspaceModelPreferences && !priorWorkspacePreference)
+        ? this.getReasoningEffort()
+        : undefined;
 
     // Keep full history (including thought parts) on model switch.
     // Some OpenAI-compatible reasoning models (e.g. DeepSeek) require
@@ -7958,13 +8317,30 @@ export class Config {
             this.modelsConfig.isStrictModelProviderSelection(),
         },
       );
+      const preferenceDefaults = this.captureModelPreferenceDefaults(
+        config,
+        sources,
+      );
+      this.modelPreferenceDefaults = preferenceDefaults;
+      if (preferenceDefaults) {
+        const applyReasoning =
+          !this.workspaceModelPreferences ||
+          priorWorkspacePreference ||
+          this.hasWorkspaceModelReasoningPreference();
+        this.applyModelPreferences(config, sources, preferenceDefaults, {
+          contextWindow: true,
+          reasoning: applyReasoning,
+        });
+        if (applyReasoning) {
+          this.contentGeneratorConfig.reasoning = config.reasoning;
+          this.contentGeneratorConfigSources['reasoning'] =
+            sources['reasoning'];
+        }
+      }
 
       // Hot-update fields (qwen-oauth models share the same auth + client).
-      // Deliberately does NOT copy `reasoning`: it is a global, model-independent
-      // preference captured in `priorReasoningEffort` above and re-applied via
-      // setReasoningEffort() below. Do not add `reasoning` here — that would
-      // overwrite the live tier with the new model's default and make the
-      // restore a no-op.
+      // The reasoning update above is conditional so legacy callers retain
+      // their live tier when switching models.
       this.contentGeneratorConfig.reasoningRouteBaseUrl =
         config.reasoningRouteBaseUrl;
       this.contentGeneratorConfig.model = config.model;
@@ -8037,7 +8413,10 @@ export class Config {
         this.contentGeneratorConfigSources['toolResultContentFormat'] =
           sources['toolResultContentFormat'];
       }
-      if (priorReasoningEffort) {
+      if (
+        priorReasoningEffort &&
+        !this.hasWorkspaceModelReasoningPreference()
+      ) {
         this.setReasoningEffort(priorReasoningEffort);
       }
       resetPreloadedContentGenerator(this.contentGenerator);
@@ -8053,18 +8432,8 @@ export class Config {
     // we captured off the still-intact live contentGeneratorConfig above. This is
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
-    const reuseSubscriptionModels =
-      authType === AuthType.QWEN_SUBSCRIPTION &&
-      this.contentGeneratorConfig.authType === authType &&
-      this.subscriptionModelIdentity !== undefined &&
-      new QwenSubscriptionSession().getIdentity() ===
-        this.subscriptionModelIdentity;
-    if (reuseSubscriptionModels) {
-      await this.rebuildContentGenerator(authType, undefined, false);
-    } else {
-      await this.refreshAuth(authType);
-    }
-    if (priorReasoningEffort) {
+    await this.refreshAuth(authType);
+    if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
       this.setReasoningEffort(priorReasoningEffort);
     }
   }
@@ -8217,6 +8586,7 @@ export class Config {
     const newChatsDir = path.join(newStorage.getProjectDir(), 'chats');
     return [
       `${this.sessionId}.jsonl`,
+      `${this.sessionId}.prompt-time.json`,
       `${this.sessionId}.runtime.json`,
       `${this.sessionId}.worktree.json`,
       `${this.sessionId}.pr.json`,
@@ -8395,6 +8765,10 @@ export class Config {
     }
 
     this.backgroundTaskRegistry.disposeResidentAgents();
+    const worktreeRoot = this.projectMemoryBinding?.worktreeRoot;
+    if (worktreeRoot && !isSubpath(worktreeRoot, expected)) {
+      this.projectMemoryBinding = undefined;
+    }
     this.targetDir = expected;
     this.cwd = expected;
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
@@ -8478,6 +8852,38 @@ export class Config {
 
   getProjectRoot(): string {
     return this.targetDir;
+  }
+
+  getUserSettingsPath(): string {
+    return this.userSettingsPath;
+  }
+
+  bindProjectMemoryToWorkspace(
+    memoryBaseDir = this.projectMemoryBaseDir,
+  ): void {
+    this.projectMemoryBinding = {
+      owner: { cwd: this.storage.getProjectRoot(), memoryBaseDir },
+    };
+  }
+
+  bindProjectMemoryToWorktree(root: string, owner: ProjectMemoryOwner): void {
+    this.projectMemoryBinding = { owner, worktreeRoot: root };
+  }
+
+  getProjectMemoryOwner(): ProjectMemoryOwner {
+    return (
+      this.projectMemoryBinding?.owner ?? {
+        cwd: this.getProjectRoot(),
+        memoryBaseDir: this.projectMemoryBaseDir,
+      }
+    );
+  }
+
+  getProjectAutoMemoryRoot(): string {
+    return getAutoMemoryRoot(
+      this.getProjectRoot(),
+      this.getProjectMemoryOwner(),
+    );
   }
 
   getCwd(): string {
@@ -8889,7 +9295,7 @@ export class Config {
     // `authoredName` is absent whenever the two spellings are the same.
     if (
       skill.level === 'bundled' &&
-      skill.name === 'generated-ui' &&
+      skill.name === BUNDLED_GENERATED_UI_SKILL &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
       return false;
@@ -9097,6 +9503,11 @@ export class Config {
           mcpServers[key] = {
             ...server,
             extensionName: extension.config.name,
+            ...(extension.artifactGeneration !== undefined
+              ? {
+                  extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
+                }
+              : {}),
           };
         },
       );
@@ -9123,8 +9534,14 @@ export class Config {
     return this.mcpAppHostSupported && this.sessionSourceType !== 'channel';
   }
 
-  private generatedUiUnavailableReason(): BundledGeneratedUiStatus['reason'] {
-    if (!this.bundledGeneratedUi.enabled) return 'setting-disabled';
+  private generatedUiUnavailableReason({
+    enabled = this.bundledGeneratedUiSetting,
+    requireAssets = true,
+  }: {
+    enabled?: boolean;
+    requireAssets?: boolean;
+  } = {}): BundledGeneratedUiStatus['reason'] {
+    if (!enabled) return 'setting-disabled';
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
       this.getBareMode() ||
@@ -9142,7 +9559,10 @@ export class Config {
     if (this.bundledGeneratedUi.unavailableReason) {
       return this.bundledGeneratedUi.unavailableReason;
     }
-    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
+    if (
+      requireAssets &&
+      (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir)
+    ) {
       return 'assets-missing';
     }
     if (
@@ -9175,6 +9595,13 @@ export class Config {
   private initializeBundledGeneratedUi(
     options?: ConfigInitializeOptions,
   ): void {
+    if (this.prepareBundledGeneratedUi) {
+      this.bundledGeneratedUi = Object.freeze(
+        this.prepareBundledGeneratedUi(this.isTrustedFolder()),
+      );
+      this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
+      this.prepareBundledGeneratedUi = undefined;
+    }
     const reason =
       this.bundledGeneratedUi.enabled &&
       this.rendersMcpApps() &&
@@ -9203,7 +9630,9 @@ export class Config {
 
   getBundledGeneratedUiStatus(): BundledGeneratedUiStatus {
     if (!this.bundledGeneratedUiActive) {
-      return { ...this.bundledGeneratedUiStatus };
+      return this.bundledGeneratedUiStatus
+        ? { ...this.bundledGeneratedUiStatus }
+        : { version: 1, enabled: false, reason: 'setting-disabled' };
     }
     const reason = this.generatedUiUnavailableReason();
     return reason
@@ -9211,8 +9640,64 @@ export class Config {
       : { version: 1, enabled: true };
   }
 
+  needsGeneratedUiRestart(): boolean {
+    const reason = this.bundledGeneratedUiStatus?.reason;
+    return (
+      !this.bundledGeneratedUiActive &&
+      !this.shutdownRequested &&
+      (reason === 'setting-disabled' ||
+        reason === 'policy-disabled' ||
+        reason === 'provider-conflict') &&
+      this.generatedUiUnavailableReason({
+        enabled: true,
+        requireAssets: false,
+      }) === undefined
+    );
+  }
+
+  /**
+   * Applies a reloaded `experimental.generatedUi`. Only a session that started
+   * with the feature active can change its status, which adds the bundled
+   * server to its MCP servers or drops it. A now-eligible session that did
+   * not activate the feature at startup needs to be recreated.
+   */
+  async applyGeneratedUiSetting(
+    enabled: boolean,
+    { deferMcpReconcile = false }: { deferMcpReconcile?: boolean } = {},
+  ): Promise<{ changed: boolean; restartRequired: boolean }> {
+    if (!this.bundledGeneratedUiActive) {
+      return {
+        changed: false,
+        restartRequired: enabled && this.needsGeneratedUiRestart(),
+      };
+    }
+    const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
+    this.bundledGeneratedUiSetting = enabled;
+    const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
+    if (changed) {
+      const reconciliation = (async () => {
+        try {
+          // Startup discovery may already have read the previous server list.
+          await this.waitForMcpReady();
+          if (this.shutdownRequested) return;
+          await this.refreshMcpServers();
+          if (deferMcpReconcile && !this.shutdownRequested) {
+            await this.llmClient?.setTools();
+          }
+        } catch (error) {
+          this.debugLogger.warn(
+            `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      })();
+      if (!deferMcpReconcile) await reconciliation;
+    }
+    return { changed, restartRequired: false };
+  }
+
   getBundledGeneratedUiSkillsDir(): string | undefined {
-    return this.getBundledGeneratedUiStatus().enabled
+    // Discovery keeps the prepared skill cached. isSkillEnabled controls use.
+    return this.bundledGeneratedUiActive
       ? this.bundledGeneratedUi.skillsDir
       : undefined;
   }
@@ -9848,8 +10333,9 @@ export class Config {
       return undefined;
     }
     const projectRoot = this.getProjectRoot();
+    const owner = this.getProjectMemoryOwner();
     const teamEnabled = this.getTeamMemoryEnabled() && this.isTrustedFolder();
-    const configuredProjectRoot = getAutoMemoryRoot(projectRoot);
+    const configuredProjectRoot = getAutoMemoryRoot(projectRoot, owner);
     // Index rebuilds refresh the legacy MEMORY.md artifacts; the structured
     // prompt is built from scans, not these indexes, so a tier that cannot be
     // read or written (EACCES, a rejected root) must not block the
@@ -9859,10 +10345,11 @@ export class Config {
         ...getProjectMetadataMigrationRoots(
           projectRoot,
           this.isTrustedFolder(),
+          owner,
         ).map((root) =>
           root === configuredProjectRoot
-            ? rebuildManagedAutoMemoryIndex(projectRoot)
-            : rebuildAutoMemoryIndexAtRoot(root, 'project'),
+            ? rebuildManagedAutoMemoryIndex(projectRoot, owner)
+            : rebuildAutoMemoryIndexAtRoot(root, 'project', owner),
         ),
         rebuildUserAutoMemoryIndex(),
         ...(teamEnabled ? [rebuildTeamAutoMemoryIndex(projectRoot)] : []),
@@ -9875,7 +10362,7 @@ export class Config {
       ),
     );
     const autoMemoryPrompt = await buildStructuredAutoMemoryPrompt(
-      getAutoMemoryRoot(projectRoot),
+      configuredProjectRoot,
       getUserAutoMemoryRoot(),
       teamEnabled ? getTeamAutoMemoryRoot(projectRoot) : undefined,
     );
@@ -9924,6 +10411,7 @@ export class Config {
   private scanMemoryRecallCorpusStatus(): Promise<MemoryMetadataCorpusStatus> {
     return scanMemoryMetadataCorpusStatus({
       projectRoot: this.getProjectRoot(),
+      projectMemoryOwner: this.getProjectMemoryOwner(),
       teamMemoryEnabled: this.getTeamMemoryEnabled(),
       trustedProject: this.isTrustedFolder(),
     });
@@ -10053,16 +10541,26 @@ export class Config {
     this.setTeamContext(null);
   }
 
+  /** The worktree settings for consumers beyond symlink-only callers. */
+  getWorktreeSettings(): Readonly<WorktreeSettings> {
+    return this.worktreeSettings;
+  }
+
+  /**
+   * Configured `worktree.root` relative path (undefined when using default
+   * `.qwen/worktrees`).
+   */
+  getWorktreeRoot(): string | undefined {
+    return this.getWorktreeSettings().root;
+  }
+
   /**
    * Convenience accessor for `worktree.symlinkDirectories` — returns an
    * empty array when the setting is unset, so callers can pass the
    * result directly into the GitWorktreeService loop without nullchecks.
-   *
-   * (No general `getWorktreeSettings()` getter yet — add one when a
-   * second field on `WorktreeSettings` justifies the broader API.)
    */
   getWorktreeSymlinkDirectories(): readonly string[] {
-    return this.worktreeSettings.symlinkDirectories ?? [];
+    return this.getWorktreeSettings().symlinkDirectories ?? [];
   }
 
   /**
@@ -10958,6 +11456,11 @@ export class Config {
     });
   }
 
+  /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
+  requiresAgentToolSettlement(): boolean {
+    return false;
+  }
+
   /**
    * The loop path a surface runs: unified off -> legacy; otherwise the kernel
    * only when the event-bus switch is on AND the surface's execution branch
@@ -11190,6 +11693,19 @@ export class Config {
     }
     if (!selector) return undefined;
 
+    if (
+      selector.authType === AuthType.QWEN_SUBSCRIPTION &&
+      (!parsedSetting.baseUrl ||
+        parsedSetting.baseUrl === QWEN_SUBSCRIPTION_BASE_URL) &&
+      !new QwenSubscriptionSession().isSignedIn()
+    ) {
+      return {
+        model: selector.modelId,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
+
     const routeMatches = this.getAllConfiguredModels().filter(
       (model) =>
         isImageGenerationCapable(model) &&
@@ -11202,6 +11718,14 @@ export class Config {
     if (routeMatches.length !== 1) return undefined;
 
     const match = routeMatches[0]!;
+    if (match.authType === AuthType.QWEN_SUBSCRIPTION) {
+      if (!match.subscriptionScenes?.includes('image')) return undefined;
+      return {
+        model: match.id,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
     const apiKeyEnv = match.envKey?.trim();
     const configuredBaseUrl = match.registryBaseUrl?.trim();
     if (!apiKeyEnv || !configuredBaseUrl) return undefined;
@@ -12675,34 +13199,16 @@ export class Config {
     return this.accessibility.screenReader ?? false;
   }
 
-  getSkipLoopDetection(): boolean {
-    return this.skipLoopDetection;
-  }
-
-  getLoopProtection(): LoopProtectionMode {
-    return this.loopProtection;
-  }
-
   /**
-   * Effective per-turn tool-call cap. A configured value <= 0 disables the
-   * cap and is returned as Infinity so callers can compare unconditionally
-   * (mirrors getTruncateToolOutputThreshold).
+   * Effective per-turn tool-call cap. No cap (unset or a value <= 0) is
+   * returned as Infinity so callers can compare unconditionally (mirrors
+   * getTruncateToolOutputThreshold).
    */
   getMaxToolCallsPerTurn(): number {
     if (this.maxToolCallsPerTurn <= 0) {
       return Number.POSITIVE_INFINITY;
     }
     return this.maxToolCallsPerTurn;
-  }
-
-  /**
-   * Whether maxToolCallsPerTurn was explicitly configured (vs. the resolved
-   * default). An explicit value is treated as a hard cap (the released
-   * contract); the default is treated adaptively (see
-   * LoopDetectionService.checkTurnToolCallCap).
-   */
-  isMaxToolCallsPerTurnExplicit(): boolean {
-    return this.maxToolCallsPerTurnExplicit;
   }
 
   getSkipStartupContext(): boolean {
@@ -13042,7 +13548,9 @@ export class Config {
     projection: SessionRestoreProjection | undefined,
   ): void {
     this.pendingSessionRestoreProjection = projection;
-    this.sessionRestoreRuntime = projection?.runtime;
+    this.sessionRestoreRuntime = projection
+      ? { ...projection.runtime, conversationStartTime: projection.startTime }
+      : undefined;
     this.restoredFileHistory = false;
   }
 
@@ -13228,6 +13736,7 @@ export class Config {
     if (!this.sessionService) {
       this.sessionService = new SessionService(this.storage.getProjectRoot(), {
         runtimeBaseDir: this.sessionRuntimeBaseDir,
+        worktreeRoot: this.getWorktreeRoot(),
       });
     }
     return this.sessionService;
@@ -13528,7 +14037,11 @@ export class Config {
         rule: string,
       ) => Promise<void>)
     | undefined {
-    return this.onPersistPermissionRuleCallback;
+    const persist = this.onPersistPermissionRuleCallback;
+    return persist
+      ? (scope, ruleType, rule) =>
+          persist(scope, ruleType, rule, this.getProjectRoot())
+      : undefined;
   }
 
   // Check permission then register a lazy factory; its import runs on first use.

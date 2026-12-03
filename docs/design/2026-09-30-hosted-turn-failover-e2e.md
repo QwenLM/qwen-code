@@ -114,6 +114,18 @@ takeover is implemented for contract completeness but has no E2E mode.
   an explicit error pointing at the Linux CI job that runs them (now the
   Hosted failover E2E job). This is the boundary #12766 already records; G1
   does not change it.
+- **The long-answer mode (`--big-output`) has no platform gate of its own.**
+  It drives no tools, so it needs no W0e reclaim. The arm crashes only the
+  Broker process and registers its Runtime worker durably, so the replacement
+  Broker reconciles the persisted Workspace binding instead of retrying an
+  empty process registry into `runtime_preparation_timeout`. Durable
+  local-process builds a host identity on Linux and macOS, so the runner
+  enables it for this arm on both and leaves only Windows off; the crash
+  choice stays pinned so the arm cannot silently fall back to the whole-tree
+  crash. The original Runtime home survives until teardown, because the
+  adopted worker's `HOME` lives there. The adoption itself is witnessed by the
+  lane, not by a table row: the arm drives no tools, so neither Turn writes
+  `ma_runtime_session`.
 - **The E2E seeds Workspace admission as deployment data** (registry row,
   access grant, Broker mount) and enables `harness.workspace-files-enabled`
   plus the trusted-actor header on both Spring owners. The physical side effect

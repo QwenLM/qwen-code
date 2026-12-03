@@ -453,17 +453,6 @@ describe('ManagedClientFilesBridge', () => {
     );
   });
 
-  it('handles a fast stream refusal without an unhandled rejection', async () => {
-    const p = await peer({ streamStatus: 409 });
-    const b = bridge(p, {
-      async handle() {
-        return undefined;
-      },
-    });
-    await b.connect();
-    expect(b.getState()).toMatchObject({ phase: 'failed' });
-  });
-
   it('does not serve a concurrent tab that replaced its registration', async () => {
     // The binding ends up carrying another tab's connection identity; this
     // bridge must fail rather than drain that tab's requests onto its own

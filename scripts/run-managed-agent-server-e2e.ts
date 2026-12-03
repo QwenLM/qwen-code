@@ -14,6 +14,10 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from '../packages/core/src/core/environmentContext.js';
 import { prepareManagedExtensionPackage } from '../packages/core/src/extension/managed-package.js';
 import {
   fakeToolCall,
@@ -278,6 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Durable local-process builds a host identity on Linux and macOS only, so
+// Windows keeps the flag off. The long-answer arm needs it for the replacement
+// to reconcile the persisted binding, and drives no tools, so no W0e reclaim
+// gate applies to it.
+const durableLocalProcess = workspaceTurns && process.platform !== 'win32';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -879,7 +888,7 @@ function readCommandRewriteDomainRecords(
 ): Array<Record<string, unknown>> {
   const rows = runMysql(
     mysqlPort,
-    `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_session_record sr JOIN qwen_managed_agent.ma_resource r ON r.session_scope_key=sr.session_scope_key AND r.resource_id=sr.record_resource_id WHERE sr.session_scope_key=(SELECT session_scope_key FROM qwen_managed_agent.ma_session WHERE ${sessionFilter}) AND sr.record_kind='DOMAIN' AND sr.domain='${domain}' ORDER BY sr.gmt_create, sr.record_key`,
+    `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_session_record sr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=sr.tenant_id AND r.session_id=sr.session_id AND r.resource_id=sr.record_resource_id WHERE (sr.tenant_id, sr.session_id)=(SELECT tenant_id, session_id FROM qwen_managed_agent.ma_session WHERE ${sessionFilter}) AND sr.record_kind='DOMAIN' AND sr.domain='${domain}' ORDER BY sr.gmt_create, sr.record_id`,
   );
   return rows
     ? rows
@@ -2281,6 +2290,7 @@ async function readPublicSse(
   sessionId: string,
   options: {
     tenantId: string;
+    headers: Record<string, string>;
     after?: number;
     lastEventId?: string;
     until: (events: PublicEvent[]) => boolean;
@@ -2293,6 +2303,7 @@ async function readPublicSse(
     sessionId,
     storeUrl,
     tenantId: options.tenantId,
+    headers: options.headers,
     timeoutMs: options.timeoutMs,
   });
   b2SseObservers.add(observer);
@@ -2512,6 +2523,34 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+// Mirrors ManagedIdentityRef.encode (v1|arity|len:percent-encoded-component)
+// so probes can match the canonical owner_ref the server writes. Unreserved
+// octets pass through; everything else percent-encodes with uppercase hex.
+function identityRef(...components: string[]): string {
+  const hex = '0123456789ABCDEF';
+  const unreserved = (b: number) =>
+    (b >= 0x61 && b <= 0x7a) ||
+    (b >= 0x41 && b <= 0x5a) ||
+    (b >= 0x30 && b <= 0x39) ||
+    b === 0x2e ||
+    b === 0x5f ||
+    b === 0x7e ||
+    b === 0x3a ||
+    b === 0x2d;
+  let encoded = `v1|${components.length}|`;
+  components.forEach((component, index) => {
+    if (index > 0) encoded += '|';
+    const bytes = Buffer.from(component, 'utf8');
+    encoded += `${bytes.length}:`;
+    for (const b of bytes) {
+      encoded += unreserved(b)
+        ? String.fromCharCode(b)
+        : `%${hex[b >> 4]}${hex[b & 0x0f]}`;
+    }
+  });
+  return encoded;
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
@@ -2707,6 +2746,127 @@ function assertScheduledFireWitness(
   return { occurrenceKey };
 }
 
+// The text a message carries, whether the wire spelled it as a string or as
+// an array of content parts.
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      const text = (part as { text?: unknown }).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
+}
+
+// The client input for a model round: the newest user message that is not an
+// injected context block. The runtime appends its effective-permission
+// snapshot as a trailing user message, so "the last user message" is no longer
+// the client's turn — reading that made every /loop branch fall through to the
+// fake's default and no cron tool but create was ever driven. Kept a top-level
+// pure declaration so the meta-test can execute it against hostile histories.
+function latestClientUserText(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i] as { role?: string; content?: unknown };
+    if (message.role !== 'user') continue;
+    const text = messageText(message.content);
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    if (
+      trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
+      trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
+    ) {
+      continue;
+    }
+    return text;
+  }
+  return '';
+}
+
+// The classifier side-query answer for a respond_in_schema tool's properties,
+// or undefined when the schema is not the block schema. Other structured side
+// queries (title, tool-use summary, next speaker) also emit respond_in_schema;
+// answering them with a block allow is schema-invalid and would silently
+// mis-answer a real feature, so a non-block schema must yield undefined — never
+// a fallback allow. Kept a top-level pure declaration so the meta-test can
+// execute it against both block and non-block schemas (an additive fallback
+// that re-creates the mis-answer reddens the non-block direction).
+function classifierBlockAnswer(
+  blockProperties: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (blockProperties === undefined || !('shouldBlock' in blockProperties)) {
+    return undefined;
+  }
+  // Answer with the stage's own schema exactly: stage 1 permits only
+  // shouldBlock (additionalProperties is false), stage 2 adds thinking/reason.
+  const answer: Record<string, unknown> = { shouldBlock: false };
+  if ('thinking' in blockProperties) answer['thinking'] = '';
+  if ('reason' in blockProperties) answer['reason'] = '';
+  return answer;
+}
+
+// The whole classifier side-query decision for one arm: the schema lookup, the
+// narrowing, the gate and the answer site. Returns the fake response for a
+// block-schema side query, or undefined when the request is not one — the
+// caller then falls through to the rest of the fake. Both arms delegate here
+// with their own call id, so a fix cannot reach one arm and miss the other.
+// Kept a top-level pure declaration so the meta-test executes the decision
+// itself against hostile bodies rather than inventorying its shape: an additive
+// fallback, a fabricated schema, a dropped gate or a wrong call id each redden
+// a direction there, and no spelling of the same value can evade it.
+function loopClassifierResponse(
+  body: Record<string, unknown>,
+  callId: string,
+): { toolCalls: ReturnType<typeof fakeToolCall>[] } | undefined {
+  const tools = Array.isArray(body['tools']) ? body['tools'] : [];
+  const schemaTool = tools.find(
+    (tool) =>
+      (tool as { function?: { name?: string } } | null | undefined)?.function
+        ?.name === 'respond_in_schema',
+  ) as
+    | {
+        function?: {
+          parameters?: { properties?: Record<string, unknown> };
+        };
+      }
+    | undefined;
+  // The body is parsed JSON arriving over HTTP, so a malformed entry falls
+  // through instead of throwing: a null element would otherwise lose the allow
+  // for a block schema behind it, and a non-object `properties` would throw in
+  // the narrowing's `in` check.
+  const properties = schemaTool?.function?.parameters?.properties;
+  const blockAnswer = classifierBlockAnswer(
+    typeof properties === 'object' && properties !== null
+      ? properties
+      : undefined,
+  );
+  if (blockAnswer === undefined) return undefined;
+  return {
+    toolCalls: [fakeToolCall('respond_in_schema', blockAnswer, callId)],
+  };
+}
+
+// The minted schedule id printed by the create tool result, matched by
+// structured call id (not a substring of the delete fixture's own argument),
+// or undefined when no matching result exists. Returning undefined — never an
+// invented id — keeps the fixture failing loud with `?? 'missing-schedule-id'`
+// instead of retiring a schedule the store never minted. Kept a top-level pure
+// declaration so the meta-test can execute it against hostile histories.
+function mintedScheduleId(
+  messages: unknown[],
+  createCallId: string,
+): string | undefined {
+  const createResultText = messages
+    .filter((message) => {
+      const entry = message as { role?: string; tool_call_id?: string };
+      return entry.role === 'tool' && entry.tool_call_id === createCallId;
+    })
+    .map((message) => JSON.stringify(message))
+    .join('');
+  return /asch_[0-9a-f]{32}/.exec(createResultText)?.[0];
+}
+
 const failoverFirstMarker = 'MANAGED_SESSION_FAILOVER_FIRST_TURN';
 const failoverSecondMarker = 'MANAGED_SESSION_FAILOVER_SECOND_TURN';
 const bigOutputSource = 'abcdefghijklmnopqrstu长😀'.repeat(
@@ -2785,6 +2945,7 @@ let fencedWriterJson: string | undefined;
 try {
   const harnessToken = randomBytes(24).toString('base64url');
   const brokerToken = randomBytes(24).toString('base64url');
+  const sessionStoreBindingKey = randomBytes(32).toString('hex');
   const credentialKey = randomBytes(32).toString('base64');
   const capabilityDigest = `sha256:${randomBytes(32).toString('hex')}`;
   const tenant = continuationFailover
@@ -3023,37 +3184,11 @@ try {
       // query delivered as a respond_in_schema synthetic tool. Answer that
       // query with an allow so cron_create is admitted; without this the
       // classifier reports unavailable and cron_create is denied unreviewed.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      // Match the block schema, not the tool name: other structured side
-      // queries (title, tool-use summary, next speaker) also emit
-      // respond_in_schema, and a {shouldBlock:false} answer is schema-invalid
-      // for them — it would silently mis-answer a real feature.
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      if (blockProperties !== undefined && 'shouldBlock' in blockProperties) {
-        // Answer with the stage's own schema exactly: stage 1 permits only
-        // shouldBlock (additionalProperties is false), stage 2 adds
-        // thinking/reason. Extra keys fail validation and report the
-        // classifier unavailable, denying cron_create unreviewed.
-        const answer: Record<string, unknown> = { shouldBlock: false };
-        if ('thinking' in blockProperties) answer['thinking'] = '';
-        if ('reason' in blockProperties) answer['reason'] = '';
-        return {
-          toolCalls: [
-            fakeToolCall('respond_in_schema', answer, 'loop-classifier'),
-          ],
-        };
-      }
+      // The whole decision — lookup, narrowing, gate, answer — lives in
+      // loopClassifierResponse, which the meta-test executes against hostile
+      // bodies. Only a block schema is answered; anything else falls through.
+      const classified = loopClassifierResponse(body, 'loop-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       // Confirm only when this turn's own cron call has a tool result in the
@@ -3066,16 +3201,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // Each /loop turn drives one cron tool; only that tool's own call id in
       // the history means it executed (a prior turn's cron id must not confirm
       // this turn). The skill tool result alone never confirms.
@@ -3089,19 +3215,7 @@ try {
         // The automation store mints the schedule id; reuse the one the
         // create result printed so the retire targets the live schedule
         // instead of a fabricated id the store answers 404 for.
-        const createResultText = messages
-          .filter((message) => {
-            const entry = message as {
-              role?: string;
-              tool_call_id?: string;
-            };
-            return (
-              entry.role === 'tool' && entry.tool_call_id === 'loop-cron-create'
-            );
-          })
-          .map((message) => JSON.stringify(message))
-          .join('');
-        const createdId = /asch_[0-9a-f]{32}/.exec(createResultText)?.[0];
+        const createdId = mintedScheduleId(messages, 'loop-cron-create');
         return {
           toolCalls: [
             fakeToolCall(
@@ -3139,30 +3253,10 @@ try {
     fake = await startFakeOpenAIServer(({ body }) => {
       // Same block-schema match as the skill arm: cron_create's arm-time
       // review arrives as a respond_in_schema side query, and only the block
-      // schema may be answered with an allow.
-      const tools = Array.isArray(body['tools']) ? body['tools'] : [];
-      const schemaTool = tools.find(
-        (tool) =>
-          (tool as { function?: { name?: string } }).function?.name ===
-          'respond_in_schema',
-      ) as
-        | {
-            function?: {
-              parameters?: { properties?: Record<string, unknown> };
-            };
-          }
-        | undefined;
-      const blockProperties = schemaTool?.function?.parameters?.properties;
-      if (blockProperties !== undefined && 'shouldBlock' in blockProperties) {
-        const answer: Record<string, unknown> = { shouldBlock: false };
-        if ('thinking' in blockProperties) answer['thinking'] = '';
-        if ('reason' in blockProperties) answer['reason'] = '';
-        return {
-          toolCalls: [
-            fakeToolCall('respond_in_schema', answer, 'loop-fire-classifier'),
-          ],
-        };
-      }
+      // schema may be answered with an allow. One shared decision, this arm's
+      // own call id.
+      const classified = loopClassifierResponse(body, 'loop-fire-classifier');
+      if (classified !== undefined) return classified;
       if (body['stream'] !== true) return { content: 'fixture' };
       const messages = Array.isArray(body['messages']) ? body['messages'] : [];
       const hasToolResult = (callId: string) =>
@@ -3170,16 +3264,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // The wake round is the fire's own turn: its latest user text carries
       // the automation framing header, never a client /loop input. The
       // scheduled-trigger discrimination lives in the guard, not here, so a
@@ -3191,19 +3276,7 @@ try {
         if (hasToolResult('loop-fire-delete')) {
           return { content: 'LOOP_FIRE_DONE' };
         }
-        const createResultText = messages
-          .filter((message) => {
-            const entry = message as {
-              role?: string;
-              tool_call_id?: string;
-            };
-            return (
-              entry.role === 'tool' && entry.tool_call_id === 'loop-fire-create'
-            );
-          })
-          .map((message) => JSON.stringify(message))
-          .join('');
-        const createdId = /asch_[0-9a-f]{32}/.exec(createResultText)?.[0];
+        const createdId = mintedScheduleId(messages, 'loop-fire-create');
         return {
           toolCalls: [
             fakeToolCall(
@@ -3240,8 +3313,37 @@ try {
   const mysqlPort = await freePort();
   dumpPort = mysqlPort;
   const springPort = await freePort();
-  const harnessPort = await freePort();
-  const brokerPort = await freePort();
+  const springUrl = `http://127.0.0.1:${springPort}`;
+  const harnessHealthFile = path.join(
+    harnessHome,
+    'hosted-harness-health.json',
+  );
+  const replacementHarnessHealthFile = path.join(
+    replacementHarnessHome,
+    'hosted-harness-health.json',
+  );
+  const readHostedHarnessHealth = (
+    filePath: string,
+  ): {
+    format?: unknown;
+    bootId?: unknown;
+    state?: unknown;
+    pollStatus?: unknown;
+    updatedAt?: unknown;
+  } | null => {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (parsed['format'] !== 'qwen-hosted-harness-health/1') {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
   // C1/C2 replace the Harness's Session Store reply/write after the
   // payable checkpoint, so the store URL the control plane advertises
   // must point at this proxy from the first load onward. Other arms keep
@@ -3250,12 +3352,9 @@ try {
     approvalFault === 'terminal-reply-lost' ||
     approvalFault === 'terminal-write-failed'
   ) {
-    storeFaultProxy = await startStoreFaultProxy(
-      `http://127.0.0.1:${springPort}`,
-    );
+    storeFaultProxy = await startStoreFaultProxy(springUrl);
   }
-  const sessionStoreUrl =
-    storeFaultProxy?.baseUrl ?? `http://127.0.0.1:${springPort}`;
+  const sessionStoreUrl = storeFaultProxy?.baseUrl ?? springUrl;
 
   const initialized = spawnSync(
     mysqld,
@@ -3336,14 +3435,14 @@ try {
         QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
           verificationMode === 'expiry' ? '30s' : '5m',
         QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-        QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${harnessPort}`,
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        // Trusted reboot recovery stays pinned off in every runner mode;
-        // durable local process follows runtimeTakeover. Both pins keep each
-        // mode's previously verified behavior and keep the runner starting
-        // off Linux.
+        QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+        MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+          'readinessState,db,harnessContract',
+        // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
           ? {
@@ -3370,14 +3469,8 @@ try {
               commandRewriteExtensionCache,
             )
           : {}),
-        ...(runtimeTakeover
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                process.platform === 'linux' ? 'true' : 'false',
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-            }),
+        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+          String(durableLocalProcess),
         ...(durableFailover
           ? {
               QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
@@ -3388,7 +3481,6 @@ try {
               QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
               QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3399,7 +3491,6 @@ try {
             }
           : {
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3417,11 +3508,10 @@ try {
     },
     'Spring Managed Agent Server',
   );
-  const springUrl = `http://127.0.0.1:${springPort}`;
   await waitUntil(
     'Spring Managed Agent Server',
     async () => {
-      const response = await fetch(`${springUrl}/actuator/health`);
+      const response = await fetch(`${springUrl}/actuator/health/liveness`);
       return response.ok;
     },
     60_000,
@@ -3483,9 +3573,7 @@ try {
       )
     : undefined;
   if (inflightFailover) {
-    heldStartProxy = await startHeldExecutionStartProxy(
-      `http://127.0.0.1:${brokerPort}`,
-    );
+    heldStartProxy = await startHeldExecutionStartProxy(springUrl);
   }
 
   const harness = start(
@@ -3495,16 +3583,12 @@ try {
       'serve',
       '--profile',
       'hosted-harness',
-      '--port',
-      String(harnessPort),
-      '--hostname',
-      '127.0.0.1',
       '--require-auth',
       '--no-web',
       '--workspace',
       workspace,
       '--managed-runtime-broker-url',
-      heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+      heldStartProxy?.baseUrl ?? springUrl,
       // Joined form: a base64url token can start with '-', which argv
       // would otherwise parse as another flag.
       `--managed-runtime-broker-token=${brokerToken}`,
@@ -3518,6 +3602,9 @@ try {
         QWEN_HOME: path.join(harnessHome, '.qwen'),
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+        QWEN_HOSTED_HARNESS_HEALTH_FILE: harnessHealthFile,
+        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness',
+        QWEN_MANAGED_HARNESS_WORK_URL: springUrl,
         QWEN_SERVER_TOKEN: harnessToken,
         ...(durableFailover || loopSkill || loopFire
           ? {
@@ -3528,8 +3615,7 @@ try {
             }
           : {}),
         QWEN_RUNTIME_BROKER_TOKEN: brokerToken,
-        QWEN_RUNTIME_BROKER_URL:
-          heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+        QWEN_RUNTIME_BROKER_URL: heldStartProxy?.baseUrl ?? springUrl,
       },
     },
     hostedHarnessLabel,
@@ -3537,13 +3623,12 @@ try {
   await waitUntil(
     'Hosted Harness',
     async () => {
-      const response = await fetch(
-        `http://127.0.0.1:${harnessPort}/health?deep=1`,
-        {
-          headers: { authorization: `Bearer ${harnessToken}` },
-        },
-      );
-      return response.ok;
+      const health = readHostedHarnessHealth(harnessHealthFile);
+      if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+        return false;
+      }
+      const readiness = await fetch(`${springUrl}/actuator/health/readiness`);
+      return readiness.ok;
     },
     60_000,
     harness,
@@ -3952,19 +4037,8 @@ try {
       (fake?.requests ?? []).filter(
         (request) => request.body['stream'] === true,
       );
-    const latestUserText = (request: { body: Record<string, unknown> }) => {
-      const messages = Array.isArray(request.body['messages'])
-        ? request.body['messages']
-        : [];
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        return typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content ?? '');
-      }
-      return '';
-    };
+    const latestUserText = (request: { body: Record<string, unknown> }) =>
+      latestClientUserText(request.body['messages']);
     // The create turn's rounds are exactly those whose latest user text is
     // the /loop input (the wake round's latest user text is the framing, so
     // it never joins this set — the negative below is race-free). None of
@@ -4328,7 +4402,7 @@ try {
       );
       const privateHead = runMysql(
         mysqlPort,
-        `SELECT storage_version, latest_checkpoint_resource_id FROM qwen_managed_agent.ma_session_head WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)}`,
+        `SELECT has_activity_diagnostics, latest_checkpoint_resource_id FROM qwen_managed_agent.ma_session_head WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)}`,
       ).split('\t');
       const checkpoint = JSON.parse(
         runMysql(
@@ -4337,7 +4411,7 @@ try {
         ),
       );
       if (
-        privateHead[0] !== '4' ||
+        privateHead[0] !== '1' ||
         checkpoint.continuation?.phase !== 'await_action' ||
         checkpoint.approval?.requestId !== originalApprovalId
       ) {
@@ -4364,7 +4438,7 @@ try {
         options: originalApprovalOptions,
         plan: originalApprovalPlan,
         originalRuntime: runtime,
-        storageVersion: Number(privateHead[0]),
+        activityDiagnostics: privateHead[0] === '1',
         checkpointPhase: checkpoint.continuation.phase,
         executionCount,
         physicalFileExists: existsSync(inflightSideEffect),
@@ -4424,6 +4498,7 @@ try {
         // projection is observed (R1-2).
         b2LiveCapture = readPublicSse(springUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           after: 0,
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 240_000,
@@ -4613,7 +4688,8 @@ try {
     } else {
       await Promise.all([
         crashChild(harness.child, `${hostedHarnessLabel} (original)`),
-        inflightFailover || continuationFailover
+        // A replacement Broker can adopt the registered worker if it survives.
+        durableLocalProcess
           ? crashProcess(spring.child, 'Spring Managed Agent Server (original)')
           : crashChild(spring.child, 'Spring Managed Agent Server (original)'),
       ]);
@@ -4628,7 +4704,10 @@ try {
       // scrapped like any dead owner's.
       rmSync(harnessHome, { recursive: true, force: true });
     }
-    if (!harnessOnly && !frozenControlPlane) {
+    if (!harnessOnly && !frozenControlPlane && !durableLocalProcess) {
+      // A durably registered worker survives this crash with its HOME under
+      // runtimeHome; scrapping the tree now would strand the adopted worker
+      // on a missing QWEN_HOME. Teardown removes the temporary tree.
       rmSync(runtimeHome, { recursive: true, force: true });
     }
     await waitUntil(
@@ -4656,15 +4735,12 @@ try {
 
     let replacementSpring: typeof spring;
     let replacementSpringUrl: string;
-    let replacementHarnessPort: number;
     let replacementBrokerUrl: string;
     if (harnessOnly) {
-      // The live Spring keeps its fixed Harness base URL, so the next
-      // generation must answer on the same port; the same audit selectors
-      // then read the original control plane.
+      // The live control plane stays up and accepts the replacement Harness
+      // over pull scheduling; the same audit selectors read it directly.
       replacementSpring = spring;
       replacementSpringUrl = springUrl;
-      replacementHarnessPort = harnessPort;
       // The two pre-dispatch crash barriers hold the approved execution's
       // :start before the Broker sees it: after-prepare waits for the
       // durable PREPARED row, while after-decision only needs the decision
@@ -4678,13 +4754,13 @@ try {
         approvalFault === 'cleanup-failed'
       ) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${brokerPort}`,
+          springUrl,
           approvalFault !== 'cleanup-failed',
           approvalFault === 'cleanup-failed',
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     } else {
       // Under --freeze the original Spring is dead, but the frozen Harness
       // still holds the session-store URL the original Spring handed it at
@@ -4693,8 +4769,6 @@ try {
       // a live, fencing control plane instead of a dead socket — otherwise
       // every post-wake assertion would hold by disconnection, not fencing.
       const replacementSpringPort = freeze ? springPort : await freePort();
-      replacementHarnessPort = await freePort();
-      const replacementBrokerPort = await freePort();
       replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
       replacementSpring = start(
         java,
@@ -4719,10 +4793,14 @@ try {
             QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
               verificationMode === 'expiry' ? '30s' : '5m',
             QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-            QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${replacementHarnessPort}`,
             QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
             QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
             QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+            QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
+              sessionStoreBindingKey,
+            MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+            MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+              'readinessState,db,harnessContract',
             QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
             ...(registerStorage
               ? {
@@ -4732,14 +4810,8 @@ try {
               : {}),
             QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
             QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            ...(runtimeTakeover
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                    process.platform === 'linux' ? 'true' : 'false',
-                }
-              : {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-                }),
+            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+              String(durableLocalProcess),
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
             QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
@@ -4748,9 +4820,6 @@ try {
             QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
             QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(
-              replacementBrokerPort,
-            ),
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -4768,7 +4837,7 @@ try {
         'Replacement Spring Managed Agent Server',
         async () => {
           const response = await fetch(
-            `${replacementSpringUrl}/actuator/health`,
+            `${replacementSpringUrl}/actuator/health/liveness`,
           );
           return response.ok;
         },
@@ -4778,23 +4847,23 @@ try {
 
       if (inflightFailover) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${replacementBrokerPort}`,
+          replacementSpringUrl,
           false,
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ??
-        `http://127.0.0.1:${replacementBrokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
-    // Every replacement generation answers on the same port with a fresh
-    // home: the Harness-only model-round arm starts a third one after the
+    // Every replacement generation starts in pull mode with a fresh home:
+    // the Harness-only model-round arm starts a third one after the
     // second dies mid-round.
     const startReplacementHarness = async (
       name: string,
       crashBeforeAssistantCommit = false,
       holdPendingSiblingApproval = false,
     ): Promise<Child> => {
+      rmSync(replacementHarnessHealthFile, { force: true });
       const next = start(
         process.execPath,
         [
@@ -4802,10 +4871,6 @@ try {
           'serve',
           '--profile',
           'hosted-harness',
-          '--port',
-          String(replacementHarnessPort),
-          '--hostname',
-          '127.0.0.1',
           '--require-auth',
           '--no-web',
           '--workspace',
@@ -4827,6 +4892,9 @@ try {
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+            QWEN_HOSTED_HARNESS_HEALTH_FILE: replacementHarnessHealthFile,
+            QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness-replacement',
+            QWEN_MANAGED_HARNESS_WORK_URL: replacementSpringUrl,
             QWEN_SERVER_TOKEN: harnessToken,
             OPENAI_API_KEY: 'fake-key',
             OPENAI_BASE_URL: fakeBaseUrl,
@@ -4859,11 +4927,14 @@ try {
       await waitUntil(
         name,
         async () => {
-          const response = await fetch(
-            `http://127.0.0.1:${replacementHarnessPort}/health?deep=1`,
-            { headers: { authorization: `Bearer ${harnessToken}` } },
+          const health = readHostedHarnessHealth(replacementHarnessHealthFile);
+          if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+            return false;
+          }
+          const readiness = await fetch(
+            `${replacementSpringUrl}/actuator/health/readiness`,
           );
-          return response.ok;
+          return readiness.ok;
         },
         60_000,
         next,
@@ -5547,7 +5618,7 @@ try {
           } else {
             await replacementBrokerProxy.close();
             replacementBrokerProxy = undefined;
-            replacementBrokerUrl = `http://127.0.0.1:${brokerPort}`;
+            replacementBrokerUrl = replacementSpringUrl;
           }
         }
         // The crashed generation's disk is scrapped like every replaced
@@ -5821,7 +5892,7 @@ try {
         ] as const) {
           const decisionHex = runMysql(
             mysqlPort,
-            `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE ${sessionFilter} AND record_kind='ACTION' AND action_id=${sqlString(actionId)}) AND r.kind='managed-action-decision'`,
+            `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', actionId))} AND r.kind='managed-action-decision'`,
           );
           if (!decisionHex || decisionHex === 'NULL')
             throw new Error(`A3 command decision is unavailable: ${actionId}`);
@@ -6019,7 +6090,7 @@ try {
             ? JSON.parse(
                 runMysql(
                   mysqlPort,
-                  `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)} AND record_kind='ACTION' AND action_id=${sqlString(originalApprovalId!)}) AND r.kind='managed-action-decision'`,
+                  `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', originalApprovalId!))} AND r.kind='managed-action-decision'`,
                 ),
               )
             : undefined;
@@ -6041,7 +6112,7 @@ try {
           const siblingDecision = JSON.parse(
             runMysql(
               mysqlPort,
-              `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)} AND record_kind='ACTION' AND action_id=${sqlString(siblingApprovalId!)}) AND r.kind='managed-action-decision'`,
+              `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', siblingApprovalId!))} AND r.kind='managed-action-decision'`,
             ),
           );
           if (
@@ -6588,22 +6659,28 @@ try {
           `SELECT COUNT(*) FROM qwen_managed_agent.ma_session_journal_tx WHERE ${sessionFilter} AND writer_generation < (SELECT writer_generation FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter})`,
         );
         // Non-vacuity, proven live rather than by signal-existence: the
-        // frozen Harness must stop answering /health now and answer it
-        // again after SIGCONT, or the wake never happened and every
-        // fencing assertion below reports against nothing.
-        const frozenSilent = await fetch(
-          `http://127.0.0.1:${harnessPort}/health`,
-          {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          },
-        ).then(
-          () => false,
-          () => true,
-        );
-        if (!frozenSilent) {
+        // frozen Harness must stop refreshing its 5s health heartbeat before
+        // SIGCONT and advance updatedAt again after SIGCONT, or the wake
+        // never happened and every fencing assertion below reports against
+        // nothing.
+        const frozenHealthBefore = readHostedHarnessHealth(harnessHealthFile);
+        const frozenUpdatedAt =
+          typeof frozenHealthBefore?.updatedAt === 'number'
+            ? frozenHealthBefore.updatedAt
+            : null;
+        if (frozenUpdatedAt === null) {
           throw new Error(
-            'Frozen Harness still answers /health before SIGCONT; the freeze did not take effect',
+            'Frozen Harness health file is missing before SIGCONT',
+          );
+        }
+        const staleGapMs = 5_500 - (Date.now() - frozenUpdatedAt);
+        if (staleGapMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, staleGapMs));
+        }
+        const frozenHealthCheck = readHostedHarnessHealth(harnessHealthFile);
+        if (frozenHealthCheck?.updatedAt !== frozenUpdatedAt) {
+          throw new Error(
+            'Frozen Harness still refreshes its health file before SIGCONT; the freeze did not take effect',
           );
         }
         if (!processTreeExists(harness.child)) {
@@ -6613,20 +6690,17 @@ try {
         }
         signalProcessTree(harness.child, 'SIGCONT');
         let resumed = false;
-        for (let attempt = 0; attempt < 10 && !resumed; attempt += 1) {
-          resumed = await fetch(`http://127.0.0.1:${harnessPort}/health`, {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          }).then(
-            (response) => response.ok,
-            () => false,
-          );
+        for (let attempt = 0; attempt < 50 && !resumed; attempt += 1) {
+          const afterWake = readHostedHarnessHealth(harnessHealthFile);
+          resumed =
+            typeof afterWake?.updatedAt === 'number' &&
+            afterWake.updatedAt > frozenUpdatedAt;
           if (!resumed)
             await new Promise((resolve) => setTimeout(resolve, 200));
         }
         if (!resumed) {
           throw new Error(
-            'Frozen Harness never resumed /health after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
+            'Frozen Harness never resumed refreshing its health file after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
           );
         }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -6896,6 +6970,7 @@ try {
         const b2Live = await b2LiveCapture;
         const b2Replay = await readPublicSse(replacementSpringUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           lastEventId: '0',
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 60_000,
@@ -6961,7 +7036,7 @@ try {
             // the woken one writes ma_operation too; none of it may land here.
             operations: runMysql(
               mysqlPort,
-              `SELECT HEX(operation_key), operation_kind, state, phase, delivery_state, claim_owner FROM qwen_managed_agent.ma_operation WHERE ${sessionFilter} ORDER BY 1`,
+              `SELECT HEX(operation_ref), operation_kind, state, phase, delivery_state, claim_owner FROM qwen_managed_agent.ma_operation WHERE ${sessionFilter} ORDER BY 1`,
               probeMs,
             ),
             // The head's state, writer, checkpoint and recovery columns. Its
@@ -6969,7 +7044,7 @@ try {
             // activation renewal the live writer journals.
             head: runMysql(
               mysqlPort,
-              `SELECT state, storage_version, writer_generation, HEX(writer_id), HEX(latest_checkpoint_resource_id), compacted_through_revision, recovery_status, recovery_detail_code FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
+              `SELECT state, has_activity_diagnostics, writer_generation, HEX(writer_id), HEX(latest_checkpoint_resource_id), compacted_through_revision, recovery_status, recovery_detail_code FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
               probeMs,
             ),
             // Every journal transaction except those renewals, by writer
@@ -7022,25 +7097,44 @@ try {
             `The replacement did not move the Session binding: ${beforeWake.session}`,
           );
         }
-        const formerProbes = [
-          [`${springUrl}/actuator/health`, 'former Spring'],
-          [`http://127.0.0.1:${harnessPort}/health`, 'former Harness'],
-        ] as const;
+        const formerSpringHealthUrl = `${springUrl}/actuator/health`;
         const answers = (url: string) =>
           fetch(url, {
-            headers: { authorization: `Bearer ${harnessToken}` },
             signal: AbortSignal.timeout(1_000),
           }).then(
             () => true,
             () => false,
           );
-        // Non-vacuity: alive but silent before SIGCONT, answering after.
-        for (const [url, name] of formerProbes) {
-          if (await answers(url)) {
-            throw new Error(
-              `The ${name} answered before SIGCONT; the freeze did not take effect`,
-            );
-          }
+        // Non-vacuity: former Spring silent on HTTP and former Harness silent
+        // on its 5s health heartbeat before SIGCONT, both resuming after.
+        if (await answers(formerSpringHealthUrl)) {
+          throw new Error(
+            'The former Spring answered before SIGCONT; the freeze did not take effect',
+          );
+        }
+        const frozenHarnessHealth = readHostedHarnessHealth(harnessHealthFile);
+        const frozenHarnessUpdatedAt =
+          typeof frozenHarnessHealth?.updatedAt === 'number'
+            ? frozenHarnessHealth.updatedAt
+            : null;
+        if (frozenHarnessUpdatedAt === null) {
+          throw new Error(
+            'The former Harness health file is missing before SIGCONT',
+          );
+        }
+        const harnessStaleGapMs = 5_500 - (Date.now() - frozenHarnessUpdatedAt);
+        if (harnessStaleGapMs > 0) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, harnessStaleGapMs),
+          );
+        }
+        if (
+          readHostedHarnessHealth(harnessHealthFile)?.updatedAt !==
+          frozenHarnessUpdatedAt
+        ) {
+          throw new Error(
+            'The former Harness refreshed its health file before SIGCONT; the freeze did not take effect',
+          );
         }
         for (const child of frozenChildren) {
           if (!processTreeExists(child.child)) {
@@ -7086,10 +7180,14 @@ try {
         }
         await waitUntil(
           'Former control plane wake',
-          async () =>
-            (
-              await Promise.all(formerProbes.map(([url]) => answers(url)))
-            ).every(Boolean),
+          async () => {
+            const springAwake = await answers(formerSpringHealthUrl);
+            const afterWake = readHostedHarnessHealth(harnessHealthFile);
+            const harnessAwake =
+              typeof afterWake?.updatedAt === 'number' &&
+              afterWake.updatedAt > frozenHarnessUpdatedAt;
+            return springAwake && harnessAwake;
+          },
           30_000,
           owners,
         );

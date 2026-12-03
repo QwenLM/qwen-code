@@ -66,19 +66,106 @@ Your PR should have a clear, descriptive title and a detailed description of the
 
 In the PR description, explain the "why" behind your changes and link to the relevant issue (e.g., `Fixes #123`).
 
-### Adding a Provider Preset
+#### 8. Meet the Merge Gate Before Requesting Review
 
-A built-in preset is an **endorsement**, not just a convenience. Users route API keys and full prompt data through these endpoints, so the bar is high.
+A PR merges when the automated review has no unresolved **Critical** findings and deep verification reports **`merge-ready`**, on top of green CI and maintainer approval. Both results come from skills that ship with the project: `/review` is bundled with the CLI, and `/verify-pr` lives in `.qwen/skills/verify-pr/`.
 
-**Tier 1 — Built-in Preset** requires all of the following:
+Deep verification applies to changes it can execute. A PR is treated as `n/a` and needs no verification round only when every changed file (including the previous path of any rename) ends in one of the lowercase extensions `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, or `.svg`, and no changed path contains a `.qwen/`, `.github/workflows/`, or `scripts/` directory at any depth. An automatic round posts no comment for such a PR; a `@qwen-code /verify` comment does.
 
-- **Affiliation Disclosure** — PR author must disclose any relationship with the provider.
-- **Operational Maturity** — publicly operational with demonstrated uptime; public SLA or status page preferred.
-- **Organic User Demand** — evidence of community demand (issues, discussions), not just a self-listing.
-- **Data and Security Transparency** — provider's data handling practices must be publicly documented.
-- **Maintenance Commitment** — provider team commits to tracking Qwen Code protocol changes.
+**If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository. You do not need to run them locally.
 
-**Default Path — Custom Provider**: for providers that don't meet Tier 1, users connect via the built-in custom-provider flow (`/auth` or `/model` → Custom Provider). No code change or project endorsement needed.
+**If you are contributing from a fork**, the verification lane can only be sponsored by someone with write access, so every round waits on a maintainer. Running both skills yourself before requesting review is the fastest way to get merged: you fix findings in your own loop instead of waiting for a bot round-trip.
+
+Install, build, and start the CLI in your clone:
+
+```bash
+corepack pnpm install --frozen-lockfile
+npm run build
+npm start
+```
+
+Then invoke the skills in the session:
+
+```text
+/review <pr-number>
+/verify-pr <pr-number> --repo QwenLM/qwen-code
+```
+
+- `/review` reports Critical and Suggestion findings. Fix every Critical and re-run until none remain.
+- `/verify-pr` writes `tmp/pr<n>-verify-<ts>/report.md` and a verdict — `merge-ready`, `findings`, `blocked`, or `inconclusive`. Aim for `merge-ready`.
+- Keep an `upstream` remote pointing at `QwenLM/qwen-code`, and pass `--repo` to `/verify-pr`: in a fork layout `origin` is your fork, where the same PR number is a different PR.
+
+`/verify-pr` needs a credential-free container and two separate checkouts: a trusted one that supplies its scripts, and a clean clone of the PR head to run in. Follow the [local container recipe](https://github.com/QwenLM/qwen-code/blob/main/.qwen/skills/verify-pr/SKILL.md#local-container-recipe-docker--model-proxy). Without that setup, ask a maintainer to run verification instead.
+
+By default, a local `/verify-pr` run keeps its report on disk (`--publish` is a maintainer path). Paste the verdict and the report's summary into your PR description so reviewers can see the change was already exercised. `/review` is separate: it posts to the PR when you pass `--comment` or enable the `review.comment` setting.
+
+<details>
+<summary>中文说明</summary>
+
+**8. 提评审前先达到合并门禁**
+
+PR 能合入的条件是：自动评审没有未解决的 **Critical** 发现，深度验证给出 **`merge-ready`**，再加上 CI 全绿和维护者批准。这两个结果都来自随项目一起发布的 skill：`/review` 内置在 CLI 里，`/verify-pr` 位于 `.qwen/skills/verify-pr/`。
+
+深度验证只针对它能执行的改动。只有当每个改动文件（包括重命名文件的原路径）都以小写扩展名 `.md`、`.txt`、`.png`、`.jpg`、`.jpeg`、`.gif` 或 `.svg` 结尾，且没有改动路径在任意层级包含 `.qwen/`、`.github/workflows/` 或 `scripts/` 目录时，PR 才会被视为 `n/a`，不需要再跑一轮验证。自动轮次不会为这类 PR 发布评论；评论 `@qwen-code /verify` 触发的轮次会。
+
+**如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
+
+**如果你从 fork 提交贡献**，验证 lane 只能由有 write 权限的人发起，因此每一轮都要等维护者。在请求评审之前自己先跑这两个 skill，是最快的合入路径：你在自己的循环里修掉发现，而不是等 bot 往返。
+
+在你的 clone 里安装、构建并启动 CLI：
+
+```bash
+corepack pnpm install --frozen-lockfile
+npm run build
+npm start
+```
+
+然后在会话里调用：
+
+```text
+/review <pr-number>
+/verify-pr <pr-number> --repo QwenLM/qwen-code
+```
+
+- `/review` 给出 Critical 与 Suggestion 发现。修掉每一条 Critical，重跑直到没有为止。
+- `/verify-pr` 产出 `tmp/pr<n>-verify-<ts>/report.md` 和一个判定——`merge-ready`、`findings`、`blocked` 或 `inconclusive`。目标是 `merge-ready`。
+- 保留指向 `QwenLM/qwen-code` 的 `upstream` remote，并给 `/verify-pr` 传 `--repo`：fork 布局下 `origin` 是你的 fork，同一个 PR 编号在那里是另一个 PR。
+
+`/verify-pr` 需要一个无凭据容器和两个独立检出：一个可信检出提供脚本，另一个是 PR head 的干净 clone 供运行。按[本地容器配方](https://github.com/QwenLM/qwen-code/blob/main/.qwen/skills/verify-pr/SKILL.md#local-container-recipe-docker--model-proxy)操作。没有这套环境时，请维护者代为发起验证。
+
+默认情况下，本地 `/verify-pr` 只把报告留在磁盘上（`--publish` 是维护者路径）。把判定和报告摘要贴进 PR 描述，让评审者看到改动已经被实际验证过。`/review` 则不同：传 `--comment` 或启用 `review.comment` 设置时，它会向 PR 发布评论。
+
+</details>
+
+### Adding a Provider (Preset or Documentation)
+
+A built-in preset or a named third-party section in official documentation (such as `docs/users/configuration/model-providers.md`) is an **endorsement**, not just a convenience. Users route API keys, prompts, and private code through these endpoints, so both paths share the same bar.
+
+**Eligibility for named setup guides in official documentation**
+
+- **First-party model vendors and major public cloud platforms** (for example OpenAI, Anthropic, Google / Vertex AI, Alibaba Cloud / QwenCloud, Oracle OCI, AWS, Azure, DeepSeek, MiniMax, Moonshot, Z.AI, xAI), or **mature aggregators with an approved Tier 1 built-in preset** (such as OpenRouter and Requesty).
+- A vendor-specific guide should explain protocol or configuration details beyond the generic setup. A standard OpenAI-compatible `/v1` endpoint with Bearer authentication is covered by the custom-provider guide.
+
+**Not eligible (rejected by default)**:
+
+- **Third-party API relays, proxy/reseller gateways, and model aggregators without an approved Tier 1 preset.** We do not accept named sections, example configs pointing to their endpoints, or signup/homepage links in official documentation.
+- **Unverified commercial or security claims** (for example "150+ models with one key" or "zero data retention") that Qwen Code cannot independently audit or endorse.
+
+**Shared vetting requirements**
+
+Maintainers apply the following criteria when considering a new Tier 1 preset or a named setup guide. An aggregator must have an approved Tier 1 preset before it can be listed in official docs. Proposals for a first preset are reviewed directly against these criteria.
+
+- **Affiliation Disclosure** — PR author must disclose any employment, commercial, or maintenance relationship with the provider.
+- **Operational Maturity** — publicly operational with an established domain and demonstrated uptime; a verifiable operating entity and public status page or SLA are preferred.
+- **Organic User Demand** — evidence of independent community demand (issues, discussions, or non-affiliated users), not just a vendor self-listing.
+- **Data and Security Transparency** — publicly accessible Privacy Policy and Terms of Service stating data retention practices and whether prompts or code are logged or used for training.
+- **Maintenance Commitment** — provider team commits to tracking Qwen Code protocol changes and keeping listed details accurate.
+
+**Default Path — Custom Provider**: for providers that don't meet Tier 1, users connect via the built-in custom-provider flow (`/auth` or `/model` → Custom Provider) or standard `settings.json` configuration. No code change, named docs section, or project endorsement is needed. Providers are welcome to publish a "Use with Qwen Code" guide on their own documentation site.
+
+**Generic protocol documentation**: docs-only PRs that clarify general protocol or lookup behavior (such as `vendor/model` matching, `modalities` overrides, or `wireApi` routing) should be documented generically without naming a specific non-Tier-1 vendor.
+
+**Lifecycle & Removal**: listed providers whose endpoints become unreachable, whose domains expire or change ownership, or whose documentation drifts without maintenance may be removed without notice to protect users from dead links and domain-takeover risks.
 
 **If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/cli/src/serve/envSnapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
 

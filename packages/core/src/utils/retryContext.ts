@@ -37,6 +37,8 @@ export interface RetryAttemptContext {
   readonly requestSetupMs: number;
   /** Mod completion attempt. The wire also rejects redirects and keeps the call's request fields. */
   readonly singleAttempt?: boolean;
+  /** Workspace generation's required-thinking policy for Chat Completions. */
+  readonly requiredThinking?: 'retry' | 'preserve-disable';
 }
 
 export const retryContext = new AsyncLocalStorage<RetryAttemptContext>();
