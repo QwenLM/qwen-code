@@ -394,6 +394,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
       llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+    } else if (result.emptyTextRange) {
+      llmContent = result.returnDisplay;
     } else {
       llmContent = result.llmContent || '';
     }
