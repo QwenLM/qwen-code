@@ -77,6 +77,12 @@ class ManagedSchemaTest {
             Map.entry("ma_client_files_request", List.of("tenant_id", "session_id", "binding_generation", "request_id")),
             Map.entry("ma_terminal_ticket", List.of("ticket_hash")),
             Map.entry("ma_harness_request", List.of("tenant_id", "request_id")),
+            Map.entry("ma_harness_contract", List.of("capability_digest")),
+            Map.entry("ma_acp_connection", List.of("connection_hash")),
+            Map.entry("ma_acp_session_binding", List.of("connection_hash", "session_id")),
+            Map.entry("ma_acp_control_request", List.of("connection_hash", "request_key")),
+            Map.entry("ma_hosted_cleanup_retry", List.of("tenant_id", "owner_ref")),
+            Map.entry("ma_wake_recovery_proof", List.of("tenant_id", "session_id")),
             Map.entry("ma_journal_pack", List.of("pack_id")));
 
     @Test

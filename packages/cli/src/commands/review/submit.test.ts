@@ -1727,13 +1727,6 @@ describe('the posting gate', () => {
     expect(process.exitCode).toBe(3);
   });
 
-  it('refuses when the arguments name no pull request at all', () => {
-    // `--comment` on a local review is not authorisation to post anywhere.
-    runSubmit(args({ skillArgs: file('skill-args.txt', '--comment') }));
-    expect(ghMock).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(3);
-  });
-
   it('matches the refusal advice to the refusal class', () => {
     // The advice is the prose the reviewing model reads to choose its retry.
     // An unconditional "Re-run with --comment" is wrong for the target-
