@@ -401,7 +401,7 @@ export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
           },
           path: {
             description:
-              'The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.',
+              'Specify a directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories. Omit the field instead of passing "undefined" or "null".',
             type: 'string',
           },
         },

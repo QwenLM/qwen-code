@@ -715,7 +715,7 @@ export class RipGrepTool extends BaseDeclarativeTool<
           path: {
             type: 'string',
             description:
-              'File or directory to search in (rg PATH). Defaults to current working directory.',
+              'Specify a file or directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories.',
           },
           limit: {
             type: 'integer',

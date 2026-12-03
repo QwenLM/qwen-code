@@ -140,7 +140,7 @@ notebook_edit(
 - **File:** `glob.ts`
 - **Parameters:**
   - `pattern` (string, required): The glob pattern to match against (e.g., `"*.py"`, `"src/**/*.js"`).
-  - `path` (string, optional): The directory to search in. If not specified, the current working directory will be used.
+  - `path` (string, optional): Specify a directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories.
 - **Behavior:**
   - Searches for files matching the glob pattern within the specified directory.
   - Returns a list of absolute paths, sorted with the most recently modified files first.
@@ -158,7 +158,7 @@ notebook_edit(
 - **File:** `grep.ts` (with `ripGrep.ts` as fallback)
 - **Parameters:**
   - `pattern` (string, required): The regular expression pattern to search for in file contents (e.g., `"function\\s+myFunction"`, `"log.*Error"`).
-  - `path` (string, optional): File or directory to search in. Defaults to current working directory.
+  - `path` (string, optional): Specify a file or directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories.
   - `glob` (string, optional): Glob pattern to filter files (e.g. `"*.js"`, `"src/**/*.{ts,tsx}"`).
   - `limit` (integer, optional): Limit output to first N matching lines. Must be a positive integer. Optional - shows all matches if not specified.
 - **Behavior:**
