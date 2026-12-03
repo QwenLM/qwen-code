@@ -736,6 +736,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_side_task',
   'session_sub_session_send',
   'session_prompt',
+  'session_references',
   'session_turn_status',
   'session_turn_feedback',
   'session_attachments',
