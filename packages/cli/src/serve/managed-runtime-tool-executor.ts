@@ -294,9 +294,9 @@ interface JournalEntry {
   readonly reference: ManagedToolReference;
   readonly toolName: string;
   /**
-   * Dropped with the result on acknowledgement: the caller that settled the
-   * call durably owns the payload from then on, so the journal keeps only the
-   * fact that proves a repeat is a repeat.
+   * Needed for execution, same-input retries and file retirement inventory.
+   * Acknowledgement also drops the result; closing normal v2 admission
+   * only drops the inputs, so a late status or acknowledgement still works.
    */
   input?: Record<string, unknown>;
   inputJson?: string;
@@ -1018,7 +1018,20 @@ export class ManagedToolExecutor {
       );
     }
     this.closedSessions.add(sessionId);
-    if (this.retirementId === undefined) this.fileHistories.delete(sessionId);
+    const wasProviderSession = this.providerSessions.delete(sessionId);
+    if (this.retirementId !== undefined) return;
+    this.fileHistories.delete(sessionId);
+    if (wasProviderSession) return;
+    for (const entry of this.entries.values()) {
+      if (
+        entry.version === 2 &&
+        entry.reference.sessionId === sessionId &&
+        entry.state === 'settled'
+      ) {
+        entry.input = undefined;
+        entry.inputJson = undefined;
+      }
+    }
   }
 
   private assertLegacySession(sessionId: string): void {

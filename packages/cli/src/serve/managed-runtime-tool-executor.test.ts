@@ -1362,6 +1362,27 @@ describe('Managed Tool worker admission seal', () => {
     ]);
   });
 
+  it('keeps only live provider claims while retaining closed Session fences', async () => {
+    const executor = new ManagedToolExecutor(async () => undefined);
+    executor.claimProviderSession('still-open');
+    const closed = ['first', 'second'];
+    for (const id of closed) {
+      executor.claimProviderSession(id);
+      executor.closeSessionAdmission(id);
+      executor.closeSessionAdmission(id);
+      expect(() => executor.claimProviderSession(id)).toThrow(
+        ManagedToolConflictError,
+      );
+    }
+
+    const { secondary } = await executor.csiRetirementInventory(
+      retirementId,
+      'still-open',
+    );
+    expect(secondary.providerSessions).toEqual(['still-open']);
+    expect(secondary.closedSessions).toEqual(closed);
+  });
+
   it('keeps a provider claim blocked after unclaim and refuses a fresh claim', () => {
     const executor = new ManagedToolExecutor(async () => undefined);
     executor.claimProviderSession('provider-a');
@@ -3332,6 +3353,55 @@ describe('ManagedToolExecutor acknowledgement', () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
+      await executor.close();
+    }
+  });
+
+  it('releases settled v2 inputs on session close while keeping late result lookups', async () => {
+    const executor = ManagedToolExecutor.forWorkspace(
+      workspace(),
+      'runtime-01',
+    );
+    const input = { file_path: 'a.txt' };
+    const liveReference = {
+      ...sessionReference,
+      sessionId: 'session-b',
+      callId: 'call-2',
+    };
+    try {
+      const result = await executor.execute(
+        sessionReference,
+        'read_file',
+        input,
+      );
+      expect(result.executionStatus).toBe('success');
+      await executor.execute(liveReference, 'read_file', input);
+      executor.closeSessionAdmission(sessionReference.sessionId);
+
+      expect(executor.status(sessionReference)?.result).toEqual(result);
+      expect(executor.cancel(sessionReference)?.result).toEqual(result);
+      await expect(
+        executor.execute(sessionReference, 'read_file', input),
+      ).rejects.toThrow(ManagedToolConflictError);
+      await expect(
+        executor.execute(liveReference, 'read_file', input),
+      ).resolves.toEqual(result);
+
+      const inventory = await executor.csiRetirementInventory(
+        retirementId,
+        sessionReference.sessionId,
+      );
+      expect(inventory.entries).toMatchObject([
+        { reference: sessionReference, input: null, inputJson: null },
+        { reference: liveReference, input, inputJson: JSON.stringify(input) },
+      ]);
+      expect(executor.acknowledge(sessionReference)?.state).toBe(
+        'acknowledged',
+      );
+      expect(executor.acknowledge(sessionReference)?.state).toBe(
+        'acknowledged',
+      );
+    } finally {
       await executor.close();
     }
   });
