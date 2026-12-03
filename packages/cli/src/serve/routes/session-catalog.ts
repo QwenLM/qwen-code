@@ -32,6 +32,7 @@ import {
   resolveWorkspaceEntryBySelector,
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 
 const READ_CONCURRENCY = 4;
 
@@ -190,9 +191,11 @@ export function registerSessionCatalogRoutes(
                   { ...options, cursor },
                   {
                     mergeLive: runtime.trusted,
+                    allowSidecarWrite: runtime.trusted,
                     paginateMerged: true,
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                     signal: controller.signal,
                   },
                 );

@@ -1,9 +1,10 @@
+import { MachineText } from '../ui/machine-text';
 import {
-  Fragment,
   memo,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import type {
   ACPToolCall,
   PermissionRequest,
   TodoItem,
+  ToolGroupMessage,
 } from '../../adapters/types';
 import type { SessionContentGenerator } from './AssistantMessage';
 import {
@@ -41,11 +43,14 @@ import { useWorkflowDetails } from '../../workflowDetailsContext';
 import {
   REVEAL_REMOUNT_GRACE_MS,
   useToolRevealRequest,
+  useToolRevealStore,
 } from '../../toolRevealContext';
 import { findWorkflowTaskForTool } from '../../utils/workflowTasks';
 import { TodoEventSummary, TodoFullList } from './TodoView';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
 import { Markdown } from './Markdown';
+import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
+import { openSessionLink } from './session-link';
 import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
@@ -55,6 +60,7 @@ import {
   truncateText,
 } from './tools/toolDisplay';
 import {
+  capEscapedText,
   extractText,
   hasRecordedOutput,
   EXPANDED_TOOL_PAYLOAD_LENGTH,
@@ -71,7 +77,9 @@ import {
   getAgentType,
   getTaskExecutionRecord,
   getShellToolSemanticDescription,
+  getExecSource,
   getToolDescription,
+  isMachineToolDescription,
   getAdvisorDisplayText,
   getToolSummaryDescription,
   getToolResultSummary,
@@ -98,8 +106,18 @@ import {
 } from '../../customization';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
-import { getMcpAppDisplay, McpApp, GeneratedUiFallback } from './McpApp';
-import { useMcpAppAdmission } from '../../mcpAppHostContext';
+import {
+  getMcpAppDisplay,
+  McpApp,
+  GeneratedUiFallback,
+  GeneratedUiReplaced,
+} from './McpApp';
+import { GeneratedUiRevisionsContext } from '../../generated-ui/revisions';
+import { generatedUiCardId } from '../../generated-ui/view-state';
+import {
+  isBundledGeneratedUi,
+  useMcpAppAdmission,
+} from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
@@ -112,11 +130,7 @@ interface ToolGroupProps {
    * the original order. Streaming entries drive the "Thinking…" summary;
    * each entry renders as a click-to-expand row.
    */
-  thoughts?: Array<{
-    content: string;
-    isStreaming?: boolean;
-    beforeToolCallId?: string;
-  }>;
+  thoughts?: ToolGroupMessage['thoughts'];
   pendingApproval?: PermissionRequest | null;
   workspaceCwd?: string;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -282,7 +296,9 @@ function ExpandedReadContent({ tool }: { tool: ACPToolCall }) {
   return (
     <div className={styles.expandedRead}>
       {plainText ? (
-        <pre className={styles.expandedOutput}>{content}</pre>
+        <pre className={styles.expandedOutput} dir="auto">
+          {content}
+        </pre>
       ) : (
         <Markdown content={fencedCodeBlock(language, content)} />
       )}
@@ -332,7 +348,9 @@ function ExpandedEditContent({ tool }: { tool: ACPToolCall }) {
       {diff ? (
         <DiffView diff={diff} />
       ) : (
-        <pre className={styles.expandedOutput}>{text}</pre>
+        <pre className={styles.expandedOutput} dir="ltr">
+          {text}
+        </pre>
       )}
     </div>
   );
@@ -347,7 +365,7 @@ function ToolExpandedCard({
 }: {
   title: string;
   action?: ReactNode;
-  detail?: string;
+  detail?: ReactNode;
   status?: ACPToolCall['status'];
   children?: ReactNode;
 }) {
@@ -359,7 +377,11 @@ function ToolExpandedCard({
           <span className={styles.expandedCardTitle}>{title}</span>
           {action}
         </span>
-        {detail && <span className={styles.expandedCardDetail}>{detail}</span>}
+        {detail && (
+          <span className={styles.expandedCardDetail} dir="auto">
+            {detail}
+          </span>
+        )}
       </div>
       {children && <div className={styles.expandedCardBody}>{children}</div>}
     </div>
@@ -370,16 +392,15 @@ function ToolPayloadBlock({
   payload,
   limit,
 }: {
-  payload: { text: string; json: boolean };
+  payload: { text: string; json: boolean; language?: string };
   limit: number;
 }) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
-  // Escape before applying the cap: control-character escapes can expand a
-  // payload up to six characters per input character.
-  const escaped = sanitizeControlChars(truncateText(payload.text, limit));
-  const shown = escaped.length > limit ? truncateText(escaped, limit) : escaped;
-  const truncated = payload.text.length > limit || escaped.length > limit;
+  const shown = capEscapedText(payload.text, limit);
+  const truncated =
+    payload.text.length > limit ||
+    sanitizeControlChars(payload.text).length > limit;
   // Highlight a canonical JSON payload as long as it fits the Markdown budget.
   // The former 1000-line read-file guard is deliberately not applied here: a
   // tool result is one logical value, not a file preview, and can be short in
@@ -387,16 +408,21 @@ function ToolPayloadBlock({
   // records). formatJsonPayload already caps the formatted text by render mode,
   // and the read-file line budget lives on to guard ExpandedReadContent below.
   const renderAsMarkdown =
-    payload.json && shown.length <= MAX_MARKDOWN_READ_CHARS;
+    (payload.json || payload.language !== undefined) &&
+    shown.length <= MAX_MARKDOWN_READ_CHARS;
   return (
     <>
       {renderAsMarkdown ? (
         <div className={styles.payloadJson}>
-          <Markdown content={fencedCodeBlock('json', shown)} />
+          <Markdown
+            content={fencedCodeBlock(payload.language ?? 'json', shown)}
+          />
         </div>
       ) : (
-        <pre className={styles.payloadText}>
-          {payload.json ? shown : renderWithSessionLinks(shown, renderMode)}
+        <pre className={styles.payloadText} dir="auto">
+          {payload.json || payload.language !== undefined
+            ? shown
+            : renderWithSessionLinks(shown, renderMode)}
         </pre>
       )}
       {truncated && (
@@ -450,12 +476,14 @@ function GenericToolDetails({
   cancelled: boolean;
 }) {
   const { t } = useI18n();
+  const execSource = getExecSource(tool);
   const argumentsText = useMemo(
     () =>
-      tool.args && Object.keys(tool.args).length > 0
+      execSource ??
+      (tool.args && Object.keys(tool.args).length > 0
         ? stringifyValue(tool.args)
-        : '',
-    [tool],
+        : ''),
+    [tool, execSource],
   );
   const resultText = useMemo(
     () =>
@@ -481,8 +509,11 @@ function GenericToolDetails({
   // Pretty-printing grows a compact payload, and the blocks truncate what they
   // render, so the "Show more" decision has to use the formatted lengths.
   const argumentsPayload = useMemo(
-    () => formatJsonPayload(argumentsText, formatBudget, formatBudget),
-    [argumentsText, formatBudget],
+    () =>
+      execSource !== undefined
+        ? { text: execSource, json: false, language: 'javascript' }
+        : formatJsonPayload(argumentsText, formatBudget, formatBudget),
+    [argumentsText, execSource, formatBudget],
   );
   const resultPayload = useMemo(
     () => formatJsonPayload(resultText, formatBudget, formatBudget),
@@ -590,7 +621,7 @@ function WorkflowToolDetail({
 }: {
   tool: ACPToolCall;
   displayName: string;
-  detail: string;
+  detail: ReactNode;
   result: string;
 }) {
   const { t } = useI18n();
@@ -701,7 +732,11 @@ export function shouldAutoExpand(tool: ACPToolCall): boolean {
 
 function ExpandedAskUserQuestionOutput({ tool }: { tool: ACPToolCall }) {
   const text = extractText(tool) || '';
-  return <pre className={styles.expandedOutput}>{text}</pre>;
+  return (
+    <pre className={styles.expandedOutput} dir="auto">
+      {text}
+    </pre>
+  );
 }
 
 function ExpandedSkillOutput({ tool }: { tool: ACPToolCall }) {
@@ -711,7 +746,11 @@ function ExpandedSkillOutput({ tool }: { tool: ACPToolCall }) {
       ? tool.args.args.trim()
       : (tool.title ?? ''));
 
-  return <pre className={styles.expandedOutput}>{content}</pre>;
+  return (
+    <pre className={styles.expandedOutput} dir="auto">
+      {content}
+    </pre>
+  );
 }
 
 function getFirstToolContentText(tool: ACPToolCall): string {
@@ -738,13 +777,22 @@ export function getToolHeaderKind(tool: ACPToolCall): ToolHeaderKind {
 function DefaultToolHeaderExtra({
   description,
   elapsed,
+  machine = false,
 }: {
   description: string;
   elapsed: string;
+  machine?: boolean;
 }) {
   return (
     <>
-      {description && <span className={styles.lineArg}>{description}</span>}
+      {description &&
+        (machine ? (
+          <MachineText className={styles.lineArg}>{description}</MachineText>
+        ) : (
+          <span className={styles.lineArg} dir="auto">
+            {description}
+          </span>
+        ))}
       {elapsed && <span className={styles.lineElapsed}>{elapsed}</span>}
     </>
   );
@@ -757,6 +805,11 @@ function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
   return (
     <DefaultToolHeaderExtra
       description={info.description}
+      machine={isMachineToolDescription(
+        info.tool,
+        info.description,
+        info.workspaceCwd,
+      )}
       elapsed={
         info.kind === 'agent' || isActiveToolStatus(info.tool.status)
           ? info.elapsed
@@ -1270,7 +1323,7 @@ function renderWithSessionLinks(
     if (match.index > lastIndex) {
       parts.push(text.slice(lastIndex, match.index));
     }
-    const sessionId = match[2];
+    const target = match[2];
     parts.push(
       renderMode !== 'interactive' ? (
         <span key={match.index} style={{ textDecoration: 'underline' }}>
@@ -1285,9 +1338,7 @@ function renderWithSessionLinks(
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            window.dispatchEvent(
-              new CustomEvent('qwen:open-session', { detail: sessionId }),
-            );
+            openSessionLink(target);
           }}
         >
           {match[1]}
@@ -1322,6 +1373,15 @@ export const ToolLine = memo(function ToolLine({
   const monitorDetailsAvailable = monitorDetails !== undefined;
   const mcpApp = getMcpAppDisplay(tool.rawOutput);
   const mcpAppAllowed = useMcpAppAdmission(mcpApp);
+  const revisions = useContext(GeneratedUiRevisionsContext);
+  const mcpAppCardId =
+    import.meta.env.MODE !== 'transcript' && isBundledGeneratedUi(mcpApp)
+      ? generatedUiCardId(mcpApp?.toolResult)
+      : undefined;
+  const replacedBy = mcpAppCardId
+    ? revisions?.replacedBy.get(mcpAppCardId)
+    : undefined;
+  const locateRevision = revisions?.locate;
   const isForcedExpanded = forceExpanded || Boolean(mcpApp);
   const hasApproval = approval?.toolCallId === tool.callId;
   const isHostOwnedEditApproval = Boolean(
@@ -1564,10 +1624,12 @@ export const ToolLine = memo(function ToolLine({
   const fullDescription = getToolDescription(tool, workspaceCwd);
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
-  const result =
-    (tool.status === 'failed'
+  const quotaDisplay =
+    tool.status === 'failed'
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
-      : undefined) ??
+      : undefined;
+  const result =
+    quotaDisplay ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
@@ -1648,7 +1710,15 @@ export const ToolLine = memo(function ToolLine({
   const useMarkdownDetail = isRead || isAdvisor;
   const hideDescriptionInHeader =
     showDescriptionInDetail && !isShell && !isSearch && !isRead;
-  const expandedCardDetail = fullDescription;
+  const expandedCardDetail = isMachineToolDescription(
+    tool,
+    fullDescription,
+    workspaceCwd,
+  ) ? (
+    <MachineText>{fullDescription}</MachineText>
+  ) : (
+    fullDescription
+  );
   // Contentless tools still get a titled card when the user opens them.
   const showExpandedSummaryPanel =
     expanded && !detailView && (!isTodo || (!hasTodoList && !result));
@@ -1771,7 +1841,15 @@ export const ToolLine = memo(function ToolLine({
       )}
       {mcpApp &&
         (!summaryOnly || expanded) &&
-        (mcpAppAllowed ? (
+        (import.meta.env.MODE !== 'transcript' && replacedBy ? (
+          <GeneratedUiReplaced
+            display={mcpApp}
+            replacedBy={replacedBy.callId}
+            onLocate={
+              locateRevision ? () => locateRevision(replacedBy) : undefined
+            }
+          />
+        ) : mcpAppAllowed ? (
           <McpApp
             display={mcpApp}
             toolId={tool.generatedUiToolCallId}
@@ -1795,7 +1873,7 @@ export const ToolLine = memo(function ToolLine({
         isTodo &&
         !hasTodoList &&
         result && (
-          <div className={styles.lineOutput}>
+          <div className={styles.lineOutput} dir="auto">
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
         )}
@@ -1836,6 +1914,7 @@ export const ToolLine = memo(function ToolLine({
                 ? `${styles.lineOutput} ${styles.expandedLineOutput}`
                 : styles.lineOutput
             }
+            dir="auto"
           >
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
@@ -1939,6 +2018,7 @@ interface ThoughtLineHeaderProps {
    * header's memo boundary.
    */
   translateContent?: string;
+  hideTranslateWhenClosed: boolean;
   generateContent?: SessionContentGenerator;
   onToggle: () => void;
 }
@@ -1948,10 +2028,12 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
   expanded,
   documentMode,
   translateContent,
+  hideTranslateWhenClosed,
   generateContent,
   onToggle,
 }: ThoughtLineHeaderProps) {
   const { language, t } = useI18n();
+  const summaryRef = useRef<HTMLButtonElement>(null);
   return (
     <div
       className={`${styles.chatSummaryThoughtHeader}${
@@ -1967,6 +2049,7 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
       }}
     >
       <button
+        ref={summaryRef}
         type="button"
         disabled={documentMode}
         tabIndex={documentMode ? -1 : undefined}
@@ -1990,13 +2073,15 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
           {t(isStreaming ? 'thinking.running' : 'thinking.done')}
         </span>
       </button>
-      {language === 'zh-CN' &&
+      {(language === 'zh-CN' || language === 'zh-TW' || language === 'ar') &&
         translateContent !== undefined &&
         generateContent && (
           <ThinkingTranslateButton
             content={translateContent}
             generateContent={generateContent}
             className={styles.chatSummaryThoughtTranslate}
+            hideWhenClosed={hideTranslateWhenClosed}
+            fallbackFocusRef={summaryRef}
           />
         )}
       <span
@@ -2014,16 +2099,21 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
 const ThoughtLine = memo(function ThoughtLine({
   content,
   isStreaming,
+  fromSubagent,
+  showGroupContent,
   generateContent,
 }: {
   content: string;
   isStreaming?: boolean;
+  fromSubagent: boolean;
+  showGroupContent: boolean;
   generateContent?: SessionContentGenerator;
 }) {
   const transcriptRenderMode = useTranscriptRenderMode();
   const documentMode = transcriptRenderMode === 'document';
   const documentExpanded = useTranscriptDocumentExpanded();
   const [expanded, setExpanded] = useState(false);
+  const [rewritten, onRewrittenChange] = useThinkingBodyRewrite(content);
   const showContent = documentMode ? documentExpanded : expanded;
   const handleToggle = useCallback(() => {
     if (!documentMode) setExpanded((value) => !value);
@@ -2035,15 +2125,17 @@ const ThoughtLine = memo(function ThoughtLine({
         expanded={showContent}
         documentMode={documentMode}
         translateContent={documentMode || isStreaming ? undefined : content}
+        hideTranslateWhenClosed={!fromSubagent && rewritten}
         generateContent={generateContent}
         onToggle={handleToggle}
       />
-      {showContent && (
+      {showGroupContent && showContent && (
         <div className={styles.chatSummaryThoughtContent}>
-          <Markdown
+          <ThinkingBody
             content={content}
-            source="thinking"
             isStreaming={isStreaming}
+            fromSubagent={fromSubagent}
+            onRewrittenChange={onRewrittenChange}
           />
         </div>
       )}
@@ -2162,6 +2254,11 @@ export const ToolGroup = memo(function ToolGroup({
   // group's calls: unfold the group and tell that call's row to open.
   const [reveal, setReveal] = useState<{ callId: string; seq: number }>();
   const revealSequence = useRef(0);
+  const revealStore = useToolRevealStore();
+  const revealTargetRef = useRef<HTMLElement | null>(null);
+  const setRevealTarget = useCallback((element: HTMLElement | null) => {
+    revealTargetRef.current = element;
+  }, []);
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
     (callId) => {
@@ -2169,6 +2266,17 @@ export const ToolGroup = memo(function ToolGroup({
       setReveal({ callId, seq: ++revealSequence.current });
     },
   );
+  useLayoutEffect(() => {
+    const target = revealTargetRef.current;
+    if (
+      import.meta.env.MODE !== 'transcript' &&
+      reveal &&
+      showGroupContent &&
+      target
+    ) {
+      revealStore?.notifyRevealed(reveal.callId, target);
+    }
+  }, [reveal, revealStore, showGroupContent]);
   useEffect(() => {
     if (!reveal) return;
     const timer = setTimeout(
@@ -2193,9 +2301,27 @@ export const ToolGroup = memo(function ToolGroup({
   };
 
   if (!hasApprovalTool) {
+    const renderThoughts = (beforeToolCallId?: string) =>
+      (thoughts ?? [])
+        .filter((thought) => thought.beforeToolCallId === beforeToolCallId)
+        .map((thought, index) => (
+          <ThoughtLine
+            key={
+              thought.id === undefined
+                ? `thought-position:${beforeToolCallId ?? ''}:${index}`
+                : `thought:${thought.id}`
+            }
+            content={thought.content}
+            isStreaming={thought.isStreaming}
+            fromSubagent={thought.parentToolCallId !== undefined}
+            showGroupContent={showGroupContent}
+            generateContent={generateContent}
+          />
+        ));
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
         <button
+          ref={setRevealTarget}
           type="button"
           disabled={documentMode}
           aria-disabled={!!unavailableReason || undefined}
@@ -2294,83 +2420,52 @@ export const ToolGroup = memo(function ToolGroup({
           >
             <div className={styles.chatSummaryContentInner}>
               <div className={`${styles.group} ${styles.chatSummaryGroup}`}>
-                {tools.map((tool) => {
-                  if (groupedAgentCallIds.has(tool.callId)) return null;
-                  const parallelAgents = parallelAgentsByFirstCallId.get(
-                    tool.callId,
-                  );
-                  return (
-                    <Fragment key={tool.callId}>
-                      {thoughts
-                        ?.filter(
-                          (thought) => thought.beforeToolCallId === tool.callId,
-                        )
-                        .map((thought, index) => (
-                          <ThoughtLine
-                            key={`thought-${tool.callId}-${index}`}
-                            content={thought.content}
-                            isStreaming={thought.isStreaming}
-                            generateContent={generateContent}
+                {[
+                  ...tools.flatMap((tool) => {
+                    if (groupedAgentCallIds.has(tool.callId)) return [];
+                    const beforeTool = renderThoughts(tool.callId);
+                    const parallelAgents = parallelAgentsByFirstCallId.get(
+                      tool.callId,
+                    );
+                    if (parallelAgents) {
+                      return [
+                        ...beforeTool,
+                        <div
+                          key={`tool:${tool.callId}`}
+                          className={styles.chatSummaryParallelAgents}
+                          data-testid="compact-parallel-agents"
+                        >
+                          <ParallelAgentsGroup
+                            agents={parallelAgents}
+                            pendingApproval={pendingApproval}
                           />
-                        ))}
-                      {parallelAgents ? (
-                        <>
-                          <div
-                            className={styles.chatSummaryParallelAgents}
-                            data-testid="compact-parallel-agents"
-                          >
-                            <ParallelAgentsGroup
-                              agents={parallelAgents}
-                              pendingApproval={pendingApproval}
-                            />
-                          </div>
-                          {parallelAgents
-                            .slice(1)
-                            .flatMap((agent) =>
-                              thoughts
-                                ?.filter(
-                                  (thought) =>
-                                    thought.beforeToolCallId === agent.callId,
-                                )
-                                .map((thought, index) => (
-                                  <ThoughtLine
-                                    key={`thought-${agent.callId}-${index}`}
-                                    content={thought.content}
-                                    isStreaming={thought.isStreaming}
-                                    generateContent={generateContent}
-                                  />
-                                )),
-                            )}
-                        </>
-                      ) : (
-                        <ToolLine
-                          tool={tool}
-                          approval={pendingApproval}
-                          workspaceCwd={workspaceCwd}
-                          onTurnOutputOpen={onTurnOutputOpen}
-                          onToolResultOpen={onToolResultOpen}
-                          summaryOnly={!singleTool || compactToolLines}
-                          forceExpanded={
-                            documentMode || (!!singleTool && !compactToolLines)
-                          }
-                          detailsVisible={showGroupContent}
-                          hideHeader={!!singleTool && !compactToolLines}
-                          revealSeq={revealSeqFor(tool)}
-                        />
-                      )}
-                    </Fragment>
-                  );
-                })}
-                {thoughts
-                  ?.filter((thought) => thought.beforeToolCallId === undefined)
-                  .map((thought, index) => (
-                    <ThoughtLine
-                      key={`thought-trailing-${index}`}
-                      content={thought.content}
-                      isStreaming={thought.isStreaming}
-                      generateContent={generateContent}
-                    />
-                  ))}
+                        </div>,
+                        ...parallelAgents
+                          .slice(1)
+                          .flatMap((agent) => renderThoughts(agent.callId)),
+                      ];
+                    }
+                    return [
+                      ...beforeTool,
+                      <ToolLine
+                        key={`tool:${tool.callId}`}
+                        tool={tool}
+                        approval={pendingApproval}
+                        workspaceCwd={workspaceCwd}
+                        onTurnOutputOpen={onTurnOutputOpen}
+                        onToolResultOpen={onToolResultOpen}
+                        summaryOnly={!singleTool || compactToolLines}
+                        forceExpanded={
+                          documentMode || (!!singleTool && !compactToolLines)
+                        }
+                        detailsVisible={showGroupContent}
+                        hideHeader={!!singleTool && !compactToolLines}
+                        revealSeq={revealSeqFor(tool)}
+                      />,
+                    ];
+                  }),
+                  ...renderThoughts(),
+                ]}
               </div>
             </div>
           </div>
@@ -2381,6 +2476,8 @@ export const ToolGroup = memo(function ToolGroup({
 
   return (
     <div
+      ref={setRevealTarget}
+      tabIndex={hasMcpApp ? -1 : undefined}
       className={`${styles.group}${
         isLocateFlashing ? ` ${flashStyles.flash}` : ''
       }`}

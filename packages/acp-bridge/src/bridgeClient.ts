@@ -25,6 +25,7 @@ import {
   isValidCronTaskRoutingId,
   MAX_CRON_GATE_CHARS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   SESSION_PR_URL_MAX_LENGTH,
 } from '@qwen-code/qwen-code-core';
 import type { BridgeEvent, EventBus } from './eventBus.js';
@@ -40,6 +41,7 @@ import {
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
   ACTIVE_WORK_NOTIFICATION_METHOD,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_RECONCILIATION_RING_SIZE,
   MID_TURN_QUEUE_DRAIN_METHOD,
   TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
@@ -68,6 +70,8 @@ import type {
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
   ChannelDeliveryInfo,
+  ChannelDeliverySingleHostResult,
+  ChannelDeliveryTarget,
   ClientMcpMessageSender,
   CreateSubSessionHandler,
   CurrentSessionScheduledTaskCreateHandler,
@@ -75,6 +79,7 @@ import type {
   LiveScreenContextCaptureHandler,
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
+  ResolveSubSessionWorkspaceHandler,
 } from './bridgeOptions.js';
 
 import {
@@ -83,6 +88,7 @@ import {
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
   MAX_SUB_SESSION_NAME_CHARS,
+  MAX_SUB_SESSION_WORKSPACE_CHARS,
   MAX_SUB_SESSION_PROMPT_CHARS,
 } from './bridgeOptions.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
@@ -92,10 +98,6 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session-source.js';
-// Narrowed from the concrete `MultiClientPermissionMediator` to the
-// sub-interface this class actually uses (`request` only). Structural
-// typing lets the bridge factory pass the full mediator instance
-// without a cast; test stubs only need to fake the `request` method.
 import type { PermissionMediator } from './permission.js';
 import type {
   PermissionRequestRecord,
@@ -261,6 +263,16 @@ function isExistingSessionScheduledTaskCreateErrorShape(
   );
 }
 
+function isSubSessionWorkspaceSelector(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value.length <= MAX_SUB_SESSION_WORKSPACE_CHARS &&
+    // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
+    !/[\x00-\x1f\x7f]/.test(value)
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -299,7 +311,7 @@ function isBoundedChannelDeliveryString(value: unknown): value is string {
 
 function isChannelDeliveryTarget(
   value: unknown,
-): value is ChannelDeliveryInfo['target'] {
+): value is ChannelDeliveryTarget {
   if (!isRecord(value)) return false;
   return (
     isBoundedChannelDeliveryString(value['channelName']) &&
@@ -311,9 +323,21 @@ function isChannelDeliveryTarget(
   );
 }
 
-function normalizeChannelDeliveryHostResult(
-  value: ChannelDeliveryHostResult,
-): ChannelDeliveryHostResult {
+function isScheduledDeliveryTargetList(
+  value: unknown,
+): value is ChannelDeliveryTarget[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    value.length <= MAX_SCHEDULED_TASK_DELIVERIES &&
+    value.every(isChannelDeliveryTarget) &&
+    new Set(value.map((target) => target.channelName)).size === value.length
+  );
+}
+
+function normalizeChannelDeliveryOutcome(
+  value: ChannelDeliverySingleHostResult,
+): ChannelDeliverySingleHostResult {
   if (value.status === 'delivered') return { status: 'delivered' };
   if (value.status === 'skipped') return { status: 'skipped' };
   const code = CHANNEL_DELIVERY_ERROR_CODES.has(value.code)
@@ -324,6 +348,38 @@ function normalizeChannelDeliveryHostResult(
       ? value.error.slice(0, MAX_CHANNEL_DELIVERY_ERROR_CHARS)
       : 'Channel delivery failed.';
   return { status: 'failed', code: code as ChannelDeliveryErrorCode, error };
+}
+
+function normalizeChannelDeliveryHostResult(
+  value: ChannelDeliveryHostResult,
+  info: ChannelDeliveryInfo,
+): ChannelDeliveryHostResult {
+  if (value.status !== 'batch') {
+    if ('targets' in info && value.status !== 'failed') {
+      throw new Error('Expected one delivery result per target.');
+    }
+    return normalizeChannelDeliveryOutcome(value);
+  }
+  if (!('targets' in info) || value.results.length !== info.targets.length) {
+    throw new Error('Unexpected scheduled delivery results.');
+  }
+  const deliveryIds = new Set<string>();
+  const results = value.results.map((outcome, index) => {
+    if (
+      outcome.channelName !== info.targets[index]?.channelName ||
+      !isBoundedChannelDeliveryString(outcome.deliveryId) ||
+      deliveryIds.has(outcome.deliveryId)
+    ) {
+      throw new Error('Invalid scheduled delivery result identity.');
+    }
+    deliveryIds.add(outcome.deliveryId);
+    return {
+      deliveryId: outcome.deliveryId,
+      channelName: outcome.channelName,
+      ...normalizeChannelDeliveryOutcome(outcome),
+    };
+  });
+  return { status: 'batch', results };
 }
 
 function pendingInteractionOptions(
@@ -731,8 +787,14 @@ export interface BridgeClientSessionEntry {
    * `SessionEntry.settledMidTurnMessageIds`.
    */
   settledMidTurnMessageIds: string[];
+  /** Drains that took messages and have not answered the child yet. */
+  midTurnDrainsAnswering?: number;
+  /** A send-now request held until those drains have answered. */
+  sendNowAfterDrains?: () => void;
   /** Complete prompts waiting behind the currently running prompt. */
   pendingPromptList: PendingPromptEntry[];
+  /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
+  promptQueue?: Promise<void>;
   /**
    * True while a child-driven Goal turn is running. Set by the
    * `_qwencode/start_turn` notification and cleared by the matching
@@ -741,6 +803,9 @@ export interface BridgeClientSessionEntry {
    * that never cross the bridge's `session/prompt` RPC boundary.
    */
   goalTurnActive?: boolean;
+  goalTurnId?: string;
+  /** Goal preempted by an RPC prompt, still owed its terminal event. */
+  retiringGoalTurnId?: string;
   backgroundTurn?: BackgroundNotificationTurn;
   /** Bridge prompt that owns the child Guard wait for this FIFO. */
   todoStopGuardAwaitingQueuedPromptOwnerPromptId?: string;
@@ -849,6 +914,19 @@ function takeUserMidTurnMessages(
     );
   }
   return taken;
+}
+
+export function clearGoalTurn(
+  entry: Pick<
+    BridgeClientSessionEntry,
+    'sessionId' | 'goalTurnActive' | 'goalTurnId'
+  >,
+  mediator: Pick<PermissionMediator, 'cancelForPrompt'>,
+): void {
+  const turnId = entry.goalTurnId;
+  entry.goalTurnActive = false;
+  delete entry.goalTurnId;
+  if (turnId) mediator.cancelForPrompt(entry.sessionId, turnId);
 }
 
 /**
@@ -1045,6 +1123,7 @@ export class BridgeClient implements Client {
       entry: BridgeClientSessionEntry,
       timestamp: string | undefined,
     ) => Promise<void>,
+    private readonly onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler,
   ) {}
 
   async requestPermission(
@@ -1082,16 +1161,24 @@ export class BridgeClient implements Client {
       return { outcome: { outcome: 'cancelled' } };
     }
     const usesPrompt = !appClientId && !backgroundWorkflowApproval;
-    const backgroundTurn = usesPrompt
-      ? (explicitBackgroundTurn ??
-        (entry.promptActive ? undefined : entry.backgroundTurn))
-      : undefined;
+    const goalTurnId = usesPrompt ? params._meta?.['goalTurnId'] : undefined;
+    if (
+      goalTurnId !== undefined &&
+      (typeof goalTurnId !== 'string' || goalTurnId !== entry.goalTurnId)
+    ) {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+    const backgroundTurn =
+      usesPrompt && !goalTurnId
+        ? (explicitBackgroundTurn ??
+          (entry.promptActive ? undefined : entry.backgroundTurn))
+        : undefined;
     const permissionPromptId = usesPrompt
-      ? (backgroundTurn?.turnId ?? entry.activePromptId)
+      ? (goalTurnId ?? backgroundTurn?.turnId ?? entry.activePromptId)
       : undefined;
     let permissionOriginator =
       appClientId ??
-      (usesPrompt && !backgroundTurn
+      (usesPrompt && !backgroundTurn && !goalTurnId
         ? entry.activePromptOriginatorClientId
         : undefined);
     const workflowOriginatorClientId =
@@ -1677,6 +1764,20 @@ export class BridgeClient implements Client {
     if (method === SERVE_CONTROL_EXT_METHODS.clientMcpMessage) {
       return this.handleClientMcpMessage(params);
     }
+    if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
+      const resolve = this.onResolveSubSessionWorkspace;
+      if (!resolve) throw RequestError.methodNotFound(method);
+
+      const callerSessionId = this.requireSubSessionCaller(params);
+      const workspace = params['workspace'];
+      if (!isSubSessionWorkspaceSelector(workspace)) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid workspace selector',
+        );
+      }
+      return { ...resolve(callerSessionId, workspace) };
+    }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
     }
@@ -1702,6 +1803,24 @@ export class BridgeClient implements Client {
     }
     if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
       return this.handleTodoStopGuardContinuationClaim(params);
+    }
+    if (method === MID_TURN_GOAL_HANDOFF_METHOD) {
+      const sessionId = params['sessionId'];
+      if (typeof sessionId !== 'string' || !this.ownsSession(sessionId))
+        return {};
+      const entry = this.resolveEntry(sessionId);
+      if (!entry) return {};
+      // A prompt admitted during settlement can take the tail before the
+      // queued correction is promoted. Keep waiting through that promotion.
+      let current: Promise<void> | undefined;
+      do {
+        current = entry.promptQueue;
+        await current;
+      } while (
+        entry.promptQueue !== current &&
+        this.resolveEntry(sessionId) === entry
+      );
+      return {};
     }
     if (method !== MID_TURN_QUEUE_DRAIN_METHOD) {
       throw RequestError.methodNotFound(method);
@@ -1737,6 +1856,26 @@ export class BridgeClient implements Client {
     // Capture ownership before attachment I/O can yield to the next turn.
     const promptId = requestedPromptId ?? currentTurnMetadata(entry).promptId;
     const queuedBefore = [...entry.midTurnMessageQueue];
+    // A send-now request that arrives while this drain resolves attachments
+    // waits for its answer, so the child never sees the request ahead of a
+    // drain that did not take that request's messages.
+    entry.midTurnDrainsAnswering = (entry.midTurnDrainsAnswering ?? 0) + 1;
+    const answered = () => {
+      entry.midTurnDrainsAnswering = (entry.midTurnDrainsAnswering ?? 1) - 1;
+      const sendNow = entry.sendNowAfterDrains;
+      if (entry.midTurnDrainsAnswering > 0 || !sendNow) return;
+      // Keep the request revocable until the drain answer is written.
+      setImmediate(() => {
+        if (
+          entry.sendNowAfterDrains !== sendNow ||
+          (entry.midTurnDrainsAnswering ?? 0) > 0
+        ) {
+          return;
+        }
+        delete entry.sendNowAfterDrains;
+        sendNow();
+      });
+    };
     // A send-now drain takes only the user's own messages: queue-only steering
     // keeps its tool-boundary delivery and the settle path its caller drives.
     const drained =
@@ -1769,6 +1908,7 @@ export class BridgeClient implements Client {
       messageId: string;
       displayText: string;
       content: ContentBlock[];
+      queueOnly?: true;
       _meta?: Record<string, unknown>;
       attachmentReferences?: SessionAttachmentReference[];
     }> = [];
@@ -1820,6 +1960,7 @@ export class BridgeClient implements Client {
           messageId: item.messageId,
           displayText: item.text,
           content,
+          ...(item.queueOnly ? { queueOnly: true } : {}),
           ...(attachmentReferences.length > 0 ? { attachmentReferences } : {}),
         });
       }
@@ -1837,6 +1978,7 @@ export class BridgeClient implements Client {
       writeStderrLine(
         `[mid-turn] session=${JSON.stringify(entry.sessionId)} drain failed, requeued ${drained.length} message(s): ${JSON.stringify(error instanceof Error ? error.message : String(error))}`,
       );
+      answered();
       throw error;
     }
     // Queue-only entries are private coordinator steering, not UI transcript.
@@ -1881,6 +2023,7 @@ export class BridgeClient implements Client {
           : `[mid-turn] session=${entry.sessionId} drained=${messages.length} echoed=${echoed.length} echo frame dropped (bus closed); reconciliation required`,
       );
     }
+    answered();
     return { messages, items, hasQueuedPrompt };
   }
 
@@ -2110,13 +2253,11 @@ export class BridgeClient implements Client {
     const deliveryId = params['deliveryId'];
     const source = params['source'];
     const text = params['text'];
-    const rawTarget = params['target'];
     if (
       !isBoundedChannelDeliveryString(deliveryId) ||
       (source !== 'prompt' && source !== 'scheduled') ||
       typeof text !== 'string' ||
-      text.length > MAX_CHANNEL_DELIVERY_TEXT_CHARS ||
-      !isChannelDeliveryTarget(rawTarget)
+      text.length > MAX_CHANNEL_DELIVERY_TEXT_CHARS
     ) {
       throw RequestError.invalidParams(
         undefined,
@@ -2140,7 +2281,7 @@ export class BridgeClient implements Client {
             'sessionId',
             'deliveryId',
             'source',
-            'target',
+            Object.hasOwn(params, 'targets') ? 'targets' : 'target',
             'text',
             'taskId',
             'firedAt',
@@ -2162,21 +2303,41 @@ export class BridgeClient implements Client {
       );
     }
 
-    const info: ChannelDeliveryInfo = {
-      sessionId,
-      deliveryId,
-      source,
-      target: rawTarget,
-      text,
-      ...(source === 'prompt' ? { promptId: promptId as string } : {}),
-      ...(source === 'scheduled'
-        ? { taskId: taskId as string, firedAt: firedAt as number }
-        : {}),
-    };
+    const common = { sessionId, deliveryId, text };
+    const origin =
+      source === 'scheduled'
+        ? ({
+            source,
+            taskId: taskId as string,
+            firedAt: firedAt as number,
+          } as const)
+        : ({ source, promptId: promptId as string } as const);
+    let info: ChannelDeliveryInfo;
+    if (origin.source === 'scheduled' && Object.hasOwn(params, 'targets')) {
+      const targets = params['targets'];
+      if (!isScheduledDeliveryTargetList(targets)) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid scheduled delivery targets',
+        );
+      }
+      info = { ...common, ...origin, targets };
+    } else {
+      const target = params['target'];
+      if (!isChannelDeliveryTarget(target)) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid channel delivery target',
+        );
+      }
+      info = { ...common, ...origin, target };
+    }
+
     let result: ChannelDeliveryHostResult;
     try {
       result = normalizeChannelDeliveryHostResult(
         await this.onChannelDelivery(info),
+        info,
       );
     } catch {
       result = {
@@ -2185,26 +2346,18 @@ export class BridgeClient implements Client {
         error: 'Channel delivery failed.',
       };
     }
-    try {
-      entry.events.publish({
-        type: 'channel_delivery_result',
-        ...(source === 'prompt' ? { promptId: promptId as string } : {}),
-        data: {
-          sessionId,
-          deliveryId,
-          source,
-          status: result.status,
-          ...(source === 'prompt' ? { promptId: promptId as string } : {}),
-          ...(source === 'scheduled'
-            ? { taskId: taskId as string, firedAt: firedAt as number }
-            : {}),
-          ...(result.status === 'failed'
-            ? { code: result.code, error: result.error }
-            : {}),
-        },
-      });
-    } catch {
-      // Best-effort: delivery already completed.
+    const outcomes =
+      result.status === 'batch' ? result.results : [{ deliveryId, ...result }];
+    for (const outcome of outcomes) {
+      try {
+        entry.events.publish({
+          type: 'channel_delivery_result',
+          ...(origin.source === 'prompt' ? { promptId: origin.promptId } : {}),
+          data: { sessionId, ...origin, ...outcome },
+        });
+      } catch {
+        // Best-effort: delivery already completed.
+      }
     }
     return result;
   }
@@ -2351,22 +2504,61 @@ export class BridgeClient implements Client {
         `\`name\` exceeds the ${MAX_SUB_SESSION_NAME_CHARS}-character limit`,
       );
     }
-    // `callerSessionId` keys the launcher's per-caller concurrency bucket AND
-    // its depth-1 nesting gate. A child that names a session it does not own
-    // could evade its own cap (a fabricated id starts every bucket at zero) or
-    // exhaust a victim session's; a child that OMITS the field would get an
-    // anonymous per-call bucket and skip the nesting gate entirely. Neither is
-    // acceptable, so it is required and authenticated. Every real caller has
-    // one — the tool runs inside a session's turn.
-    const callerSessionId = params['callerSessionId'];
+    const callerSessionId = this.requireSubSessionCaller(params);
+    const workspace = params['workspace'];
+    const workspaceGeneration = params['workspaceGeneration'];
+    const requiresYolo = params['requiresYolo'];
+    const requiresAutoMode = params['requiresAutoMode'];
     if (
-      typeof callerSessionId !== 'string' ||
-      callerSessionId.length === 0 ||
-      !this.ownsSession(callerSessionId)
+      workspace !== undefined &&
+      (!isSubSessionWorkspaceSelector(workspace) ||
+        isScheduledTaskRunSource(source))
     ) {
       throw RequestError.invalidParams(
         undefined,
-        '`callerSessionId` is required and must name a session owned by this connection',
+        `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters, and is not supported for scheduled-task runs`,
+      );
+    }
+    if (
+      workspace === undefined
+        ? workspaceGeneration !== undefined
+        : typeof workspaceGeneration !== 'string' ||
+          workspaceGeneration.length !== 36
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Named sub-sessions require a workspace generation from approval',
+      );
+    }
+    if (
+      requiresYolo !== undefined &&
+      (requiresYolo !== true || workspace === undefined)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`requiresYolo` is only supported for named workspaces and must be true',
+      );
+    }
+    if (
+      requiresAutoMode !== undefined &&
+      (requiresAutoMode !== true || workspace === undefined)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`requiresAutoMode` is only supported for named workspaces and must be true',
+      );
+    }
+    const sessionId = params['sessionId'];
+    if (
+      sessionId !== undefined &&
+      (!isValidCronTaskRoutingId(sessionId) ||
+        isScheduledTaskRunSource(source) ||
+        params['model'] !== undefined ||
+        params['name'] !== undefined)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        `\`sessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters, and cannot be combined with \`model\`, \`name\` or a scheduled-task run`,
       );
     }
     const model = params['model'];
@@ -2392,11 +2584,24 @@ export class BridgeClient implements Client {
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
       ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
+      ...(typeof workspace === 'string' &&
+      typeof workspaceGeneration === 'string'
+        ? {
+            workspace,
+            workspaceGeneration,
+            ...(requiresYolo === true ? { requiresYolo } : {}),
+            ...(requiresAutoMode === true ? { requiresAutoMode } : {}),
+          }
+        : {}),
+      ...(typeof sessionId === 'string' ? { sessionId } : {}),
       ...source,
       callerSessionId,
     });
     return {
       sessionId: result.sessionId,
+      ...(result.workspaceCwd !== undefined
+        ? { workspaceCwd: result.workspaceCwd }
+        : {}),
       ...(result.result !== undefined ? { result: result.result } : {}),
       ...(result.stopReason !== undefined
         ? { stopReason: result.stopReason }
@@ -2404,7 +2609,23 @@ export class BridgeClient implements Client {
       ...(result.parentSessionPersisted !== undefined
         ? { parentSessionPersisted: result.parentSessionPersisted }
         : {}),
+      ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
     };
+  }
+
+  private requireSubSessionCaller(params: Record<string, unknown>): string {
+    const callerSessionId = params['callerSessionId'];
+    if (
+      typeof callerSessionId !== 'string' ||
+      callerSessionId.length === 0 ||
+      !this.ownsSession(callerSessionId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`callerSessionId` is required and must name a session owned by this connection',
+      );
+    }
+    return callerSessionId;
   }
 
   private async handleCreateCurrentSessionScheduledTask(
@@ -2653,7 +2874,8 @@ export class BridgeClient implements Client {
    * bindings — catalog mark only, the child persists the sidecar), and
    * `_qwencode/end_turn` (background-notification and goal turns), and
    * `qwen/notify/session/mcp-changed`,
-   * `qwen/notify/session/mcp-budget-event` — each translated into a
+   * `qwen/notify/session/mcp-budget-event`,
+   * `qwen/notify/session/mod-log` (a Mod's log line) — each translated into a
    * session-scoped SSE frame. Unknown methods are dropped silently for
    * forward-compat.
    */
@@ -2726,17 +2948,35 @@ export class BridgeClient implements Client {
       }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
+      const turnId = params['turnId'];
+      const goalTurnId =
+        typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 256
+          ? turnId
+          : undefined;
+      if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
       entry.goalTurnActive = true;
+      entry.goalTurnId = goalTurnId;
       this.onGoalTurnStart?.(sessionId);
       return;
     }
     if (method === '_qwencode/end_turn') {
       const sessionId = params['sessionId'];
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+      const entry = this.resolveEntry(sessionId);
+      if (!entry || !this.ownsSession(sessionId)) return;
       const reason = params['reason'];
       const source = params['source'];
+      const turnId = params['turnId'];
+      const retiringGoal =
+        typeof turnId === 'string' && turnId === entry.retiringGoalTurnId;
+      // A malformed Goal terminal must not pin future loads to live replay
+      // or strand the queue when its turn_complete cannot be published.
+      if (source === 'goal' && !retiringGoal) {
+        if (turnId !== entry.goalTurnId) return;
+        clearGoalTurn(entry, this.mediator);
+        this.onAutomaticTurnEnded?.(sessionId);
+      }
       if (
-        typeof sessionId !== 'string' ||
-        sessionId.length === 0 ||
         typeof reason !== 'string' ||
         reason.length === 0 ||
         reason.length > 128 ||
@@ -2744,13 +2984,7 @@ export class BridgeClient implements Client {
       ) {
         return;
       }
-      const entry = this.resolveEntry(sessionId);
-      if (!entry || !this.ownsSession(sessionId)) return;
       if (source === 'goal') {
-        entry.goalTurnActive = false;
-        // Before the promptId validation below: a malformed id costs the
-        // session its `turn_complete`, but the queue must still be settled.
-        this.onAutomaticTurnEnded?.(sessionId);
         const promptId = params['promptId'];
         if (
           typeof promptId !== 'string' ||
@@ -2759,6 +2993,7 @@ export class BridgeClient implements Client {
         ) {
           return;
         }
+        if (retiringGoal) delete entry.retiringGoalTurnId;
         entry.events.publish({
           type: 'turn_complete',
           promptId,
@@ -2766,7 +3001,6 @@ export class BridgeClient implements Client {
         });
         return;
       }
-      const turnId = params['turnId'];
       if (turnId !== undefined) {
         if (
           typeof turnId !== 'string' ||
@@ -3013,6 +3247,24 @@ export class BridgeClient implements Client {
       this.onSessionCatalogChanged?.();
       return;
     }
+    if (method === 'qwen/notify/session/goal-changed') {
+      // The child persists the goal sidecar itself; this notification is a
+      // pure catalog-clock mark so version-watching clients refetch the
+      // marker — the same propagation pr-binding uses. No projection values
+      // travel here: the sidecar on disk is the catalog's single source.
+      const sessionId = params['sessionId'];
+      if (
+        params['v'] !== 1 ||
+        typeof sessionId !== 'string' ||
+        sessionId.length === 0
+      ) {
+        return;
+      }
+      const entry = this.resolveEntry(sessionId);
+      if (!entry || !this.ownsSession(sessionId)) return;
+      this.onSessionCatalogChanged?.();
+      return;
+    }
     if (method === 'qwen/notify/session/recording-degraded') {
       const sessionId = params['sessionId'];
       if (
@@ -3040,16 +3292,44 @@ export class BridgeClient implements Client {
       });
       return;
     }
+    if (method === 'qwen/notify/session/mod-log') {
+      const { sessionId, plugin, text } = params;
+      if (
+        typeof sessionId !== 'string' ||
+        typeof plugin !== 'string' ||
+        typeof text !== 'string' ||
+        !this.ownsSession(sessionId)
+      )
+        return;
+      this.publishExtNotification(sessionId, 'mod_log', {
+        sessionId,
+        plugin,
+        text,
+      });
+      return;
+    }
     if (method === 'qwen/notify/session/prompt-suggestion') {
       const sessionId = params['sessionId'];
       const suggestion = params['suggestion'];
       const promptId = params['promptId'];
+      const rawSuggestions = params['suggestions'];
+      const daemonPromptId = params['daemonPromptId'];
+      const suggestions = Array.isArray(rawSuggestions)
+        ? rawSuggestions
+            .filter(
+              (s): s is string =>
+                typeof s === 'string' &&
+                s.length > 0 &&
+                s.length <= MAX_SUGGESTION_LENGTH,
+            )
+            .slice(0, 3)
+        : [];
+      const hasSuggestion = typeof suggestion === 'string' && !!suggestion;
       if (
         typeof sessionId !== 'string' ||
-        typeof suggestion !== 'string' ||
-        suggestion.length === 0 ||
-        suggestion.length > MAX_SUGGESTION_LENGTH ||
-        typeof promptId !== 'string'
+        typeof promptId !== 'string' ||
+        (!hasSuggestion && suggestions.length === 0) ||
+        (hasSuggestion && suggestion.length > MAX_SUGGESTION_LENGTH)
       ) {
         writeStderrLine(
           `[demux] session=${typeof sessionId === 'string' ? sessionId : '<missing>'} type=prompt_suggestion action=dropped reason=malformed`,
@@ -3061,9 +3341,19 @@ export class BridgeClient implements Client {
       // This child-generated promptId identifies a persisted history turn, not
       // the daemon's admitted HTTP prompt UUID. Keep it in the legacy payload
       // and do not promote it to the envelope correlation field.
+      // `suggestions` (follow-up chips) is an additive field: old clients read
+      // only `suggestion`, so this does not require a protocol bump.
       entry.events.publish({
         type: 'followup_suggestion',
-        data: { sessionId, suggestion, promptId },
+        data: {
+          sessionId,
+          suggestion: hasSuggestion ? suggestion : '',
+          suggestions,
+          promptId,
+          ...(typeof daemonPromptId === 'string' && daemonPromptId
+            ? { daemonPromptId }
+            : {}),
+        },
       });
       return;
     }

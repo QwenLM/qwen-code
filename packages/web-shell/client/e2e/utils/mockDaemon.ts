@@ -110,6 +110,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -149,6 +150,13 @@ export interface WebShellDaemonScenario {
   /** Response for `GET /workspaces/:cwd/git/branches`. */
   gitBranches?: unknown;
   /**
+   * When true, a plain `POST .../git/checkout` (no stash/force in the body)
+   * answers 409 dirty_working_tree; the stash resolution answers 200 with a
+   * kept stash entry, the force resolution answers 200. Exercises the
+   * branch picker's checkout resolution panel.
+   */
+  gitCheckoutDirty?: boolean;
+  /**
    * Remotes served by `GET /workspaces/:cwd/git/remotes`. The add/remove
    * routes mutate this array in place so later reads see earlier writes.
    */
@@ -177,6 +185,19 @@ export interface WebShellDaemonScenario {
       snapshot: GoalSnapshotV2;
     }
   >;
+  /**
+   * Sessions allocated by `POST /session` with a non-primary cwd. The real
+   * daemon creates a fresh session in the requested workspace; the mock
+   * mirrors that so picker-targeted creation and stranded-retry flows can
+   * prove WHERE a goal landed (a fixed primary session id would reduce every
+   * goal into the primary snapshot). Each entry owns its goal snapshot.
+   */
+  allocatedSessions: Array<{
+    sessionId: string;
+    workspaceCwd: string;
+    displayName: string | null;
+    snapshot: GoalSnapshotV2;
+  }>;
   midTurnMessages: Array<{ messageId: string; text: string }>;
   /** Stateful response and replay used by historical branch E2E flows. */
   branch?: {
@@ -437,26 +458,39 @@ export function createWebShellDaemonScenario(
     ...(overrides.mcp ?? {}),
   };
 
-  const sessions = overrides.sessions ?? [
-    {
-      sessionId,
-      workspaceCwd,
-      createdAt: now,
-      updatedAt: now,
-      displayName,
-      clientCount: 1,
-      hasActivePrompt: false,
-    },
-    {
-      sessionId: 'previous-session',
-      workspaceCwd,
-      createdAt: now,
-      updatedAt: now,
-      displayName: 'Previous Session',
-      clientCount: 0,
-      hasActivePrompt: false,
-    },
-  ];
+  // Clone the caller-supplied collections that routes mutate in place:
+  // sessions here, standaloneSessions, midTurnMessages and gitRemotes below,
+  // and goalsByWorkspace. gitRemotes counts because materializeRemotes hands
+  // the array itself to the add/remove routes, which splice and push it.
+  // Notification-path cases mutate these after install, and without the clone
+  // that mutation would reach the caller's fixture and leak into every later
+  // case sharing it. installMockDaemon still holds the scenario itself by
+  // reference, so those mutations stay visible to routes. allocatedSessions is
+  // factory-owned, and whole-field reassignments (capabilities, channels,
+  // providers, pairing*, workspaceOrder, goalSnapshot) replace the reference
+  // rather than writing into the caller's value, so neither needs a clone.
+  const sessions = structuredClone(
+    overrides.sessions ?? [
+      {
+        sessionId,
+        workspaceCwd,
+        createdAt: now,
+        updatedAt: now,
+        displayName,
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: 'previous-session',
+        workspaceCwd,
+        createdAt: now,
+        updatedAt: now,
+        displayName: 'Previous Session',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+    ],
+  );
 
   return {
     workspaceCwd,
@@ -483,7 +517,7 @@ export function createWebShellDaemonScenario(
     sessions,
     workspaceOrder: overrides.workspaceOrder ?? [],
     workspaceOrderSaveError: overrides.workspaceOrderSaveError,
-    standaloneSessions: overrides.standaloneSessions ?? [],
+    standaloneSessions: structuredClone(overrides.standaloneSessions ?? []),
     standaloneCreateError: overrides.standaloneCreateError,
     sessionGroups: overrides.sessionGroups ?? [],
     sessionCatalogVersion: overrides.sessionCatalogVersion ?? {
@@ -504,7 +538,10 @@ export function createWebShellDaemonScenario(
     gitStatus: overrides.gitStatus,
     gitHubPrs: overrides.gitHubPrs,
     gitBranches: overrides.gitBranches,
-    gitRemotes: overrides.gitRemotes,
+    gitCheckoutDirty: overrides.gitCheckoutDirty,
+    gitRemotes: overrides.gitRemotes
+      ? structuredClone(overrides.gitRemotes)
+      : undefined,
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
@@ -516,7 +553,8 @@ export function createWebShellDaemonScenario(
     goalsByWorkspace: overrides.goalsByWorkspace
       ? structuredClone(overrides.goalsByWorkspace)
       : undefined,
-    midTurnMessages: overrides.midTurnMessages ?? [],
+    allocatedSessions: [],
+    midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
     branch: overrides.branch,
   };
 }
@@ -627,13 +665,16 @@ export async function installMockDaemon(
 
 export function userTextEvent(
   text: string,
-  options: { id?: number; sessionId?: string } = {},
+  options: { id?: number; sessionId?: string; promptId?: string } = {},
 ): DaemonEvent {
   return sessionUpdateEvent(
     {
       sessionUpdate: 'user_message_chunk',
       content: { type: 'text', text },
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      // Mirrors the production replay stamp: the user record's
+      // daemonPromptId lands in the chunk's `_meta.promptId`.
+      ...(options.promptId ? { _meta: { promptId: options.promptId } } : {}),
     },
     options.id,
   );
@@ -853,10 +894,12 @@ function matchWorkspaceSessionsRoute(
 function isDaemonPath(path: string): boolean {
   return (
     path === '/health' ||
+    path === '/daemon/status' ||
     path === '/capabilities' ||
     path === '/workspace-order' ||
     path === '/brand' ||
     path === '/auth/subscription' ||
+    path === '/workspace/models' ||
     path === '/workspace/settings' ||
     path === '/workspace/hooks' ||
     path === '/workspace/providers' ||
@@ -934,11 +977,16 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   if (
     method === 'GET' &&
-    (path === '/health' || path === '/capabilities' || path === '/brand')
+    (path === '/health' ||
+      path === '/daemon/status' ||
+      path === '/capabilities' ||
+      path === '/brand')
   ) {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (method === 'GET' && path === '/workspace/models') return true;
+  if (method === 'DELETE' && path === '/workspace/models') return true;
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -1325,6 +1373,61 @@ async function handleDaemonRoute(
     await json(route, { status: 'ok' });
     return;
   }
+  if (method === 'GET' && path === '/daemon/status') {
+    // The overload pause hook polls GET /daemon/status?detail=summary at boot
+    // and every 5 s. Serve a minimal healthy summary (omitting loadAdmission,
+    // matching older daemons so no overload strip triggers unless a spec
+    // overrides **/daemon/status* via Playwright's LIFO page.route). Without
+    // this default, every spec falls through to Vite's proxy and logs 502s.
+    await json(route, {
+      v: 1,
+      detail: searchParams.get('detail') === 'full' ? 'full' : 'summary',
+      generatedAt: new Date().toISOString(),
+      status: 'ok',
+      issues: [],
+      daemon: {
+        pid: 1,
+        uptimeMs: 1000,
+        mode: 'http-bridge',
+        workspaceCwd: scenario.workspaceCwd,
+        qwenCodeVersion: '0.0.0-e2e',
+      },
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: true,
+        allowOriginConfigured: false,
+        allowOriginMode: 'loopback',
+        sessionShellCommandEnabled: true,
+      },
+      limits: {
+        maxSessions: null,
+        maxPendingPromptsPerSession: 5,
+        eventRingSize: 8000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+        compactedReplayMaxBytes: 4 * 1024 * 1024,
+        maxJournalEvents: 10000,
+        maxJournalBytes: 8 * 1024 * 1024,
+        channelIdleTimeoutMs: 0,
+        sessionIdleTimeoutMs: 1800000,
+        sessionPromptSettledCloseGraceMs: 0,
+        maxTotalSessions: null,
+      },
+      runtime: {
+        sessions: { active: 0 },
+        permissions: { pending: 0, policy: 'first-responder' },
+        channel: { live: true },
+        process: {
+          rss: 0,
+          heapTotal: 0,
+          heapUsed: 0,
+          external: 0,
+          arrayBuffers: 0,
+        },
+      },
+    });
+    return;
+  }
   if (method === 'GET' && path === '/capabilities') {
     await json(route, scenario.capabilities);
     return;
@@ -1500,6 +1603,10 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'GET' && path === '/workspace/models') {
+    await json(route, { models: [] });
     return;
   }
   if (method === 'DELETE' && path === '/workspace/models') {
@@ -2042,7 +2149,32 @@ async function handleDaemonRoute(
     const action = path.replace(/\/$/, '').split('/').pop();
     if (action === 'commit') {
       await json(route, { sha: 'abc1234', subject: 'test commit' });
-    } else if (action === 'checkout' || action === 'branch') {
+    } else if (action === 'checkout') {
+      const checkoutBody = (body ?? {}) as Record<string, unknown>;
+      if (
+        scenario.gitCheckoutDirty &&
+        checkoutBody['stash'] !== true &&
+        checkoutBody['force'] !== true
+      ) {
+        await json(
+          route,
+          {
+            error: 'dirty_working_tree',
+            message:
+              'error: Your local changes to the following files would be overwritten by checkout:\n\ta.txt\nPlease commit your changes or stash them before you switch branches.\nAborting',
+          },
+          409,
+        );
+        return;
+      }
+      await json(route, {
+        branch: 'feat/demo',
+        detached: false,
+        ...(checkoutBody['stash'] === true
+          ? { stashSha: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0' }
+          : {}),
+      });
+    } else if (action === 'branch') {
       await json(route, { branch: 'feat/demo', detached: false });
     } else {
       await json(route, { success: true, output: '' });
@@ -2303,7 +2435,10 @@ async function handleDaemonRoute(
       return;
     }
     const summary = scenario.sessions[index];
-    const displayName = readStringField(body, 'displayName');
+    const initialDisplayName = readStringField(body, 'initialDisplayName');
+    const displayName =
+      readStringField(body, 'displayName') ??
+      (summary.displayName?.trim() ? undefined : initialDisplayName);
     const prInput = getRecordValue(body, 'pr');
     let prs = summary.prs ?? [];
     if (prInput !== undefined) {
@@ -2384,13 +2519,71 @@ async function handleDaemonRoute(
     };
     await json(route, {
       sessionId,
-      ...(displayName !== undefined ? { displayName } : {}),
+      ...(displayName !== undefined
+        ? { displayName }
+        : initialDisplayName !== undefined
+          ? { displayName: summary.displayName }
+          : {}),
       prs,
     });
     return;
   }
   if (method === 'POST' && path === '/session') {
-    await json(route, sessionEnvelope(scenario, { attached: false }));
+    const cwd = readStringField(body, 'cwd');
+    // The primary keeps ONE snapshot (scenario.goalSnapshot) on both listing
+    // surfaces, so a primary-targeted allocation returns the primary session
+    // rather than a second copy that could disagree with it.
+    const primaryCwd =
+      (scenario.capabilities.workspaces ?? []).find((w) => w.primary)?.cwd ??
+      scenario.workspaceCwd;
+    if (
+      cwd === undefined ||
+      cwd === scenario.workspaceCwd ||
+      cwd === primaryCwd
+    ) {
+      await json(route, sessionEnvelope(scenario, { attached: false }));
+      return;
+    }
+    // Mirror the real daemon: a session is allocated IN the requested
+    // workspace, with its own id and goal snapshot — not the primary's.
+    const ws = (scenario.capabilities.workspaces ?? []).find(
+      (w) => w.cwd === cwd,
+    );
+    if (!ws) {
+      await json(
+        route,
+        {
+          error:
+            'Workspace mismatch: daemon is bound to the registered workspaces; none matched the requested workspace.',
+          code: 'workspace_mismatch',
+        },
+        400,
+      );
+      return;
+    }
+    if (!ws.trusted) {
+      await json(
+        route,
+        { error: 'Workspace is not trusted.', code: 'untrusted_workspace' },
+        403,
+      );
+      return;
+    }
+    const sessionId = `sess-alloc-${scenario.allocatedSessions.length + 1}`;
+    scenario.allocatedSessions.push({
+      sessionId,
+      workspaceCwd: cwd,
+      displayName: null,
+      snapshot: { v: 2, goal: null, activity: 'idle' },
+    });
+    await json(route, {
+      sessionId,
+      workspaceCwd: cwd,
+      attached: false,
+      clientId: scenario.clientId,
+      createdAt: now,
+      hasActivePrompt: false,
+    });
     return;
   }
   const workspaceGoalsMatch = path.match(/^\/workspaces\/([^/]+)\/goals\/?$/);
@@ -2426,30 +2619,44 @@ async function handleDaemonRoute(
     // surfaces (the real daemon reads one runtime); a map entry keyed by the
     // primary id is ignored so the two listings can never disagree.
     const entry = ws.primary ? undefined : scenario.goalsByWorkspace?.[ws.id];
-    const snapshot = ws.primary ? scenario.goalSnapshot : entry?.snapshot;
-    const sessionId = ws.primary ? scenario.sessionId : entry?.sessionId;
-    const displayName = ws.primary
+    const fixtureSnapshot = ws.primary
+      ? scenario.goalSnapshot
+      : entry?.snapshot;
+    const fixtureSessionId = ws.primary ? scenario.sessionId : entry?.sessionId;
+    const fixtureDisplayName = ws.primary
       ? scenario.displayName
       : (entry?.displayName ?? null);
-    const goal = snapshot?.goal;
-    await json(route, {
-      v: 1,
-      goals:
-        snapshot && goal && goal.status !== 'complete'
-          ? [
-              {
-                sessionId,
-                displayName,
-                condition: goal.objective,
-                iterations: goal.turnCount,
-                setAt: goal.createdAt,
-                hasActivePrompt: snapshot.activity !== 'idle',
-                snapshot,
-              },
-            ]
-          : [],
-      droppedCount: 0,
-    });
+    const project = (
+      sessionId: string | undefined,
+      displayName: string | null,
+      snapshot: GoalSnapshotV2 | undefined,
+    ) => {
+      const goal = snapshot?.goal;
+      return snapshot && goal && goal.status !== 'complete'
+        ? [
+            {
+              sessionId,
+              displayName,
+              condition: goal.objective,
+              iterations: goal.turnCount,
+              setAt: goal.createdAt,
+              hasActivePrompt: snapshot.activity !== 'idle',
+              snapshot,
+            },
+          ]
+        : [];
+    };
+    // Sessions allocated into this workspace by POST /session carry their
+    // own goals, exactly like the real route enumerating live sessions.
+    const goals = [
+      ...project(fixtureSessionId, fixtureDisplayName, fixtureSnapshot),
+      ...scenario.allocatedSessions
+        .filter((session) => session.workspaceCwd === ws.cwd)
+        .flatMap((session) =>
+          project(session.sessionId, session.displayName, session.snapshot),
+        ),
+    ].sort((a, b) => b.setAt - a.setAt);
+    await json(route, { v: 1, goals, droppedCount: 0 });
     return;
   }
   if (method === 'GET' && path === '/goals') {
@@ -2488,36 +2695,45 @@ async function handleDaemonRoute(
         : Object.values(scenario.goalsByWorkspace ?? {}).find(
             (entry) => entry.sessionId === sessionId,
           );
+    const alloc = scenario.allocatedSessions.find(
+      (session) => session.sessionId === sessionId,
+    );
+    const snapshot = wsEntry
+      ? wsEntry.snapshot
+      : alloc
+        ? alloc.snapshot
+        : scenario.goalSnapshot;
     if (method === 'GET') {
-      await json(route, {
-        snapshot: wsEntry ? wsEntry.snapshot : scenario.goalSnapshot,
-      });
+      await json(route, { snapshot });
       return;
     }
+    const reduced = reduceMockGoal(snapshot, body as GoalControlRequest);
     if (wsEntry) {
-      wsEntry.snapshot = reduceMockGoal(
-        wsEntry.snapshot,
-        body as GoalControlRequest,
-      );
-      await json(route, { snapshot: wsEntry.snapshot });
+      wsEntry.snapshot = reduced;
+    } else if (alloc) {
+      alloc.snapshot = reduced;
     } else {
-      scenario.goalSnapshot = reduceMockGoal(
-        scenario.goalSnapshot,
-        body as GoalControlRequest,
-      );
-      await json(route, { snapshot: scenario.goalSnapshot });
+      scenario.goalSnapshot = reduced;
     }
+    await json(route, { snapshot: reduced });
     return;
   }
-  if (method === 'GET' && /^\/session\/[^/]+\/status\/?$/.test(path)) {
+  const statusMatch = path.match(/^\/session\/([^/]+)\/status\/?$/);
+  if (method === 'GET' && statusMatch) {
     // The real route answers with a flat `DaemonSessionSummary`; a `{v, state}`
     // envelope leaves every field the client reads (workspaceCwd, displayName,
     // worktree, branch) undefined, so session metadata restoration silently
     // does nothing in every scenario.
+    const statusSessionId = decodeURIComponent(statusMatch[1]!);
+    const statusAlloc = scenario.allocatedSessions.find(
+      (session) => session.sessionId === statusSessionId,
+    );
     await json(route, {
-      sessionId: scenario.sessionId,
-      workspaceCwd: scenario.workspaceCwd,
-      displayName: scenario.displayName,
+      sessionId: statusAlloc ? statusAlloc.sessionId : scenario.sessionId,
+      workspaceCwd: statusAlloc
+        ? statusAlloc.workspaceCwd
+        : scenario.workspaceCwd,
+      displayName: statusAlloc ? statusAlloc.displayName : scenario.displayName,
     });
     return;
   }
@@ -2760,6 +2976,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2773,7 +2990,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -2803,7 +3021,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -2847,7 +3067,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {
@@ -3004,7 +3234,7 @@ function maxEventId(events: readonly DaemonEvent[]): number {
   return events.reduce((max, event) => Math.max(max, event.id ?? max), 0);
 }
 
-function promptIdFor(body: PromptRequest): string {
+export function promptIdFor(body: PromptRequest): string {
   const meta = body?._meta;
   if (meta && typeof meta['promptId'] === 'string') return meta['promptId'];
   return 'prompt-e2e';
