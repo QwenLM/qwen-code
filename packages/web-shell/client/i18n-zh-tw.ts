@@ -1389,6 +1389,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'chat.promptNotConfirmed': '提示詞未確認',
   'chat.promptNotAdmitted': '提示詞未被接受',
   'chat.failedToSend': '傳送訊息失敗',
+  'chat.followupSuggestions': '您還可以繼續問',
   'chat.approvalNotAccepted': '審批未被接受',
   'chat.acknowledgeUnknown': '我已檢查會話',
   'chat.stopNotConfirmed': '停止請求未確認',
@@ -6259,6 +6260,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.enableFollowupSuggestions': '啟用後續建議',
   'settings.description.ui.enableFollowupSuggestions':
     '任務完成後顯示上下文相關的後續建議。按 Tab 或右方向鍵插入，按 Enter 接受並提交。',
+  'settings.label.ui.followupSuggestionCount': '後續建議條數',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在輸入框上方顯示可點擊列表。',
   'settings.label.ui.compactMode': '緊湊模式',
   'settings.description.ui.compactMode':
     '已退役：緊湊檢視在 TUI 和 Web Shell 中都始終開啟。保留此鍵是為了讓既有設定檔案不再出現告警。',
@@ -6403,7 +6407,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時它們都用各自的 loop，headless、ACP 會話、兩個 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless、Ink TUI 和子代理也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這四個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台賬',
   'settings.description.experimental.modelAvailabilityTracking':
     '在會話內跨請求記住模型健康狀態（實驗性）。當某個 fallback 模型在容量錯誤（429/503/529）上耗盡重試後，模型 fallback 鏈在本輪剩餘請求中跳過它，並在下一輪重新探測一次；顯式重試也會重新探測被跳過的模型。primary 模型仍每個請求都會被嘗試。永久配額耗盡仍快速失敗，不視為瞬時容量跳過。關閉時 fallback 鏈行為與之前完全一致。',

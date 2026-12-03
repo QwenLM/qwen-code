@@ -17146,10 +17146,32 @@ describe('ChannelBase', () => {
       expect(ch.threadMessages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            text: expect.stringContaining('fresh session'),
+            text: "This conversation reached its 2-message limit, so your message is being handled in a new session. I'll reply here once it's done. Earlier messages aren't carried over.",
           }),
         ]),
       );
+    });
+
+    it('names the age limit when a session rotates by age', async () => {
+      vi.useFakeTimers();
+      try {
+        const ch = createChannel({ sessionRotation: { maxAgeHours: 24 } });
+        await ch.handleInbound(envelope({ text: 'first' }));
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+        await ch.handleInbound(envelope({ text: 'second' }));
+
+        expect(ch.threadMessages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(
+                'reached its 24-hour limit, so your message is being handled in a new session.',
+              ),
+            }),
+          ]),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('announces a shared-session rotation in the chat that triggered it', async () => {
@@ -17164,7 +17186,7 @@ describe('ChannelBase', () => {
         expect.arrayContaining([
           expect.objectContaining({
             chatId: 'second-chat',
-            text: expect.stringContaining('fresh session'),
+            text: expect.stringContaining('handled in a new session'),
           }),
         ]),
       );

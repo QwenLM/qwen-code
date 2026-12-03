@@ -110,14 +110,9 @@ function boundedToolResult(
   const bounded: CodeModeToolResult = {
     ...result,
     output: result.output.slice(0, outputBudget),
-    ...((result.exit_code !== undefined ||
-      result.signal !== undefined ||
-      notices !== undefined ||
-      result.truncated !== undefined ||
-      result.structuredContent !== undefined) &&
-      (result.output.length > outputBudget || noticesTruncated) && {
-        truncated: true,
-      }),
+    ...((result.output.length > outputBudget || noticesTruncated) && {
+      truncated: true,
+    }),
     ...(notices && { notices }),
   };
   const remaining = Math.max(0, outputBudget - bounded.output.length);
@@ -149,7 +144,7 @@ function boundedToolResult(
   } catch {
     // Fall through to the text-only representation.
   }
-  return { ...bounded, content: undefined };
+  return { ...bounded, content: undefined, truncated: true };
 }
 
 function abortReason(signal: AbortSignal): unknown {

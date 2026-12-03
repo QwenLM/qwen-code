@@ -1057,6 +1057,7 @@ export interface ProcessedFileReadResult {
   returnDisplay: string;
   error?: string; // Optional error message for the LLM if file processing failed
   errorType?: ToolErrorType; // Structured error type
+  emptyTextRange?: true;
   originalLineCount?: number; // For text files, the total number of lines in the original file
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
@@ -1666,9 +1667,34 @@ export async function processSingleFileContent(
         const startLine = offset || 0;
         const selectedLineCount =
           content.length === 0 ? 0 : selectedLines.length;
-        const hasOriginalLineCount = _meta?.originalLineCount !== undefined;
+        const reportedLines = _meta?.originalLineCount;
+        const hasOriginalLineCount = reportedLines !== undefined;
+        // A remote editor can return an empty selection from an unsaved buffer.
+        // Only the reader's own line count can distinguish a blank line from EOF.
+        if (
+          content === '' &&
+          !_meta?.truncatedByBytes &&
+          (reportedLines === undefined || startLine >= reportedLines)
+        ) {
+          const exact =
+            reportedLines !== undefined &&
+            _meta?.originalLineCountExact !== false;
+          return {
+            llmContent: '',
+            returnDisplay: exact
+              ? `Read 0 lines at offset ${startLine} (EOF, ${reportedLines} total lines).`
+              : `No text returned at offset ${startLine}. The total line count is unknown.`,
+            emptyTextRange: true,
+            ...(exact && {
+              originalLineCount: reportedLines,
+              originalLineCountExact: true,
+            }),
+            isTruncated: true,
+            stats,
+          };
+        }
         const originalLineCount =
-          _meta?.originalLineCount ??
+          reportedLines ??
           (stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
             ? startLine + selectedLineCount
             : await countFileLines(contentPath));
