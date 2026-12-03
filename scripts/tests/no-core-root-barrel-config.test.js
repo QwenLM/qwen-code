@@ -1,11 +1,24 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { ESLint } from 'eslint';
 import { CORE_BARREL_SPECIFIERS } from '../../eslint-rules/no-core-root-barrel-import.js';
 import { legacyCoreBarrelImports } from '../../eslint.legacy-core-barrel-imports.mjs';
 
-function hasCoreRootValueImport(sourceText, filePath) {
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+function isScopedCliProductionFile(file) {
+  return (
+    /^packages\/cli\/src\/.+\.(?:ts|tsx)$/.test(file) &&
+    !/\.(?:test|spec)\.(?:ts|tsx)$/.test(file) &&
+    !/(?:^|\/)(?:__tests__|fixtures)\//.test(file)
+  );
+}
+
+// Mirrors `@typescript-eslint/no-restricted-imports` with `allowTypeImports: true`.
+function hasRestrictedCoreBarrelImport(sourceText, filePath) {
   const scriptKind = filePath.endsWith('.tsx')
     ? ts.ScriptKind.TSX
     : ts.ScriptKind.TS;
@@ -43,7 +56,8 @@ function hasCoreRootValueImport(sourceText, filePath) {
         if (
           bindings &&
           ts.isNamedImports(bindings) &&
-          bindings.elements.some((el) => !el.isTypeOnly)
+          (bindings.elements.length === 0 ||
+            bindings.elements.some((el) => !el.isTypeOnly))
         ) {
           found = true;
           return;
@@ -53,29 +67,23 @@ function hasCoreRootValueImport(sourceText, filePath) {
       ts.isExportDeclaration(node) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      CORE_BARREL_SPECIFIERS.has(node.moduleSpecifier.text) &&
-      !node.isTypeOnly
+      CORE_BARREL_SPECIFIERS.has(node.moduleSpecifier.text)
     ) {
+      // Upstream @typescript-eslint/no-restricted-imports always flags ExportAllDeclaration
+      // (`export *` / `export type *` / `export * as ns`) even with `allowTypeImports: true`.
       if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) {
         found = true;
         return;
       }
       if (
+        !node.isTypeOnly &&
         ts.isNamedExports(node.exportClause) &&
-        node.exportClause.elements.some((el) => !el.isTypeOnly)
+        (node.exportClause.elements.length === 0 ||
+          node.exportClause.elements.some((el) => !el.isTypeOnly))
       ) {
         found = true;
         return;
       }
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length === 1 &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      CORE_BARREL_SPECIFIERS.has(node.arguments[0].text)
-    ) {
-      found = true;
-      return;
     }
     ts.forEachChild(node, visit);
   }
@@ -198,9 +206,15 @@ describe('core root barrel flat-config integration', () => {
     expect(hasViolation(legacyFile)).toBe(false);
   });
 
-  it('lists only cli files that still exist', () => {
+  it('lists only existing in-scope cli production files', () => {
     expect(legacyCoreBarrelImports.length).toBeGreaterThan(0);
-    const missing = legacyCoreBarrelImports.filter((file) => !existsSync(file));
+    const outOfScope = legacyCoreBarrelImports.filter(
+      (file) => !isScopedCliProductionFile(file),
+    );
+    expect(outOfScope).toEqual([]);
+    const missing = legacyCoreBarrelImports.filter(
+      (file) => !existsSync(resolve(REPO_ROOT, file)),
+    );
     expect(missing).toEqual([]);
   });
 
@@ -214,63 +228,127 @@ describe('core root barrel flat-config integration', () => {
     expect(duplicates).toEqual([]);
   });
 
-  it('detects root-barrel value imports accurately across import and export forms', () => {
-    expect(
-      hasCoreRootValueImport(
-        "import { Storage } from '@qwen-code/qwen-code-core';",
-        'a.ts',
-      ),
-    ).toBe(true);
-    expect(
-      hasCoreRootValueImport(
-        "import { type Config, Storage } from '@qwen-code/qwen-code-core';",
-        'a.ts',
-      ),
-    ).toBe(true);
-    expect(
-      hasCoreRootValueImport(
-        "export { Storage } from '@qwen-code/qwen-code-core/index.js';",
-        'a.ts',
-      ),
-    ).toBe(true);
-    expect(
-      hasCoreRootValueImport(
-        "const mod = await import('@qwen-code/qwen-code-core');",
-        'a.ts',
-      ),
-    ).toBe(true);
-    expect(
-      hasCoreRootValueImport(
-        "import type { Config } from '@qwen-code/qwen-code-core';",
-        'a.ts',
-      ),
-    ).toBe(false);
-    expect(
-      hasCoreRootValueImport(
-        "import { type Config } from '@qwen-code/qwen-code-core';",
-        'a.ts',
-      ),
-    ).toBe(false);
-    expect(
-      hasCoreRootValueImport(
-        "type C = import('@qwen-code/qwen-code-core').Config;",
-        'a.ts',
-      ),
-    ).toBe(false);
-    expect(
-      hasCoreRootValueImport(
-        "import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';",
-        'a.ts',
-      ),
-    ).toBe(false);
+  it('matches real ESLint no-restricted-imports across import and export forms', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === '@typescript-eslint/no-restricted-imports',
+    });
+    const cliFile = resolve(REPO_ROOT, 'packages/cli/src/ui/fixture-parity.ts');
+    const samples = [
+      ['bare side-effect', "import '@qwen-code/qwen-code-core';\n", true],
+      [
+        'empty named import',
+        "import {} from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'empty type named import',
+        "import type {} from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'value named import',
+        "import { Storage } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'inline type-only named',
+        "import { type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'inline mixed type+value',
+        "import { type Config, Storage } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'default import',
+        "import core from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'type default import',
+        "import type core from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'namespace import',
+        "import * as core from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'type namespace import',
+        "import type * as core from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      ['export * from', "export * from '@qwen-code/qwen-code-core';\n", true],
+      [
+        'export type * from',
+        "export type * from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      ['export {} from', "export {} from '@qwen-code/qwen-code-core';\n", true],
+      [
+        'export type {} from',
+        "export type {} from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'export value from index subpath',
+        "export { Storage } from '@qwen-code/qwen-code-core/index.js';\n",
+        true,
+      ],
+      [
+        'export inline type from',
+        "export { type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'dynamic import()',
+        "export const load = () => import('@qwen-code/qwen-code-core');\n",
+        false,
+      ],
+      [
+        'type import()',
+        "export type C = import('@qwen-code/qwen-code-core').Config;\n",
+        false,
+      ],
+      [
+        'owner subpath value import',
+        "import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';\n",
+        false,
+      ],
+    ];
+
+    const lintResults = await Promise.all(
+      samples.map(([, code]) => eslint.lintText(code, { filePath: cliFile })),
+    );
+
+    for (let i = 0; i < samples.length; i++) {
+      const [label, code, expected] = samples[i];
+      const eslintFlagged = lintResults[i].some((r) =>
+        r.messages.some(
+          (m) => m.ruleId === '@typescript-eslint/no-restricted-imports',
+        ),
+      );
+      expect(eslintFlagged, `ESLint verdict for ${label}`).toBe(expected);
+      expect(
+        hasRestrictedCoreBarrelImport(code, cliFile),
+        `AST verdict for ${label}`,
+      ).toBe(eslintFlagged);
+    }
   });
 
   it('drops migrated files from the legacy allowlist once they no longer import core root values', () => {
-    const stale = legacyCoreBarrelImports.filter(
-      (file) =>
-        existsSync(file) &&
-        !hasCoreRootValueImport(readFileSync(file, 'utf8'), file),
-    );
+    const stale = legacyCoreBarrelImports.filter((file) => {
+      const fullPath = resolve(REPO_ROOT, file);
+      return (
+        existsSync(fullPath) &&
+        !hasRestrictedCoreBarrelImport(readFileSync(fullPath, 'utf8'), fullPath)
+      );
+    });
     expect(stale).toEqual([]);
   });
 });
