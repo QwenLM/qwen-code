@@ -2140,6 +2140,29 @@ class ManagedAgentPreflightTest {
     }
 
     @Test
+    void rejectsMisconfiguredInternalServerTls() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setProperty("server.address", "127.0.0.1");
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getInternalServer().getSsl().setBundle("internal");
+        assertEquals(ManagedAgentPreflight.Status.FAIL,
+                ManagedAgentPreflight.authCheck(environment, properties)
+                        .status());
+
+        properties.getInternalServer().setPort(4183);
+        properties.getSessionStore().setEnabled(true);
+        properties.getSessionStore().setBaseUrl("http://127.0.0.1:4183");
+        assertEquals(ManagedAgentPreflight.Status.FAIL,
+                ManagedAgentPreflight.authCheck(environment, properties)
+                        .status());
+
+        properties.getSessionStore().setBaseUrl("https://127.0.0.1:4183");
+        assertEquals(ManagedAgentPreflight.Status.PASS,
+                ManagedAgentPreflight.authCheck(environment, properties)
+                        .status());
+    }
+
+    @Test
     void acceptsTheDefaultStartupProperties() {
         assertEquals(ManagedAgentPreflight.Status.PASS,
                 ManagedAgentPreflight.startupValidationCheck(
