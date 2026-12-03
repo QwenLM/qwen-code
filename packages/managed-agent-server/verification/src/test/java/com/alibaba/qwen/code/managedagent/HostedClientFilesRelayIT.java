@@ -395,7 +395,6 @@ class HostedClientFilesRelayIT {
         relayProxy.setExecutor(modelExecutor);
         relayProxy.createContext("/", this::relayProxyForward);
         relayProxy.start();
-        startHarness(node, cli, "http://127.0.0.1:" + model.getAddress().getPort() + "/v1");
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
                 ManagedAgentServerApplication.class)
                 .run("--server.address=127.0.0.1", "--server.port=" + port,
@@ -406,10 +405,10 @@ class HostedClientFilesRelayIT {
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
                         "--qwen.managed-agent.harness.enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY,
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
@@ -445,6 +444,8 @@ class HostedClientFilesRelayIT {
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id,"
                 + " workspace_id, actor_id, role) VALUES (?, 'workspace',"
                 + " ?, 'OPERATOR')", tenant, "actor".getBytes(StandardCharsets.UTF_8));
+        startHarness(node, cli, "http://127.0.0.1:" + model.getAddress().getPort() + "/v1");
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void startHarness(String node, Path cli, String modelUrl) throws Exception {
@@ -476,6 +477,8 @@ class HostedClientFilesRelayIT {
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                 "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {

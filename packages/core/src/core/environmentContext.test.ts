@@ -31,6 +31,7 @@ import {
   isSkillListingReminder,
   isSystemReminderContent,
   parseAvailableSkillsFromPrelude,
+  omitBundledGeneratedUiSkill,
   stripSystemReminderBlocks,
   stripStartupContext,
   wrapSystemReminder,
@@ -1845,6 +1846,28 @@ describe('changed capability reminders', () => {
     expect(result).toContain('"reviewer"');
     expect(result).not.toContain('second line should be omitted');
     expect(result).not.toContain('A'.repeat(500));
+  });
+});
+
+describe('omitBundledGeneratedUiSkill', () => {
+  it('keeps a same-name project skill and other skills in the listing', () => {
+    const bundled: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'Render cards <with controls>',
+      level: 'bundled',
+    };
+    const remaining: AvailableSkillEntry[] = [
+      { name: 'generated-ui', description: 'Project skill', level: 'project' },
+      { name: 'reports', description: 'Build reports', level: 'bundled' },
+    ];
+    const original = {
+      text: buildChangedSkillsReminder([bundled, ...remaining], [])!,
+    };
+
+    expect(omitBundledGeneratedUiSkill(original)).toEqual({
+      text: buildChangedSkillsReminder(remaining, []),
+    });
+    expect(original.text).toContain('Render cards &lt;with controls&gt;');
   });
 });
 

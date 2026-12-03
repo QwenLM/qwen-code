@@ -10,9 +10,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -55,7 +52,7 @@ class HarnessCoordinatorEventIngestTest {
         when(store.recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq(4L), eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
-        dispatch(true);
+        dispatch();
 
         verify(store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq(4L), eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
@@ -66,31 +63,49 @@ class HarnessCoordinatorEventIngestTest {
     }
 
     @Test
-    void keepsATurnCancelledBeforeItsAdmissionOnTheStream() {
+    void cancelsAndHandsOffATurnCancelledBeforeAdmissionThroughThePullHolder() {
         when(harness.supportsEventIngest()).thenReturn(true);
+        when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
         when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST, "turn")).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(turn("CANCELLING", "epoch-1", 4L)));
-        when(harness.stream("tenant", "session", 4, "epoch-1")).thenThrow(new IllegalStateException("stop"));
+        when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
+                eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
-        dispatch(true);
+        dispatch();
 
         verify(store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq(4L), eq("harness:boot-1"), any(Duration.class));
         verify(harness).cancel("tenant", "session");
-        verify(harness).stream("tenant", "session", 4, "epoch-1");
+        verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
+                eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
+        verify(harness).pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 4);
+        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
-    @ParameterizedTest
-    @CsvSource({"false, true", "true, false"})
-    void streamsWhenIngestIsOffOrUnsupported(boolean enabled, boolean supported) {
-        when(harness.supportsEventIngest()).thenReturn(supported);
+    @Test
+    void neverFallsBackToStreamWhenIngestIsSupportedWithoutAPullHolder() {
+        when(harness.supportsEventIngest()).thenReturn(true);
+        when(harness.pullHolderBoot("tenant", "session")).thenReturn(null);
+        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST, "turn")).thenReturn(new Admission(4, "epoch-1"));
+        when(store.findTurn("tenant", "session", "turn"))
+                .thenReturn(Optional.of(claimed), Optional.of(turn("CANCELLING", "epoch-1", 4L)));
+
+        dispatch();
+
+        verify(harness).cancel("tenant", "session");
+        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
+    }
+
+    @Test
+    void streamsOnlyWhenIngestIsUnsupported() {
+        when(harness.supportsEventIngest()).thenReturn(false);
         when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST)).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(turn("RUNNING", "epoch-1", 4L)));
         when(harness.stream("tenant", "session", 4, "epoch-1")).thenThrow(new IllegalStateException("stop"));
 
-        dispatch(enabled);
+        dispatch();
 
         verify(store).recordAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"), eq(4L));
         verify(store, never()).recordAdmissionHandOff(anyString(), anyString(), anyString(), anyString(),
@@ -99,11 +114,10 @@ class HarnessCoordinatorEventIngestTest {
         verify(harness).stream("tenant", "session", 4, "epoch-1");
     }
 
-    private void dispatch(boolean ingestEnabled) {
+    private void dispatch() {
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
                 mock(RuntimeWarmer.class), CoordinatorTestSupport.directExecutor(), Clock.systemUTC(),
                 new ManagedAgentProperties());
-        ReflectionTestUtils.setField(coordinator, "eventIngestEnabled", ingestEnabled);
         try {
             coordinator.dispatch("tenant", "session", "turn");
         } finally {

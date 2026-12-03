@@ -156,7 +156,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 - **读取。** 经 `observe` 路由的读取，即 `inspectRecovery`、`cachedRecoveryAttachment`、`discardManagedRecovery` 和 `observeStream`，已经会经活跃 pull holder 的 channel 得到回答，没有 holder 时按“不存在”回答。`inspectUnattachedRecovery` 只对 `ACTIVE` placement 回答。它们都不需要成员，P5 不改动其中任何一个。
 - **Runtime skill 读取。** `runtimeSkillCandidates`、`runtimeSkillSnapshot` 和 `runtimeSkillArchive` 要求原 Runtime 属主，没有活跃 holder 时返回 409 `managed_extension_owner_unavailable`，这与它们对 pull-held Session 的现有行为一致。P5 保持不变。
-- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。
+- **Package preparation。** 纯 Pull 模式下保持不可用：`supportsPackagePreparation` 维持原值，`packagePreparationMember` 在没有成员时继续返回 503 `package_preparation_unavailable`。后续切片需要按选定进程寻址、而不是按 placement 寻址的请求项，因为 preparation、archive 获取和释放必须到达同一个进程；还需要 100 MiB 包的传输路径，例如把包暂存为 Store 资源。[通过对象链接的 Pull package preparation](2026-12-01-managed-harness-pull-package-preparation.zh-CN.md) 取代了这一计划：任何有能力的 poller 都可接收的单个条目完成整个任务，字节通过对象存储签名链接传输。
 
 ## 10. Poll 停顿或排空后的恢复
 
@@ -251,7 +251,8 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | 开启 pool、没有成员、所有必需开关和 binding key 齐备 | 纯 Pull 模式 |
 | 开启 pool、没有成员、缺少某个必需开关或 binding key  | 拒绝启动     |
 
-- **Harness。** 纯 Pull 模式需要 poller 声明 `work-pull/1`、`holder-channel/1`、`event-ingest/1` 和 `first-placement/1`，并设置 `QWEN_MANAGED_HARNESS_WORK_URL`。不声明 `holder-channel/1` 和 `event-ingest/1` 的 poller 收不到认领，因为没有成员规则会接纳它。不声明 `first-placement/1` 的 holder-channel poller 只能认领已有 managed head 的已释放 Session。P5 不修改 Harness 代码，除非恢复修复（P5.4）需要。
+- **Harness。** 纯 Pull 模式需要 poller 声明 `work-pull/1`、`holder-channel/1`、`event-ingest/1` 和 `first-placement/1`，并设置 `QWEN_MANAGED_HARNESS_WORK_URL`。不声明 `holder-channel/1` 和 `event-ingest/1` 的 poller 收不到认领，因为没有成员规则会接纳它。不声明 `first-placement/1` 的 holder-channel poller 只能认领已有 managed head 的已释放 Session。
+- **Work 和 Session Store 传输。** Harness 默认要求非 loopback 的 Work 地址使用 HTTPS。在隔离的预发网络验证独立 Harness 部署时，可设置 `QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP=true`，并把内网 HTTP 地址填入 `QWEN_MANAGED_HARNESS_WORK_URL`。池化 Harness 仅在 Session Store 的 base URL 等于这个已校验的 HTTP origin 时，接受描述符中的 `allowInsecureHttp: true`。Work 请求仍要求 Harness bearer token，Session Store 请求仍要求与 placement 绑定的 writer 凭据。HTTP 会以明文传输这两类凭据。
 - **版本变更。** 在 `Recreate` 策略下，所有 Harness 进程同时停止。pull-held Session 的 writer lease 在 60 秒内失效，请求项在各自截止时过期，预留在 30 秒内失效，已记录的 demand 保留。新版本的 poller 经 lease 已过期的分支认领这些 Session，运行中的 Turn 经现有的 lease 失效路径恢复。回滚到更早的纯 Pull 版本走同样的路径，前提是 schema 一致。
 - **第一个纯 Pull 版本**没有纯 Pull 的前一版本。更早的版本需要静态成员，也就是上线决策所排除的 P3 配置。因此上线后发现的缺陷通过向前发布修复。
 

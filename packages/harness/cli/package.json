@@ -91,7 +91,7 @@
     "@qwen-code/core": "file:../core",
     "@qwen-code/resource": "file:../resource",
     "@google/genai": "1.30.0",
-    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/client": "2.2.0",
     "ansi-regex": "^6.2.2",
     "auto-bind": "^5.0.1",
     "bidi-js": "^1.0.3",
@@ -144,7 +144,7 @@
     "ansi-escapes": "^7.3.0",
     "jszip": "^3.10.1",
     "type-fest": "2.19.0",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20.18.1"
