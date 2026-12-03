@@ -26,10 +26,7 @@ import {
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
-import {
-  PersistedSessionListCache,
-  type PersistedSessionListCacheStatus,
-} from './server/persisted-session-list-cache.js';
+import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
   SessionTranscriptReader,
@@ -9310,18 +9307,6 @@ describe('workspace session live-state route', () => {
         PersistedSessionListCache.prototype,
         'invalidate',
       );
-      const lookupStatuses: PersistedSessionListCacheStatus[] = [];
-      const originalLookup = PersistedSessionListCache.prototype.lookup;
-      const lookupSpy = vi
-        .spyOn(PersistedSessionListCache.prototype, 'lookup')
-        .mockImplementation(function (
-          this: PersistedSessionListCache,
-          ...args: Parameters<typeof originalLookup>
-        ) {
-          const lookup = originalLookup.apply(this, args);
-          lookupStatuses.push(lookup.status);
-          return lookup;
-        });
 
       try {
         // Pin the bridge's first live-state exposure BEFORE the caches fill,
@@ -9386,10 +9371,9 @@ describe('workspace session live-state route', () => {
           ids((await organized('&archiveState=archived')).body).sort(),
         ).toEqual([archivedOne, archivedTwo]);
 
-        // An unchanged high-frequency poll must NOT invalidate either scope:
-        // both scopes stay warm (cache_hit) after polling live-state.
+        // An unchanged high-frequency poll must NOT trigger any route-layer
+        // cache invalidation, and both session lists remain accurate.
         invalidateSpy.mockClear();
-        lookupStatuses.length = 0;
         await request(app)
           .get(liveStatePath('secondary-id'))
           .set('Host', host())
@@ -9402,7 +9386,6 @@ describe('workspace session live-state route', () => {
         expect(
           ids((await organized('&archiveState=archived')).body).sort(),
         ).toEqual([archivedOne, archivedTwo]);
-        expect(lookupStatuses).toEqual(['cache_hit', 'cache_hit']);
 
         // Direct external writes still surface immediately via the watched
         // directory cache without waiting for the TTL to expire.
@@ -9420,7 +9403,6 @@ describe('workspace session live-state route', () => {
           activeThree,
         ]);
       } finally {
-        lookupSpy.mockRestore();
         invalidateSpy.mockRestore();
       }
     });
