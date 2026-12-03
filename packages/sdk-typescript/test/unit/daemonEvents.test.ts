@@ -3647,6 +3647,68 @@ describe('PR 21 — auth device-flow events', () => {
       ).toBeUndefined();
     });
 
+    it('treats a malformed suggestions list as absent, keeping valid ghost text', () => {
+      // The chip list is additive: a malformed one must not throw away an
+      // otherwise valid `suggestion` (that would surface as an unrecognized
+      // known event and drop the ghost text too).
+      const event = {
+        id: 4,
+        v: 1,
+        type: 'followup_suggestion',
+        data: {
+          sessionId: 's-1',
+          suggestion: 'Run the build?',
+          promptId: 's-1########3',
+          suggestions: ['ok', 42],
+        },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(event)).toBe(event);
+      const reducedMixed = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        event,
+      );
+      expect(reducedMixed.lastFollowupSuggestion?.suggestions).toEqual(['ok']);
+
+      // A non-array list is treated the same way and sanitized out by the reducer.
+      const bareStringEvent = {
+        v: 1,
+        type: 'followup_suggestion',
+        data: {
+          sessionId: 's-1',
+          suggestion: 'Run the build?',
+          promptId: 'p',
+          suggestions: 'Run the build?',
+        },
+      } satisfies DaemonEvent;
+      expect(asKnownDaemonEvent(bareStringEvent)).toBeDefined();
+      const reducedBare = reduceDaemonSessionEvent(
+        createDaemonSessionViewState('s-1'),
+        bareStringEvent,
+      );
+      expect(reducedBare.lastFollowupSuggestion?.suggestions).toBeUndefined();
+
+      // But an empty suggestion with no usable list is still protocol garbage.
+      expect(
+        asKnownDaemonEvent({
+          v: 1,
+          type: 'followup_suggestion',
+          data: { sessionId: 's', suggestion: '', promptId: 'p' },
+        }),
+      ).toBeUndefined();
+      expect(
+        asKnownDaemonEvent({
+          v: 1,
+          type: 'followup_suggestion',
+          data: {
+            sessionId: 's',
+            suggestion: '',
+            promptId: 'p',
+            suggestions: [],
+          },
+        }),
+      ).toBeUndefined();
+    });
+
     it('reducer stores lastFollowupSuggestion and overwrites on a fresh event', () => {
       const state = reduceDaemonSessionEvents([
         {

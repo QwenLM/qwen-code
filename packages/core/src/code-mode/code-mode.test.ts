@@ -22,6 +22,7 @@ import { executeCodeMode } from './host-client.js';
 import {
   CODE_MODE_MAX_CONTROL_FRAME_BYTES,
   CODE_MODE_MAX_FRAME_BYTES,
+  CODE_MODE_MAX_OUTPUT_CHARS,
   encodeFrame,
   FrameDecoder,
   type HostMessage,
@@ -307,6 +308,7 @@ describe('CodeModeOnly exposure', () => {
     for (const fragment of [
       'tools.z_tool(args: { "count": number })',
       'ImageContent',
+      'truncated?: boolean',
       'generatedImage',
       'text(result.value.output)',
       'setTimeout(callback: () => void, delayMs?: number)',
@@ -694,7 +696,7 @@ describe('isolated code mode host', () => {
   it('bounds return values and oversized nested tool content', async () => {
     const result = await runWith(
       `const nested = await tools.large({});
-      text(typeof nested.content);
+      text([nested.output, typeof nested.content, nested.truncated]);
       try { await tools.fail({}); } catch (error) { text(error.message.length); }
       return 'v'.repeat(1000);`,
       plan('large', 'fail'),
@@ -714,7 +716,7 @@ describe('isolated code mode host', () => {
       { maxOutputChars: 100 },
     );
 
-    expect(result.output).toBe('undefined\n100000');
+    expect(result.output).toBe('["ok","undefined",true]\n100000');
     expect(result.value).toMatch(/^\[Code mode value truncated\]/);
     expect((result.value as string).length).toBeLessThanOrEqual(100);
   });
@@ -830,6 +832,24 @@ describe('isolated code mode host', () => {
         'base64 data URL',
       );
     }
+  });
+
+  it('signals host clipping on a plain tool result only above the text limit', async () => {
+    const limit = CODE_MODE_MAX_OUTPUT_CHARS;
+    const result = await runWith(
+      `for (const length of [${limit - 1}, ${limit}, ${limit + 1}]) {
+        const r = await tools.plain({ length });
+        text([r.output.length, r.truncated]);
+      }`,
+      plan('plain'),
+      async (name, { length }) =>
+        success('id', name, 'x'.repeat(Number(length))),
+    );
+    expect(result.output.split('\n').map((line) => JSON.parse(line))).toEqual([
+      [limit - 1, null],
+      [limit, null],
+      [limit, true],
+    ]);
   });
 
   it('enforces the memory limit and rejects unavailable or recursive tools', async () => {

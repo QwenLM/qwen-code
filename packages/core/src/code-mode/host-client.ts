@@ -104,6 +104,9 @@ function boundedToolResult(
   const bounded = {
     ...result,
     output: result.output.slice(0, CODE_MODE_MAX_OUTPUT_CHARS),
+    ...(result.output.length > CODE_MODE_MAX_OUTPUT_CHARS && {
+      truncated: true,
+    }),
   };
   try {
     encodeFrame({ type: 'tool_result', id, ok: true, result: bounded });
@@ -111,7 +114,7 @@ function boundedToolResult(
   } catch {
     // Fall through to the text-only representation.
   }
-  return { ...bounded, content: undefined };
+  return { ...bounded, content: undefined, truncated: true };
 }
 
 function abortReason(signal: AbortSignal): unknown {

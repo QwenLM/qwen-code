@@ -35088,6 +35088,61 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('forwards the additive clickable chip list', async () => {
+      let capturedConn: AgentSideConnection | undefined;
+      const factory: ChannelFactory = async () => {
+        const { clientStream, agentStream } = createInMemoryChannel();
+        capturedConn = new AgentSideConnection(
+          () => new FakeAgent(),
+          agentStream,
+        );
+        return {
+          stream: clientStream,
+          exited: new Promise<
+            | { exitCode: number | null; signalCode: NodeJS.Signals | null }
+            | undefined
+          >(() => {}),
+          kill: async () => {},
+          killSync: () => {},
+        };
+      };
+      const bridge = makeBridge({ channelFactory: factory });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(session.sessionId, {
+        signal: abort.signal,
+      });
+
+      void capturedConn!.extNotification(
+        'qwen/notify/session/prompt-suggestion',
+        {
+          v: 1,
+          sessionId: session.sessionId,
+          suggestion: '',
+          suggestions: ['list unpaid policies', 'group by due date', ''],
+          promptId: `${session.sessionId}########4`,
+          daemonPromptId: 'admitted-turn-4',
+        },
+      );
+
+      const collected: Array<{ type: string; data: unknown }> = [];
+      for await (const e of iter) {
+        collected.push({ type: e.type, data: e.data });
+        if (collected.length === 1) break;
+      }
+      expect(collected[0]?.type).toBe('followup_suggestion');
+      expect(collected[0]?.data).toMatchObject({
+        sessionId: session.sessionId,
+        suggestion: '',
+        suggestions: ['list unpaid policies', 'group by due date'],
+        promptId: `${session.sessionId}########4`,
+        daemonPromptId: 'admitted-turn-4',
+      });
+      abort.abort();
+      await bridge.shutdown();
+    });
+
     it('drops malformed prompt-suggestion payloads', async () => {
       let capturedConn: AgentSideConnection | undefined;
       const factory: ChannelFactory = async () => {
@@ -38020,6 +38075,73 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('bumps catalog version when setSessionPrs updates activity under the same state (R3-7)', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:00:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'passing',
+          },
+        },
+      ]);
+      const v1 = bridge.getSessionCatalogVersion().revision;
+
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ]);
+      const v2 = bridge.getSessionCatalogVersion().revision;
+      expect(v2).toBeGreaterThan(v1);
+      expect(
+        bridge.getSessionSummary(session.sessionId).prs?.[0]?.activity,
+      ).toEqual({
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        reviewDecision: 'changes_requested',
+      });
+
+      // Repeating an identical activity snapshot does not bump the catalog revision.
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ]);
+      expect(bridge.getSessionCatalogVersion().revision).toBe(v2);
+
+      await bridge.closeSession(session.sessionId);
+      await bridge.shutdown();
+    });
+
     it('logs a stderr audit record when a pr binding is added', async () => {
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
@@ -38108,6 +38230,51 @@ describe('createAcpSessionBridge', () => {
 
       await bridge.closeSession(session.sessionId);
       await drain;
+      await bridge.shutdown();
+    });
+
+    it('preserves daemon-derived activity on same-PR re-bind and ignores client-supplied activity', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prUrl = 'https://github.com/o/r/pull/9517';
+      const daemonActivity = {
+        observedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+        failingChecksTotal: 7,
+      };
+      bridge.seedSessionPrs!(session.sessionId, [
+        { number: 9517, url: prUrl, state: 'open', activity: daemonActivity },
+      ]);
+
+      const spoofed = {
+        number: 9517,
+        url: prUrl,
+        state: 'open' as const,
+        role: 'fix' as const,
+        activity: {
+          observedAt: '2026-12-01T11:00:00Z',
+          checks: 'passing' as const,
+        },
+      };
+      const effective = bridge.updateSessionMetadata(session.sessionId, {
+        pr: spoofed as never,
+      });
+      expect(effective.prs).toEqual([
+        {
+          number: 9517,
+          url: prUrl,
+          state: 'open',
+          role: 'fix',
+          activity: daemonActivity,
+        },
+      ]);
+
+      await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
     });
 

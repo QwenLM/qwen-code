@@ -238,7 +238,7 @@ Media helpers share a limit of ${CODE_MODE_MAX_MEDIA_ITEMS} items and ${CODE_MOD
 There is no Node.js, process, require, filesystem, network, import, console, WebAssembly, Atomics, or persistent state. Static and dynamic imports are unsupported. Every exec call gets a new runtime.
 
 type ImageContent = { type: 'image'; data: string; mimeType: string };
-type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[] };
+type CodeModeToolResult = { callId: string; name: string; status: 'success'; output: string; content?: ImageContent[]; truncated?: boolean };
 ${declarations || '// Inspect ALL_TOOLS for callable tools.'}
 
 Metadata for tools documented above:
