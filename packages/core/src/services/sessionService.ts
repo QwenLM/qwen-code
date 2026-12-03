@@ -117,6 +117,10 @@ import {
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
+  readSessionRestoreTranscript,
+  type SessionLoadOptions,
+} from './session-restore-transcript.js';
+import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
 } from './session-pr-service.js';
@@ -566,11 +570,6 @@ export interface SessionServiceOptions {
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
   worktreeRoot?: string;
-}
-
-interface SessionLoadOptions {
-  /** Propagate transcript read errors other than ENOENT. */
-  throwOnNonEnoentError?: boolean;
 }
 
 /**
@@ -4210,24 +4209,6 @@ export class SessionService {
   }
 
   /**
-   * Reads all records from a session file.
-   */
-  private async readAllRecords(
-    filePath: string,
-    options: SessionLoadOptions & { onIncompleteRead: () => void },
-  ): Promise<ChatRecord[]> {
-    try {
-      return await jsonl.read<ChatRecord>(filePath, options);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        if (options.throwOnNonEnoentError) throw error;
-        debugLogger.error('Error reading session file:', error);
-      }
-      return [];
-    }
-  }
-
-  /**
    * Reconstructs a linear conversation from tree-structured records.
    *
    * Delegates validation, parentUuid walking, and fragment aggregation to the
@@ -4957,13 +4938,10 @@ export class SessionService {
         : undefined;
     if (state === 'active' && !archiveReadIdentity) return undefined;
 
-    let sourceReadComplete = true;
-    const records = await this.readAllRecords(filePath, {
-      throwOnNonEnoentError,
-      onIncompleteRead: () => {
-        sourceReadComplete = false;
-      },
-    });
+    const { records, sourceReadComplete } = await readSessionRestoreTranscript(
+      filePath,
+      { throwOnNonEnoentError },
+    );
     if (records.length === 0) {
       return;
     }
