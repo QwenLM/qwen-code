@@ -5348,6 +5348,15 @@ describe('qwen-triage verify hardening', () => {
         '<details>\n<summary>F</summary>\n\n- ```html\n  </details>\n  ```\n\n</details>\n\nREPORT-END\n',
       oneLineFold:
         '<details><summary>中文摘要</summary>结论</details>\n\n<details>\n<summary>More</summary>\n\nx\n\n</details>\n\nREPORT-END\n',
+      // R4-1: a space+TAB leading run reaches column 4 but is not measurable by
+      // the `/^(?: {4}|\t)/` indent test — the model must fail closed, not count
+      // the tag live and drop the report's real closer.
+      spaceTabCloser:
+        '<details>\n<summary>F</summary>\n\n \t</details>\n\nmore\n\n</details>\n\nREPORT-END\n',
+      // R4-1: a nested list marker must not erase the outer item's content
+      // column, or the fence loses its container and the dedent bail never runs.
+      nestedListFence:
+        '1. Setup\n   - config\n\n   ```bash\n<details>\n ```\ntail\n\nREPORT-END\n',
     };
     for (const [name, source] of Object.entries(cases)) {
       const res = sanitizeVerifyReport(source, '');
@@ -5481,6 +5490,73 @@ describe('qwen-triage verify hardening', () => {
         /<h3>\s*$/,
       );
     }
+  });
+
+  it('defuses @ in every rendered-text branch and never over-registers a placed capture', async () => {
+    const cliRequire = createRequire(
+      join(process.cwd(), 'packages', 'cli', 'package.json'),
+    );
+    const MarkdownIt = cliRequire('markdown-it');
+    const md = new MarkdownIt({ html: true });
+    const { sanitizeVerifyReport } = await import(
+      '../verify-pr-sanitize-report.mjs'
+    );
+    const manifest = 'ui.png\thttps://raw/ui.png\tevidence/ui.png\t0\n';
+    const bareMention = (s) => /(^|[^;#0-9a-zA-Z])@(everyone|octocat)/.test(s);
+
+    // R6-2: every branch that emits RENDERED TEXT goes through the `@` choke
+    // point — reference labels, summary text (raw and entity-spelled), HTML
+    // comments and generic tags all land in a text node once `<` is escaped.
+    for (const [name, source] of [
+      ['reference-label', '[x][@everyone]\n'],
+      [
+        'summary-raw',
+        '<details>\n<summary>@everyone pm</summary>\n\nx\n\n</details>\n',
+      ],
+      [
+        'summary-entity',
+        '<details>\n<summary>&#64;everyone</summary>\n\nx\n\n</details>\n',
+      ],
+      ['html-comment', 'before <!-- @octocat --> after\n'],
+      ['generic-tag', 'before <div title="@octocat"> after\n'],
+      // R6-1: an ordinary paragraph after a definition is NOT a title line.
+      [
+        'paragraph-after-definition',
+        '[run]: https://e.com/1\n(note) ping @octocat now\n',
+      ],
+      ['prose-control', 'Thanks @octocat\n'],
+    ]) {
+      const r = sanitizeVerifyReport(source, '');
+      expect(bareMention(r.output), `${name} must defuse @`).toBe(false);
+    }
+
+    // R6-1: that same paragraph keeps its capture — rewritten in place, one
+    // image, no dead relative address.
+    const paraCapture = sanitizeVerifyReport(
+      '[run]: https://e.com/1\n(see ![shot](evidence/ui.png))\n',
+      manifest,
+    );
+    expect(paraCapture.output).not.toContain('](evidence/ui.png)');
+    expect((md.render(paraCapture.output).match(/<img /g) || []).length).toBe(
+      1,
+    );
+
+    // R6-4: a capture inside a MULTI-LINE code span is code to the renderer, so
+    // it must not be registered as placed — that would silently suppress the
+    // gallery row and the capture would appear nowhere.
+    const multiLineSpan = sanitizeVerifyReport(
+      'Example: `\n![shot][ui]\n`\n\n[ui]: evidence/ui.png\n',
+      manifest,
+    );
+    expect(multiLineSpan.placed).toEqual([]);
+
+    // Constraint: destinations keep their authored `@`.
+    const urls = sanitizeVerifyReport(
+      '[pkg](https://e.com/@scope/x) and [m](mailto:a@b.com)\n',
+      '',
+    );
+    expect(urls.output).toContain('https://e.com/@scope/x');
+    expect(urls.output).toContain('mailto:a@b.com');
   });
 
   it('escapes and size-caps the verify report body', () => {
@@ -10780,11 +10856,26 @@ describe('qwen-triage verify publish fidelity', () => {
         expect(body).toContain(`**Sandboxed verification: ${en}**`);
         expect(body).not.toContain('<summary>Verification report</summary>');
         if (env.AGENT_VERDICT) {
-          // Agreeing trusted unfolded report with 中文摘要 and clean gate
-          // omits the outer Chinese fold so report.md's own fold is sole.
-          expect(body).not.toContain(
-            '<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a',
-          );
+          // Only a PASSING trusted verdict may stand in for the CI-authored
+          // Chinese verdict. A trusted-but-demoted round (findings with
+          // recorded failures, blocked, inconclusive) must keep the CI fold,
+          // or a Chinese-only reader never sees the demotion.
+          if (en.startsWith('\u2705')) {
+            expect(body).not.toContain(
+              '<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a',
+            );
+          } else {
+            expect(body).toContain(
+              `<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a${zh}</summary>`,
+            );
+            const sepAt = body.indexOf('\n---\n');
+            const zhAt = body.indexOf(
+              '<summary>\u4e2d\u6587 \u2014 \u5224\u5b9a\uff1a',
+            );
+            expect(sepAt).toBeGreaterThan(-1);
+            expect(zhAt).toBeGreaterThan(-1);
+            expect(zhAt).toBeLessThan(sepAt);
+          }
           // When report.md degrades to escaped fallback (R1-2, R1-6, R3-8 #2),
           // the CI-authored Chinese fold is restored even though the report
           // carries a live 中文摘要 — proving degradation, not missing summary,

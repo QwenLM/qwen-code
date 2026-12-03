@@ -376,6 +376,41 @@ function escCode(s) {
   return s.replace(/<!--/g, '&lt;!\\-\\-');
 }
 
+// A link's `(destination "title")` tail keeps its authored `@`; a reference
+// label tail (`[guide]`, `[]`) is rendered text and must go through the `@`
+// choke point like prose.
+function tailOut(nextChar, tail) {
+  return nextChar === '(' ? escUrl(tail) : escText(tail);
+}
+
+// CommonMark accepts a reference-definition title on the following line only
+// when the opening delimiter also closes on that line and nothing but
+// whitespace follows it.
+function isRefDefTitleLine(line) {
+  const m = line.match(/^[ \t]*(["'(])/);
+  if (!m) return false;
+  const open = m[1];
+  const close = open === '(' ? ')' : open;
+  const start = m[0].length;
+  let i = start;
+  while (i < line.length) {
+    if (line[i] === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (line[i] === close) return /^\s*$/.test(line.slice(i + 1));
+    i += 1;
+  }
+  return false;
+}
+
+// A leading whitespace run this line model cannot measure in columns (a tab
+// anywhere other than a lone leading tab) makes the indent decision unreliable.
+function leadingRunUnmeasurable(line) {
+  const lead = (line.match(/^[ \t]*/) || [''])[0];
+  return lead.includes('\t') && lead !== '\t';
+}
+
 const BARE_FOLD_TAG_RE = /<(\/?)(details|summary)>/y;
 const ZH_SUMMARY_RE = /<summary>[^<\n]*中文摘要[^<\n]*<\/summary>/y;
 const ANY_SUMMARY_RE = /<summary>[^<\n]*<\/summary>/y;
@@ -587,9 +622,9 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           // all — in every one of those the INNER image still renders, so
           // rewrite it in place and keep the outer spelling. Registering it as
           // placed stops Pass 2 from appending a detached duplicate.
-          out += `[${rewriteInnerImages(altRaw)}]${escUrl(tailRaw)}`;
+          out += `[${rewriteInnerImages(altRaw)}]${tailOut(raw[cb + 1], tailRaw)}`;
         } else {
-          out += `[${escText(altRaw)}]${escUrl(tailRaw)}`;
+          out += `[${escText(altRaw)}]${tailOut(raw[cb + 1], tailRaw)}`;
           if (rewriteImages && isImg && hosted.length > 0) {
             if (raw[cb + 1] === '[') {
               const lbl = normalizeLabel(raw.slice(cb + 2, end - 1) || altRaw);
@@ -633,7 +668,12 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
                 folds[folds.length - 1].seen = true;
               }
             }
-            out += tok;
+            // The summary's inner text is rendered, so it goes through the
+            // same `@` choke point as prose; only the tags stay raw.
+            const inner = tok.slice('<summary>'.length, -'</summary>'.length);
+            out += tok.startsWith('<summary>')
+              ? `<summary>${escText(inner)}</summary>`
+              : tok;
             i += tok.length;
             continue;
           }
@@ -644,11 +684,11 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
         if (raw.startsWith('<!--', i)) {
           const close = raw.indexOf('-->', i + 4);
           if (close === -1) {
-            out += escUrl(raw.slice(i));
+            out += escText(raw.slice(i));
             commentOpen = true;
             return out;
           }
-          out += escUrl(raw.slice(i, close + 3));
+          out += escText(raw.slice(i, close + 3));
           i = close + 3;
           continue;
         }
@@ -668,7 +708,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
           k += 1;
         }
         const end = k < raw.length ? k + 1 : raw.length;
-        out += escUrl(raw.slice(i, end));
+        out += escText(raw.slice(i, end));
         i = end;
         continue;
       }
@@ -701,7 +741,7 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
   // Content column of the innermost open list item, or 0. A fence indented to
   // that column belongs to the list item even when its own line carries no
   // container prefix, so it has a boundary its content can fall out of.
-  let listContentIndent = 0;
+  const listStack = [];
 
   for (let li = 0; li < lines.length; li += 1) {
     const line = lines[li];
@@ -763,12 +803,35 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     const listMarker = blank
       ? null
       : line.match(/^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/);
-    const inListContext =
-      !listMarker && listContentIndent > 0 && lineIndent >= listContentIndent;
+    // A stack, not a single slot: a nested marker must not erase the outer
+    // item's content column, or a fence opened inside the outer item loses its
+    // container and the dedent bail never fires.
     if (listMarker) {
-      listContentIndent = lineIndent + listMarker[0].length - lineIndent;
-    } else if (!blank && lineIndent < listContentIndent) {
-      listContentIndent = 0;
+      const contentCol = lineIndent + listMarker[0].length;
+      while (
+        listStack.length > 0 &&
+        listStack[listStack.length - 1] > contentCol
+      ) {
+        listStack.pop();
+      }
+      listStack.push(contentCol);
+    } else if (!blank) {
+      while (
+        listStack.length > 0 &&
+        lineIndent < listStack[listStack.length - 1]
+      ) {
+        listStack.pop();
+      }
+    }
+    const inListContext = !listMarker && listStack.length > 0;
+    // A fold tag on a line whose indent cannot be measured in columns is not
+    // something this model may adjudicate — fail closed to the escaped report.
+    if (
+      !blank &&
+      leadingRunUnmeasurable(line) &&
+      /<\/?(?:details|summary)>/.test(line)
+    ) {
+      return { ok: false, reason: 'open-fence' };
     }
     // Inside a <details> HTML block a fence opener is literal text, not a fence.
     const fenceOpen = inHtml || indented ? null : parseFenceOpen(line);
@@ -812,16 +875,16 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
       }
     } else if (!blank && (spanUnknown || bracketOpen)) {
       // A code span / bracket construct opened earlier has not closed: keep the
-      // continuation inert until a blank line ends it.
+      // continuation inert until a blank line ends it. Do NOT register reference
+      // labels here — the renderer may still be inside the code span, and a
+      // placed-but-unrendered capture would be skipped by the gallery too.
       rendered = escText(line);
-      if (hosted.length > 0) collectRefImgLabels(line, usedImgLabels);
-    } else if (!blank && refDefTitlePending && /^[ \t]|^["'(]/.test(line)) {
-      // Continuation title line of a multi-line link reference definition.
-      // CommonMark allows the title on the next line with OR without leading
-      // whitespace, so an unindented title delimiter counts too; the match is
-      // kept to delimiters (not "any next line") so ordinary prose after a
-      // definition is still rendered.
-      rendered = escUrl(line);
+    } else if (!blank && refDefTitlePending && isRefDefTitleLine(line)) {
+      // Continuation title of a multi-line reference definition. CommonMark
+      // accepts it only when the delimiter closes and nothing but whitespace
+      // follows; an ordinary paragraph that merely starts with `(`/`'`/`"`
+      // stays prose (and keeps its `@` defusal and capture rewriting).
+      rendered = escText(line);
       refDefTitlePending = false;
     } else if (indented) {
       rendered = escText(line);

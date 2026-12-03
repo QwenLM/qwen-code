@@ -7554,8 +7554,16 @@ jobs:
             # sees the authoritative verdict, the gate totals, gate caveats
             # (flaky/consistent-fail/timeout/error), or the fallback summary.
             SHOW_OUTER_ZH=true
+            # A trusted verdict is not necessarily a PASSING one: `findings`
+            # with recorded failures and `blocked`/`inconclusive` are trusted
+            # yet demoted by the qualitative mapping. Only a ✅ headline may
+            # stand in for the CI-authored Chinese verdict.
+            case "$QUAL" in
+              '✅'*) QUAL_IS_PASS=true ;;
+              *) QUAL_IS_PASS=false ;;
+            esac
             if [ "$REPORT_HAS_ZH" = true ] && [ "$TRUST_AGENT_VERDICT" = true ] &&
-              [ "${G_FAIL:-0}" = '0' ]; then
+              [ "$QUAL_IS_PASS" = true ] && [ "${G_FAIL:-0}" = '0' ]; then
               case "${FLAKE_VERDICT:-}" in
                 pass|n/a) SHOW_OUTER_ZH=false ;;
               esac
