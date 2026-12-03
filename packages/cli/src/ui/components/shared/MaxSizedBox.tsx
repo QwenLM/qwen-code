@@ -683,6 +683,11 @@ function layoutInkElementAsStyledText(
               wrappingPartWidth += stringWidth(part);
               remainingWordAsCodePoints =
                 remainingWordAsCodePoints.slice(splitIndex);
+            } else if (wrappingPartWidth === 0) {
+              // This grapheme cannot fit even on an empty row.
+              addToWrappingPart('…', segment.props);
+              wrappingPartWidth = 1;
+              remainingWordAsCodePoints = remainingWordAsCodePoints.slice(1);
             }
 
             if (remainingWordAsCodePoints.length > 0) {
