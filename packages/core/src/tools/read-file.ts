@@ -481,7 +481,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         codeModeFields(() => {
           const [startLine, endLine] = result.linesShown ?? [1, totalLines];
           return {
-            ...(startLine <= endLine &&
+            ...((result.linesShown !== undefined || !result.isTruncated) &&
+              startLine <= endLine &&
               startLine <= totalLines && {
                 startLine,
                 endLine: Math.min(endLine, totalLines),

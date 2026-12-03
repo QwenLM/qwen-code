@@ -7698,6 +7698,7 @@ export class CoreToolScheduler {
         // this also covers legacy aliases (e.g. 'task' → agent) that
         // getTool(toolName) — keyed by the raw request name — would miss,
         // silently dropping maxOutputChars / truncateKeep.
+        let normalizedReceipt: string | undefined;
         const limitsTool = scheduledCall.tool;
         const perToolMax = limitsTool.maxOutputChars;
         const perToolKeep = limitsTool.truncateKeep;
@@ -7733,6 +7734,12 @@ export class CoreToolScheduler {
               truncated,
             ),
           );
+          if (
+            contentBeforeTruncation === toolResult.llmContent &&
+            typeof content === 'string'
+          ) {
+            normalizedReceipt = content;
+          }
         } catch (truncErr) {
           // A truncation/IO failure must never demote a successful tool call
           // to an error — keep the content and warn.
@@ -7902,7 +7909,7 @@ export class CoreToolScheduler {
         }
         const project =
           scheduledCall.request.source === 'code_mode'
-            ? getCodeModeResultProjection(toolResult)
+            ? getCodeModeResultProjection(toolResult, normalizedReceipt)
             : undefined;
         const successResponse: CoreToolCallResponseInfo = {
           ...(project && { projectCodeModeResult: project }),
