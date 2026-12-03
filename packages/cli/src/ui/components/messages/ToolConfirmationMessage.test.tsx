@@ -726,6 +726,37 @@ describe('ToolConfirmationMessage', () => {
       });
     });
 
+    it.each([false, true])(
+      'should NOT show "allow always" for an exec call with no rule to save (compactMode=%s)',
+      (compactMode) => {
+        // An empty rule list persists nothing, so "always" would only allow once.
+        const mockConfig = {
+          isTrustedFolder: () => true,
+          getIdeMode: () => false,
+        } as unknown as Config;
+
+        const { lastFrame } = renderWithProviders(
+          <ToolConfirmationMessage
+            confirmationDetails={{
+              type: 'exec',
+              title: 'Confirm Execution',
+              command: 'git < /dev/null push origin main',
+              rootCommand: 'git',
+              permissionRules: [],
+              onConfirm: vi.fn(),
+            }}
+            config={mockConfig}
+            availableTerminalHeight={30}
+            contentWidth={80}
+            compactMode={compactMode}
+          />,
+        );
+
+        expect(lastFrame()).toContain('Yes, allow once');
+        expect(lastFrame()).not.toMatch(/allow always/i);
+      },
+    );
+
     describe('unguarded entrances', () => {
       const infoDetails = (
         onConfirm: ToolCallConfirmationDetails['onConfirm'] = vi.fn(),

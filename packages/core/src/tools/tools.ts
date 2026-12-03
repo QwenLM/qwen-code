@@ -1273,6 +1273,17 @@ export type ToolCallConfirmationDetails = (
   autoModeFallback?: AutoModeFallbackConfirmation;
 };
 
+/**
+ * Whether an "always allow" on this confirmation would save nothing: a shell
+ * command no rule can describe carries an empty rule list (#16856), and an
+ * empty list persists no rule. Dialogs then offer "allow once" only. Unlike
+ * `hideAlwaysAllow`, this does not mark the call as needing explicit
+ * interaction, so mode-based auto-approval still applies.
+ */
+export function hasNoRuleToSave(details: ToolCallConfirmationDetails): boolean {
+  return details.type === 'exec' && details.permissionRules?.length === 0;
+}
+
 export interface ToolPlanConfirmationDetails {
   type: 'plan';
   title: string;

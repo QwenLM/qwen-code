@@ -102,6 +102,7 @@ import {
   isShellCommandReadOnlyASTInDirectory,
   extractCommandRules,
   parseShellCommand,
+  rulesCannotDescribe,
 } from '../utils/shellAstParser.js';
 import type Parser from 'web-tree-sitter';
 import {
@@ -3442,11 +3443,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ];
 
     // Extract minimum-scope permission rules only for sub-commands that
-    // actually need confirmation.
+    // actually need confirmation. A command no rule can describe gets none,
+    // and the dialog then offers no "always allow".
     let permissionRules: string[] = [];
     try {
       const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
+      const subsToDescribe = (await rulesCannotDescribe(command))
+        ? []
+        : effectiveSubCommands;
+      for (const sub of subsToDescribe) {
         const rules = await extractCommandRules(sub);
         allRules.push(...rules);
       }

@@ -39,7 +39,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import {
+  hasNoRuleToSave,
+  ToolConfirmationOutcome,
+} from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
@@ -295,16 +298,18 @@ function buildTypePrompt(
  * ink's per-type lists.
  *
  * `hideAlwaysAllow` (explicit-interaction / PM ask rules that a persisted allow
- * rule must not replace) suppresses the always-allow rows, and so does an
- * untrusted folder: granting a durable rule for a workspace the user has not
- * trusted is not a decision the dialog may offer. Cancel is always present so
- * the user can always decline.
+ * rule must not replace) suppresses the always-allow rows, as do an exec
+ * call with an empty rule list (nothing to save) and an untrusted folder:
+ * granting a durable rule for a workspace the user has not trusted is not a
+ * decision the dialog may offer. Cancel is always present so the user can
+ * always decline.
  */
 export function buildConfirmationPrompt(
   details: SelectableConfirmationDetails,
   isTrustedFolder: boolean,
 ): ConfirmationPrompt {
-  const hideAlways = details.hideAlwaysAllow === true;
+  const hideAlways =
+    details.hideAlwaysAllow === true || hasNoRuleToSave(details);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
   // An AUTO-mode call that fell back to manual confirmation because the

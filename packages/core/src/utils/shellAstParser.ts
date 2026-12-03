@@ -1131,6 +1131,21 @@ function evaluateHeredocLine(heredoc: SyntaxNode): ShellCommandSafety {
   );
 }
 
+/**
+ * Whether a `file_redirect` holds words bash hands to the command. bash gives
+ * a redirection one word as its target, and none to `<&-` and `>&-`, which
+ * only close a descriptor. tree-sitter attaches the words after it to the
+ * redirection as well, so they never reach the command's arguments:
+ * `git branch < /dev/null -D main` reads as `git branch` (#16856).
+ */
+function redirectHoldsCommandWords(
+  redirect: SyntaxNode,
+  operator: SyntaxNode,
+): boolean {
+  const ownWords = CLOSE_DESCRIPTOR_OPERATORS.has(operator.type) ? 0 : 1;
+  return redirect.childrenForFieldName('destination').length > ownWords;
+}
+
 function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
   let result: ShellCommandSafety = 'read-only';
   for (const redirect of node.namedChildren) {
@@ -1144,14 +1159,9 @@ function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
       (child) => child.type !== 'file_descriptor',
     );
     if (!operator) return 'unknown';
-    // bash gives a redirection one word as its target, and none to `<&-` and
-    // `>&-`, which only close a descriptor. tree-sitter attaches the words
-    // after it to the redirection as well, so they never reach the command's
-    // arguments: `git branch < /dev/null -D main` reads as `git branch`. No
-    // rule has seen those words, so the command is not known to be read-only
-    // (#16856).
-    const ownWords = CLOSE_DESCRIPTOR_OPERATORS.has(operator.type) ? 0 : 1;
-    if (redirect.childrenForFieldName('destination').length > ownWords) {
+    // No rule has seen the words the redirection holds, so the command is not
+    // known to be read-only (#16856).
+    if (redirectHoldsCommandWords(redirect, operator)) {
       result = mergeSafety(result, 'unknown');
     }
     if (WRITE_REDIRECT_OPERATORS.has(operator.type)) return 'write';
@@ -1482,6 +1492,45 @@ export async function extractCommandRules(command: string): Promise<string[]> {
 
   // Deduplicate while preserving order
   return [...new Set(rules)];
+}
+
+/**
+ * Whether an "always allow" rule built for `command` would not describe it.
+ * Rules are built from each command's argument list, over the fragments
+ * `splitCommands` cuts at line breaks, and are matched against command text
+ * by prefix. Two shapes defeat that:
+ *   - a redirection holding words bash hands to the command:
+ *     `git < /dev/null push origin main` yields `Bash(git)`, which then
+ *     allows every git command;
+ *   - a heredoc: its body and closing line become fragments of their own
+ *     (`rm -rf build` in a body yields `Bash(rm *)`), and the rule built for
+ *     the command does not see the file a heredoc writes.
+ * For these, no rule is offered, as Claude Code offers none for a command it
+ * cannot describe. A command that does not parse keeps the rules
+ * `extractCommandRules` gives it.
+ */
+export async function rulesCannotDescribe(command: string): Promise<boolean> {
+  if (typeof command !== 'string' || !command.trim()) return false;
+  let tree: Parser.Tree;
+  try {
+    tree = await parseShellCommand(command);
+  } catch {
+    return false;
+  }
+  try {
+    return collectDescendants(
+      tree.rootNode,
+      new Set(['file_redirect', 'heredoc_redirect']),
+    ).some((redirect) => {
+      if (redirect.type === 'heredoc_redirect') return true;
+      const operator = redirect.children.find(
+        (child) => child.type !== 'file_descriptor',
+      );
+      return !operator || redirectHoldsCommandWords(redirect, operator);
+    });
+  } finally {
+    tree.delete();
+  }
 }
 
 // ---------------------------------------------------------------------------

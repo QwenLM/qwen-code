@@ -15,6 +15,7 @@ import {
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
   extractCommandRules,
+  rulesCannotDescribe,
   _resetParser,
   _setParserFailedForTesting,
 } from './shellAstParser.js';
@@ -1240,6 +1241,53 @@ describe('words after a redirection in the middle of a command', () => {
     // rule has read, so the spelling is not taken as read-only.
     expect(await classifyShellCommandSafety('cat < a.txt b.txt')).toBe(
       'unknown',
+    );
+  });
+});
+
+describe('rulesCannotDescribe', () => {
+  afterEach(() => {
+    _resetParser();
+  });
+
+  it.each([
+    // Words a redirection holds never reach the argument list a rule is
+    // built from: the first two would offer `Bash(git)`, the third `Bash(sed)`.
+    'git < /dev/null push origin main',
+    'git < /dev/null clean -fdx',
+    "sed < /dev/null -i 's/a/b/' f",
+    'find . >&- -delete',
+    'git status && git branch < /dev/null -D main',
+    // A heredoc's body and closing line are split into fragments of their own,
+    // and the rule built for the command does not see the file it writes.
+    'cat <<EOF > out.txt\nrm -rf build\nEOF',
+    'cat <<EOF | tee out.txt\nhi\nEOF',
+    "cat <<'EOF'\nhi\nEOF",
+    'git status && cat <<EOF\nhi\nEOF',
+  ])('is true for %j', async (command) => {
+    expect(await rulesCannotDescribe(command)).toBe(true);
+  });
+
+  it.each([
+    'git push origin main',
+    'git commit -m "msg" && npm install',
+    'git status < /dev/null',
+    'git status 2>&1',
+    'cat < a.txt < b.txt',
+    'git branch -D main < /dev/null',
+    'echo hello > out.txt',
+    'git status >&-',
+    // A here-string keeps the words after it as the command's arguments.
+    'git status <<< x',
+    '',
+  ])('is false for %j', async (command) => {
+    expect(await rulesCannotDescribe(command)).toBe(false);
+  });
+
+  it('leaves the rules as they are when the parser is unavailable', async () => {
+    _setParserFailedForTesting();
+    expect(await rulesCannotDescribe('git < /dev/null push origin main')).toBe(
+      false,
     );
   });
 });
