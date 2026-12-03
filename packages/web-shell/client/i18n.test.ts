@@ -206,6 +206,16 @@ describe('web-shell i18n catalog', () => {
     ).toBe('再显示 3 个');
   });
 
+  it('translates the too-large preview notice wherever the activity row is localized', () => {
+    // The row renders previewFailed/previewRetry in zh-TW and ar; an untranslated
+    // previewTooLarge falls back to EN inside an otherwise translated sidebar.
+    const en = getTranslator('en')('activity.previewTooLarge');
+    expect(en).toBe('Preview unavailable: transcript too large');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(getTranslator(language)('activity.previewTooLarge')).not.toBe(en);
+    }
+  });
+
   it('localizes the scheduled-task workspace host-lock hint', () => {
     expect(getTranslator('en')('scheduledTasks.workspaceFixedByHost')).toBe(
       'Fixed by host',

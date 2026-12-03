@@ -2438,6 +2438,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'activity.more': '展開顯示',
   'activity.previewFailed': '預覽暫時不可用',
   'activity.previewRetry': '重試預覽',
+  'activity.previewTooLarge': '預覽不可用：對話記錄過大',
   'activity.today': '今天',
   'activity.yesterday': '昨天',
   'rightPanel.add': '新增頁籤',
