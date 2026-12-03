@@ -1,0 +1,64 @@
+# 从 Web Shell 任务面板停止子会话
+
+[English](2026-12-01-web-shell-sub-session-stop.md) | [简体中文](2026-12-01-web-shell-sub-session-stop.zh-CN.md)
+
+状态：2026-12-01 已实现并通过聚焦单元测试和 mock-daemon Chromium 验收；更广范围检查记录在 PR 的验证部分。
+
+## 问题
+
+右侧任务面板可以显示 `create_sub_session` 启动的运行中子会话，却没有可见的停止控件。Escape 作用于持有键盘焦点的会话，因此无法可靠取消显示在父对话旁的子会话；触屏用户则没有等价按键。
+
+## 当前状态
+
+- `useSubSessionTasks` 已经接收实时 `DaemonSessionSubSessionTaskStatus` 快照，包含 `running`、终态和 `waitingForInput`。
+- 右侧 `session` 标签页已经保存目标 session id，并通过独立 provider 挂载 `SessionPanel` 及其 transcript。
+- `DaemonClient.cancel(sessionId)` 已调用 `POST /session/:id/cancel`。现有路由取消该会话，但不删除会话。
+- App 层的 `sessionActions.cancel()` 属于父会话，不能复用于子会话。
+- 面板是只读的。既有 `/send --session-id` 和 `create_sub_session` 可以向同一子会话发送后续任务，无需在面板中新增 composer。
+
+## 目标与非目标
+
+目标：
+
+- 当显示的子会话具有运行中任务时，在面板头部显示 Stop 按钮；`waitingForInput` 为 true 时也保留。
+- 只取消显示的子会话，父会话和其他子会话继续独立运行。
+- 保持标签页和 transcript 挂载。既有任务事件与轮询路径更新运行状态，并保留既有后续任务流程。
+
+非目标：
+
+- 不新增 daemon route、SDK 方法、capability、协议字段或任务类型。
+- 不取消父会话，也不遍历取消兄弟任务。
+- 不在只读面板中加入内联回复 composer，不改变 transcript 持久化。
+- 不乐观写入终态，daemon 快照仍是权威状态。
+
+## 设计
+
+`App.tsx` 通过 `artifactPanelSharedProps` 将现有 `subSessionTasks` 快照传给面板。`ArtifactPanel.tsx` 按 `sessionId` 匹配当前 `session` 标签页，而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。
+
+当匹配任务的 `status === 'running'` 时，头部显示使用既有 `tasks.action.stop` 文案的共享 `Button`。等待权限或问题不会隐藏按钮，因为任务仍在运行。
+
+点击 Stop 后捕获当前标签页的 `sessionId`，并等待 `workspace.client.cancel(sessionId)`。处理器不调用父会话的 `sessionActions.cancel()`，也不关闭标签页。按 session 记录的 pending 状态只禁用该子会话的按钮。切换标签页不会取消另一个子会话，也不会把 pending 禁用状态泄漏给它。失败通过既有 `onError` 和 `tasks.cancelFailed` 报告，保留 transcript 并允许重试。
+
+取消后，`sub_session_task_changed` 与既有慢轮询刷新快照。终态或缺失的运行任务会移除按钮，客户端不虚构本地终态。
+
+## 约束与风险
+
+- 取消是 session 粒度，虽然显示快照含有 task id，因此必须按 session id 匹配。
+- cancel 路由接受请求时，子会话终态快照未必已经到达。短时间仍显示 running 是合法状态，客户端不得改写。
+- 请求失败不能证明子会话未被取消，下一份权威快照决定显示状态。
+- 后续任务支持指既有 `/send --session-id` 和 `create_sub_session` 路径继续可用；本改动不给 `SessionPanel` 增加内联编辑。
+
+## 验证
+
+- 组件回归：只取消目标、兄弟独立、`waitingForInput`、防重复点击、终态与缺失快照、请求中切换标签页、失败报告、可重试及 transcript 保留。
+- App 接线：真实 `subSessions` 快照传到右侧面板，chip 打开 `session:<child-id>`，且不调用父会话取消。
+- 既有 `ArtifactPanel` 覆盖保持通过。终版运行 TypeScript、生产构建和 Web Shell 聚焦检查。
+- 手工浏览器计划在 `.qwen/e2e-tests/2026-12-01-web-shell-sub-session-stop.md`，使用两个子会话验证只停止选中的目标。
+
+## 验收标准
+
+- 运行中的子会话显示头部 Stop；终态或未知子会话不显示。
+- Stop 仅通过现有 client 请求 `POST /session/<displayed-child>/cancel`。
+- 父会话和兄弟子会话不收到 cancel 调用。
+- 成功或失败后子会话标签页和 transcript 均保留，既有后续任务路径仍可指向同一会话。
+- 后续权威终态快照移除运行控件，不依赖客户端虚构的状态迁移。

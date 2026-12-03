@@ -17,6 +17,7 @@ import {
   type DaemonSessionCatalogVersion,
   type DaemonSessionState,
   type DaemonSessionSummary,
+  type DaemonSessionSubSessionTaskStatus,
   type DaemonRestoredStandaloneSession,
   type DaemonStandaloneSession,
   type DaemonStandaloneSessionSummary,
@@ -75,6 +76,8 @@ export interface WebShellDaemonScenario {
   supportedCommands?: Record<string, unknown>;
   /** Tasks returned by `GET /session/:id/tasks` (workflow snapshots included). */
   workflowTasks?: unknown[];
+  /** Sent sub-session launches returned when `includeSubSessions=true`. */
+  subSessions?: DaemonSessionSubSessionTaskStatus[];
   /** Definitions served by `GET /session/:id/saved-workflows/:name`, keyed by name. */
   savedWorkflowDetails?: Record<string, Record<string, unknown>>;
   providers: DaemonWorkspaceProvidersStatus;
@@ -529,6 +532,7 @@ export function createWebShellDaemonScenario(
     contextDelayMs: overrides.contextDelayMs,
     supportedCommands: overrides.supportedCommands,
     workflowTasks: overrides.workflowTasks,
+    subSessions: overrides.subSessions,
     savedWorkflowDetails: overrides.savedWorkflowDetails,
     providersDelayMs: overrides.providersDelayMs,
     artifacts: overrides.artifacts ?? [],
@@ -2949,6 +2953,7 @@ async function handleDaemonRoute(
         sessionId,
         now: Date.now(),
         tasks: scenario.workflowTasks ?? [],
+        subSessions: scenario.subSessions,
       });
       return;
     }
@@ -3109,6 +3114,14 @@ async function handleDaemonRoute(
       return;
     }
     if (action === 'cancel') {
+      const task = scenario.subSessions?.find(
+        (candidate) =>
+          candidate.sessionId === sessionId && candidate.status === 'running',
+      );
+      if (task) {
+        task.status = 'cancelled';
+        task.endTime = Date.now();
+      }
       await json(route, {});
       return;
     }
