@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.Filter;
@@ -44,8 +46,10 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -92,6 +96,9 @@ class HostedAutomationFaultGatesIT {
     private final Map<String, Predicate<JsonNode>> armed = new ConcurrentHashMap<>();
     // Operations a rule parks before they reach the Harness, until the case lets them go.
     private final Map<String, Hold> holds = new ConcurrentHashMap<>();
+    private final Map<String, HostedLifecycleRelay.Request> polledRequests = new ConcurrentHashMap<>();
+    private final AtomicInteger activeHolds = new AtomicInteger();
+    private final Queue<JsonNode> releasedWorkItems = new ConcurrentLinkedQueue<>();
     // The store refusals this test installed, by case, dropped again in teardown.
     private final Map<String, String> refusals = new ConcurrentHashMap<>();
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
@@ -2298,16 +2305,82 @@ class HostedAutomationFaultGatesIT {
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
         harnessRelay = new HostedLifecycleRelay();
-        harnessRelay.backend(URI.create("http://127.0.0.1:" + harnessPort));
+        harnessRelay.backend(URI.create("http://127.0.0.1:" + port));
         harnessRelay.fault(new HostedLifecycleRelay.Fault() {
             @Override
-            public boolean before(HostedLifecycleRelay.Request request) throws Exception {
-                return held(request);
+            public byte[] rewriteRequest(HostedLifecycleRelay.Request request) throws Exception {
+                if ("POST".equals(request.method())
+                        && request.path().startsWith("/internal/managed-harness-work/v1/requests/")
+                        && request.path().endsWith(":reply")) {
+                    String prefix = "/internal/managed-harness-work/v1/requests/";
+                    String id = request.path().substring(prefix.length(), request.path().length() - ":reply".length());
+                    HostedLifecycleRelay.Request original = polledRequests.remove(id);
+                    if (original != null) {
+                        int replyStatus = json.readTree(request.body()).path("status").asInt();
+                        return relayed(original, replyStatus) ? request.body() : null;
+                    }
+                }
+                if ("POST".equals(request.method())
+                        && "/internal/managed-harness-work/v1/poll".equals(request.path())
+                        && (activeHolds.get() > 0 || !releasedWorkItems.isEmpty())
+                        && request.body().length > 0) {
+                    ObjectNode poll = (ObjectNode) json.readTree(request.body());
+                    poll.put("waitMillis", Math.min(poll.path("waitMillis").asInt(100), 100));
+                    return json.writeValueAsBytes(poll);
+                }
+                return request.body();
             }
 
             @Override
-            public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
-                return relayed(request, status);
+            public byte[] rewriteResponse(HostedLifecycleRelay.Request request, int status, byte[] responseBody)
+                    throws Exception {
+                if ("POST".equals(request.method())
+                        && "/internal/managed-harness-work/v1/poll".equals(request.path()) && status == 200
+                        && responseBody.length > 0) {
+                    ObjectNode pollReply = (ObjectNode) json.readTree(responseBody);
+                    ArrayNode kept = json.createArrayNode();
+                    boolean modified = false;
+                    for (JsonNode item : pollReply.path("requests")) {
+                        String path = item.path("path").asText();
+                        if (path.endsWith(OPERATIONS)) {
+                            byte[] decoded = item.path("body").isTextual()
+                                    ? Base64.getDecoder().decode(item.path("body").asText())
+                                    : new byte[0];
+                            var logical = new HostedLifecycleRelay.Request(
+                                    item.path("method").asText(), path, Map.of(), decoded);
+                            polledRequests.put(item.path("requestId").asText(), logical);
+                            Hold matched = takeHold(logical);
+                            if (matched != null) {
+                                modified = true;
+                                activeHolds.incrementAndGet();
+                                matched.reached().countDown();
+                                Thread.ofVirtual().start(() -> {
+                                    try {
+                                        if (matched.release().await(90, TimeUnit.SECONDS)) {
+                                            releasedWorkItems.add(item);
+                                        }
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                    } finally {
+                                        activeHolds.decrementAndGet();
+                                    }
+                                });
+                                continue;
+                            }
+                        }
+                        kept.add(item);
+                    }
+                    for (JsonNode released = releasedWorkItems.poll(); released != null;
+                            released = releasedWorkItems.poll()) {
+                        kept.add(released);
+                        modified = true;
+                    }
+                    if (modified) {
+                        pollReply.set("requests", kept);
+                        return json.writeValueAsBytes(pollReply);
+                    }
+                }
+                return responseBody;
             }
         });
         if (storeRelayed) {
@@ -2377,21 +2450,19 @@ class HostedAutomationFaultGatesIT {
         return true;
     }
 
-    // Parks the first automation operation a hold rule matches until its case releases it, then
-    // forwards it.
-    private boolean held(HostedLifecycleRelay.Request request) throws Exception {
+    // Matches and claims the first hold rule for an automation operation so the relay can
+    // park that work item off the poll loop until its case releases it.
+    private Hold takeHold(HostedLifecycleRelay.Request request) throws Exception {
         if (!"POST".equals(request.method()) || !request.path().endsWith(OPERATIONS)) {
-            return true;
+            return null;
         }
         JsonNode body = json.readTree(request.body());
         for (var hold : holds.entrySet()) {
             if (hold.getValue().rule().test(body) && holds.remove(hold.getKey()) != null) {
-                hold.getValue().reached().countDown();
-                assertThat(hold.getValue().release().await(90, TimeUnit.SECONDS)).as(hold.getKey()).isTrue();
-                break;
+                return hold.getValue();
             }
         }
-        return true;
+        return null;
     }
 
     // Records each automation operation and drops the reply of the first one an armed rule
@@ -2424,10 +2495,11 @@ class HostedAutomationFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + (storeRelay == null ? "http://127.0.0.1:" + port : storeRelay.uri()),
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=" + harnessRelay.uri(),
+                "--qwen.managed-agent.harness.request-timeout=10s",
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.automation.enabled=true",
@@ -2554,6 +2626,8 @@ class HostedAutomationFaultGatesIT {
                 config.toString(), "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(), "OPENAI_API_KEY",
                 "fake-local-key", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST, "TMPDIR", temporary.toString()));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", harnessRelay.uri().toString());
         for (String name : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             environment.put(name, temporary.resolve(name + ".json").toString());
@@ -2566,11 +2640,11 @@ class HostedAutomationFaultGatesIT {
             var listening = HARNESS_LISTENING.matcher(Files.readString(log).substring(logOffset));
             assertThat(listening.find()).as("Hosted Harness reported its bound port").isTrue();
             harnessPort = Integer.parseInt(listening.group(1));
-            harnessRelay.backend(URI.create("http://127.0.0.1:" + harnessPort));
             assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
                     + "/capabilities")).timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN)
                     .build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     // Answers every wake Turn at once with text, except a prompt carrying FG11A_HOLD, which

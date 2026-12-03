@@ -1190,6 +1190,33 @@ describe('mobile AddMenu', () => {
     ).toBeNull();
     expect(props.onInsertReference).not.toHaveBeenCalled();
   });
+  it('selects a saved session in the touch composer', async () => {
+    const sessionId = '479b3d4a-684d-4645-8e31-2f911021d8d6';
+    const props = mobileProps({
+      getWorkspaceActions: () => ({
+        listSessionReferences: async () => [
+          {
+            sessionId,
+            workspaceCwd: '/workspace',
+            displayName: 'Saved review',
+            lastUserPromptAt: '2026-12-02T00:00:00.000Z',
+          },
+        ],
+      }),
+    });
+    renderWith(props);
+    await openMenu();
+    await tap('Sessions');
+    await typeIntoSearch('composer-add-menu-sessions-search', 'review');
+    await act(async () => menuItem('composer-add-menu-sessions-item')!.click());
+    await settle();
+    expect(props.onInsertReference).toHaveBeenCalledExactlyOnceWith({
+      id: `@session:${sessionId}`,
+      kind: 'session',
+      value: 'Saved review',
+      serialized: `@session:${sessionId}`,
+    });
+  });
   it.each([
     ['Photos', 'image/*', null, 'attach'],
     ['Take photo', 'image/*', 'environment', 'attach'],

@@ -24,7 +24,16 @@ final class HostedLifecycleRelay implements AutoCloseable {
 
     interface Fault {
         default boolean before(Request request) throws Exception { return true; }
+        default byte[] rewriteRequest(Request request) throws Exception {
+            return before(request) ? request.body() : null;
+        }
         default boolean after(Request request, int status) throws Exception { return true; }
+        default boolean after(Request request, int status, byte[] responseBody) throws Exception {
+            return after(request, status);
+        }
+        default byte[] rewriteResponse(Request request, int status, byte[] responseBody) throws Exception {
+            return after(request, status, responseBody) ? responseBody : null;
+        }
     }
 
     private static final Set<String> HOP = Set.of("host", "content-length", "connection", "keep-alive",
@@ -53,24 +62,41 @@ final class HostedLifecycleRelay implements AutoCloseable {
             var request = new Request(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
                     Map.copyOf(exchange.getRequestHeaders()), exchange.getRequestBody().readAllBytes());
             Fault selected = fault;
-            if (!selected.before(request)) {
+            byte[] requestBody = selected.rewriteRequest(request);
+            if (requestBody == null) {
                 return;
             }
             var outgoing = HttpRequest.newBuilder(backend.get().resolve(request.path()))
-                    .method(request.method(), HttpRequest.BodyPublishers.ofByteArray(request.body()));
+                    .method(request.method(), HttpRequest.BodyPublishers.ofByteArray(requestBody));
             copyHeaders(request.headers(), outgoing::header);
             var response = client.send(outgoing.build(), HttpResponse.BodyHandlers.ofInputStream());
             try (var input = response.body()) {
-                if (!selected.after(request, response.statusCode())) {
-                    return;
-                }
-                copyHeaders(response.headers().map(), (name, value) -> exchange.getResponseHeaders().add(name, value));
+                boolean sse = response.headers().firstValue("content-type")
+                        .map(value -> value.toLowerCase(Locale.ROOT).contains("text/event-stream"))
+                        .orElse(false);
                 boolean noBody = request.method().equals("HEAD") || response.statusCode() == 204 || response.statusCode() == 304;
-                exchange.sendResponseHeaders(response.statusCode(), noBody ? -1 : 0);
-                byte[] bytes = new byte[8192];
-                for (int count; (count = input.read(bytes)) != -1;) {
-                    exchange.getResponseBody().write(bytes, 0, count);
-                    exchange.getResponseBody().flush();
+                if (sse) {
+                    if (!selected.after(request, response.statusCode())) {
+                        return;
+                    }
+                    copyHeaders(response.headers().map(), (name, value) -> exchange.getResponseHeaders().add(name, value));
+                    exchange.sendResponseHeaders(response.statusCode(), noBody ? -1 : 0);
+                    byte[] bytes = new byte[8192];
+                    for (int count; (count = input.read(bytes)) != -1;) {
+                        exchange.getResponseBody().write(bytes, 0, count);
+                        exchange.getResponseBody().flush();
+                    }
+                } else {
+                    byte[] body = noBody ? new byte[0] : input.readAllBytes();
+                    byte[] rewritten = selected.rewriteResponse(request, response.statusCode(), body);
+                    if (rewritten == null) {
+                        return;
+                    }
+                    copyHeaders(response.headers().map(), (name, value) -> exchange.getResponseHeaders().add(name, value));
+                    exchange.sendResponseHeaders(response.statusCode(), noBody ? -1 : rewritten.length);
+                    if (!noBody && rewritten.length > 0) {
+                        exchange.getResponseBody().write(rewritten);
+                    }
                 }
             }
         } catch (IOException disconnected) {
