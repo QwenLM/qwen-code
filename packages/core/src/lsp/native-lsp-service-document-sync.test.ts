@@ -2552,7 +2552,9 @@ describe('NativeLspService disk document synchronization', () => {
         connection.request.mockRejectedValue(new Error('x'.repeat(5000)));
         for (let i = 0; i < 29; i++) {
           const failing = createConnection();
-          failing.request.mockRejectedValue(new Error('y'.repeat(5000)));
+          failing.request.mockRejectedValue(
+            new Error('y'.repeat(500) + ` EPIPE-${i}`),
+          );
           servers.push([
             `extra-${i}`,
             {
@@ -2569,13 +2571,18 @@ describe('NativeLspService disk document synchronization', () => {
         });
         expect(result.error!.message.length).toBeLessThan(1100);
         expect(result.error!.message).toContain('extra-28');
+        for (let i = 0; i < 29; i++) {
+          expect(result.error!.message).toMatch(
+            new RegExp(`extra-${i}: [^;]* EPIPE-${i}(?:;|\\))`),
+          );
+        }
       },
     );
 
     it.each(['diagnostics', 'workspaceDiagnostics'] as const)(
       'keeps the %s no-server-ready rejection bounded over many failed servers',
       async (operation) => {
-        // Thirty FAILED handles each carrying an 8 KB cause: the skipped
+        // Thirty FAILED handles each carrying a long cause: the skipped
         // join answers to the same aggregate budget as the failures join.
         withServers(
           Array.from({ length: 30 }, (_, i): [string, LspServerHandle] => [
@@ -2585,7 +2592,7 @@ describe('NativeLspService disk document synchronization', () => {
               config: { ...handle.config, name: `down-${i}` },
               status: 'FAILED',
               connection: undefined,
-              error: new Error('y'.repeat(8192)),
+              error: new Error('y'.repeat(500) + ` ENOENT-${i}`),
             },
           ]),
         );
@@ -2595,6 +2602,11 @@ describe('NativeLspService disk document synchronization', () => {
         });
         expect(result.error!.message.length).toBeLessThan(1100);
         expect(result.error!.message).toContain('down-29');
+        for (let i = 0; i < 30; i++) {
+          expect(result.error!.message).toMatch(
+            new RegExp(`down-${i} is failed [^;]* ENOENT-${i}\\)`),
+          );
+        }
       },
     );
 
