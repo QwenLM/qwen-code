@@ -35088,6 +35088,61 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('forwards the additive clickable chip list', async () => {
+      let capturedConn: AgentSideConnection | undefined;
+      const factory: ChannelFactory = async () => {
+        const { clientStream, agentStream } = createInMemoryChannel();
+        capturedConn = new AgentSideConnection(
+          () => new FakeAgent(),
+          agentStream,
+        );
+        return {
+          stream: clientStream,
+          exited: new Promise<
+            | { exitCode: number | null; signalCode: NodeJS.Signals | null }
+            | undefined
+          >(() => {}),
+          kill: async () => {},
+          killSync: () => {},
+        };
+      };
+      const bridge = makeBridge({ channelFactory: factory });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(session.sessionId, {
+        signal: abort.signal,
+      });
+
+      void capturedConn!.extNotification(
+        'qwen/notify/session/prompt-suggestion',
+        {
+          v: 1,
+          sessionId: session.sessionId,
+          suggestion: '',
+          suggestions: ['list unpaid policies', 'group by due date', ''],
+          promptId: `${session.sessionId}########4`,
+          daemonPromptId: 'admitted-turn-4',
+        },
+      );
+
+      const collected: Array<{ type: string; data: unknown }> = [];
+      for await (const e of iter) {
+        collected.push({ type: e.type, data: e.data });
+        if (collected.length === 1) break;
+      }
+      expect(collected[0]?.type).toBe('followup_suggestion');
+      expect(collected[0]?.data).toMatchObject({
+        sessionId: session.sessionId,
+        suggestion: '',
+        suggestions: ['list unpaid policies', 'group by due date'],
+        promptId: `${session.sessionId}########4`,
+        daemonPromptId: 'admitted-turn-4',
+      });
+      abort.abort();
+      await bridge.shutdown();
+    });
+
     it('drops malformed prompt-suggestion payloads', async () => {
       let capturedConn: AgentSideConnection | undefined;
       const factory: ChannelFactory = async () => {

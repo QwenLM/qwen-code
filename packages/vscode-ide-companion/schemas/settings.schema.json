@@ -533,6 +533,13 @@
           "type": "boolean",
           "default": true
         },
+        "followupSuggestionCount": {
+          "description": "Number of follow-up prompts generated after each answer in Web Shell (1-3). 1 keeps the single inline ghost-text suggestion; 2-3 replaces it with a clickable chip list.",
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 3
+        },
         "enableCacheSharing": {
           "description": "Use cache-aware forked queries for suggestion generation. Reduces cost on providers that support prefix caching (experimental).",
           "type": "boolean",
@@ -590,7 +597,7 @@
           "default": false
         },
         "showToolCallDetails": {
-          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; click a summary in Virtualized History or press Ctrl+O to expand its details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
+          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; in the Ink renderer's Virtualized History, click the summary to expand it and the first row of the expanded group to collapse it again, or press Ctrl+O for full details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
           "type": "boolean",
           "default": true
         },
