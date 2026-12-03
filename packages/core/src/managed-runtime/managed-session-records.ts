@@ -29,13 +29,6 @@ export type ManagedSessionJsonValue =
   | { [key: string]: ManagedSessionJsonValue };
 
 export const MANAGED_SESSION_FORMAT_VERSION = 1;
-// Sessions stay readable by every deployed reader: every domain the log
-// may hold, `monitor_run` included, parses in readers since #12837
-// (v0.24.7). A `managed-session/2` stamp on each new Session would make a
-// rollback or a mixed-version rollout lose access to every Session
-// created in between (H3 round-5 verification matrix), so the stamp
-// rises only when a change genuinely breaks an older reader mid-scan.
-export const MANAGED_SESSION_MINIMUM_READER = 'managed-session/1';
 export const MANAGED_SESSION_READER_CAPABILITY = 'managed-session/3';
 
 const MANAGED_SESSION_DOMAIN_RECORD_VERSION = 1;
@@ -265,6 +258,8 @@ export function assertManagedSessionChildContinuationEnabled(): void {
 export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'email',
   'dingtalk',
+  'github',
+  'wecom',
 ] as const);
 
 /**
@@ -397,7 +392,7 @@ export interface ManagedSessionEvent {
 
 export interface ManagedSessionHeader {
   readonly formatVersion: number;
-  readonly minimumReader: string;
+  readonly minimumReader?: string;
   readonly sessionKey: ManagedSessionKey;
   readonly engine: 'managed';
   readonly definitionRef: ManagedSessionDurableRef;
@@ -1509,7 +1504,38 @@ function assertPayloadRules(
   }
 }
 
-export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
+export interface ManagedSessionEventInterner {
+  sessionKey(key: ManagedSessionKey): ManagedSessionKey;
+  subject(subject: ManagedSessionSubject): ManagedSessionSubject;
+}
+
+export function createManagedSessionEventInterner(
+  canonicalSessionKey: ManagedSessionKey,
+): ManagedSessionEventInterner {
+  const subjects = new Map<string, ManagedSessionSubject>();
+  return {
+    sessionKey(key) {
+      return managedSessionKeysEqual(key, canonicalSessionKey)
+        ? canonicalSessionKey
+        : key;
+    },
+    subject(subject) {
+      // Only activation subjects repeat across events; turn and hook_operation
+      // subjects are per-turn/per-occurrence and must not accumulate in a map.
+      if (subject.type !== 'activation') return subject;
+      const cacheKey = `${subject.scopeId}\u0000${subject.activationId}\u0000${subject.epoch}`;
+      const existing = subjects.get(cacheKey);
+      if (existing !== undefined) return existing;
+      subjects.set(cacheKey, subject);
+      return subject;
+    },
+  };
+}
+
+export function parseManagedSessionEvent(
+  value: unknown,
+  intern?: ManagedSessionEventInterner,
+): ManagedSessionEvent {
   assertJsonValue(value, 'event');
   const record = object(value, 'event');
   assertNoUnknownKeys(
@@ -1578,20 +1604,27 @@ export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
     fail(`${kind} requires event.subject to match payload.subject.`);
   }
 
+  const parsedSessionKey = assertManagedSessionKey(
+    record['sessionKey'],
+    'event.sessionKey',
+  );
+  const internedSubject =
+    subject === undefined
+      ? undefined
+      : intern
+        ? intern.subject(subject)
+        : subject;
   return {
     v: MANAGED_SESSION_FORMAT_VERSION,
     sequence,
     eventId: assertManagedSessionStableId(record['eventId'], 'event.eventId'),
-    sessionKey: assertManagedSessionKey(
-      record['sessionKey'],
-      'event.sessionKey',
-    ),
+    sessionKey: intern ? intern.sessionKey(parsedSessionKey) : parsedSessionKey,
     kind,
     occurredAt: assertManagedSessionTime(
       record['occurredAt'],
       'event.occurredAt',
     ),
-    ...(subject === undefined ? {} : { subject }),
+    ...(internedSubject === undefined ? {} : { subject: internedSubject }),
     payload,
   };
 }
@@ -1809,16 +1842,18 @@ export function parseManagedSessionHeader(
     fail('header.formatVersion is not supported by this reader.');
   }
   const minimumReader = record['minimumReader'];
-  const requiredReaderVersion = managedSessionReaderVersion(minimumReader);
-  const currentReaderVersion = managedSessionReaderVersion(
-    MANAGED_SESSION_READER_CAPABILITY,
-  );
-  if (
-    requiredReaderVersion === null ||
-    currentReaderVersion === null ||
-    requiredReaderVersion > currentReaderVersion
-  ) {
-    fail('header.minimumReader is not supported by this reader.');
+  if (minimumReader !== undefined) {
+    const requiredReaderVersion = managedSessionReaderVersion(minimumReader);
+    const currentReaderVersion = managedSessionReaderVersion(
+      MANAGED_SESSION_READER_CAPABILITY,
+    );
+    if (
+      requiredReaderVersion === null ||
+      currentReaderVersion === null ||
+      requiredReaderVersion > currentReaderVersion
+    ) {
+      fail('header.minimumReader is not supported by this reader.');
+    }
   }
   if (record['engine'] !== 'managed') {
     fail('header.engine must be managed.');
@@ -1826,7 +1861,9 @@ export function parseManagedSessionHeader(
   const proof = record['baseTranscriptProof'];
   return {
     formatVersion: MANAGED_SESSION_FORMAT_VERSION,
-    minimumReader: minimumReader as string,
+    ...(minimumReader === undefined
+      ? {}
+      : { minimumReader: minimumReader as string }),
     sessionKey: assertManagedSessionKey(
       record['sessionKey'],
       'header.sessionKey',

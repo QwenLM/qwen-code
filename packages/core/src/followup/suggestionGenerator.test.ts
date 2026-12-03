@@ -41,9 +41,12 @@ vi.mock('../agents/forkedAgent.js', async (importOriginal) => {
 
 import {
   _setWordSegmenterForTest,
+  clampSuggestionCount,
   generatePromptSuggestion,
   getFilterReason,
+  MAX_SUGGESTION_COUNT,
   shouldFilterSuggestion,
+  SUGGESTION_PROMPT,
 } from './suggestionGenerator.js';
 
 const conversationHistory: Content[] = [
@@ -93,19 +96,24 @@ describe('generatePromptSuggestion', () => {
     sessionId = 'test-session',
     enableCacheSharing = true,
     signal = new AbortController().signal,
+    model,
+    history = conversationHistory,
   }: {
     fastModel?: string;
     sessionId?: string;
     enableCacheSharing?: boolean;
     signal?: AbortSignal;
+    model?: string;
+    history?: Content[];
   } = {}) {
     const config = {
       getFastModel: vi.fn(() => fastModel),
       getModel: vi.fn(() => 'main-model'),
       getSessionId: vi.fn(() => sessionId),
     } as unknown as Config;
-    return generatePromptSuggestion(config, conversationHistory, signal, {
+    return generatePromptSuggestion(config, history, signal, {
       enableCacheSharing,
+      model,
     });
   }
 
@@ -120,11 +128,14 @@ describe('generatePromptSuggestion', () => {
     );
   });
 
-  it('passes the fast model in cache mode when one is configured', async () => {
+  it('uses a compact side query when the fast model differs from the cached model', async () => {
     mockCacheFork();
+    mockBaseLlm();
     await suggest({ fastModel: 'openai:fast-model' });
 
-    expect(mockRunForkedAgent).toHaveBeenCalledWith(
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+    expect(mockRunSideQuery).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({ model: 'openai:fast-model' }),
     );
   });
@@ -170,13 +181,351 @@ describe('generatePromptSuggestion', () => {
     expect(result.suggestion).toBe('from base llm');
   });
 
-  it('passes preserveTools: false when fast model differs from cache-safe model', async () => {
+  it('keeps the cached fork when the fast model matches the cached model', async () => {
     mockCacheFork();
-    await suggest({ fastModel: 'different-fast-model' });
+    await suggest({ fastModel: 'main-model' });
 
     expect(mockRunForkedAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ preserveTools: false }),
+      expect.objectContaining({ preserveTools: true, model: 'main-model' }),
     );
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+  });
+
+  it('lets an explicit model override the fast model and use the same-model fork', async () => {
+    mockCacheFork();
+    await suggest({ fastModel: 'fast-model', model: 'main-model' });
+
+    expect(mockRunForkedAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'main-model', preserveTools: true }),
+    );
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+  });
+
+  it('uses the explicit different model without inheriting parent context', async () => {
+    const snapshot = {
+      ...cacheSafeParams(),
+      history: [{ role: 'user', parts: [{ text: 'parent-only history' }] }],
+      generationConfig: {
+        systemInstruction: 'parent-only system prompt',
+        tools: [{ functionDeclarations: [{ name: 'parent_tool' }] }],
+      },
+    };
+    mockGetCacheSafeParams.mockReturnValue(snapshot);
+    mockBaseLlm();
+    await suggest({ fastModel: 'fast-model', model: 'explicit-model' });
+
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+    const request = mockRunSideQuery.mock.calls[0][1];
+    expect(request.model).toBe('explicit-model');
+    expect(request.maxAttempts).toBe(1);
+    expect(JSON.stringify(request)).not.toContain('parent-only');
+    expect(JSON.stringify(request)).not.toContain('parent_tool');
+    expect(snapshot.history[0].parts[0].text).toBe('parent-only history');
+  });
+
+  it('uses the current main model when a snapshot belongs to a previous model', async () => {
+    mockGetCacheSafeParams.mockReturnValue({
+      ...cacheSafeParams(),
+      model: 'previous-main-model',
+    });
+    mockBaseLlm();
+    await suggest();
+
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+    expect(mockRunSideQuery.mock.calls[0][1].model).toBe('main-model');
+  });
+
+  it('uses a compact side query when no cache snapshot exists', async () => {
+    mockGetCacheSafeParamsSessionId.mockReturnValue(undefined);
+    mockBaseLlm();
+    await suggest();
+
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+    expect(mockRunSideQuery.mock.calls[0][1].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            text: 'User: fix this\n\nUser: anything else?\n\nAssistant: You could run tests.',
+          },
+        ],
+      },
+      { role: 'user', parts: [{ text: SUGGESTION_PROMPT }] },
+    ]);
+  });
+
+  it.each(['English context ', '中文上下文'])(
+    'bounds long %s while retaining the latest request and answer ends',
+    async (padding) => {
+      mockBaseLlm();
+      const history: Content[] = [
+        {
+          role: 'user',
+          parts: [{ text: 'Original: analyze only, do not edit.' }],
+        },
+        { role: 'model', parts: [{ text: 'Earlier answer.' }] },
+        ...Array.from(
+          { length: 10 },
+          (_, index): Content => ({
+            role: 'user',
+            parts: [
+              { text: `Earlier user ${index}: ${padding.repeat(1_000)}` },
+            ],
+          }),
+        ),
+        {
+          role: 'user',
+          parts: [
+            { text: `Latest request: ${padding.repeat(1_000)}No deployment.` },
+          ],
+        },
+        {
+          role: 'model',
+          parts: [
+            {
+              text: `Answer beginning: ${padding.repeat(2_000)}Final next step: inspect the report.`,
+            },
+          ],
+        },
+      ];
+      const before = structuredClone(history);
+      await suggest({ history, enableCacheSharing: false });
+
+      const request = mockRunSideQuery.mock.calls[0][1];
+      const context = request.contents[0].parts[0].text as string;
+      expect(context.length).toBeLessThanOrEqual(4_000);
+      expect(context).toContain('Latest request:');
+      expect(context).toContain('No deployment.');
+      expect(context).toContain('Answer beginning:');
+      expect(context).toContain('Final next step: inspect the report.');
+      expect(context).toContain('Earlier user 9:');
+      expect(context).not.toContain('Earlier answer.');
+      expect(context.indexOf('Earlier user 9:')).toBeLessThan(
+        context.indexOf('Latest request:'),
+      );
+      expect(context.indexOf('Latest request:')).toBeLessThan(
+        context.indexOf('Answer beginning:'),
+      );
+      expect(request.contents[1].parts[0].text).toBe(SUGGESTION_PROMPT);
+      expect(history).toEqual(before);
+    },
+  );
+
+  it('keeps a recent earlier user constraint when space is available', async () => {
+    mockBaseLlm();
+    const history: Content[] = [
+      {
+        role: 'user',
+        parts: [{ text: 'Only analyze the failure. Do not edit or deploy.' }],
+      },
+      { role: 'model', parts: [{ text: 'I will inspect the data.' }] },
+      { role: 'user', parts: [{ text: 'Focus on the slow query.' }] },
+      {
+        role: 'model',
+        parts: [{ text: 'The query plan identifies the issue.' }],
+      },
+    ];
+    await suggest({ history, enableCacheSharing: false });
+
+    expect(
+      mockRunSideQuery.mock.calls[0][1].contents[0].parts[0].text,
+    ).toContain('Do not edit or deploy.');
+  });
+
+  it.each(['before', 'after'] as const)(
+    'retains the latest request with a tool response %s its text',
+    async (position) => {
+      mockBaseLlm();
+      const response = {
+        functionResponse: {
+          name: 'repaired_tool',
+          response: { output: 'same-entry tool payload' },
+        },
+      };
+      const text = { text: 'Latest request: inspect only; do not deploy.' };
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'Old request' }] },
+        { role: 'model', parts: [{ text: 'Old answer' }] },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'old_tool',
+                response: { error: 'old-turn evidence' },
+              },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          parts: position === 'before' ? [response, text] : [text, response],
+        },
+        { role: 'model', parts: [{ text: 'I will inspect the report.' }] },
+      ];
+      const before = structuredClone(history);
+      await suggest({ history, enableCacheSharing: false });
+
+      const context = mockRunSideQuery.mock.calls[0][1].contents[0].parts[0]
+        .text as string;
+      expect(context).toContain(`User: ${text.text}`);
+      expect(context).not.toMatch(/old_tool|old-turn evidence/);
+      expect(context).not.toContain('same-entry tool payload');
+      expect(history).toEqual(before);
+    },
+  );
+
+  it('summarizes only current-turn tool results without forwarding protocol blocks or large payloads', async () => {
+    mockBaseLlm();
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: 'Old request' }] },
+      { role: 'model', parts: [{ text: 'Old answer' }] },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: 'old_tool',
+              response: { error: 'stale error' },
+            },
+          },
+        ],
+      },
+      { role: 'user', parts: [{ text: 'Diagnose without editing.' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              name: 'run_shell_command',
+              args: { command: 'private command arguments' },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: 'read_file',
+              response: {
+                output: `raw body ${'x'.repeat(50_000)}important output tail`,
+              },
+            },
+          },
+          {
+            functionResponse: {
+              name: 'run_shell_command',
+              response: {
+                error: `details ${'y'.repeat(50_000)}permission denied`,
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'model',
+        parts: [{ text: 'The command failed; assess the permission.' }],
+      },
+    ];
+    await suggest({ history, enableCacheSharing: false });
+
+    const request = mockRunSideQuery.mock.calls[0][1];
+    const context = request.contents[0].parts[0].text as string;
+    expect(context).toContain('Diagnose without editing.');
+    expect(context).toContain('Tool read_file: completed');
+    expect(context).toContain('important output tail');
+    expect(context).toContain('Tool run_shell_command: error');
+    expect(context).toContain('permission denied');
+    expect(context).not.toContain('old_tool');
+    expect(context).not.toContain('private command arguments');
+    expect(context).not.toContain('x'.repeat(500));
+    expect(context.indexOf('Tool read_file:')).toBeLessThan(
+      context.indexOf('Tool run_shell_command:'),
+    );
+    expect(
+      request.contents.every((entry: Content) =>
+        entry.parts?.every((part) => typeof part.text === 'string'),
+      ),
+    ).toBe(true);
+  });
+
+  it('excludes thinking, reminders, memory metadata and image payloads', async () => {
+    mockBaseLlm();
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: 'Original request' }] },
+      { role: 'model', parts: [{ text: 'Hidden thinking', thought: true }] },
+      {
+        role: 'user',
+        parts: [
+          {
+            text: '<system-reminder>Internal memory</system-reminder>Latest real request',
+          },
+          {
+            inlineData: { mimeType: 'image/png', data: 'private image bytes' },
+          },
+          { fileData: { mimeType: 'text/plain', fileUri: 'private file URI' } },
+          {
+            text: 'Internal memory catalog',
+            partMetadata: { 'qwen-code:memory-catalog-snapshot': true },
+          },
+        ],
+      },
+      {
+        role: 'model',
+        parts: [
+          { text: 'Secret reasoning', thought: true },
+          { text: 'Visible final answer' },
+        ],
+      },
+    ];
+    await suggest({ history, enableCacheSharing: false });
+
+    const context = mockRunSideQuery.mock.calls[0][1].contents[0].parts[0]
+      .text as string;
+    expect(context).toContain('Original request');
+    expect(context).toContain('Latest real request');
+    expect(context).toContain('Visible final answer');
+    expect(context).not.toMatch(
+      /Hidden thinking|Secret reasoning|Internal memory|private|system-reminder/,
+    );
+  });
+
+  it('skips an empty visible context without making a model request', async () => {
+    await suggest({
+      enableCacheSharing: false,
+      history: [
+        { role: 'model', parts: [{ text: 'thinking 1', thought: true }] },
+        { role: 'model', parts: [{ text: 'thinking 2', thought: true }] },
+      ],
+    });
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+  });
+
+  it('skips an already cancelled request', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await suggest({ signal: controller.signal });
+
+    expect(result).toEqual({ suggestion: null });
+    expect(mockGetCacheSafeParams).not.toHaveBeenCalled();
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+  });
+
+  it('discards a late suggestion after cancellation', async () => {
+    const controller = new AbortController();
+    mockRunSideQuery.mockImplementation(async () => {
+      controller.abort();
+      return { text: 'run tests' };
+    });
+    const result = await suggest({
+      signal: controller.signal,
+      enableCacheSharing: false,
+    });
+
+    expect(result).toEqual({ suggestion: null });
   });
 });
 
@@ -261,6 +610,19 @@ describe('shouldFilterSuggestion', () => {
       getFilterReason(
         'ปรับปรุงประสิทธิภาพการประมวลผลฐานข้อมูลอิเล็กทรอนิกส์ของมหาวิทยาลัยเทคโนโลยี',
       ),
+    ).toBeNull();
+  });
+
+  it('keeps CJK bounds and counts only word-like segments for these scripts', () => {
+    // CJK mixed with Thai keeps the CJK character bounds: 33 characters and
+    // 8 words, so only the 30-character cap rejects it.
+    expect(getFilterReason('好ช่วยรันเทสต์ทั้งหมดอีกครั้งหนึ่ง')).toBe(
+      'too_many_words',
+    );
+    // 9 word-like segments (ICU splits คัดลอก) and 16 segments in all: the
+    // slashes are not words, so this stays inside the 12-word window.
+    expect(
+      getFilterReason('เพิ่ม/ลบ/แก้ไข/ย้าย/คัดลอก/วาง/บันทึก/ส่ง'),
     ).toBeNull();
   });
 
@@ -427,5 +789,233 @@ describe('shouldFilterSuggestion', () => {
     expect(shouldFilterSuggestion('try it out')).toBe(false);
     expect(shouldFilterSuggestion('push it')).toBe(false);
     expect(shouldFilterSuggestion('create a PR')).toBe(false);
+  });
+});
+
+describe('generatePromptSuggestion with count > 1', () => {
+  const questions = [
+    '哪些保单的交费状态不是"交费有效"？',
+    '按缴费日期分组统计每天的应缴保费总额',
+    '这些保单对应的投保人客户名单及联系方式是什么？',
+  ];
+
+  beforeEach(() => {
+    mockGetCacheSafeParams.mockReset();
+    mockGetCacheSafeParamsSessionId.mockReset();
+    mockGetCacheSafeParamsSessionId.mockReturnValue('test-session');
+    mockRunForkedAgent.mockReset();
+    mockRunSideQuery.mockReset();
+  });
+
+  function run(options: { count?: number; signal?: AbortSignal } = {}) {
+    const config = {
+      getFastModel: vi.fn(() => undefined),
+      getModel: vi.fn(() => 'main-model'),
+      getSessionId: vi.fn(() => 'test-session'),
+    } as unknown as Config;
+    return generatePromptSuggestion(
+      config,
+      conversationHistory,
+      options.signal ?? new AbortController().signal,
+      { enableCacheSharing: false, count: options.count },
+    );
+  }
+
+  it('clamps count into the supported 1..MAX range', () => {
+    expect(clampSuggestionCount(undefined)).toBe(1);
+    expect(clampSuggestionCount(Number.NaN)).toBe(1);
+    expect(clampSuggestionCount(0)).toBe(1);
+    expect(clampSuggestionCount(2.7)).toBe(2);
+    expect(clampSuggestionCount(99)).toBe(MAX_SUGGESTION_COUNT);
+  });
+
+  it('asks the model for a list and returns capped, de-duplicated options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        `  ${questions[0]}  `,
+        questions[1],
+        `${questions[2]}`,
+        questions[0],
+        'a fourth option that must be dropped',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toEqual(questions);
+    const [, options] = mockRunSideQuery.mock.calls[0];
+    expect(options.contents[1].parts[0].text).toContain('{"suggestions"');
+    expect(options.schema).toBeDefined();
+  });
+
+  it('drops control characters and overlong options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [`${questions[0]}\u0007`, 'x'.repeat(120), questions[1]],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual([questions[1]]);
+  });
+
+  it('keeps the single-hint shape when count is 1', async () => {
+    mockRunSideQuery.mockResolvedValue({ text: 'run the tests' });
+
+    const result = await run({ count: 1 });
+
+    expect(result).toEqual({ suggestion: 'run the tests' });
+  });
+
+  it('reports a filter reason when every option is unusable', async () => {
+    mockRunSideQuery.mockResolvedValue({ suggestions: ['', ' '] });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toBeUndefined();
+    expect(result.filterReason).toBe('filtered');
+  });
+
+  it('discards a multi result after cancellation', async () => {
+    const ac = new AbortController();
+    mockRunSideQuery.mockImplementation(async () => {
+      ac.abort();
+      return { suggestions: questions };
+    });
+
+    const result = await run({ count: 3, signal: ac.signal });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toBeUndefined();
+  });
+
+  it('strips list numbers, quotes and emphasis from chip options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: ['**run the tests**', '1. run the tests', '"open the PR"'],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests', 'open the PR']);
+  });
+
+  it('does not offer markdown that survives the strip as a chip', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        'use `npm test`',
+        '### Run the tests',
+        '> run the tests',
+        '_run the tests_',
+        '...',
+        '42',
+        '/clear',
+        '!rm -rf /',
+        'thanks',
+        "I'll be happy to help you check all the remaining files right now",
+        '结论：运行测试',
+        'deploy \u202etac',
+        'check \u061cstatus',
+        'run \u{E0041}tests',
+        '1. run the tests',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests']);
+  });
+
+  it('preserves inner balanced quotes and ZWNJ without mangling chip text', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        '"git status" or "git diff"',
+        'می\u200cخواهم تست‌ها را اجرا کنم',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual([
+      '"git status" or "git diff"',
+      'می\u200cخواهم تست‌ها را اجرا کنم',
+    ]);
+  });
+
+  describe('with cache sharing enabled (production fork path)', () => {
+    function runWithCacheSharing(count: number) {
+      const config = {
+        getFastModel: vi.fn(() => undefined),
+        getModel: vi.fn(() => 'main-model'),
+        getSessionId: vi.fn(() => 'test-session'),
+      } as unknown as Config;
+      return generatePromptSuggestion(
+        config,
+        conversationHistory,
+        {
+          aborted: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        } as unknown as AbortSignal,
+        { enableCacheSharing: true, count },
+      );
+    }
+
+    beforeEach(() => {
+      // The fork is only used when the cache-safe slot belongs to this session
+      // and names the same model the generator will request.
+      mockGetCacheSafeParams.mockReturnValue(cacheSafeParams());
+    });
+
+    it('forks with the array schema and reads options from jsonResult', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: null,
+        jsonResult: { suggestions: ['run the tests', 'commit the fix'] },
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(2);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toEqual(['run the tests', 'commit the fix']);
+      const forked = mockRunForkedAgent.mock.calls[0][0] as {
+        jsonSchema: {
+          properties: { suggestions?: { description?: string } };
+        };
+      };
+      expect(forked.jsonSchema.properties.suggestions).toBeDefined();
+      expect(forked.jsonSchema.properties.suggestions?.description).toContain(
+        '2',
+      );
+      expect(
+        forked.jsonSchema.properties.suggestions?.description,
+      ).not.toContain('{count}');
+    });
+
+    it('treats a prose reply as empty rather than a chip in multi mode', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'Here are a few things you might ask next.',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(3);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toBeUndefined();
+      expect(result.filterReason).toBe('empty');
+    });
+
+    it('still accepts a prose reply for the single hint', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'run the tests',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(1);
+
+      expect(result.suggestion).toBe('run the tests');
+    });
   });
 });

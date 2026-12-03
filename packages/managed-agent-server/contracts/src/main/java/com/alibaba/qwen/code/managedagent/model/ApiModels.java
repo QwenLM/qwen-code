@@ -76,7 +76,8 @@ public final class ApiModels {
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree,
             @JsonProperty("model_config") JsonNode modelConfig,
-            @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId) {
+            @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
+            @JsonProperty("tool_profile") @Size(max = 128) String toolProfile) {
     }
 
     public record SessionEventRequest(@NotBlank String type,
@@ -380,13 +381,14 @@ public final class ApiModels {
             JsonNode workspace, String approvalMode, Boolean planMode, String modelId,
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree, JsonNode modelConfig,
-            @Size(min = 1, max = 128) String memoryStoreId) {
+            @Size(min = 1, max = 128) String memoryStoreId,
+            @Size(max = 128) String toolProfile) {
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
                 JsonNode worktree, JsonNode modelConfig) {
             this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
-                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null);
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null);
         }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
@@ -474,7 +476,7 @@ public final class ApiModels {
     public record WebShellChangeModelRequest(@Size(max = 128) String requestId,
             @NotBlank @Size(max = 128) String sessionId,
             @NotBlank @Size(max = 128) String idempotencyKey,
-            @NotBlank @Size(max = 512) String modelId,
+            @NotBlank @Size(max = 128) String modelId,
             @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision) {}
 
     public record WebShellModelChangeResult(String sessionId,
@@ -996,6 +998,15 @@ public final class ApiModels {
 
     public record WebShellArtifactQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) { }
+
+    public record WebShellWorkspaceArtifactQueryRequest(@NotBlank String workspaceId,
+            String cursor, Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown workspace artifact query request field: " + name);
+        }
+    }
 
     public record WebShellTaskQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) {

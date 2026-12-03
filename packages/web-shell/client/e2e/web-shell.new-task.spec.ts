@@ -49,16 +49,19 @@ test('keeps workspace tools available before and after the first prompt @smoke',
     header.getByRole('button', { name: 'Toggle environment information' }),
   ).toHaveCount(0);
   await expect(
-    header.getByRole('button', { name: 'Session token usage' }),
+    header.getByRole('button', { name: 'Session usage and time' }),
   ).toHaveCount(0);
   await header
     .getByRole('button', { name: 'Toggle right panel', exact: true })
     .click();
   const panel = page.getByRole('complementary', { name: 'Right panel' });
   const actions = panel.getByTestId('right-panel-empty-actions');
-  await expect(actions.getByRole('button')).toHaveCount(3);
+  await expect(actions.getByRole('button')).toHaveCount(4);
   await expect(actions.getByRole('button', { name: /Files/ })).toBeVisible();
   await expect(actions.getByRole('button', { name: /Terminal/ })).toBeVisible();
+  await expect(
+    actions.getByRole('button', { name: /Change overview/ }),
+  ).toBeVisible();
   await expect(
     actions.getByTestId('right-panel-open-web-preview'),
   ).toBeVisible();

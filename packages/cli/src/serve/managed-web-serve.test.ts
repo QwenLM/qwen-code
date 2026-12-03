@@ -158,7 +158,8 @@ describe('dedicated Managed Web gateway', () => {
         ['POST', '/workspace/mcp/initialize'],
         ['POST', '/workspace/mcp/server/restart'],
         ['POST', '/desktop-relay/credential'],
-        ['GET', '/acp'],
+        ['GET', '/acp/extra'],
+        ['PUT', '/acp'],
         ['GET', '/internal/managed-session-store/v1/read'],
         ['GET', '/v1/agents/sessions'],
       ]) {
@@ -211,6 +212,107 @@ describe('dedicated Managed Web gateway', () => {
     ).toBe(200);
     expect(calls[1]?.headers.range).toBe('bytes=0-2');
     expect(calls[1]?.headers['if-match']).toBe('"revision"');
+  });
+
+  it('signs and proxies /acp POST, SSE GET with resume headers, DELETE, and CORS preflight', async () => {
+    let sseDisconnected = false;
+    handler = (req, res) => {
+      if (req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Acp-Connection-Id', 'conn-42');
+        res.end('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}');
+        return;
+      }
+      if (req.method === 'GET') {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.write('id: 2\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n');
+        res.once('close', () => {
+          sseDisconnected = true;
+        });
+        return;
+      }
+      res.statusCode = 202;
+      res.end();
+    };
+    await start({ allowOrigins: ['https://managed.example'] });
+
+    // Unauthenticated /acp stays refused.
+    expect(
+      (await fetch(`${gateway!.url}/acp`, { method: 'POST' })).status,
+    ).toBe(401);
+
+    // Cross-origin preflight advertises ACP headers.
+    const preflight = await fetch(`${gateway!.url}/acp`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://managed.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers':
+          'Authorization, Content-Type, Acp-Connection-Id, Acp-Session-Id, Last-Event-ID',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain(
+      'Acp-Connection-Id',
+    );
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain(
+      'Acp-Session-Id',
+    );
+    expect(preflight.headers.get('Access-Control-Expose-Headers')).toContain(
+      'Acp-Connection-Id',
+    );
+
+    // POST /acp initialize signs exact bytes and forwards Acp-Connection-Id back.
+    const initBody =
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}';
+    const init = await get('/acp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Qwen-Tenant-Id': 'attacker',
+        'X-Qwen-Actor-Id': 'admin',
+      },
+      body: initBody,
+    });
+    expect(init.status).toBe(200);
+    expect(init.headers.get('Acp-Connection-Id')).toBe('conn-42');
+    expect(calls[0]?.url).toBe('/acp');
+    expect(calls[0]?.headers['x-qwen-tenant-id']).toBe('tenant-a');
+    expect(calls[0]?.headers['x-qwen-actor-id']).toBe('operator-a');
+    expect(calls[0]?.body.toString()).toBe(initBody);
+
+    // GET /acp forwards ACP headers + Last-Event-ID and streams SSE without buffering.
+    const controller = new AbortController();
+    const sse = await get('/acp', {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        'Acp-Connection-Id': 'conn-42',
+        'Acp-Session-Id': 'sess-1',
+        'Last-Event-ID': '1',
+      },
+      signal: controller.signal,
+    });
+    expect(sse.status).toBe(200);
+    expect(calls[1]?.headers['acp-connection-id']).toBe('conn-42');
+    expect(calls[1]?.headers['acp-session-id']).toBe('sess-1');
+    expect(calls[1]?.headers['last-event-id']).toBe('1');
+    const reader = sse.body!.getReader();
+    const chunk = new TextDecoder().decode((await reader.read()).value);
+    expect(chunk).toContain('id: 2');
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    await vi.waitFor(() => expect(sseDisconnected).toBe(true));
+
+    // DELETE /acp forwards connection ID and signs empty body.
+    const closed = await get('/acp', {
+      method: 'DELETE',
+      headers: { 'Acp-Connection-Id': 'conn-42' },
+    });
+    expect(closed.status).toBe(202);
+    expect(calls[2]?.url).toBe('/acp');
+    expect(calls[2]?.headers['acp-connection-id']).toBe('conn-42');
   });
 
   it('streams SSE without buffering and closes upstream on browser disconnect', async () => {
@@ -333,6 +435,160 @@ describe('dedicated Managed Web gateway', () => {
     // The gateway bearer must not leak to the control-plane upgrade.
     expect(peerAuthorization).toBeUndefined();
     peerSocket?.destroy();
+  });
+
+  it('rejects dot-only selectors at the standalone gateway while preserving ordinary dotted ids', async () => {
+    const peerPaths: string[] = [];
+    const peerSockets = new Set<import('node:stream').Duplex>();
+    peer.on('upgrade', (_req, socket) => {
+      peerSockets.add(socket);
+      peerPaths.push(_req.url ?? '');
+      socket.resume();
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: test-accept\r\n' +
+          'Sec-WebSocket-Protocol: qwen-ws\r\n\r\n',
+      );
+    });
+    await start();
+    try {
+      const statuses: number[] = [];
+      for (const selector of ['.', '..', 'tenant.v1']) {
+        statuses.push(
+          await new Promise<number>((resolve, reject) => {
+            const upgrade = request(
+              {
+                host: new URL(gateway!.url).hostname,
+                port: Number(new URL(gateway!.url).port),
+                path: `/api/agent/web-shell/v1/sessions/${selector}/terminal?terminalId=t1`,
+                headers: {
+                  Connection: 'Upgrade',
+                  Upgrade: 'websocket',
+                  'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                  'Sec-WebSocket-Version': '13',
+                  'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.ticket-abc',
+                  Authorization: `Bearer ${browserToken}`,
+                },
+              },
+              (res) => {
+                res.resume();
+                res.once('end', () => resolve(res.statusCode ?? 0));
+              },
+            );
+            upgrade.on('upgrade', (res, socket) => {
+              socket.destroy();
+              resolve(res.statusCode ?? 0);
+            });
+            upgrade.on('error', (error: Error) => {
+              if (error.message === 'selector probe timed out') reject(error);
+              else resolve(0);
+            });
+            upgrade.on('close', () => resolve(0));
+            upgrade.setTimeout(5_000, () =>
+              upgrade.destroy(new Error('selector probe timed out')),
+            );
+            upgrade.end();
+          }),
+        );
+      }
+      expect(statuses).toEqual([0, 0, 101]);
+      expect(peerPaths).toEqual([
+        '/api/agent/web-shell/v1/sessions/tenant.v1/terminal?terminalId=t1',
+      ]);
+    } finally {
+      for (const socket of peerSockets) socket.destroy();
+    }
+  });
+
+  it('relays distinct post-upgrade payloads in both directions', async () => {
+    let peerSocket: import('node:stream').Duplex | undefined;
+    let browserSocket: import('node:stream').Duplex | undefined;
+    peer.on('upgrade', (_req, socket) => {
+      peerSocket = socket;
+      socket.resume();
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: test-accept\r\n' +
+          'Sec-WebSocket-Protocol: qwen-ws\r\n\r\n',
+      );
+      socket.on('data', (chunk) => {
+        if (chunk.toString().includes('browser-to-java'))
+          socket.write('java-to-browser');
+      });
+    });
+    await start();
+    try {
+      const echoed = await new Promise<string>((resolve, reject) => {
+        const upgrade = request(
+          `${gateway!.url}/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=t1&replay=1`,
+          {
+            headers: {
+              Connection: 'Upgrade',
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version': '13',
+              'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.ticket-abc',
+              Authorization: `Bearer ${browserToken}`,
+            },
+          },
+        );
+        upgrade.on('upgrade', (_res, socket) => {
+          browserSocket = socket;
+          socket.on('data', (chunk) => {
+            if (chunk.toString().includes('java-to-browser'))
+              resolve('java-to-browser');
+          });
+          socket.write('browser-to-java');
+        });
+        upgrade.on('response', (res) => {
+          res.resume();
+          reject(new Error(`upgrade refused: ${res.statusCode}`));
+        });
+        upgrade.on('error', reject);
+        upgrade.end();
+      });
+      expect(echoed).toBe('java-to-browser');
+    } finally {
+      browserSocket?.destroy();
+      peerSocket?.destroy();
+    }
+  });
+
+  it('forwards the control-plane refusal status instead of completing a 101 relay', async () => {
+    handler = (_req, res) => {
+      res.writeHead(401);
+      res.end();
+    };
+    await start();
+    const status = await new Promise<number>((resolve, reject) => {
+      const upgrade = request(
+        `${gateway!.url}/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=t1&replay=1`,
+        {
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version': '13',
+            'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.ticket-abc',
+            Authorization: `Bearer ${browserToken}`,
+          },
+        },
+      );
+      upgrade.on('upgrade', () =>
+        reject(new Error('refused ticket was upgraded')),
+      );
+      upgrade.on('response', (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      upgrade.on('error', reject);
+      upgrade.end();
+    });
+    expect(status).toBe(401);
   });
 
   it('tears down the upstream tunnel when the browser drops abruptly after the 101', async () => {
