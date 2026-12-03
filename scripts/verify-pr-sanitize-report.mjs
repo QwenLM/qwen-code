@@ -159,7 +159,30 @@ function registerGfmFootnotes(parser) {
           if (lazyFlags[l]) subState.sCount[l] = -1;
         }
         subState.parentType = 'footnote';
-        state.md.block.tokenize(subState, 0, subState.lineMax);
+        let cur = 0;
+        while (cur < subState.lineMax) {
+          cur = subState.skipEmptyLines(cur);
+          if (cur >= subState.lineMax) {
+            subState.line = subState.lineMax;
+            break;
+          }
+          if (subState.sCount[cur] < 0) {
+            // A preceding block (such as a link reference definition `[log]: …`)
+            // ended right before a lazy line, causing tokenize() to stop at
+            // `sCount < blkIndent`. Promote only this new block's opening line
+            // back to 0 so it parses normally while later lazy lines keep `-1`.
+            subState.sCount[cur] = 0;
+          }
+          state.md.block.tokenize(subState, cur, subState.lineMax);
+          if (subState.line <= cur) {
+            state.env._footnoteIncomplete = true;
+            break;
+          }
+          cur = subState.line;
+        }
+        if (subState.line < subState.lineMax) {
+          state.env._footnoteIncomplete = true;
+        }
       }
 
       const closeTok = state.push('gfm_footnote_def_close', '', -1);
@@ -1393,7 +1416,11 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
   const probe = output ? `${output}\n\n### ${sentinel}\n` : `### ${sentinel}\n`;
 
   const verifyWithParser = (parser) => {
-    const tokens = parser.parse(probe, {});
+    const verifyEnv = {};
+    const tokens = parser.parse(probe, verifyEnv);
+    if (verifyEnv._footnoteIncomplete) {
+      return { ok: false, reason: 'post-footnote-incomplete' };
+    }
     if (tokens.length < 3)
       return { ok: false, reason: 'post-sentinel-missing' };
 
@@ -1640,7 +1667,11 @@ export function sanitizeVerifyReport(rawText, manifestText = '') {
     .replace(/\r/g, '\n');
 
   const hosted = parseManifest(manifestText);
-  const tokens = md.parse(normalized, {});
+  const parseEnv = {};
+  const tokens = md.parse(normalized, parseEnv);
+  if (parseEnv._footnoteIncomplete) {
+    return { ok: false, reason: 'footnote-incomplete' };
+  }
 
   for (const t of tokens) {
     if (t.type === 'fence' && !isFenceClosed(t)) {

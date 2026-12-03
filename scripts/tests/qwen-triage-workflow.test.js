@@ -6084,6 +6084,73 @@ describe('qwen-triage verify hardening', () => {
     expect(multiCodeEq.output).toContain('`header === total`');
     expect(multiCodeEq.output).not.toContain('\\===');
 
+    // Review #7373183575: a link reference definition at the start of a
+    // footnote (`[^env]: [log]: https://example.org/run`) must never cause the
+    // sub-state block tokenizer to stop early at a `-1`-marked lazy line and
+    // drop subsequent failure text or indented retest notes (0-4 spaces,
+    // stacked defs, lazy 1-col delimiters, or blockquote/list wrappers).
+    for (const [rname, rsrc, extraNeedle] of [
+      [
+        'ref-0sp',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\nBuild result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-1sp',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\n Build result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-2sp',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\n  Build result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-3sp',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\n   Build result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-4sp',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\n    Build result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-with-retest',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\nBuild result: FAIL\n\n    Retest note: still failing\n',
+        'Retest note: still failing',
+      ],
+      [
+        'ref-two-defs',
+        'See [test log][log] and [log2][log2] and note[^env].\n\n[^env]: [log]: https://example.org/run\n[log2]: https://example.org/run2\nBuild result: FAIL\n',
+        'https://example.org/run2',
+      ],
+      [
+        'ref-then-lazy-1col',
+        'See [test log][log] and note[^env].\n\n[^env]: [log]: https://example.org/run\n| Platform |\n:---\nLinux | Build result: FAIL\n',
+        'Linux | Build result: FAIL',
+      ],
+      [
+        'ref-in-bq-lazy',
+        'See [test log][log] and note[^env].\n\n[^env]: > [log]: https://example.org/run\nBuild result: FAIL\n',
+        null,
+      ],
+      [
+        'ref-in-list-lazy',
+        'See [test log][log] and note[^env].\n\n[^env]: - [log]: https://example.org/run\nBuild result: FAIL\n',
+        null,
+      ],
+    ]) {
+      const rr = sanitizeVerifyReport(rsrc, '');
+      expect(rr.ok, rname).toBe(true);
+      expect(rr.output, rname).toContain('[test log](https://example.org/run)');
+      expect(rr.output, rname).toContain('Build result: FAIL');
+      if (extraNeedle) expect(rr.output, rname).toContain(extraNeedle);
+      if (rname === 'ref-then-lazy-1col') {
+        expect(md.render(rr.output), rname).not.toContain('<table');
+      }
+    }
+
     // Review #7366660153 (2): a footnote starting with an autolink or inline
     // HTML (`<https://...>`, `<mailto:...>`, `<em>Linux</em> run`,
     // `<a href="...">x</a>`) IS a paragraph, so an unindented lazy continuation
