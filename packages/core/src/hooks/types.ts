@@ -113,6 +113,7 @@ export interface CommandHookConfig {
   shell?: 'bash' | 'powershell';
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
+  onFailure?: HookOnFailure;
 }
 
 /**
@@ -130,7 +131,14 @@ export interface HttpHookConfig {
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
+  onFailure?: HookOnFailure;
 }
+
+/**
+ * What happens to the action when a command or HTTP hook fails: `block`
+ * treats the failure as the hook's exit code 2.
+ */
+export type HookOnFailure = 'continue' | 'block';
 
 /**
  * Hook execution outcome - describes the result of hook execution
@@ -270,18 +278,77 @@ export function formatCommandHook(
     .join(' ');
 }
 
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+]);
+
+export function onFailureNoEffectReason(
+  config: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string | undefined {
+  if (config.type !== HookType.Command && config.type !== HookType.Http) {
+    return `${config.type} hooks`;
+  }
+  if (config.type === HookType.Command && config.async === true) {
+    return 'async hooks';
+  }
+  if (
+    eventName !== undefined &&
+    (!ON_FAILURE_BLOCKING_EVENTS.has(eventName) ||
+      (eventName === HookEventName.TodoCreated &&
+        phase === HookPhase.PostWrite))
+  ) {
+    return `${eventName} hooks`;
+  }
+  return undefined;
+}
+
+export function withOnFailure(
+  hook: CommandHookConfig | HttpHookConfig,
+  key: string,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
+    ? `${key}:onFailure=block`
+    : key;
+}
+
 /**
  * Generate a unique key for a hook configuration
  */
-export function getHookKey(hook: HookConfig): string {
+export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
   const name = hook.name ?? '';
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return name ? `${name}:${identity}` : identity;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${identity}` : identity,
+        eventName,
+        phase,
+      );
     }
     case HookType.Http:
-      return name ? `${name}:${hook.url}` : hook.url;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${hook.url}` : hook.url,
+        eventName,
+        phase,
+      );
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`

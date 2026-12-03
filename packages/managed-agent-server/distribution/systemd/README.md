@@ -44,27 +44,29 @@ the `service-user` row shows the account and its groups. `systemd` reads
 environment files as root, so `0640 root:qwen-managed-agent` is enough for
 `server.env`.
 
-The Harness token and capability digest live only in `harness.env`:
-`server.env` points `QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` at it, and
-the control plane refuses to start when that file is set together with
-`QWEN_MANAGED_AGENT_HARNESS_TOKEN` or `QWEN_MANAGED_AGENT_CAPABILITY_DIGEST`,
-or when its Broker token is set together with
-`QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN`.
-Keep each credential, and the Broker URL, in `harness.env` as `KEY=value` on
-one line, with LF line endings, no whitespace around the `=`, and only letters,
-digits and `._:/+=-` in the value (the Broker URL may also use `[` and `]` to
-bracket an IPv6 literal, as in `http://[::1]:8080`), and start comments with
-`#`. The control plane refuses anything else, such as a continuation, a `;`
-comment or text after a closing quote, since systemd or a shell would read it
-differently.
+The Harness token and capability digest live only in `harness.env`, together
+with `QWEN_HOSTED_HARNESS_INSTANCE_ID` and `QWEN_MANAGED_HARNESS_WORK_URL` for
+pull-only scheduling: `server.env` points
+`QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE` at it, sets
+`QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` for placement writer
+credentials, and the control plane refuses to start when that file is set
+together with `QWEN_MANAGED_AGENT_HARNESS_TOKEN` or
+`QWEN_MANAGED_AGENT_CAPABILITY_DIGEST`, or when its Broker token is set
+together with `QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN`.
+Keep each credential, and the work and Broker URLs, in `harness.env` as
+`KEY=value` on one line, with LF line endings, no whitespace around the `=`,
+and only letters, digits and `._:/+=-` in the value (the work and Broker URLs
+may also use `[` and `]` to bracket an IPv6 literal, as in
+`http://[::1]:8080`), and start comments with `#`. The control plane refuses
+anything else, such as a continuation, a `;` comment or text after a closing
+quote, since systemd or a shell would read it differently.
 For the tool path, uncomment `QWEN_MANAGED_RUNTIME_BROKER_URL` and
 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN` in `harness.env`. The control plane reads
 the same token from it, so `server.env` carries no Broker token. On an upgraded
 host, replace a `QWEN_HOSTED_HARNESS_BROKER_ARGS` line with these two: nothing
-reads it any more. The Harness never moves off port 4170: if the port is in
-use, it exits instead of running where `QWEN_MANAGED_AGENT_HARNESS_BASE_URL`
-cannot reach it, and systemd restarts it every 5 seconds;
-`journalctl -u qwen-hosted-harness` shows the port message.
+reads it any more. The Harness polls the control plane at
+`QWEN_MANAGED_HARNESS_WORK_URL` and negotiates its feature contract on startup;
+`journalctl -u qwen-hosted-harness` shows its startup and polling logs.
 The Session Store and an enabled Runtime Broker share the control plane's
 Spring listener. The generated Broker URL is `http://127.0.0.1:8080`, the same
 origin the Session Store derives from that listener; there is no independent

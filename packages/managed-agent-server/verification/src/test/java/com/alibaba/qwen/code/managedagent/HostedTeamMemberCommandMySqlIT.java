@@ -833,6 +833,8 @@ class HostedTeamMemberCommandMySqlIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                         + port,
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 // A dead writer's lease lapses within the member command's
                 // own 2-minute bound with room to spare, so the restart
@@ -840,8 +842,6 @@ class HostedTeamMemberCommandMySqlIT {
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                        + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -916,6 +916,8 @@ class HostedTeamMemberCommandMySqlIT {
                     "OPENAI_BASE_URL", modelUrl,
                     "QWEN_SERVER_TOKEN", TOKEN,
                     "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -947,6 +949,7 @@ class HostedTeamMemberCommandMySqlIT {
             }
             assertThat(status).isEqualTo(200);
         });
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private JsonNode request(String method, String path, Object body,
