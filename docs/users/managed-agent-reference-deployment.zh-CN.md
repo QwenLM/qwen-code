@@ -8,13 +8,13 @@
 
 第 2 档在第 1 档的部署上开启 Workspace 工具。第 3 档指向独立的 Kubernetes Helm 部署。
 
-| 档位                     | 运行的内容                                                            | 新增的内容                                                                                                       | Harness pool |
-| ------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------ |
-| 1. 纯文本 Hosted Session | 一台可信 Linux 主机上的 Java 控制面、一个 Hosted Harness 和 MySQL     | —                                                                                                                | 关闭         |
-| 2. local-process 工具    | 作用于 Workspace 的 Hosted 工具，例如文件访问，以及开启后的前台 Shell | 嵌入式 Runtime Broker、同一主机上的 Runtime worker、Runtime 凭据密钥、Runtime state 目录和一个已登记的 Workspace | 关闭         |
-| 3. Kubernetes            | API 和两个 Harness 池成员运行在同一应用 Pod，MySQL 运行在集群中       | 从源码构建的容器镜像，用 Helm chart 安装，不在本分发产物的验收范围内                                             | 开启         |
+| 档位                     | 运行的内容                                                            | 新增的内容                                                                                                       |
+| ------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1. 纯文本 Hosted Session | 一台可信 Linux 主机上的 Java 控制面、一个 Hosted Harness 和 MySQL     | —                                                                                                                |
+| 2. local-process 工具    | 作用于 Workspace 的 Hosted 工具，例如文件访问，以及开启后的前台 Shell | 嵌入式 Runtime Broker、同一主机上的 Runtime worker、Runtime 凭据密钥、Runtime state 目录和一个已登记的 Workspace |
+| 3. Kubernetes            | API 和两个 Harness 实例运行在同一应用 Pod，MySQL 运行在集群中         | 从源码构建的容器镜像，用 Helm chart 安装，不在本分发产物的验收范围内                                             |
 
-自定义部署需要使用多个 Harness 实例时，参见 [Harness pool 配置](managed-agent-configuration-reference.zh-CN.md#qwenmanaged-agentharnesspool)。
+每个档位都通过 Hosted Harness 的 work poll 进行拉取式调度：每个 Harness 通过各自的 `QWEN_HOSTED_HARNESS_INSTANCE_ID` 与 `QWEN_MANAGED_HARNESS_WORK_URL` 轮询控制面，因此运行多个 Harness 实例不需要在控制面维护端点列表。
 
 即使目标是使用工具，也请从第 1 档开始。完成一个不调用工具的 Turn，能同时证明控制面、Harness、模型和数据库都已就绪；之后由第 2 档在同一部署上开启工具。
 
@@ -49,7 +49,7 @@ Java 压缩包不包含 npm CLI。请单独安装或构建精确兼容的 Qwen C
 
 ### 生成凭据
 
-`bin/qwen-managed-agent-bootstrap` 生成共享的 Harness token 与 capability digest、broker token、Runtime 凭据密钥以及数据库密码。它写出 `config/harness.env`、`config/server.env`、`config/application.yml` 与 `config/mysql-setup.sql`，权限为 0600；目标文件已存在时除非传入 `--force` 否则拒绝覆盖；只打印路径，不打印 secret：
+`bin/qwen-managed-agent-bootstrap` 生成共享的 Harness token 与 capability digest、Session Store binding key、broker token、Runtime 凭据密钥以及数据库密码。它写出 `config/harness.env`、`config/server.env`、`config/application.yml` 与 `config/mysql-setup.sql`，权限为 0600；目标文件已存在时除非传入 `--force` 否则拒绝覆盖；只打印路径，不打印 secret：
 
 ```bash
 bin/qwen-managed-agent-bootstrap
@@ -65,7 +65,7 @@ systemd 布局下，以 root 身份运行并传入 `--directory /etc/qwen-manage
 
 ### 启动 Hosted Harness
 
-用 `config/harness.env` 启动 Harness，并配置它调用的模型。该文件包含 Harness 的 token、capability digest 和 Broker 配置。Qwen Code 从 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL` 读取兼容 OpenAI 的模型服务；其他服务见[认证说明](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/auth.md)。
+用 `config/harness.env` 启动 Harness，并配置它调用的模型。该文件包含 Harness 的 token、capability digest、实例标识、work-poll URL 和 Broker 配置。Qwen Code 从 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL` 读取兼容 OpenAI 的模型服务；其他服务见[认证说明](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/auth.md)。
 
 ```bash
 set -a; . config/harness.env; set +a
@@ -81,7 +81,7 @@ Harness 保持监听 loopback。Hosted Harness profile 不会换到其他端口�
 
 在 Hosted Harness 进程上设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，即可调整已校验消息正文的缓存预算。同一进程内的 Session 共享该预算，预算包含每条缓存记录的计费开销。Harness 在启动时读取该值，单位为 MiB，接受正整数。默认值为 `256`，值为空、无效或换算成字节后超出安全整数范围时也使用默认值。
 
-不使用 bootstrap 生成的文件时，选择一个 token 与 capability digest，并让 Harness 和 Java 控制面使用相同值：
+不使用 bootstrap 生成的文件时，选择一个 token 与 capability digest，让 Harness 和 Java 控制面使用相同值，并把 Harness 的 work poll 指向控制面：
 
 ```bash
 export QWEN_MANAGED_AGENT_HARNESS_TOKEN='<private-random-token>'
@@ -89,6 +89,8 @@ export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='sha256:<64-hex-digest>'
 
 QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
+QWEN_HOSTED_HARNESS_INSTANCE_ID='harness' \
+QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
 qwen serve --profile hosted-harness --port 4170 --hostname 127.0.0.1 --no-web
 ```
 
@@ -103,7 +105,7 @@ bin/qwen-managed-agent-server --check
 
 检查范围包括 JDK、服务账号、每个配置文件及其权限（或服务端会因此无法启动的原因：指定的文件不存在、服务账号读不了的文件、YAML 错误及其行号（除非位于由另一个文件内部 import 的文件中，否则也给出所在文件））、服务账号能读、能进入或能列出，但运行检查的账号读不了、进不去或列不出的文件或目录（此时提示以该账号或 root 运行检查）、凭据密钥环、启动期属性校验、auth 与绑定组合、Harness、Workspace files 与 Shell 的交叉配置（含 mount、creation root 或 SSH 节点要求）、Broker 凭据与目录、Workspace `cwd`、端口占用、上次运行遗留的 Runtime worker，以及 MySQL 连通性、`performance_schema` 授权和 Flyway 版本与 `manifest.json` 的一致性。含 secret 的配置文件对 group 或 others 可读时为 `WARN`。`WARN` 与 `SKIP` 不导致失败；任一 `FAIL` 退出码为 1。
 
-`harness` 行会像第一个 Session 那样与单个配置的 Harness 协商；使用 Harness pool 时，只有在 Session Store 已启用且配置了 binding key 后，才对 pool 的端点跳过，否则报 FAIL。capability digest 不一致、缺少协议或必需的 feature、或者 Harness 缺少某个已配置 Workspace profile 所需的 lifecycle 时报 FAIL；Harness 运行的 Qwen Code 版本与 `manifest.json` 写明的不同，或者 Harness 没有说明版本时报 WARN。`server-port` 检查会像服务端一样实际绑定配置的服务端地址；Broker 不增加监听器或端口。刚停止的服务端留在 `TIME_WAIT` 的端口算作空闲；`workers` 行会对仍在 Runtime 状态目录中运行的 worker 给出警告，因此应先停止服务。服务运行期间请加上 `--online`：`server-port` 行改为检查该监听器；`workers` 行只报告已停止的服务端遗留的 worker，对持久模式的 Broker 则跳过，因为它会接管这些 worker。该命令不校验原生 Workspace storage 注册。
+`harness` 行检查 Harness 凭据文件、token、capability digest，以及拉取模式 Harness 所需的 Session Store 是否已启用且配置了 binding key；控制面不会在预检阶段主动连接 Harness，而是在 Harness 连上 work poll 时校验其契约与能力。`server-port` 检查会像服务端一样实际绑定配置的服务端地址；Broker 不增加监听器或端口。刚停止的服务端留在 `TIME_WAIT` 的端口算作空闲；`workers` 行会对仍在 Runtime 状态目录中运行的 worker 给出警告，因此应先停止服务。服务运行期间请加上 `--online`：`server-port` 行改为检查该监听器；`workers` 行只报告已停止的服务端遗留的 worker，对持久模式的 Broker 则跳过，因为它会接管这些 worker。该命令不校验原生 Workspace storage 注册。
 
 首次启动前数据库是空的：`database` 行报告 schema 尚未迁移，`capacity` 行报 WARN，提示它要读的表不存在。首次启动会建好这些表，之后两行都通过。
 
@@ -124,9 +126,9 @@ export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'
 export SPRING_DATASOURCE_USERNAME='qwen'
 export SPRING_DATASOURCE_PASSWORD='<private-password>'
 export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4170'
 export QWEN_MANAGED_AGENT_HARNESS_TOKEN='<private-random-token>'
 export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='sha256:<64-hex-digest>'
+export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='<base64-encoded-32-byte-key>'
 export QWEN_MANAGED_AGENT_WORKSPACE_CWD='/srv/qwen-workspace'
 
 bin/qwen-managed-agent-server
@@ -204,7 +206,7 @@ Hosted Harness 通过它自己的环境访问同一个 Broker，既不经命令�
 
 ### 维护命令
 
-`bin/qwen-managed-agent-admin <command> [arguments]` 通过 Spring Boot 的 `PropertiesLauncher`，从 server jar 运行各个离线维护入口——`storage-registration`、`workspace-recovery`、`workspace-migration`、`maintenance-recovery`、`operator-recovery`、`resolved-configuration` 和 `workspace-identity-reattest`。不带参数运行可列出所有命令；某条命令不带参数运行会打印它的用法。与 server 启动脚本一样，当 `config/application.yml` 存在且未设置 `SPRING_CONFIG_ADDITIONAL_LOCATION` 时，它会使用该文件。大多数需要连接数据库的命令使用各自的凭据，而不是 `server.env` 中的 `SPRING_DATASOURCE_*`：Workspace 相关命令读取 `W1_JDBC_URL`、`W1_JDBC_USER` 和 `W1_JDBC_PASSWORD`。有一个例外：`operator-recovery` 会启动服务端的 Spring 配置并使用其数据源，因此从环境变量和 `config/application.yml` 读取 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` 以及控制面的其他设置；运行它时需先载入 `server.env`。`resolved-configuration` 不连接数据库：它打印服务端配置在其运行环境中解析出的 Runtime 状态目录、认证模式和可信 actor 请求头，以及控制面、其健康端点和 Hosted Harness 的 URL；升级命令以同样的方式运行它来确定 Runtime 状态和这些 URL。每条命令都是一个离线流程，各有前提条件，写在相应的文档中；运行前请先满足这些条件。`workspace-identity-reattest` 用于整机重启改变数值设备号之后，升级未发生变化的 macOS 旧版存储登记：它需要原始与当前的 boot 身份，会围栏所有别名，并通过 Broker 停止证明退役原有 Runtime 绑定，运行前请先按包内 README 的 macOS 重启恢复流程操作。Hosted Shell 恢复流程以 `bin/qwen-managed-agent-admin operator-recovery` 为入口。
+`bin/qwen-managed-agent-admin <command> [arguments]` 通过 Spring Boot 的 `PropertiesLauncher`，从 server jar 运行各个离线维护入口——`storage-registration`、`workspace-recovery`、`workspace-migration`、`maintenance-recovery`、`operator-recovery`、`resolved-configuration` 和 `workspace-identity-reattest`。不带参数运行可列出所有命令；某条命令不带参数运行会打印它的用法。与 server 启动脚本一样，当 `config/application.yml` 存在且未设置 `SPRING_CONFIG_ADDITIONAL_LOCATION` 时，它会使用该文件。大多数需要连接数据库的命令使用各自的凭据，而不是 `server.env` 中的 `SPRING_DATASOURCE_*`：Workspace 相关命令读取 `W1_JDBC_URL`、`W1_JDBC_USER` 和 `W1_JDBC_PASSWORD`。有一个例外：`operator-recovery` 会启动服务端的 Spring 配置并使用其数据源，因此从环境变量和 `config/application.yml` 读取 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` 以及控制面的其他设置；运行它时需先载入 `server.env`。`resolved-configuration` 不连接数据库：它打印服务端配置在其运行环境中解析出的 Runtime 状态目录、认证模式和可信 actor 请求头，以及控制面及其健康端点的 URL；升级命令以同样的方式运行它来确定 Runtime 状态和这些 URL。每条命令都是一个离线流程，各有前提条件，写在相应的文档中；运行前请先满足这些条件。`workspace-identity-reattest` 用于整机重启改变数值设备号之后，升级未发生变化的 macOS 旧版存储登记：它需要原始与当前的 boot 身份，会围栏所有别名，并通过 Broker 停止证明退役原有 Runtime 绑定，运行前请先按包内 README 的 macOS 重启恢复流程操作。Hosted Shell 恢复流程以 `bin/qwen-managed-agent-admin operator-recovery` 为入口。
 
 ### 升级
 
@@ -233,7 +235,7 @@ bin/qwen-managed-agent-upgrade verify --tenant <tenant> --actor <id> --turn
   - `check` 和 `backup` 从服务端自己的配置中取得 Runtime 状态目录。它们按控制面 unit 运行服务端的方式运行新版本的服务端 jar：使用该 unit 的账号、工作目录和环境；`SPRING_CONFIG_ADDITIONAL_LOCATION` 未设置或为空时，与 launcher 一样默认使用 `config/application.yml`。该 jar 按服务端的方式准备 Spring 环境，因此所有配置文件、import 和 profile 都会生效，`SPRING_APPLICATION_JSON`、`JAVA_TOOL_OPTIONS` 中的系统属性和 relaxed binding 形式的名称也一样；相对路径的目录按 unit 的工作目录解析。它不启动任何组件，也不建立任何连接。如果无法解析配置，或者 unit 给 launcher 传了参数（`systemctl` 打印的参数无法准确还原），`backup` 会拒绝执行，直到用 `--runtime-state <目录>` 指明服务端实际使用的目录，或用 `--runtime-state none` 说明不保存 Runtime 状态。没有配置状态目录时（例如未开启工具路径的部署），`backup` 不归档 Runtime 状态，并明确说明。
 - `install --backup <目录>` 拒绝其他版本的备份、内容有变化的备份文件、控制面在备份之后又启动过的备份，以及所导出的数据库与 unit 的 `SPRING_DATASOURCE_URL` 不同的备份。它把新版本复制到 `<分发路径>-releases/<version>`，例如 `/opt/qwen-managed-agent-releases/<version>`（用 `--releases` 指定其他目录，并在每个阶段都传同一个），把已安装版本 `config/` 中的运维文件连同属主和权限复制过去，再用一次 rename 把分发路径指向新版本。副本中属于版本自身的文件（即 `SHA256SUMS` 列出的文件）会设为所有账号可读，所以即使解压时用了严格的 umask，服务账号也能运行该版本。第一次运行会把已安装的目录移到 `<releases>/<旧版本>`，并在原位置放一个链接，因此 unit 中的路径不变。旧版本保留在原处。已存在的 `<releases>/<version>`（例如直接解压到那里的发行包）只有在其 `SHA256SUMS` 与新分发产物相同、且文件与之相符时才会被使用，其中列出的文件同样会设为所有账号可读；复制失败时会删除复制出的内容。如果第一次运行在两次 rename 之间崩溃，分发路径会缺失，旁边留下 `<分发路径>.upgrade-<后缀>`；此后每个阶段都会给出完成安装所需的 `mv -T` 命令。在其他步骤被杀掉的 install，可能在版本目录里留下部分副本 `.<version>.partial-<后缀>`，在分发路径旁留下 `<分发路径>.upgrade-<后缀>` 链接，或在新版本的 `config/` 里留下运维文件的 `.tmp-<后缀>` 副本；`layout` 行会列出它们，下一次 `install` 会删除它们。后缀是 `install` 生成的 8 位十六进制数，因此运维自己的 `<分发路径>.upgrade-backup` 之类不会被删除。版本安装完成后再次运行（例如会话中断后），`install` 会说明已经安装并提示运行 `start`。
 - `install` 之前，以及 Harness 的 Broker 配置仍需按下文第 5 步修改时，`start` 会拒绝执行。它先启动 Harness（如果之前某次 `start` 留下了正在运行的 Harness，则重启它，以读入此后修改过的内容），再以服务账号、按 unit 的环境运行 `bin/qwen-managed-agent-server --check`，通过后才启动控制面，并等待 actuator 报告健康（`--timeout`，默认 300 秒；单次探测最多等待 5 秒）。Flyway 在这次启动中迁移 schema。控制面在健康之前退出时会被停止并报告，即使 systemd 的 `Restart=on-failure` 再次运行它就能起来也是如此：迁移 schema 的这次启动中出现了退出，应先查看日志，再重新运行 `start`；超时仍未健康时控制面保持运行，请查看其日志，然后运行 `verify`，或先 `stop` 再重新 `start`。
-  - `start` 和 `verify` 以同样的方式确定 Harness、控制面及其健康端点的位置，因此在 `server.env` 看不到的地方设置的端口或地址也会生效：配置文件、命令行或 `SPRING_APPLICATION_JSON`。Harness 的位置由 `qwen.managed-agent.harness.base-url` 决定。控制面的位置由 `server.port`、`server.address` 和 `server.ssl` 决定，通配地址经回环接口访问；健康端点遵循 Spring Boot 的 management 设置：单独设置的 `management.server.port` 会把它移到该端口，绑定 `management.server.address`，并位于 `management.server.base-path` 之下。`--server-url <url>` 可改为指定控制面的地址，例如位于代理之后，此时健康端点为 `<url>/actuator/health`。每个阶段只检查自己会拨号的 URL：两个阶段都会探测健康端点，auth mode 为 `open`、且给了 `--actor` 时服务端配置了可信 actor header，`verify --tenant` 还会读取 API。端口为 0 或负数时没有可等待的 URL，因此该阶段会拒绝执行，直到用 `--server-url` 指定一个；`fetch` 拒绝拨号的 URL 同样会被拒绝：带 zone 的 IPv6 链路本地地址、Fetch 标准屏蔽的端口（例如 6000），以及不以 `http://` 或 `https://` 开头、带用户名或密码（拒绝提示中最后一个 `@` 之前显示为 `***`）、带 query 或 fragment（拼接在后面的路径会落进去）、或带有其他 `@`（可能是以数字开头的密码的剩余部分；路径中的 `@` 请写作 `%40`）的 `--server-url`，`check` 也以同样方式判定 `--server-url`；同理，`start` 也会拒绝不是 `http` 或 `https` 的 Harness URL；Harness 已启用时，还会拒绝服务端 Harness 连接器不接受的取值，即不是带主机名的 `http` 或 `https` URL，或带凭据、query 或 fragment 的 URL；判定方式与服务端用 `java.net.URI` 读取时一致，所以带下划线的主机名同样会被拒绝；无法解析配置时，`start` 只接受朴素的 `http` 或 `https` URL：主机要让 `java.net.URI` 和 `fetch` 读出同一个结果，端口不超过五位数字，路径只含 URI 字符，其余交给 preflight 判定。健康端点没有报告 UP 时，`start` 和 `verify` 会给出它最后一次的应答；证书不受本机信任时，运行命令时用 `NODE_EXTRA_CA_CERTS` 指向其 CA。无法解析配置，或者 unit 给 launcher 传了参数时，它们使用 `server.env` 中给出的 URL，并打印一行说明。
+  - `start` 和 `verify` 以同样的方式确定控制面及其健康端点的位置，因此在 `server.env` 看不到的地方设置的端口或地址也会生效：配置文件、命令行或 `SPRING_APPLICATION_JSON`。控制面的位置由 `server.port`、`server.address` 和 `server.ssl` 决定，通配地址经回环接口访问；健康端点遵循 Spring Boot 的 management 设置：单独设置的 `management.server.port` 会把它移到该端口，绑定 `management.server.address`，并位于 `management.server.base-path` 之下。`--server-url <url>` 可改为指定控制面的地址，例如位于代理之后，此时健康端点为 `<url>/actuator/health`。每个阶段只检查自己会拨号的 URL：两个阶段都会探测健康端点，auth mode 为 `open`、且给了 `--actor` 时服务端配置了可信 actor header，`verify --tenant` 还会读取 API。端口为 0 或负数时没有可等待的 URL，因此该阶段会拒绝执行，直到用 `--server-url` 指定一个；`fetch` 拒绝拨号的 URL 同样会被拒绝：带 zone 的 IPv6 链路本地地址、Fetch 标准屏蔽的端口（例如 6000），以及不以 `http://` 或 `https://` 开头、带用户名或密码（拒绝提示中最后一个 `@` 之前显示为 `***`）、带 query 或 fragment（拼接在后面的路径会落进去）、或带有其他 `@`（可能是以数字开头的密码的剩余部分；路径中的 `@` 请写作 `%40`）的 `--server-url`，`check` 也以同样方式判定 `--server-url`。健康端点没有报告 UP 时，`start` 和 `verify` 会给出它最后一次的应答；证书不受本机信任时，运行命令时用 `NODE_EXTRA_CA_CERTS` 指向其 CA。无法解析配置，或者 unit 给 launcher 传了参数时，它们使用 `server.env` 中给出的 URL，并打印一行说明。
 - `verify` 运行 `--check --online` 并探测 actuator，最多等待 `--timeout`（默认 300 秒）。开放认证下，`--tenant <id>` 会读取最近一个可见的 Session 及其 Item。使用 `--turn` 时，必须提供 `--actor <id>`，且服务端须配置 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER`。命令会创建 Session、调用模型并等待 Turn 终结事件，遇到 `5xx` 或连接中断时继续轮询。未提供 actor 时，只能看到存量共享的无绑定 Session。签名认证下，API 检查显示 `SKIP`，预检和健康检查照常执行。请通过入口执行签名 Turn 验证。
 
 该命令只启动和停止 unit，不会停止入口流量、安装 Qwen Code、修改环境文件或 unit 文件，也不会删除任何版本。`check` 提示 unit 模板有变化时，请在 `start` 之前把变化同步到已安装的 unit，并执行 `systemctl daemon-reload`。

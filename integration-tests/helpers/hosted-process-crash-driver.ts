@@ -12,8 +12,12 @@ import { lstat, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
-import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
-import { relayedHeaders, relayUpstream } from './hosted-relay-headers.js';
+import {
+  HOSTED_TOKEN,
+  HostedHarnessProcess,
+  waitUntil,
+} from './hosted-harness-process.js';
+import { relayUpstream } from './hosted-relay-headers.js';
 import { isLegitimateMountRelease } from './hosted-mount-release.js';
 
 const configPath = process.argv[2];
@@ -35,7 +39,7 @@ type Transaction = {
 };
 const report = {
   fault: config.fault,
-  promptId: randomUUID(),
+  promptId: randomUUID() as string,
   executionCallId: '',
   idempotencyKey: '',
   modelCalls: 0,
@@ -64,12 +68,22 @@ await writeFile(proof, 'x');
 let cli = new HostedHarnessProcess();
 let clientId = '';
 let restoring = false;
+let evictedHeartbeat = false;
 let injected = false;
 let serviceKilled = false;
 let proxyFailure: unknown;
 let originalCancel:
   | { path: string; headers: Record<string, string>; body: Buffer<ArrayBuffer> }
   | undefined;
+const pendingWork = new Map<
+  string,
+  {
+    method: string;
+    path: string;
+    postFailureLoadIndex?: number;
+    postFailureCancellationLoad: boolean;
+  }
+>();
 let releaseFollowupModel!: () => void;
 const followupModel = new Promise<void>((resolve) => {
   releaseFollowupModel = resolve;
@@ -122,149 +136,249 @@ async function enteredTool() {
 
 const proxy = createServer(async (req, res) => {
   try {
+    const work = req.url!.startsWith('/internal/managed-harness-work/v1/');
     const store = req.url!.startsWith('/internal/managed-session-store/');
-    const url = new URL(req.url!, store ? config.storeUrl : config.brokerUrl);
+    const url = new URL(
+      req.url!,
+      work || store ? config.storeUrl : config.brokerUrl,
+    );
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks);
     const fields = body.length
       ? JSON.parse(body.toString())
       : Object.fromEntries(url.searchParams);
-    if (
-      settlement &&
-      !store &&
-      !req.url!.startsWith('/internal/runtime-broker/')
-    ) {
-      const target = new URL(req.url!, cli.baseUrl);
-      if (
-        req.method === 'GET' &&
-        target.pathname.endsWith('/events') &&
-        !injected
-      ) {
-        await enteredTool();
-        injected = true;
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'fixture_event_stream_rejected' }));
-        return;
-      }
+    if (settlement && work) {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers))
+        if (value && !['host', 'connection', 'content-length'].includes(name))
+          headers.set(name, Array.isArray(value) ? value.join(',') : value);
+      let outgoingBody: Buffer = body;
       if (
         req.method === 'POST' &&
-        target.pathname === `/session/${config.sessionId}/prompt`
+        url.pathname.startsWith(
+          '/internal/managed-harness-work/v1/requests/',
+        ) &&
+        url.pathname.endsWith(':reply')
       ) {
-        report.promptSubmissions++;
-        if (!injected) report.promptId = fields.promptId;
-      }
-      if (
-        injected &&
-        req.method === 'POST' &&
-        target.pathname ===
-          `/session/${config.sessionId}/managed-runtime/continue`
-      )
-        report.continuationsAfterFailure++;
-      let postFailureLoadIndex: number | undefined;
-      let postFailureCancellationLoad = false;
-      if (injected && target.pathname.endsWith('/load')) {
-        const cancellationOnly =
-          fields.cancellationTakeover === true &&
-          fields.passiveManagedRuntimeRecovery === true &&
-          typeof fields.cancellationPromptId === 'string' &&
-          fields.cancellationPromptId === report.promptId &&
-          fields.recoveryCleanupPromptId === undefined;
-        // Cleanup does not carry the client prompt id, and both cleanup
-        // branches return before any resume, so a targeted cleanup load is
-        // non-resuming whatever prompt it names.
-        const cleanupOnly =
-          typeof fields.recoveryCleanupPromptId === 'string' &&
-          fields.cancellationTakeover !== true &&
-          fields.passiveManagedRuntimeRecovery !== true &&
-          fields.cancellationPromptId === undefined;
-        const nonDriving =
-          fields.driveRuntimeRecovery !== true &&
-          fields.mcpManagementOnly !== true &&
-          fields.lifecycleAuthority === undefined;
-        postFailureLoadIndex = report.postFailureLoads.length;
-        report.postFailureLoads.push(
-          nonDriving && (cancellationOnly || cleanupOnly),
+        const requestId = decodeURIComponent(
+          url.pathname.slice(
+            '/internal/managed-harness-work/v1/requests/'.length,
+            -':reply'.length,
+          ),
         );
-        postFailureCancellationLoad = nonDriving && cancellationOnly;
-        report.postFailureLoadOrigins.push(
-          [
-            `takeover=${fields.cancellationTakeover === true}`,
-            `passive=${fields.passiveManagedRuntimeRecovery === true}`,
-            `drive=${fields.driveRuntimeRecovery === true}`,
-            `mcpOnly=${fields.mcpManagementOnly === true}`,
-            `promptId=${typeof fields.cancellationPromptId === 'string'}`,
-            `promptMatches=${fields.cancellationPromptId === report.promptId}`,
-            `cleanup=${typeof fields.recoveryCleanupPromptId === 'string'}`,
-            `cleanupMatches=${fields.recoveryCleanupPromptId === report.promptId}`,
-            `lifecycle=${fields.lifecycleAuthority !== undefined}`,
-          ].join(' '),
-        );
+        const meta = pendingWork.get(requestId);
+        pendingWork.delete(requestId);
+        const reply = fields as {
+          status: number;
+          headers: Record<string, string>;
+          body: string | null;
+        };
+        if (meta) {
+          if (
+            (meta.path === '/session' ||
+              meta.path === `/session/${config.sessionId}/load`) &&
+            reply.status >= 200 &&
+            reply.status < 300 &&
+            reply.body
+          ) {
+            clientId = JSON.parse(
+              Buffer.from(reply.body, 'base64').toString(),
+            ).clientId;
+          }
+          if (meta.postFailureLoadIndex !== undefined) {
+            report.postFailureLoadOrigins[meta.postFailureLoadIndex] +=
+              ` status=${reply.status}`;
+            if (
+              meta.postFailureCancellationLoad &&
+              reply.status >= 200 &&
+              reply.status < 300
+            )
+              report.postFailureCancellationLoads++;
+          }
+          if (
+            !evictedHeartbeat &&
+            meta.method === 'POST' &&
+            meta.path === `/session/${config.sessionId}/heartbeat` &&
+            existsSync(`${proof}.read-entered`)
+          ) {
+            await enteredTool();
+            evictedHeartbeat = true;
+            outgoingBody = Buffer.from(
+              JSON.stringify({
+                ...reply,
+                status: 404,
+                headers: { 'content-type': 'application/json' },
+                body: Buffer.from(
+                  JSON.stringify({
+                    code: 'hosted_session_not_found',
+                    error: 'hosted_session_not_found',
+                  }),
+                ).toString('base64'),
+              }),
+            );
+          } else if (
+            evictedHeartbeat &&
+            !injected &&
+            meta.method === 'POST' &&
+            meta.path === `/session/${config.sessionId}/load`
+          ) {
+            injected = true;
+            outgoingBody = Buffer.from(
+              JSON.stringify({
+                ...reply,
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+                body: Buffer.from(
+                  JSON.stringify({
+                    code: 'fixture_load_rejected',
+                    error: 'fixture_load_rejected',
+                  }),
+                ).toString('base64'),
+              }),
+            );
+          } else if (
+            meta.method === 'POST' &&
+            meta.path.endsWith('/cancel') &&
+            reply.status >= 200 &&
+            reply.status < 300
+          ) {
+            report.cancelAdmissions++;
+            if (report.cancelAdmissions === 1) {
+              assert.equal(
+                (await json(`/session/${config.sessionId}/status`))
+                  .hasActivePrompt,
+                true,
+              );
+              serviceKilled = true;
+              const signal = await control('recovery-settlement');
+              report.signalEvidence.push({ process: 'spring', ...signal });
+              assert.notEqual(signal.pid, signal.newPid);
+              res.writeHead(503);
+              res.end();
+              return;
+            }
+          }
+        }
       }
-      const headers = Object.fromEntries(
-        Object.entries(req.headers)
-          .filter(
-            ([key]) => !['host', 'content-length', 'connection'].includes(key),
-          )
-          .map(([key, value]) => [
-            key,
-            Array.isArray(value) ? value.join(',') : value!,
-          ]),
-      );
-      if (
-        req.method === 'POST' &&
-        target.pathname === `/session/${config.sessionId}/cancel` &&
-        !originalCancel
-      ) {
-        originalCancel = { path: target.pathname, headers, body };
-        report.originalCancelBody = body.toString();
-      }
-      const upstream = await fetch(target, {
+      const upstream = await fetch(url, {
         method: req.method,
         headers,
-        ...(body.length ? { body } : {}),
+        ...(outgoingBody.length ? { body: outgoingBody } : {}),
+        signal: AbortSignal.timeout(40_000),
       });
-      if (postFailureLoadIndex !== undefined) {
-        report.postFailureLoadOrigins[postFailureLoadIndex] +=
-          ` status=${upstream.status}`;
-        if (postFailureCancellationLoad && upstream.ok)
-          report.postFailureCancellationLoads++;
-      }
-      if (target.pathname.endsWith('/events') && upstream.body) {
-        res.writeHead(upstream.status, relayedHeaders(upstream.headers));
-        const reader = upstream.body.getReader();
-        res.once('close', () => {
-          void reader.cancel().catch(() => {});
-        });
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          res.write(next.value);
-        }
-        res.end();
-        return;
-      }
       const bytes = Buffer.from(await upstream.arrayBuffer());
       if (
-        (target.pathname === '/session' ||
-          target.pathname === `/session/${config.sessionId}/load`) &&
-        upstream.ok
-      )
-        clientId = JSON.parse(bytes.toString()).clientId;
-      if (target.pathname.endsWith('/cancel') && upstream.ok) {
-        report.cancelAdmissions++;
-        if (report.cancelAdmissions === 1) {
-          assert.equal(
-            (await json(`/session/${config.sessionId}/status`)).hasActivePrompt,
-            true,
-          );
-          serviceKilled = true;
-          const signal = await control('recovery-settlement');
-          report.signalEvidence.push({ process: 'spring', ...signal });
-          assert.notEqual(signal.pid, signal.newPid);
+        req.method === 'POST' &&
+        url.pathname === '/internal/managed-harness-work/v1/poll' &&
+        upstream.status === 200 &&
+        bytes.length > 0
+      ) {
+        const pollPayload = JSON.parse(bytes.toString()) as {
+          requests?: Array<{
+            requestId: string;
+            method: string;
+            path: string;
+            headers: Record<string, string>;
+            body: string | null;
+          }>;
+        };
+        for (const item of pollPayload.requests ?? []) {
+          const itemBody = item.body
+            ? Buffer.from(item.body, 'base64')
+            : Buffer.alloc(0);
+          const itemFields = itemBody.length
+            ? (JSON.parse(itemBody.toString()) as Record<string, unknown>)
+            : {};
+          if (
+            item.method === 'POST' &&
+            item.path === `/session/${config.sessionId}/prompt`
+          ) {
+            report.promptSubmissions++;
+            if (!injected) report.promptId = String(itemFields.promptId ?? '');
+          }
+          if (
+            injected &&
+            item.method === 'POST' &&
+            item.path ===
+              `/session/${config.sessionId}/managed-runtime/continue`
+          )
+            report.continuationsAfterFailure++;
+          let postFailureLoadIndex: number | undefined;
+          let postFailureCancellationLoad = false;
+          if (injected && item.path.endsWith('/load')) {
+            const cancellationOnly =
+              itemFields.cancellationTakeover === true &&
+              itemFields.passiveManagedRuntimeRecovery === true &&
+              typeof itemFields.cancellationPromptId === 'string' &&
+              itemFields.cancellationPromptId === report.promptId &&
+              itemFields.recoveryCleanupPromptId === undefined;
+            // Cleanup does not carry the client prompt id, and both cleanup
+            // branches return before any resume, so a targeted cleanup load is
+            // non-resuming whatever prompt it names.
+            const cleanupOnly =
+              typeof itemFields.recoveryCleanupPromptId === 'string' &&
+              itemFields.cancellationTakeover !== true &&
+              itemFields.passiveManagedRuntimeRecovery !== true &&
+              itemFields.cancellationPromptId === undefined;
+            const nonDriving =
+              itemFields.driveRuntimeRecovery !== true &&
+              itemFields.mcpManagementOnly !== true &&
+              itemFields.lifecycleAuthority === undefined;
+            postFailureLoadIndex = report.postFailureLoads.length;
+            report.postFailureLoads.push(
+              nonDriving && (cancellationOnly || cleanupOnly),
+            );
+            postFailureCancellationLoad = nonDriving && cancellationOnly;
+            report.postFailureLoadOrigins.push(
+              [
+                `takeover=${itemFields.cancellationTakeover === true}`,
+                `passive=${itemFields.passiveManagedRuntimeRecovery === true}`,
+                `drive=${itemFields.driveRuntimeRecovery === true}`,
+                `mcpOnly=${itemFields.mcpManagementOnly === true}`,
+                `promptId=${typeof itemFields.cancellationPromptId === 'string'}`,
+                `promptMatches=${itemFields.cancellationPromptId === report.promptId}`,
+                `cleanup=${typeof itemFields.recoveryCleanupPromptId === 'string'}`,
+                `cleanupMatches=${itemFields.recoveryCleanupPromptId === report.promptId}`,
+                `lifecycle=${itemFields.lifecycleAuthority !== undefined}`,
+              ].join(' '),
+            );
+          }
+          if (
+            item.method === 'POST' &&
+            item.path === `/session/${config.sessionId}/cancel` &&
+            !originalCancel
+          ) {
+            originalCancel = {
+              path: item.path,
+              headers: {
+                ...item.headers,
+                authorization: `Bearer ${HOSTED_TOKEN}`,
+              },
+              body: itemBody,
+            };
+            report.originalCancelBody = itemBody.toString();
+          }
+          pendingWork.set(item.requestId, {
+            method: item.method,
+            path: item.path,
+            postFailureLoadIndex,
+            postFailureCancellationLoad,
+          });
         }
       }
       relayUpstream(res, upstream, bytes);
+      return;
+    }
+    if (
+      settlement &&
+      store &&
+      evictedHeartbeat &&
+      !injected &&
+      url.pathname.endsWith('/events:ingest')
+    ) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'fixture_ingest_paused' } }));
       return;
     }
     const commit = store && url.pathname.endsWith('/transactions:commit');
@@ -380,6 +494,18 @@ const proxy = createServer(async (req, res) => {
         assert(
           isLegitimateMountRelease(upstream.status, responseJson.code),
           `${upstream.status} ${url}: ${bytes}`,
+        );
+      } else if (
+        upstream.status === 409 &&
+        store &&
+        settlement &&
+        evictedHeartbeat &&
+        url.pathname.endsWith('/events:ingest')
+      ) {
+        assert.equal(
+          responseJson?.error?.code,
+          'managed_event_ingest_not_owner',
+          `${url}: ${bytes}`,
         );
       } else if (upstream.status === 409) {
         assert(
@@ -508,6 +634,14 @@ async function start() {
       '--managed-runtime-broker-token',
       'hosted-tools-broker-token',
     ],
+    ...(settlement
+      ? {
+          env: {
+            QWEN_HOSTED_HARNESS_INSTANCE_ID: 'harness-1',
+            QWEN_MANAGED_HARNESS_WORK_URL: proxyUrl,
+          },
+        }
+      : {}),
   });
   await writeFile(path.join(cli.root, 'proof.txt'), 'decoy');
 }
@@ -717,6 +851,21 @@ async function runRecoverySettlement() {
     assert.equal(response.status, expected, `${route}: ${text}`);
     return text ? JSON.parse(text) : {};
   }
+  async function awaitHealth() {
+    await waitUntil(async () => {
+      if (proxyFailure) throw proxyFailure;
+      try {
+        const response = await fetch(`${config.storeUrl}/actuator/health`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        await response.arrayBuffer();
+        return response.status === 200;
+      } catch {
+        return false;
+      }
+    }, 30_000);
+  }
+  await awaitHealth();
   const route = `/v1/agents/sessions/${config.sessionId}`;
   const turn = await api(
     `${route}/events`,
@@ -730,6 +879,7 @@ async function runRecoverySettlement() {
     if (proxyFailure) throw proxyFailure;
     return report.signalEvidence.length === 1;
   }, 60_000);
+  await awaitHealth();
   await api(`${route}/recovery/recheck`, { turnId: turn.turn_id }, 202);
   await waitUntil(() => report.cancelAdmissions >= 2, 30_000);
   assert.equal(
