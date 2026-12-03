@@ -5156,8 +5156,16 @@ describe('ShellTool', () => {
         // liveness heuristic became "empty file = dead process", wrong for
         // block-buffering children (Python/ML jobs) whose file stays at 0
         // bytes, which led to duplicate relaunches of running processes.
-        const result = await runBg('python train.py');
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          runBg('python train.py'),
+        );
         const text = String(result.llmContent);
+        const task = registeredEntry();
+        expect(result.projectCodeModeShell?.(text)).toMatchObject({
+          task_id: task.shellId,
+          output_file: task.outputPath,
+          status_file: task.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(text).toContain('status file: ');
         expect(text).toMatch(/status file: .*shell-bg_[0-9a-f]+\.status/);
         expectText(text, [
@@ -5710,8 +5718,8 @@ describe('ShellTool', () => {
       });
 
       it('registers a bg_xxx entry on `result.promoted: true` and returns promote-flavored ToolResult', async () => {
-        const promise = build('tail -f /tmp/never.log').execute(
-          mockAbortSignal,
+        const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+          build('tail -f /tmp/never.log').execute(mockAbortSignal),
         );
         // Service signals promote: snapshot ready, child still alive.
         resolveShellExecution({
@@ -5727,6 +5735,13 @@ describe('ShellTool', () => {
         // Entry registered with the spawn pid + promote AbortController.
         expect(registry.register).toHaveBeenCalledTimes(1);
         const entry = registeredEntry();
+        expect(
+          result.projectCodeModeShell?.(String(result.llmContent)),
+        ).toMatchObject({
+          task_id: entry.shellId,
+          output_file: entry.outputPath,
+          status_file: entry.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(entry.command).toBe('tail -f /tmp/never.log');
         expect(entry.cwd).toBe('/test/dir');
         expect(entry.status).toBe('running');

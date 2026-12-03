@@ -155,9 +155,9 @@ function getShellOutputThreshold(config: Config): number {
  * launch paths (`executeBackground` and the foreground→background
  * promote), so the two copies cannot drift (#7626).
  */
-function statusFileGuidance(outputPath: string): string {
+function statusFileGuidance(statusPath: string): string {
   return (
-    `status file: ${statusFilePathFor(outputPath)}\n` +
+    `status file: ${statusPath}\n` +
     `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). ` +
     `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
   );
@@ -5429,7 +5429,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const statusLine = postPromoteSettleObserved
       ? `Status: ${postPromoteFinalStatus ?? 'settled'}. PID: ${result.pid ?? '(unknown)'}.`
       : `Status: running. PID: ${result.pid ?? '(unknown)'}.`;
-    const statusFileLine = statusFileGuidance(outputPath);
+    const statusPath = statusFilePathFor(outputPath);
     const inspectLine = `To inspect: \`/tasks\` (text), the Background tasks dialog (↓ + Enter on the footer pill), or \`Read\` the output file directly.`;
     const stopLine = postPromoteSettleObserved
       ? `Process has already exited; no \`task_stop\` needed (the entry is observable in \`/tasks\` for inspection).`
@@ -5440,7 +5440,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : `Foreground command "${commandToExecute}" promoted to background as ${shellId}.`,
       statusLine,
       `Output snapshot at promote time saved to: ${outputPath}`,
-      statusFileLine,
+      statusFileGuidance(statusPath),
       inspectLine,
       stopLine,
     ].join('\n');
@@ -5455,6 +5455,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         projectCodeModeShell: shellReceipt(llmContent, '', {
           task_id: shellId,
           output_file: outputPath,
+          status_file: statusPath,
           notices: [llmContent],
         }),
       }),
@@ -5699,13 +5700,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
       },
     );
 
+    const statusPath = statusFilePathFor(outputPath);
     const pidLine = pid !== undefined ? `pid: ${pid}\n` : '';
     const llmContent =
       `Background shell started.\n` +
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      `${statusFileGuidance(outputPath)}\n` +
+      `${statusFileGuidance(statusPath)}\n` +
       `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
     return {
       llmContent,
@@ -5713,6 +5715,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         projectCodeModeShell: shellReceipt(llmContent, '', {
           task_id: shellId,
           output_file: outputPath,
+          status_file: statusPath,
           notices: [llmContent],
         }),
       }),

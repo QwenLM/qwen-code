@@ -30,6 +30,10 @@ import {
 } from './protocol.js';
 import {
   getCodeModeResultProjection,
+  codeModeFields,
+  shellReceipt,
+  runWithCodeModeFields,
+  getCurrentToolCallSource,
   type ToolCallRuntimeContext,
 } from './tool-call-runtime.js';
 
@@ -224,6 +228,8 @@ describe('CodeModeOnly exposure', () => {
       run_shell_command: 'exit_code?: number',
       grep_search: 'matches: Array<',
       list_directory: 'entries: Array<',
+      read_file: 'nextOffset?: number',
+      get_goal: 'active?: boolean',
     };
     expect(bindings.map(({ name }) => name)).toEqual(
       expect.arrayContaining([
@@ -238,7 +244,9 @@ describe('CodeModeOnly exposure', () => {
       const signature = describeCodeModeBinding(binding);
       expect(eager).toContain(signature);
       expect(signature).toContain(
-        nativeFields[binding.name] ?? 'Promise<CodeModeToolResult>;',
+        nativeFields[binding.name] ??
+          binding.codeModeResultSignature ??
+          'Promise<CodeModeToolResult>;',
       );
       expect(declared).not.toContain(binding.name);
     }
@@ -353,6 +361,46 @@ describe('CodeModeOnly exposure', () => {
       codeModeData: { structuredContent: { total: 2 } },
     })!;
     expect(mcp('Summary')).toEqual({ output: 'Summary', truncated: true });
+    const background = shellReceipt('Task started with private paths', '', {
+      task_id: 'task1',
+      output_file: '/out',
+      status_file: '/status',
+    });
+    expect(background('Replaced')).toEqual({
+      output: '',
+      truncated: true,
+      notices: ['Replaced'],
+    });
+  });
+
+  it('only attaches producer fields to a complete public text receipt within the shared budget', () => {
+    const build = vi.fn(() => ({ sourceId: 'r1' }));
+    expect(codeModeFields(build)).toEqual({});
+    expect(build).not.toHaveBeenCalled();
+    const data = runWithCodeModeFields(() => {
+      expect(getCurrentToolCallSource()).toBeUndefined();
+      return codeModeFields(build);
+    });
+    const project = getCodeModeResultProjection({
+      llmContent: [
+        { text: 'public' },
+        { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+        { text: 'receipt' },
+      ],
+      returnDisplay: 'private UI',
+      ...data,
+    })!;
+    expect(project('public\nreceipt\npost-hook notice')).toEqual({
+      sourceId: 'r1',
+      output: 'public\nreceipt\npost-hook notice',
+    });
+    for (const output of [
+      'public',
+      'rewritten',
+      'public\nreceipt' + 'a'.repeat(100_000),
+    ]) {
+      expect(project(output)).toEqual({ output, truncated: true });
+    }
   });
 
   it('keeps Direct declarations unchanged', () => {

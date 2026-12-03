@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  runWithCodeModeFields,
+  getCodeModeResultProjection,
+} from '../code-mode/tool-call-runtime.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { ToolDisplayNames, ToolNames } from '../tools/tool-names.js';
@@ -353,24 +357,31 @@ describe('GetGoalTool', () => {
   });
 
   it('keeps the objective and the evidence checkpoint behind the permit', async () => {
-    const result = await readStopped({
-      revision: 1,
-      objective: 'SECRET_OBJECTIVE',
-      status: 'complete',
-      turnCount: 2,
-      activeTimeMs: 10,
-      evidenceCheckpoint: {
-        checkpointId: 'checkpoint-1',
-        createdAt: 2,
-        claims: [
-          {
-            id: 'checkpoint-1:1',
-            proofKind: 'delivered_output' as const,
-            claim: 'SECRET_CLAIM',
-            sourceRefs: ['record-1'],
-          },
-        ],
-      },
+    const result = await runWithCodeModeFields(() =>
+      readStopped({
+        revision: 1,
+        objective: 'SECRET_OBJECTIVE',
+        status: 'complete',
+        turnCount: 2,
+        activeTimeMs: 10,
+        evidenceCheckpoint: {
+          checkpointId: 'checkpoint-1',
+          createdAt: 2,
+          claims: [
+            {
+              id: 'checkpoint-1:1',
+              proofKind: 'delivered_output' as const,
+              claim: 'SECRET_CLAIM',
+              sourceRefs: ['record-1'],
+            },
+          ],
+        },
+      }),
+    );
+    const output = String(result.llmContent);
+    expect(getCodeModeResultProjection(result)?.(output)).toEqual({
+      ...JSON.parse(output),
+      output,
     });
 
     expect(String(result.llmContent)).not.toContain('SECRET_OBJECTIVE');

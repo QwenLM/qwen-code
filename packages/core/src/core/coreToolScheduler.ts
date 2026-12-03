@@ -7900,7 +7900,10 @@ export class CoreToolScheduler {
           });
           if (cancelIfFinished()) return;
         }
-        const project = getCodeModeResultProjection(toolResult);
+        const project =
+          scheduledCall.request.source === 'code_mode'
+            ? getCodeModeResultProjection(toolResult)
+            : undefined;
         const successResponse: CoreToolCallResponseInfo = {
           ...(project && { projectCodeModeResult: project }),
           callId,
