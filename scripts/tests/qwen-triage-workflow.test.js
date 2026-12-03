@@ -5813,9 +5813,27 @@ describe('qwen-triage verify hardening', () => {
         .ok,
     ).toBe(false);
 
-    // Captures in a referenced footnote are placed; captures only in an
-    // unreferenced footnote (hidden by GitHub) stay unplaced so the bottom
-    // gallery still surfaces them.
+    // Review #7366138793 (1): a footnote whose first line is a non-paragraph
+    // block (ATX heading, thematic break, closed fence, or HTML block) must not
+    // absorb a following unindented line into the footnote body.
+    for (const [fname, fsrc] of [
+      ['heading-then-fail', '[^env]: # Environment\nBuild: FAIL\n'],
+      ['hr-then-fail', '[^env]: ---\nBuild: FAIL\n'],
+      [
+        'fence-then-fail',
+        '[^env]: ```bash\n    echo hi\n    ```\nBuild: FAIL\n',
+      ],
+      ['html-then-fail', '[^env]: <div>x</div>\nBuild: FAIL\n'],
+    ]) {
+      const fr = sanitizeVerifyReport(fsrc, '');
+      expect(fr.ok, fname).toBe(true);
+      expect(fr.output, fname).toMatch(/\n\nBuild: FAIL\n$/);
+      expect(fr.output, fname).not.toContain('    Build: FAIL');
+    }
+
+    // Review #7366138793 (2): footnote image visibility follows GitHub
+    // cmark-gfm semantics — first-definition-wins for duplicates, case-folded
+    // label matching, and transitive reachability through visible footnotes.
     expect(
       sanitizeVerifyReport(
         'See[^img].\n\n[^img]: ![cap](evidence/ui.png)\n',
@@ -5828,6 +5846,55 @@ describe('qwen-triage verify hardening', () => {
         manifest,
       ).placed,
     ).toEqual([]);
+    expect(
+      sanitizeVerifyReport(
+        'See[^test].\n\n[^test]: plain text\n\n[^test]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual([]);
+    expect(
+      sanitizeVerifyReport(
+        'See[^test].\n\n[^test]: ![cap](evidence/ui.png)\n\n[^test]: plain text\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'See[^TEST].\n\n[^test]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'See[^a].\n\n[^a]: Check[^b].\n\n[^b]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'See[^a].\n\n[^a]: Check[^b].\n\n[^b]: Back[^a] and ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'See[^a].\n\n[^a]: plain\n\n[^a]: Check[^b].\n\n[^b]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual([]);
+
+    // Review #7366138793 (3): single-word footnotes defined inside list items
+    // or blockquotes stay footnotes instead of turning into `[^r](Linux)`.
+    for (const [lname, lsrc] of [
+      ['list-loose', '- Check[^r]\n\n  [^r]: Linux\n'],
+      ['list-tight', '- Check[^r]\n  [^r]: Linux\n'],
+      ['blockquote', '> Check[^r]\n>\n> [^r]: Linux\n'],
+    ]) {
+      const lr = sanitizeVerifyReport(lsrc, '');
+      expect(lr.ok, lname).toBe(true);
+      expect(lr.output, lname).toContain('[^r]: Linux');
+      expect(lr.output, lname).not.toContain('[^r](Linux)');
+    }
 
     const escRef = sanitizeVerifyReport(
       '\\[a]: https://evil.com\n\n\\[^run]: https://evil.com\n',

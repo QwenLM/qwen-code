@@ -10,13 +10,55 @@ import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
 const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~:;&"]+$/;
 const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
+const FOOTNOTE_NON_LAZY_LEAF_RE =
+  /^(?:#{1,6}(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\?|<![A-Z]|<!\[CDATA\[|<\/?[A-Za-z])/i;
+const FOOTNOTE_LAZY_INTERRUPT_RE =
+  /^(?:```|~~~|#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\/?[A-Za-z])/i;
+
+function matchFootnoteFenceOpener(text) {
+  const m = text.match(/^(`{3,}|~{3,})(.*)$/);
+  if (!m) return null;
+  if (m[1][0] === '`' && m[2].includes('`')) return null;
+  return { ch: m[1][0], len: m[1].length };
+}
+
+function isFootnoteFenceCloser(text, fence) {
+  if (!fence) return false;
+  const trimmed = text.trimEnd();
+  if (trimmed.length < fence.len) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== fence.ch) return false;
+  }
+  return true;
+}
+
+function stripLeadingContainerMarkers(text) {
+  let rest = text;
+  while (rest) {
+    const m = rest.match(
+      /^(?:>[ \t]?|[-+*](?:[ \t]+|$)|\d{1,9}[.)](?:[ \t]+|$))/,
+    );
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+  }
+  return rest;
+}
+
+function lineAllowsLazyContinuation(text) {
+  const leaf = stripLeadingContainerMarkers(text.trimStart());
+  if (!leaf) return false;
+  if (FOOTNOTE_DEF_HEAD_RE.test(leaf)) return false;
+  if (matchFootnoteFenceOpener(leaf)) return false;
+  if (FOOTNOTE_NON_LAZY_LEAF_RE.test(leaf)) return false;
+  return true;
+}
 
 function registerGfmFootnotes(parser) {
   parser.block.ruler.before(
     'reference',
     'gfm_footnote_def',
     (state, startLine, endLine, silent) => {
-      if (state.parentType === 'footnote' || state.blkIndent > 0) return false;
+      if (state.parentType === 'footnote') return false;
       if (state.sCount[startLine] - state.blkIndent >= 4) return false;
       const pos = state.bMarks[startLine] + state.tShift[startLine];
       const max = state.eMarks[startLine];
@@ -35,34 +77,58 @@ function registerGfmFootnotes(parser) {
       ) {
         firstContentOffset += 1;
       }
-      const hasFirstLineContent = firstContentOffset < firstLine.length;
+      const firstBody = firstLine.slice(firstContentOffset);
+      const hasFirstLineContent = firstBody.length > 0;
       const bodyIndent = state.blkIndent + 4;
 
       let nextLine = startLine + 1;
       let sawBlank = false;
-      let inFirstPara = hasFirstLineContent;
+      let inFence = hasFirstLineContent
+        ? matchFootnoteFenceOpener(stripLeadingContainerMarkers(firstBody))
+        : null;
+      let canLazyContinue =
+        hasFirstLineContent &&
+        !inFence &&
+        lineAllowsLazyContinuation(firstBody);
       while (nextLine < endLine) {
         if (state.isEmpty(nextLine)) {
           sawBlank = true;
-          inFirstPara = false;
+          canLazyContinue = false;
           nextLine += 1;
           continue;
         }
         const lineIndent = state.sCount[nextLine] - state.blkIndent;
+        const lp = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lm = state.eMarks[nextLine];
+        const lt = state.src.slice(lp, lm);
         if (lineIndent >= 4) {
+          const innerIndent = lineIndent - 4;
+          if (inFence) {
+            if (innerIndent < 4 && isFootnoteFenceCloser(lt, inFence)) {
+              inFence = null;
+            }
+            canLazyContinue = false;
+          } else if (innerIndent >= 4) {
+            // Indented code block (4+ spaces inside the footnote body).
+            canLazyContinue = sawBlank ? false : canLazyContinue;
+          } else {
+            const leaf = stripLeadingContainerMarkers(lt);
+            const opened = matchFootnoteFenceOpener(leaf);
+            if (opened) {
+              inFence = opened;
+              canLazyContinue = false;
+            } else {
+              canLazyContinue = lineAllowsLazyContinuation(lt);
+            }
+          }
           sawBlank = false;
           nextLine += 1;
           continue;
         }
-        if (sawBlank || !inFirstPara) break;
-        const lp = state.bMarks[nextLine] + state.tShift[nextLine];
-        const lm = state.eMarks[nextLine];
-        const lt = state.src.slice(lp, lm);
+        if (sawBlank || !canLazyContinue) break;
         if (
           FOOTNOTE_DEF_HEAD_RE.test(lt) ||
-          /^(?:```|~~~|#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\/?[A-Za-z])/i.test(
-            lt,
-          )
+          FOOTNOTE_LAZY_INTERRUPT_RE.test(lt)
         ) {
           break;
         }
@@ -1260,33 +1326,71 @@ function hasVisibleInlineContent(children) {
   return false;
 }
 
-function collectReferencedFootnoteLabels(tokens, limit) {
-  const refs = new Set();
-  const walk = (children) => {
+function normalizeFootnoteLabel(label) {
+  return md.utils.normalizeReference(label || '');
+}
+
+// Match GitHub cmark-gfm footnote visibility: case-insensitive labels,
+// first-definition-wins when duplicates exist, and transitive reachability
+// when one visible footnote cites another.
+function collectVisibleFootnoteDefIndices(tokens, limit) {
+  const rootRefs = new Set();
+  const firstDefByLabel = new Map();
+  const activeDefStack = [];
+
+  const collectRefs = (children, targetSet) => {
     if (!children) return;
     for (const c of children) {
       if (c.type === 'gfm_footnote_ref' && c.meta?.label) {
-        refs.add(c.meta.label);
+        targetSet.add(normalizeFootnoteLabel(c.meta.label));
       }
-      if (c.children) walk(c.children);
+      if (c.children) collectRefs(c.children, targetSet);
     }
   };
-  let inFootnoteDef = 0;
+
   for (let i = 0; i < limit; i += 1) {
     const t = tokens[i];
     if (t.type === 'gfm_footnote_def_open') {
-      inFootnoteDef += 1;
+      const norm = normalizeFootnoteLabel(t.meta?.label);
+      if (norm && !firstDefByLabel.has(norm)) {
+        const entry = { openIdx: i, refs: new Set() };
+        firstDefByLabel.set(norm, entry);
+        activeDefStack.push(entry);
+      } else {
+        activeDefStack.push(null);
+      }
       continue;
     }
     if (t.type === 'gfm_footnote_def_close') {
-      inFootnoteDef -= 1;
+      activeDefStack.pop();
       continue;
     }
-    if (inFootnoteDef === 0 && t.type === 'inline') {
-      walk(t.children);
+    if (t.type === 'inline') {
+      if (activeDefStack.length === 0) {
+        collectRefs(t.children, rootRefs);
+      } else {
+        const curDef = activeDefStack[activeDefStack.length - 1];
+        if (curDef) collectRefs(t.children, curDef.refs);
+      }
     }
   }
-  return refs;
+
+  const visibleDefIndices = new Set();
+  const queue = [...rootRefs];
+  const visited = new Set(rootRefs);
+  while (queue.length > 0) {
+    const norm = queue.shift();
+    const def = firstDefByLabel.get(norm);
+    if (!def) continue;
+    visibleDefIndices.add(def.openIdx);
+    for (const childRef of def.refs) {
+      if (!visited.has(childRef)) {
+        visited.add(childRef);
+        queue.push(childRef);
+      }
+    }
+  }
+  return visibleDefIndices;
 }
 
 function verifyInlineTokens(children, renderedImageSrcs, collectImages = true) {
@@ -1331,7 +1435,7 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
       return { ok: false, reason: 'post-sentinel-swallowed' };
     }
 
-    const referencedFootnotes = collectReferencedFootnoteLabels(
+    const visibleFootnoteDefs = collectVisibleFootnoteDefIndices(
       tokens,
       tokens.length - 3,
     );
@@ -1352,7 +1456,7 @@ function verifyEmittedOutput(output, hosted, candidatePlaced) {
         containerDepth += 1;
         if (t.type === 'gfm_footnote_def_open') {
           inFootnoteDef += 1;
-          footnoteVisible = referencedFootnotes.has(t.meta?.label || '');
+          footnoteVisible = visibleFootnoteDefs.has(i);
         }
         continue;
       }
