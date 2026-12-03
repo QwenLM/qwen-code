@@ -6670,6 +6670,46 @@ describe('createServeApp', () => {
       expect(after.body.workspaces).toHaveLength(2);
     });
 
+    it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
+      const invokeWorkspaceCommand = vi
+        .fn()
+        .mockResolvedValueOnce({ restartRequired: true })
+        .mockResolvedValueOnce({ restartRequired: false });
+      const bridge = {
+        ...fakeBridge({ knownClientIds: ['client-1'] }),
+        invokeWorkspaceCommand,
+        publishWorkspaceEvent: vi.fn(),
+      } as unknown as AcpSessionBridge;
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp({ ...baseOpts, token: 'secret' }, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        persistSetting: vi.fn(async () => undefined),
+      });
+      const save = (scope: 'user' | 'workspace', value: boolean) =>
+        request(app)
+          .post('/workspace/settings')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer secret')
+          .set('X-Qwen-Client-Id', 'client-1')
+          .send({ scope, key: 'experimental.generatedUi', value });
+
+      const user = await save('user', true).expect(200);
+      expect(user.body.requiresRestart).toBe(true);
+      const workspace = await save('workspace', false).expect(200);
+      expect(workspace.body).toMatchObject({
+        requiresRestart: false,
+        restartCheckCoversAllWorkspaces: true,
+      });
+    });
+
     it('fans a user-scope Session Workflow write out to sibling workspace bridges (R6-4)', async () => {
       // A user-scope write persists to the global user file and flips the
       // gate for every workspace, but each runtime owns its own bridge. The

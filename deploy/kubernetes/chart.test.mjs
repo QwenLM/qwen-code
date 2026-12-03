@@ -61,16 +61,14 @@ test('renders a signed API and pull-only loopback Harnesses with matching probes
   assert.equal(pod.automountServiceAccountToken, false);
   const [server, ...harnesses] = pod.containers;
   const serverEnv = env(server);
-  const pool = JSON.parse(serverEnv.SPRING_APPLICATION_JSON.value).qwen[
-    'managed-agent'
-  ].harness.pool;
-  assert.deepEqual(pool, { enabled: true });
-  for (const flag of [
+  assert.equal(serverEnv.QWEN_MANAGED_AGENT_HARNESS_ENABLED.value, 'true');
+  for (const removed of [
+    'SPRING_APPLICATION_JSON',
     'QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED',
     'QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED',
     'QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED',
   ]) {
-    assert.equal(serverEnv[flag].value, 'true', flag);
+    assert.equal(serverEnv[removed], undefined, removed);
   }
   assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED.value,
