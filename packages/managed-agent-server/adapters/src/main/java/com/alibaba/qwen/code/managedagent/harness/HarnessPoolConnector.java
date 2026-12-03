@@ -16,9 +16,11 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLos
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -40,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -53,8 +56,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final long CLAIM_WAIT_MILLIS = 2_000;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
+    private static final long CONTRACT_LEASE_MILLIS = 60_000;
+    private static final long CONTRACT_RENEW_INTERVAL_MILLIS = 15_000;
+    private static final long CONTRACT_PROMOTE_PROBE_MILLIS = 5_000;
+    private static final long AWAITS_SYNC_INTERVAL_MILLIS = 1_000;
 
     private final ManagedAgentSettings properties;
+    private final String capabilityDigest;
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
     private final WriterCredentialPolicy credentials;
@@ -64,14 +72,14 @@ public class HarnessPoolConnector implements HarnessConnector {
     private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
     // One per holder, so a holder that does not answer its negotiation delays no claim of another one.
     private final Map<Owner, Object> channelLocks = new ConcurrentHashMap<>();
-    // A poll takes it, so it is not held over store reads.
-    private final Object contractLock = new Object();
-    // Whether some poller prepares packages through links: one is enough, since a poll without the feature gets none.
-    private volatile boolean linkedPreparers;
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private final HolderWaits waits;
     private final ScheduledExecutorService maintenance;
-    private volatile Contract contract;
+    private final LongSupplier nanoClock;
+    private final Object awaitsSyncLock = new Object();
+    private volatile ContractSyncState contractState = ContractSyncState.EMPTY;
+    private boolean awaitsSynced;
+    private long lastAwaitsSyncAtNanos;
     private volatile boolean closed;
     private volatile Runnable demandListener = () -> {};
     private volatile LinkedPackagePreparation linkedPreparation;
@@ -79,28 +87,14 @@ public class HarnessPoolConnector implements HarnessConnector {
     private record Owner(String instanceId, String bootId) {
     }
 
-    private record Contract(Set<String> features, int title, int lifecycle, Set<String> profiles) {
-        static Contract of(HostedHarnessCapabilities capabilities) {
-            return new Contract(Set.copyOf(capabilities.getFeatures()), capabilities.getTitleProtocolVersion(),
-                    capabilities.getLifecycleProtocolVersion(), Set.copyOf(capabilities.getLifecycleV2Profiles()));
-        }
-
-        /** What both can do; a protocol version they disagree on is none. */
-        Contract common(Contract other) {
-            return new Contract(common(features, other.features), title == other.title ? title : 0,
-                    lifecycle == other.lifecycle ? lifecycle : 0, common(profiles, other.profiles));
-        }
-
-        private static Set<String> common(Set<String> one, Set<String> two) {
-            return one.stream().filter(two::contains).collect(Collectors.toUnmodifiableSet());
-        }
-
-        /** The features and lifecycle profiles that this contract has and the other lacks. */
-        Set<String> beyond(Contract other) {
-            return Stream.concat(features.stream().filter(feature -> !other.features.contains(feature)),
-                    profiles.stream().filter(profile -> !other.profiles.contains(profile)))
-                    .collect(Collectors.toCollection(TreeSet::new));
-        }
+    private record ContractSyncState(
+            HarnessContract contract,
+            long generation,
+            boolean renewed,
+            long lastRenewedAtNanos,
+            boolean probed,
+            long lastProbeAtNanos) {
+        private static final ContractSyncState EMPTY = new ContractSyncState(null, 0, false, 0, false, 0);
     }
 
     private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport) {
@@ -109,24 +103,31 @@ public class HarnessPoolConnector implements HarnessConnector {
     private record Selected(Placement placement, Channel channel, QwenHostedHarnessConnector.PoolCall call) {
     }
 
-    private record PolledCapabilities(byte[] document, long polledAt, Contract contract) {
+    private record PolledCapabilities(byte[] document, long polledAt, HarnessContract contract) {
     }
 
     public HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
             HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
             ManagedSessionSkills skills) {
-        this(properties, placements, requests, connectors, skills, true);
+        this(properties, placements, requests, connectors, skills, true, System::nanoTime);
     }
 
     HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
             HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
             ManagedSessionSkills skills, boolean scheduleMaintenance) {
+        this(properties, placements, requests, connectors, skills, scheduleMaintenance, System::nanoTime);
+    }
+
+    HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
+            HarnessRequestStore requests, Supplier<QwenHostedHarnessConnector> connectors,
+            ManagedSessionSkills skills, boolean scheduleMaintenance, LongSupplier nanoClock) {
         this.properties = properties;
         this.placements = placements;
         this.requests = Objects.requireNonNull(requests, "Harness request store is required");
         this.credentials = new WriterCredentialPolicy(properties);
         this.connectors = connectors;
         this.skills = skills;
+        this.nanoClock = Objects.requireNonNull(nanoClock, "Nano clock is required");
         if (!properties.getSessionStore().isEnabled() || !credentials.isBound()) {
             throw new IllegalStateException("Hosted Harness requires an enabled Session Store and binding key");
         }
@@ -134,9 +135,11 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (settings.getToken().isBlank() || !settings.getCapabilityDigest().matches("sha256:[0-9a-f]{64}")) {
             throw new IllegalStateException("Hosted Harness requires a token and capability digest");
         }
+        this.capabilityDigest = settings.getCapabilityDigest();
         // A leaf that never contacts a Harness reads each Session's client-files profile.
         this.sessionProfiles = connectors.get();
         this.waits = new HolderWaits(placements, () -> requests);
+        syncContract();
         if (scheduleMaintenance) {
             this.maintenance = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "managed-harness-pool");
@@ -159,9 +162,8 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (closed) {
             return;
         }
-        if (holderPollers.values().removeIf(polled -> !fresh(polled))) {
-            adoptPolled();
-        }
+        syncContract();
+        holderPollers.values().removeIf(polled -> !fresh(polled));
         for (var entry : List.copyOf(channels.entrySet())) {
             if (!placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())
                     && channels.remove(entry.getKey(), entry.getValue())) {
@@ -274,7 +276,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 var capabilities = client.capabilities();
                 if (!owner.instanceId().equals(capabilities.getInstanceId())
                         || !owner.bootId().equals(capabilities.getBootId())
-                        || !agrees(Contract.of(capabilities))) {
+                        || !agrees(contractOf(capabilities))) {
                     throw unavailable();
                 }
                 var leaf = connectors.get();
@@ -312,50 +314,119 @@ public class HarnessPoolConnector implements HarnessConnector {
                 .heartbeatInterval(settings.getHeartbeatInterval()).build();
     }
 
-    /** Each holder brings its own contract; it sets this instance's only while no poller has. */
-    private boolean agrees(Contract negotiated) {
-        adoptFirst(negotiated);
-        return true;
+    private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {
+        return new HarnessContract(Set.copyOf(capabilities.getFeatures()), capabilities.getTitleProtocolVersion(),
+                capabilities.getLifecycleProtocolVersion(), Set.copyOf(capabilities.getLifecycleV2Profiles()));
     }
 
-    private void adoptFirst(Contract holder) {
-        synchronized (contractLock) {
-            if (contract == null) {
-                adopt(List.of(holder));
+    /** The features and lifecycle profiles that {@code one} has and {@code other} lacks. */
+    private static Set<String> beyond(HarnessContract one, HarnessContract other) {
+        return Stream.concat(
+                one.features().stream().filter(feature -> !other.features().contains(feature)),
+                one.lifecycleV2Profiles().stream().filter(profile -> !other.lifecycleV2Profiles().contains(profile)))
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private HarnessContract activeContract() {
+        return contractState.contract();
+    }
+
+    void syncContract() {
+        if (closed) {
+            return;
+        }
+        try {
+            SharedContract shared = placements.findContract(capabilityDigest);
+            if (shared != null) {
+                applySharedContract(shared, null, nanoClock.getAsLong());
             }
+        } catch (RuntimeException failure) {
+            LOG.debug("Hosted Harness contract sync failed: {}", failure.getMessage(), failure);
         }
     }
 
-    /** Takes the contract from the pollers of the last minute; with none, what they last offered stays. */
-    private void adoptPolled() {
-        synchronized (contractLock) {
-            List<Contract> polled = holderPollers.values().stream().filter(HarnessPoolConnector::fresh)
-                    .map(PolledCapabilities::contract).filter(Objects::nonNull).toList();
-            if (!polled.isEmpty()) {
-                adopt(polled);
+    private HarnessContract observeSharedContract(HarnessContract offered, boolean force) {
+        if (closed) {
+            return activeContract();
+        }
+        long nowNanos = nanoClock.getAsLong();
+        ContractSyncState current = contractState;
+        if (!force && current.contract() != null) {
+            if (offered.equals(current.contract())) {
+                if (current.renewed()
+                        && nowNanos - current.lastRenewedAtNanos()
+                                < TimeUnit.MILLISECONDS.toNanos(CONTRACT_RENEW_INTERVAL_MILLIS)) {
+                    return current.contract();
+                }
+            } else if (current.probed()
+                    && nowNanos - current.lastProbeAtNanos()
+                            < TimeUnit.MILLISECONDS.toNanos(CONTRACT_PROMOTE_PROBE_MILLIS)) {
+                return current.contract();
             }
         }
+        try {
+            SharedContract observed = placements.observeContract(capabilityDigest, offered, CONTRACT_LEASE_MILLIS);
+            if (observed != null) {
+                return applySharedContract(observed, offered, nowNanos);
+            }
+        } catch (RuntimeException failure) {
+            LOG.debug("Hosted Harness contract observation failed: {}", failure.getMessage(), failure);
+        }
+        return activeContract();
     }
 
-    /** A Session may land on any of these processes, so it is offered only what all of them can do. */
-    private void adopt(List<Contract> known) {
-        linkedPreparers = known.stream()
-                .anyMatch(each -> HarnessFeature.PACKAGE_PREPARATION_LINK.in(each.features()));
-        contract = known.stream().reduce(Contract::common).orElseThrow();
+    private synchronized HarnessContract applySharedContract(
+            SharedContract shared, HarnessContract offered, long observedAtNanos) {
+        ContractSyncState previous = contractState;
+        if (previous.contract() != null && shared.generation() < previous.generation()) {
+            return previous.contract();
+        }
+        boolean sameGeneration = previous.contract() != null && shared.generation() == previous.generation();
+        boolean matchedOffer = offered != null && offered.equals(shared.contract());
+        boolean mismatchedOffer = offered != null && !matchedOffer;
+        boolean renewed = matchedOffer || (sameGeneration && previous.renewed());
+        long lastRenewed = matchedOffer
+                ? observedAtNanos
+                : (sameGeneration ? previous.lastRenewedAtNanos() : 0);
+        boolean probed = mismatchedOffer || (sameGeneration && previous.probed());
+        long lastProbed = mismatchedOffer
+                ? observedAtNanos
+                : (sameGeneration ? previous.lastProbeAtNanos() : 0);
+        contractState = new ContractSyncState(
+                shared.contract(), shared.generation(), renewed, lastRenewed, probed, lastProbed);
+        return shared.contract();
+    }
+
+    /** Whether a holder's contract satisfies the shared active contract; establishes one when none exists. */
+    private boolean agrees(HarnessContract negotiated) {
+        if (!HarnessFeature.EVENT_INGEST.in(negotiated.features())) {
+            return false;
+        }
+        HarnessContract active = activeContract();
+        if (active == null) {
+            active = observeSharedContract(negotiated, true);
+            return active != null && negotiated.satisfies(active);
+        }
+        if (negotiated.satisfies(active)) {
+            return true;
+        }
+        syncContract();
+        active = activeContract();
+        return active != null && negotiated.satisfies(active);
     }
 
     /**
      * What a poller's document negotiates through the SDK; null when it does not, or when it lacks event ingest,
      * which a pull-held Turn requires.
      */
-    private Contract negotiate(Owner owner, byte[] document) {
+    private HarnessContract negotiate(Owner owner, byte[] document) {
         var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
                 () -> {}, () -> document);
         try (transport; var client = channelClient(transport)) {
             var capabilities = client.capabilities();
             return owner.instanceId().equals(capabilities.getInstanceId())
                     && owner.bootId().equals(capabilities.getBootId())
-                    && HarnessFeature.EVENT_INGEST.in(capabilities.getFeatures()) ? Contract.of(capabilities) : null;
+                    && HarnessFeature.EVENT_INGEST.in(capabilities.getFeatures()) ? contractOf(capabilities) : null;
         } catch (RuntimeException invalid) {
             return null;
         }
@@ -363,7 +434,30 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean awaitsContract() {
-        return contract == null;
+        if (activeContract() != null) {
+            return false;
+        }
+        if (closed) {
+            return true;
+        }
+        if (shouldSyncForAwaits()) {
+            syncContract();
+        }
+        return activeContract() == null;
+    }
+
+    private boolean shouldSyncForAwaits() {
+        long nowNanos = nanoClock.getAsLong();
+        synchronized (awaitsSyncLock) {
+            if (!awaitsSynced
+                    || nowNanos - lastAwaitsSyncAtNanos
+                            >= TimeUnit.MILLISECONDS.toNanos(AWAITS_SYNC_INTERVAL_MILLIS)) {
+                awaitsSynced = true;
+                lastAwaitsSyncAtNanos = nowNanos;
+                return true;
+            }
+            return false;
+        }
     }
 
     @Override
@@ -374,23 +468,29 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
         Owner owner = new Owner(instanceId, bootId);
-        Contract polled;
         PolledCapabilities previous = holderPollers.get(owner);
-        if (previous != null && Arrays.equals(previous.document(), capabilities)) {
-            polled = previous.contract();
-        } else {
-            polled = negotiate(owner, capabilities);
-            Contract known = contract;
-            if (polled == null) {
-                LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
-                        + " do not negotiate", instanceId, bootId);
-            } else if (known != null && !known.equals(polled)) {
-                LOG.info("Hosted Harness poller instance={} boot={} differs from the pollers before it:"
-                        + " lacks={} adds={}", instanceId, bootId, known.beyond(polled), polled.beyond(known));
+        boolean changed = previous == null || !Arrays.equals(previous.document(), capabilities);
+        HarnessContract polled = changed ? negotiate(owner, capabilities) : previous.contract();
+        if (polled != null) {
+            HarnessContract active = observeSharedContract(polled, false);
+            if (changed) {
+                if (active == null || !polled.satisfies(active)) {
+                    LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
+                            + " do not satisfy the active feature contract (lacks={} adds={})",
+                            instanceId, bootId,
+                            active == null ? Set.of() : beyond(active, polled),
+                            active == null ? Set.of() : beyond(polled, active));
+                } else if (!active.equals(polled)) {
+                    LOG.info("Hosted Harness poller instance={} boot={} satisfies the active feature contract"
+                            + " with additional capabilities: adds={}",
+                            instanceId, bootId, beyond(polled, active));
+                }
             }
+        } else if (changed) {
+            LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
+                    + " did not negotiate", instanceId, bootId);
         }
-        holderPollers.put(owner, new PolledCapabilities(capabilities, System.nanoTime(), polled));
-        adoptPolled();
+        holderPollers.put(owner, new PolledCapabilities(capabilities, nanoClock.getAsLong(), polled));
     }
 
     private byte[] polledCapabilities(Owner owner) {
@@ -398,14 +498,16 @@ public class HarnessPoolConnector implements HarnessConnector {
         return polled == null || !fresh(polled) ? null : polled.document();
     }
 
-    private static boolean fresh(PolledCapabilities polled) {
-        return System.nanoTime() - polled.polledAt() <= TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS);
+    private boolean fresh(PolledCapabilities polled) {
+        return nanoClock.getAsLong() - polled.polledAt() <= TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS);
     }
 
-    /** A poller whose document negotiates may claim; one that does not claims nothing. */
+    /** A live poller whose negotiated contract satisfies the shared active contract may claim. */
     private boolean holderPoller(Owner owner) {
+        HarnessContract active = activeContract();
         PolledCapabilities polled = holderPollers.get(owner);
-        return polled != null && fresh(polled) && polled.contract() != null;
+        return active != null && polled != null && fresh(polled)
+                && polled.contract() != null && polled.contract().satisfies(active);
     }
 
     @Override
@@ -512,7 +614,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     private boolean feature(HarnessFeature feature) {
-        Contract negotiated = contract;
+        HarnessContract negotiated = activeContract();
         return negotiated != null && feature.in(negotiated.features());
     }
 
@@ -661,7 +763,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsPackagePreparation() {
-        return linkedPreparation != null && linkedPreparers;
+        return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
     }
 
     private LinkedPackagePreparation linkedPreparation() {
@@ -756,8 +858,8 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public boolean supportsFencedTitles() {
-        Contract negotiated = contract;
-        return negotiated != null && negotiated.title() == 1;
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && negotiated.titleProtocolVersion() == 1;
     }
 
     @Override
@@ -773,23 +875,24 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (WorkspaceToolProfiles.FILES.equals(profile) && !isWorkspaceFilesAvailable()) {
             return false;
         }
-        Contract negotiated = contract;
+        HarnessContract negotiated = activeContract();
         return negotiated != null
                 && WorkspaceToolProfiles.lifecycleProtocol(profile) == 2
-                && negotiated.profiles().contains(profile);
+                && negotiated.lifecycleV2Profiles().contains(profile);
     }
 
     @Override
     public boolean supportsSavedLifecycle(String profile) {
-        Contract negotiated = contract;
+        HarnessContract negotiated = activeContract();
         return WorkspaceToolProfiles.isExternal(profile)
-                ? negotiated != null && negotiated.lifecycle() == 1 && negotiated.features().contains(profile)
+                ? negotiated != null && negotiated.lifecycleProtocolVersion() == 1
+                        && negotiated.features().contains(profile)
                 : supportsLifecycle(profile);
     }
 
     @Override
     public boolean supportsPublicChildAgents() {
-        Contract negotiated = contract;
+        HarnessContract negotiated = activeContract();
         return negotiated != null
                 && HarnessFeature.PUBLIC_CHILD_AGENTS.in(negotiated.features())
                 && supportsLifecycle(WorkspaceToolProfiles.SHELL);

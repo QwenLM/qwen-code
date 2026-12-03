@@ -47,7 +47,7 @@ Managed package preparation（`preparePackage`、`inspectPackage` 和 `previewPa
 | 归档校验       | Java 把准备好的对象流式交给现有的 `archives.put`，后者按回复中的 `packageDigest` 校验 SHA-256 和长度 | 信任边界不变；Session OSS 存储的 D1 同样靠完整读取来校验                   |
 | 无人认领的条目 | 超过 `qwen.managed-agent.harness-pull.claim-deadline`（默认 120 s）仍未投递就关闭                    | 与无 poller 认领的 Turn 使用同一上限                                       |
 | 清理           | 调用结束时 Java 删除两个对象；前缀上的生命周期规则清理崩溃遗留的对象                                 | 不需要清理任务，也不需要在 SQL 中保存状态                                  |
-| Capability     | 纯 Pull 模式下，只有最近 60 s 内某个 poller 同时具备两个特性且配置了对象链接时才报告支持             | 如实反映调用会发生什么                                                     |
+| Capability     | 纯 Pull 模式下，只有 contract 同时具备两个特性且配置了对象链接时才报告支持                           | 如实反映调用会发生什么                                                     |
 
 ## 4. 流程
 

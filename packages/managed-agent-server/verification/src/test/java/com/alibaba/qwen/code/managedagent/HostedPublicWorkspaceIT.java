@@ -969,9 +969,10 @@ class HostedPublicWorkspaceIT {
 
     /**
      * #18982: three Harnesses roll one by one to a version with one more capability while both Java replicas keep
-     * running. The primary's first pollers are old, and the replica's first one is upgraded. First Turns complete
-     * before, during and after the mixed window, and the Session of a draining old Harness moves to an upgraded one.
-     * -Dqwen.cli.previous-entry runs the old Harnesses from an earlier build of the CLI.
+     * running. The primary establishes the older contract in SQL, and the replica loads it from SQL before admitting
+     * the first upgraded poller. First Turns complete before, during and after the mixed window, and the Session of a
+     * draining old Harness moves to an upgraded one. -Dqwen.cli.previous-entry runs the old Harnesses from an earlier
+     * build of the CLI.
      */
     @Test
     @Timeout(300)
@@ -994,10 +995,10 @@ class HostedPublicWorkspaceIT {
         upgradeHarness("pool-b");
         awaitClaimers(replica, Set.of("pool-b"));
         assertThat(primary.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
-        assertThat(replica.supportsLifecycle(WorkspaceToolProfiles.FILES)).isTrue();
+        assertThat(replica.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
         rollingTurn("split", Set.of("pool-b"));
 
-        // Every Harness now polls both replicas: each accepts both versions and offers what they have in common.
+        // Every Harness now polls both replicas: both share the active SQL contract and admit both versions.
         rollingSplit = false;
         for (var connector : List.of(primary, replica)) {
             awaitClaimers(connector, all);
@@ -4025,7 +4026,7 @@ class HostedPublicWorkspaceIT {
             assertPoolMembersAccepting(harnessPort);
         }
         awaitHarnessContract(spring);
-        if (pullReplica != null && !rollingSplit) {
+        if (pullReplica != null) {
             awaitHarnessContract(pullReplica);
         }
         return roots;

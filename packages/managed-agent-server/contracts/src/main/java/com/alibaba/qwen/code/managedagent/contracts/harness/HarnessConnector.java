@@ -63,7 +63,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     /**
      * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
-     * {@link #recordHolderPoller} whose capabilities negotiate.
+     * {@link #recordHolderPoller} whose capabilities satisfy the shared active feature contract.
      */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
 
@@ -74,7 +74,7 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
     }
 
-    /** Whether the connector still waits for a first poller's capabilities; readiness stays down until then. */
+    /** Whether the connector still waits for a shared feature contract; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
 
     /**

@@ -47,7 +47,7 @@ Both obstacles come from the shape of the exchange, not from preparation. Prepar
 | Archive verification | Java streams the prepared object through the existing `archives.put`, which checks SHA-256 and length against the reply's `packageDigest` | Unchanged trust boundary; Session OSS storage D1 also verifies by reading                         |
 | Unclaimed item       | Closed after `qwen.managed-agent.harness-pull.claim-deadline` (default 120 s) without delivery                                            | Same bound as a Turn that no poller claims                                                        |
 | Cleanup              | Java deletes both objects when the call ends; a lifecycle rule on the prefix removes what a crash leaves                                  | No sweep and no retention state in SQL                                                            |
-| Capability           | In pull-only mode, supported only when some poller of the last 60 s has both features and object links are configured                     | Reports what calls will do                                                                        |
+| Capability           | In pull-only mode, supported only when the contract has both features and object links are configured                                     | Reports what calls will do                                                                        |
 
 ## 4. Flow
 
