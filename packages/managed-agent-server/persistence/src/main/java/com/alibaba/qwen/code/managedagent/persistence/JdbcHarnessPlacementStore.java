@@ -10,8 +10,12 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
@@ -52,7 +56,11 @@ public class JdbcHarnessPlacementStore
     private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
             + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
             + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
+
+    private record StoredContract(String hash, String json, long generation, long leaseUntil, long now) {
+    }
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -250,6 +258,91 @@ public class JdbcHarnessPlacementStore
                         row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
+    @Override
+    public SharedContract findContract(String capabilityDigest) {
+        requireCapabilityDigest(capabilityDigest);
+        var rows = jdbc.query("SELECT contract_hash, contract_json, generation,"
+                + " CASE WHEN lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
+                + " FROM ma_harness_contract WHERE capability_digest = ?",
+                (row, index) -> new SharedContract(parseContract(row.getString(2)), row.getString(1),
+                        row.getLong(3), row.getInt(4) == 1),
+                capabilityDigest);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    @Override
+    @Transactional
+    public SharedContract observeContract(String capabilityDigest, HarnessContract offered, long leaseMillis) {
+        requireCapabilityDigest(capabilityDigest);
+        Objects.requireNonNull(offered, "Harness contract is required");
+        if (leaseMillis < 1) {
+            throw new IllegalArgumentException("Contract lease duration must be positive");
+        }
+        String json = contractJson(offered);
+        String hash = DigestUtils.sha256Hex(json);
+        StoredContract existing = readContract(capabilityDigest, false);
+        if (existing == null) {
+            long insertNow = now(jdbc);
+            int inserted = jdbc.update("INSERT IGNORE INTO ma_harness_contract (capability_digest, contract_hash,"
+                    + " contract_json, lease_until, generation, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, ?, ?, 1, ?, ?)",
+                    capabilityDigest, hash, json, insertNow + leaseMillis, insertNow, insertNow);
+            if (inserted == 1) {
+                return new SharedContract(offered, hash, 1L, true);
+            }
+            // Reading the cold-start winner with FOR SHARE avoids upgrading INSERT IGNORE's
+            // secondary-unique-index S-lock to an X-lock across concurrent cold-start losers.
+            StoredContract raced = readColdStartWinner(capabilityDigest);
+            return new SharedContract(parseContract(raced.json()), raced.hash(), raced.generation(),
+                    raced.leaseUntil() > raced.now());
+        }
+        if (existing.leaseUntil() > existing.now() && !existing.hash().equals(hash)) {
+            return new SharedContract(parseContract(existing.json()), existing.hash(), existing.generation(), true);
+        }
+        StoredContract row = readContract(capabilityDigest, true);
+        boolean live = row.leaseUntil() > row.now();
+        if (row.hash().equals(hash)) {
+            long targetLease = row.now() + leaseMillis;
+            long nextLease = live ? Math.max(row.leaseUntil(), targetLease) : targetLease;
+            if (nextLease != row.leaseUntil()) {
+                jdbc.update("UPDATE ma_harness_contract SET lease_until = ?, gmt_modified = ?"
+                        + " WHERE capability_digest = ?", nextLease, row.now(), capabilityDigest);
+            }
+            return new SharedContract(offered, hash, row.generation(), true);
+        }
+        if (live) {
+            return new SharedContract(parseContract(row.json()), row.hash(), row.generation(), true);
+        }
+        long nextGeneration = row.generation() + 1;
+        jdbc.update("UPDATE ma_harness_contract SET contract_hash = ?, contract_json = ?,"
+                + " lease_until = ?, generation = ?, gmt_modified = ?"
+                + " WHERE capability_digest = ?",
+                hash, json, row.now() + leaseMillis, nextGeneration, row.now(), capabilityDigest);
+        return new SharedContract(offered, hash, nextGeneration, true);
+    }
+
+    private StoredContract readContract(String capabilityDigest, boolean forUpdate) {
+        var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
+                + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?"
+                + (forUpdate ? " FOR UPDATE" : ""),
+                (rs, index) -> new StoredContract(rs.getString(1), rs.getString(2), rs.getLong(3),
+                        rs.getLong(4), rs.getLong(5)),
+                capabilityDigest);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private StoredContract readColdStartWinner(String capabilityDigest) {
+        String product = jdbc.execute((ConnectionCallback<String>) connection ->
+                connection.getMetaData().getDatabaseProductName());
+        String lock = "H2".equals(product) ? "" : " FOR SHARE";
+        var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
+                + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + lock,
+                (rs, index) -> new StoredContract(rs.getString(1), rs.getString(2), rs.getLong(3),
+                        rs.getLong(4), rs.getLong(5)),
+                capabilityDigest);
+        return rows.getFirst();
+    }
+
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
     static void consumeClaim(JdbcTemplate jdbc, String tenant, String session) {
         jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
@@ -443,6 +536,48 @@ public class JdbcHarnessPlacementStore
         if (limit < 1 || limit > 100) {
             throw new IllegalArgumentException("Claim limit must be between 1 and 100");
         }
+    }
+
+    private static void requireCapabilityDigest(String capabilityDigest) {
+        if (capabilityDigest == null || capabilityDigest.isBlank() || capabilityDigest.length() > 128) {
+            throw new IllegalArgumentException("Capability digest must be a non-blank string up to 128 characters");
+        }
+    }
+
+    private static String contractJson(HarnessContract contract) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("features", contract.features().stream().sorted().toList());
+        payload.put("lifecycleProtocolVersion", contract.lifecycleProtocolVersion());
+        payload.put("lifecycleV2Profiles", contract.lifecycleV2Profiles().stream().sorted().toList());
+        payload.put("titleProtocolVersion", contract.titleProtocolVersion());
+        try {
+            return JSON.writeValueAsString(payload);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Harness contract is not serializable", failure);
+        }
+    }
+
+    private static HarnessContract parseContract(String json) {
+        try {
+            JsonNode root = JSON.readTree(json);
+            return new HarnessContract(stringSet(root.path("features")), root.path("titleProtocolVersion").asInt(0),
+                    root.path("lifecycleProtocolVersion").asInt(0), stringSet(root.path("lifecycleV2Profiles")));
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Harness contract is corrupt", failure);
+        }
+    }
+
+    private static Set<String> stringSet(JsonNode array) {
+        if (!array.isArray()) {
+            return Set.of();
+        }
+        Set<String> values = new HashSet<>();
+        for (JsonNode item : array) {
+            if (item.isTextual()) {
+                values.add(item.textValue());
+            }
+        }
+        return Set.copyOf(values);
     }
 
     private static void identity(String id) {
