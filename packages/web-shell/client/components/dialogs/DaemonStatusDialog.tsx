@@ -1382,7 +1382,10 @@ function DaemonStatusDialogInner({
         )
       : rollupReport.issues;
   const displayedIssues = (() => {
-    if (overloadReport === rollupReport || overloadReport.issues.length === 0) {
+    // An empty fresher summary means every runtime issue resolved, so the
+    // replacement still has to run — returning the rollup rows here would
+    // resurrect the stale counts (R9-1).
+    if (overloadReport === rollupReport) {
       return baseDisplayedIssues;
     }
     return [
@@ -1398,26 +1401,28 @@ function DaemonStatusDialogInner({
   // live issues reported by the fresher summary so the toolbar badge never
   // contradicts the diagnostics card, issues list, or Load admission row
   // (R1-2 / R2-1 / R2-6 / R4-1).
-  const fresherSummaryNonOverloadStatus: DaemonStatusReportLevel | null =
+  // A fresher summary supersedes the cached full rollup: the badge follows the
+  // rows actually displayed (live runtime rows plus retained full-only ones)
+  // and the active overload/hint, so a recovered error stops showing Error
+  // while a retained full-only error still holds it there (R9-2).
+  const effectiveStatus: DaemonStatusReportLevel =
     overloadReport !== rollupReport
       ? displayedIssues.some((issue) => issue.severity === 'error') ||
         overloadReport.status === 'error'
         ? 'error'
-        : displayedIssues.some((issue) => issue.severity === 'warning')
+        : showOverloadCard ||
+            displayedIssues.some((issue) => issue.severity === 'warning')
           ? 'warning'
-          : null
-      : null;
-  const effectiveStatus: DaemonStatusReportLevel =
-    rollupReport.status === 'error' ||
-    fresherSummaryNonOverloadStatus === 'error'
-      ? 'error'
-      : showOverloadCard || fresherSummaryNonOverloadStatus === 'warning'
-        ? 'warning'
-        : rollupReport.status === 'warning' &&
-            hadStaleOverloadIssue &&
-            displayedIssues.length === 0
-          ? 'ok'
-          : rollupReport.status;
+          : 'ok'
+      : rollupReport.status === 'error'
+        ? 'error'
+        : showOverloadCard
+          ? 'warning'
+          : rollupReport.status === 'warning' &&
+              hadStaleOverloadIssue &&
+              displayedIssues.length === 0
+            ? 'ok'
+            : rollupReport.status;
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,

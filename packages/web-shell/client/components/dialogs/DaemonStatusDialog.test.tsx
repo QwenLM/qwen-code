@@ -3294,4 +3294,175 @@ describe('DaemonStatusDialog', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
     expect(container.textContent).not.toContain('System overloaded (cpu_load)');
   });
+
+  it('clears runtime rows and the badge when the last issue resolves (R9-1)', () => {
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+
+    // 2 -> 1 -> 0: the empty summary must clear the row, not restore the
+    // rollup's stale count.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain('permission request(s)');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+  });
+
+  it('drops the error badge once its only cause recovers, but keeps a retained full-only error (R9-2)', () => {
+    const acpDown = {
+      code: 'acp_channel_down',
+      severity: 'error' as const,
+      message: 'ACP channel down',
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'error',
+        issues: [acpDown],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          transport: {
+            ...summaryReport.runtime.transport,
+            acp: { ...summaryReport.runtime.transport.acp, enabled: true },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).not.toContain('ACP channel down');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+
+    // Negative control: a full-only error the summary cannot report must still
+    // hold the badge at Error.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'error',
+        issues: [
+          acpDown,
+          {
+            code: 'preflight_error',
+            severity: 'error',
+            section: 'preflight',
+            message: 'preflight checks failed.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).toContain('preflight checks failed.');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+  });
 });
