@@ -5,25 +5,20 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-async function expectUpdateAboveSettings(page: Page) {
-  // Read both rectangles in one frame while the menu animates.
-  const { buttonWidth, updateBottom, settingsTop } = await page
-    .locator('[data-web-shell-sidebar-more]')
-    .evaluate((menu) => {
-      const update = menu
-        .querySelector('[data-web-shell-update]')!
-        .getBoundingClientRect();
-      const settings = menu
-        .querySelector('button[aria-label="设置"]')!
-        .getBoundingClientRect();
-      return {
-        buttonWidth: update.width,
-        updateBottom: update.bottom,
-        settingsTop: settings.top,
-      };
-    });
-  expect(buttonWidth).toBeGreaterThan(100);
-  expect(updateBottom).toBeLessThan(settingsTop);
+async function expectUpdateInMore(page: Page) {
+  const more = page.locator('[data-web-shell-sidebar-more]');
+  const update = more.locator('[data-web-shell-update]');
+  await expect(update).toBeVisible();
+  await expect
+    .poll(async () => (await update.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(100);
+  const settings = { name: '设置', exact: true };
+  await expect(
+    page
+      .locator('[data-web-shell-navigation-rail]')
+      .getByRole('button', settings),
+  ).toBeVisible();
+  await expect(more.getByRole('button', settings)).toHaveCount(0);
 }
 
 test('downloads silently, shows an update action in More and restarts in place @smoke', async ({
@@ -71,7 +66,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   await page.getByRole('button', { name: '更多', exact: true }).click();
   await expect(entry).toHaveAccessibleName('更新');
   await expect(entry).toBeVisible();
-  await expectUpdateAboveSettings(page);
+  await expectUpdateInMore(page);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '收起', exact: true }).click();
   await page.getByRole('button', { name: '更多', exact: true }).click();
@@ -94,7 +89,7 @@ test('downloads silently, shows an update action in More and restarts in place @
   expect(restarts).toBe(1);
 });
 
-test('keeps the update action above Settings across sidebar widths @smoke', async ({
+test('keeps the update action in More across sidebar widths @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -126,7 +121,6 @@ test('keeps the update action above Settings across sidebar widths @smoke', asyn
   });
   await page.goto(`/session/${scenario.sessionId}?language=zh-CN#turn-2`);
   const sidebar = page.getByRole('complementary', { name: '工作区侧边栏' });
-  const entry = page.locator('[data-web-shell-update]');
   const widths = [
     { stored: 220, expected: 276 },
     { stored: 343, expected: 343 },
@@ -144,8 +138,7 @@ test('keeps the update action above Settings across sidebar widths @smoke', asyn
     }
     await expect(sidebar).toHaveCSS('width', `${expected}px`);
     await page.getByRole('button', { name: '更多', exact: true }).click();
-    await expect(entry).toBeVisible();
-    await expectUpdateAboveSettings(page);
+    await expectUpdateInMore(page);
   }
   expect(updatePosts).toBe(0);
   await page.screenshot({ path: testInfo.outputPath('update-sidebar.png') });

@@ -215,7 +215,7 @@ describe('CodeModeOnly exposure', () => {
     expect(directRegistry.getAllToolNames()).toContain('tool_search');
   });
 
-  it('describes every eligible binding in the active registry and keeps controls at top level', async () => {
+  it('describes eager bindings in the active registry and keeps controls at top level', async () => {
     const registry = await makeFakeConfig({
       codeModeOnly: true,
     }).createToolRegistry(undefined, { skipDiscovery: true });
@@ -243,7 +243,11 @@ describe('CodeModeOnly exposure', () => {
     );
     for (const binding of bindings) {
       const signature = describeCodeModeBinding(binding);
-      expect(eager).toContain(signature);
+      if (binding.deferred) {
+        expect(eager).not.toContain(signature);
+      } else {
+        expect(eager).toContain(signature);
+      }
       expect(signature).toContain(
         nativeFields[binding.name] ??
           binding.codeModeResultSignature ??
