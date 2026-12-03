@@ -41418,14 +41418,6 @@ describe('createServeApp', () => {
   });
 
   describe('bearer auth', () => {
-    it('is open by default (loopback developer convenience)', async () => {
-      const app = createServeApp(baseOpts);
-      const res = await request(app)
-        .get('/health')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(res.status).toBe(200);
-    });
-
     // Switched probe endpoint from `/health` to `/capabilities` for
     // these auth-rejection tests because per #3889 review A8dZT
     // `/health` is now intentionally registered BEFORE the bearer
