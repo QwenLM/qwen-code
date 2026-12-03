@@ -45,6 +45,11 @@ const harnessPods = () => JSON.parse(kubectl('get','pods','-l','app.kubernetes.i
 const writerLease = session => Number(sql('SELECT COALESCE(MAX(writer_lease_until),0) FROM ma_session_head'
   + " WHERE tenant_id='" + tenant + "' AND harness_session_id='" + safeId(session)
   + "' AND head_kind='MANAGED_SESSION' AND state='ACTIVE'"));
+const holderIsLive = session => sql("SELECT IF(s.harness_claim_reserved_until IS NOT NULL,"
+  + "s.harness_claim_reserved_until > " + dbNow + ", EXISTS(SELECT 1 FROM ma_session_head h"
+  + " WHERE h.tenant_id=s.tenant_id AND h.harness_session_id=s.session_id AND h.head_kind='MANAGED_SESSION'"
+  + " AND h.writer_lease_until > " + dbNow + ")) FROM ma_session s WHERE s.tenant_id='" + tenant
+  + "' AND s.session_id='" + safeId(session) + "'") === '1';
 const activeWriters = session => Number(sql("SELECT COUNT(*) FROM ma_session_head WHERE tenant_id='" + tenant
   + "' AND harness_session_id='" + safeId(session) + "' AND head_kind='MANAGED_SESSION'"
   + " AND state='ACTIVE' AND writer_lease_until > " + dbNow));
@@ -438,7 +443,7 @@ async function fault(arm) {
     let end, turn;
     try {
       if (arm === 'stall') {
-        await waitFor(() => sessionSql(session)[5] === 'RELEASED' || activeWriters(session) === 0,
+        await waitFor(() => sessionSql(session)[5] === 'RELEASED' || !holderIsLive(session),
           'blocked holder stopped renewing its writer lease', 155_000, 500);
         assert(harnessPods().includes(placement[4]), 'stalled Pod is still running');
       }
@@ -498,6 +503,7 @@ async function recreate() {
     assert.equal(kubectl('get','pod','p5-mysql-0','-o','jsonpath={.metadata.uid}'), oldDb);
     forward = await startForward('deployment/p5','18080:8080');
     assert.deepEqual(harnessPods().toSorted(), oldHarness, 'Server Recreate leaves the Harness Pods running');
+    await control();
     await modelRoute('release', running.prompt);
     const resumed = eventStream(running.session, running.cursor.id);
     const claimed = eventStream(reserved);
@@ -611,6 +617,7 @@ async function verifyWorkspaceTool() {
     evidence.bindings = runtimeBindings(session);
     evidence.workerPids = runtimeWorkerPids().filter(pid => !initialWorkers.includes(pid));
     assert(evidence.bindings.some(binding => binding.endsWith(':READY')), 'Workspace Runtime binding is ready');
+    assert(evidence.workerPids.length > 0, 'Workspace worker PID observed before close');
     const files = kubectl('exec', 'deploy/p5', '-c', 'server', '--',
       'find', '/workspaces', '-type', 'f', '-name', prompt + '.txt').split('\n').filter(Boolean);
     assert.equal(files.length, 1, 'fixture tool wrote exactly one marker file');
@@ -621,7 +628,8 @@ async function verifyWorkspaceTool() {
     await waitFor(() => evidence.workerPids.every(pid => !runtimeWorkerPids().includes(pid)), 'closed Workspace worker exit', 40_000, 500);
     evidence.bindingsAfterClose = runtimeBindings(session);
     evidence.runtimeSessionsAfterClose = runtimeSessions(session);
-    assert(evidence.bindingsAfterClose.every(binding => !binding.endsWith(':READY')), 'no ready binding after Workspace close');
+    assert(evidence.bindingsAfterClose.length > 0 && evidence.bindingsAfterClose.every(binding => binding.endsWith(':RELEASED')),
+      'Workspace Session binding is released after close');
     evidence.closed = true;
     return {fileVerified: true, closed: true};
   } finally { await stream.close(); }

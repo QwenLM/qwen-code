@@ -88,8 +88,10 @@ jobs:
         run: bash p5-install.sh
       - name: Validate unbound text and Workspace tool readback on the plain chart
         run: |
-          node p5-k8s-run.mjs mixed
+          status=0
+          node p5-k8s-run.mjs mixed || status=$?
           mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/smoke.json"
+          exit "$status"
       - name: Enable the TLS test relay and pin resident slots
         run: |
           kubectl -n p5lab set env deploy/p5 MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics
@@ -115,8 +117,10 @@ jobs:
           done
           test -f "$P5_RESULT_DIR/memory-sampler-ready"
           touch "$P5_RESULT_DIR/load-started"
-          node p5-k8s-run.mjs load
+          status=0
+          node p5-k8s-run.mjs load || status=$?
           mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/load.json"
+          exit "$status"
       - name: Record and enforce container health before deliberate Recreate
         if: ${{ !cancelled() }}
         run: |
@@ -142,9 +146,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           if [[ ! -e "$P5_RESULT_DIR/load-started" ]]; then exit 0; fi
-          if [[ -s "$P5_RESULT_DIR/report.json" ]]; then mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/load.json"; fi
-          node p5-k8s-run.mjs recreate
+          status=0
+          node p5-k8s-run.mjs recreate || status=$?
           mv "$P5_RESULT_DIR/report.json" "$P5_RESULT_DIR/recreate.json"
+          exit "$status"
       - name: Collect run evidence and tear down Kind
         if: always()
         run: |
