@@ -27,16 +27,24 @@ export function useExternalLinkOpener() {
     (
       event: MouseEvent<HTMLAnchorElement> | undefined,
       url: string | undefined,
+      /**
+       * Runs only after the desktop opener actually opened the URL, so a
+       * caller can tie a side effect (e.g. acknowledging an attention badge)
+       * to a successful open rather than to the click.
+       */
+      options?: { onOpened?: () => void },
     ) => {
       if (!url || !isExternalOpenUrl(url) || !isDesktopShell()) return false;
       event?.preventDefault();
-      openExternalUrl(url).catch((error: unknown) => {
-        requestToast(
-          'error',
-          t('common.openFailed', { message: extractErrorDetail(error) }),
-          toastScope,
-        );
-      });
+      openExternalUrl(url)
+        .then(() => options?.onOpened?.())
+        .catch((error: unknown) => {
+          requestToast(
+            'error',
+            t('common.openFailed', { message: extractErrorDetail(error) }),
+            toastScope,
+          );
+        });
       return true;
     },
     [t, toastScope],

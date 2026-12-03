@@ -77,7 +77,17 @@ export function skillModelInvocationBlock(
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
  * so that token estimates stay in sync with actual usage.
  */
-export function buildSkillLlmContent(baseDir: string, body: string): string {
+export function buildSkillLlmContent(
+  baseDir: string,
+  body: string,
+  skill?: Pick<SkillConfig, 'name' | 'level'>,
+  config?: Pick<Config, 'getUserSettingsPath'> | null,
+): string {
+  if (config && skill?.level === 'bundled' && skill.name === 'qc-helper') {
+    body = body.replace('{{userSettingsPath}}', () =>
+      JSON.stringify(config.getUserSettingsPath()),
+    );
+  }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
 }
 
