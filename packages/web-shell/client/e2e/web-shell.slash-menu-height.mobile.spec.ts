@@ -182,7 +182,7 @@ function measure(page: Page) {
   });
 }
 
-test('keyboard-open slash menu shows six rows and covers only the editing keys', async ({
+test('keyboard-open slash menu shows six rows and covers the keys row above the input', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -204,27 +204,80 @@ test('keyboard-open slash menu shows six rows and covers only the editing keys',
   expect(m.send.top).toBeGreaterThanOrEqual(m.menu.bottom);
   expect(m.send.bottom).toBeLessThanOrEqual(KEYBOARD_TOP);
 
-  // Accepting a row restores the editing keys: the cover is menu-scoped.
-  await page
-    .locator('[data-web-shell-slash-menu] [role="option"]')
-    .first()
-    .tap();
+  // The covered keys are really unreachable: a tap at the hide-keyboard
+  // centre lands on the panel and accepts a row instead of hiding anything.
+  const covered = await page
+    .getByRole('button', { name: 'Hide keyboard', exact: true })
+    .boundingBox();
+  expect(covered).not.toBeNull();
+  await page.touchscreen.tap(
+    covered!.x + covered!.width / 2,
+    covered!.y + covered!.height / 2,
+  );
   await expect(page.locator('[data-web-shell-slash-menu]')).toBeHidden();
+  await expect(page.locator(COMPOSER_TEXTAREA)).toHaveValue(
+    /^\/height-skill-\d\d $/,
+  );
+
+  // Accepting restores the editing keys: the cover is menu-scoped.
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
 });
 
-test('keyboard-closed slash menu still caps at the panel maximum', async ({
+test('a grown multiline draft never lets the panel cover the input', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installKeyboard(page);
   await openSlashMenu(page);
+  await setKeyboard(page, true);
+  await expect
+    .poll(async () => (await measure(page)).fullyVisible)
+    .toBeGreaterThanOrEqual(6);
+
+  // Growing the draft moves the composer's top edge up; the panel's bottom
+  // must track the textarea's top, not stay where the short draft put it.
+  await page.locator(COMPOSER_TEXTAREA).fill('one\ntwo\nthree\nfour\nfive\n/');
+  await expect(page.locator('[data-web-shell-slash-menu]')).toBeVisible();
+  await expect
+    .poll(async () => {
+      const m = await measure(page);
+      return m.textarea.height;
+    })
+    .toBeGreaterThan(80);
+  const m = await measure(page);
+  expect(m.menu.bottom).toBeLessThanOrEqual(m.textarea.top);
+  expect(m.menu.top).toBeGreaterThanOrEqual(0);
+  expect(m.send.bottom).toBeLessThanOrEqual(KEYBOARD_TOP);
+});
+
+test('slash menu cap tracks the keyboard opening and closing while open', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installKeyboard(page);
+  await openSlashMenu(page);
+  await setKeyboard(page, true);
+  await expect
+    .poll(async () => (await measure(page)).fullyVisible)
+    .toBeGreaterThanOrEqual(6);
+
+  // Dismissing the keyboard while the menu stays open must hand the freed
+  // room to the list, up to the panel's own 460px maximum…
   await setKeyboard(page, false);
   await expect
     .poll(async () => (await measure(page)).fullyVisible)
     .toBeGreaterThanOrEqual(9);
-  const m = await measure(page);
-  expect(m.menu.height).toBeLessThanOrEqual(460 + 12);
-  expect(m.menu.bottom).toBeLessThanOrEqual(m.textarea.top);
+  const tall = await measure(page);
+  expect(tall.menu.height).toBeLessThanOrEqual(460 + 12);
+  expect(tall.menu.bottom).toBeLessThanOrEqual(tall.textarea.top);
+
+  // …and raising it again must shrink the panel back over the keys row.
+  await setKeyboard(page, true);
+  await expect
+    .poll(async () => (await measure(page)).fullyVisible)
+    .toBeGreaterThanOrEqual(6);
+  const shut = await measure(page);
+  expect(shut.menu.bottom).toBeLessThanOrEqual(shut.textarea.top);
+  expect(shut.menu.bottom).toBeGreaterThanOrEqual(shut.editingRow.bottom - 1);
 });

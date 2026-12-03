@@ -6752,6 +6752,47 @@ describe('ChatEditor mobile composer actions', () => {
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
       ).toBe('332px');
+
+      // The span covers whatever chrome sits above the input, not just the
+      // editing keys: a follow-up chips row between them (textarea top 680)
+      // grows the overlap to 76 and the cap with it.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 680,
+            bottom: 724,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 680,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('372px');
     } finally {
       HTMLElement.prototype.getBoundingClientRect =
         originalGetBoundingClientRect;
