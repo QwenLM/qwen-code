@@ -261,13 +261,7 @@ if (process.env.DOCS_ONLY === 'true') {
     '',
     '</details>',
   ].join('\n');
-  try {
-    upsert(body);
-  } catch {
-    console.warn(
-      '::warning::Could not post the docs-only relay; the review itself succeeded.',
-    );
-  }
+  upsert(body);
   writeOutput('published', 'true');
   process.exit(0);
 }

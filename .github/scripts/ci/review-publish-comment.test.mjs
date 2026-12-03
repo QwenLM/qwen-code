@@ -442,6 +442,7 @@ test('docs-only relay never invokes the review publisher', () => {
     const log = f.logText();
     assert.doesNotMatch(log, /npm run dev/);
     assert.match(log, /upsert-bot-comment\.sh/);
+    assert.match(f.outputText(), /^published=true$/m);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -746,14 +747,15 @@ test('a ledger-bearing review from this account suppresses duplicate submission'
   }
 });
 
-test('docs-only relay failure warns without failing the publisher job', () => {
-  // The review itself already succeeded; a transient relay failure must not
-  // fail publish-review and trigger a false fallback notice (R8-3).
+test('docs-only relay failure leaves publication failed for the fallback job', () => {
   const f = fixture();
   try {
-    f.run({ DOCS_ONLY: 'true', REVIEW_COMPLETED: 'true', BADGE_STATUS: '1' });
+    assert.throws(() =>
+      f.run({ DOCS_ONLY: 'true', REVIEW_COMPLETED: 'true', BADGE_STATUS: '1' }),
+    );
     assert.match(f.logText(), /upsert-bot-comment\.sh/);
-    assert.match(f.outputText(), /^published=true$/m);
+    assert.doesNotMatch(f.logText(), /npm run dev/);
+    assert.doesNotMatch(f.outputText(), /^published=/m);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
