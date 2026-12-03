@@ -1391,9 +1391,23 @@ function collectVisibleFootnoteDefIndices(tokens, limit) {
 
 function verifyInlineTokens(children, renderedImageSrcs, collectImages = true) {
   if (!children) return true;
+  let linkifyDepth = 0;
   for (const c of children) {
+    if (c.type === 'link_open' && c.markup === 'linkify') {
+      linkifyDepth += 1;
+      continue;
+    }
+    if (c.type === 'link_close' && c.markup === 'linkify') {
+      linkifyDepth = Math.max(0, linkifyDepth - 1);
+      continue;
+    }
     if (c.type === 'html_inline') return false;
-    if (c.type === 'text' && /@(?!\u200b)/.test(c.content)) return false;
+    if (c.type === 'text') {
+      // markdown-it's linkify rule keeps URL text undecoded (literal `@&#8203;`)
+      // whereas standard inline entity decoding turns it into `@\u200b`.
+      const bareAtRe = linkifyDepth > 0 ? /@(?!\u200b|&#8203;)/ : /@(?!\u200b)/;
+      if (bareAtRe.test(c.content)) return false;
+    }
     if (c.type === 'image') {
       if (collectImages) renderedImageSrcs.add(c.attrGet('src') || '');
       if (!verifyInlineTokens(c.children, renderedImageSrcs, collectImages)) {
@@ -1737,7 +1751,10 @@ function main() {
       ? readFileSync(manifestPath, 'utf8')
       : '';
   const res = sanitizeVerifyReport(raw, manifest);
-  if (!res.ok) process.exit(3);
+  if (!res.ok) {
+    process.stderr.write(`${res.reason || 'sanitizer-rejected'}\n`);
+    process.exit(3);
+  }
   if (placedPath) {
     writeFileSync(
       placedPath,

@@ -4959,6 +4959,32 @@ describe('qwen-triage verify hardening', () => {
         '::warning::emit_report fell back to escaped embedding (report ended inside an open code fence)',
       );
 
+      // F9-2: a non-fence sanitizer refusal (exit 3 with a distinct reason on
+      // stderr) reports that real reason instead of mislabelling it as an open
+      // code fence.
+      const reasonStub = join(dir, 'reason-stub.mjs');
+      writeFileSync(
+        reasonStub,
+        "process.stderr.write('post-inline-check-failed\\n'); process.exit(3);\n",
+      );
+      const reasonProc = spawnSync(
+        'bash',
+        ['-c', `${helpers}\nemit_report "$1" 45000`, '_', fence],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, VERIFY_REPORT_SANITIZER: reasonStub },
+          maxBuffer: 10 * 1024 * 1024,
+        },
+      );
+      expect(reasonProc.status).toBe(0);
+      expect(reasonProc.stdout).toContain(
+        'Verification report (report.md, escaped fallback)',
+      );
+      expect(reasonProc.stderr).toContain(
+        '::warning::emit_report fell back to escaped embedding (sanitizer rejected: post-inline-check-failed)',
+      );
+      expect(reasonProc.stderr).not.toContain('open code fence');
+
       // Container-axis hole the review reproduced: a fence nested in a list
       // item, never explicitly closed. CommonMark closes it at the
       // container's end but the flat scanner stays inFence to EOF, so before
@@ -5683,6 +5709,20 @@ describe('qwen-triage verify hardening', () => {
     const tableHtml = md.render(pipeTable.output);
     expect(tableHtml).toContain('<table>');
     expect(tableHtml).toContain('<code>a | b</code>');
+
+    // F9-1: bare URLs carrying `@` (e.g. GitHub profile or scoped npm package
+    // URLs) must render unfolded without tripping the `mdLinkify` post-check
+    // while still defusing `@` in rendered text.
+    for (const [uname, usrc] of [
+      ['bare-github-at-url', 'See https://github.com/@octocat for context.\n'],
+      ['bare-path-at-url', 'https://example.com/a@b\n'],
+      ['bare-npm-scope-url', 'https://www.npmjs.com/package/@qwen-code/cli\n'],
+      ['bare-www-at-url', 'See www.example.com/@octocat for context.\n'],
+    ]) {
+      const ur = sanitizeVerifyReport(usrc, '');
+      expect(ur.ok, uname).toBe(true);
+      expect(bareMention(ur.output), `${uname} defuses @`).toBe(false);
+    }
 
     // Cross-renderer (markdown-it + marked) differential-fuzzing pins:
     // GFM autolinks before code spans, strikethrough wrapping tilde-bearing

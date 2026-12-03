@@ -6694,8 +6694,9 @@ jobs:
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
-            local san_file placed_tmp='' zh_tmp=''
+            local san_file err_tmp placed_tmp='' zh_tmp=''
             san_file="$(mktemp)"
+            err_tmp="$(mktemp)"
             if [ -n "$placed_out" ]; then
               placed_tmp="$(mktemp)"
             fi
@@ -6708,20 +6709,28 @@ jobs:
             # the trusted base ref) to keep qwen-triage.yml under the size gate.
             local node_status=0
             node "${VERIFY_REPORT_SANITIZER:-scripts/verify-pr-sanitize-report.mjs}" \
-              "$file" "$manifest" "$placed_tmp" "$zh_tmp" > "$san_file" || node_status=$?
+              "$file" "$manifest" "$placed_tmp" "$zh_tmp" > "$san_file" 2> "$err_tmp" || node_status=$?
             if [ "$node_status" -ne 0 ]; then
               if [ "$node_status" -eq 3 ]; then
-                echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
+                local san_reason
+                san_reason="$(head -c 64 "$err_tmp" | tr -cd 'A-Za-z0-9._-' || true)"
+                if [ "$san_reason" = 'open-fence' ]; then
+                  echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
+                else
+                  echo "::warning::emit_report fell back to escaped embedding (sanitizer rejected: ${san_reason:-unknown}) for $file" >&2
+                fi
               else
+                cat "$err_tmp" >&2
                 echo "::warning::emit_report fell back to escaped embedding (sanitize failed) for $file" >&2
               fi
-              rm -f "$san_file" "$placed_tmp" "$zh_tmp"
+              rm -f "$san_file" "$err_tmp" "$placed_tmp" "$zh_tmp"
               if [ -n "$status_out" ]; then
                 printf 'fallback\n' > "$status_out"
               fi
               emit_block 'Verification report (report.md, escaped fallback)' "$file" "$max"
               return 0
             fi
+            rm -f "$err_tmp"
             # Render report.md unfolded (matching local `/verify-pr --publish`
             # and avoiding nested <details> over its own 中文摘要) while
             # bounding the WHOLE sanitized output — balanced report, inlined
