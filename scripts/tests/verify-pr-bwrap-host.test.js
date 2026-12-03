@@ -32,6 +32,7 @@ import {
   GUEST_CONTEXT_PATH,
   parseBwrapProbeOutput,
   probeBwrapCapabilities,
+  PROXY_BRIDGE_PORT,
   ROUND_START_MARKER,
   runBwrapRound,
 } from '../verify-pr-bwrap-host.mjs';
@@ -2463,6 +2464,116 @@ describe.skipIf(!liveProbe.ok)(
       expect(stale.status).not.toBe(0);
       expect(JSON.parse(stale.stdout).ok).toBe(false);
       expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
+    });
+
+    it('R6 fail-closed: a bridge that never signals readiness stops the workload before it starts', () => {
+      const root = makeTempDir('vbw-r6-fc-');
+      const prClone = join(root, 'pr-clone');
+      initGitPrClone(prClone);
+      const artifactDir = join(root, 'art');
+      mkdirSync(artifactDir, { recursive: true });
+      const plan = buildBwrapLaunchPlan({
+        runId: 'r6-fail-closed',
+        prCloneDir: prClone,
+        artifactDir,
+        command: ['/usr/bin/true'],
+        prlimitPath: '/usr/bin/prlimit',
+        proxySocketDir: null,
+        proxyBridgePort: PROXY_BRIDGE_PORT,
+        // Deterministic on any host: this interpreter does not exist, so the
+        // bridge can never start and never write its readiness file.
+        guestNodePath: '/nonexistent-r6-node',
+      });
+      const dashDash = plan.argv.lastIndexOf('--');
+      const wrapper = plan.argv.slice(dashDash + 1);
+      expect(wrapper[0]).toBe('/usr/bin/sh');
+      const marker = join(artifactDir, ROUND_START_MARKER);
+      // The wrapper's readiness path is a sandbox tmpfs path; running the
+      // wrapper on the host for this unit check must not see a stale one.
+      try {
+        unlinkSync('/tmp/verify-proxy-ready');
+      } catch {
+        // Absent is the expected state.
+      }
+      const res = spawnSync(
+        wrapper[0],
+        [...wrapper.slice(1, 3), marker, '/usr/bin/true'],
+        {
+          encoding: 'utf8',
+          timeout: 30000,
+        },
+      );
+      expect(res.status).toBe(127);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('R6: a plain HTTP client using only OPENAI_BASE_URL reaches the host proxy through the in-sandbox bridge', async () => {
+      const root = makeTempDir('vbw-r6-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'pr-clone');
+      const headOid = initGitPrClone(prClone);
+      const artifactDir = join(prClone, 'tmp', 'pr18900-verify-r6');
+      mkdirSync(ctxDir, { recursive: true });
+      mkdirSync(artifactDir, { recursive: true });
+      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      seedPassingArtifacts(artifactDir, headOid);
+
+      let upstreamAuth = null;
+      const upstream = createHttpServer((req, res) => {
+        upstreamAuth = req.headers.authorization ?? null;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, via: 'r6-bridge' }));
+      });
+      await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+      const port = upstream.address().port;
+      cleanups.push(() => upstream.close());
+      const keyFile = join(root, 'model-key.txt');
+      writeFileSync(keyFile, 'sk-r6-host-secret\n', { mode: 0o600 });
+      const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
+
+      // No socketPath anywhere: this is the shape the shipped provider uses.
+      const script = `
+        const http = require('node:http');
+        const base = process.env.OPENAI_BASE_URL;
+        if (!base) { console.log(JSON.stringify({ error: 'no-base-url' })); process.exit(0); }
+        const req = http.request(base + '/chat/completions', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + process.env.QWEN_VERIFY_PROXY_TOKEN,
+            'content-type': 'application/json',
+          },
+        }, (res) => {
+          let b = '';
+          res.on('data', (c) => (b += c));
+          res.on('end', () => console.log(JSON.stringify({ base, status: res.statusCode, body: JSON.parse(b) })));
+        });
+        req.on('error', (e) => console.log(JSON.stringify({ base, error: e.code })));
+        req.end('{}');
+      `;
+      const out = await runBwrapRound({
+        contextPath: ctx.path,
+        contextSha256: ctx.sha256,
+        launcherDir: join(root, 'launcher'),
+        artifactDir,
+        prCloneDir: prClone,
+        toolchainBinds,
+        proxyOptions: {
+          upstreamBaseUrl: `http://127.0.0.1:${port}/v1`,
+          apiKey: 'sk-r6-upstream',
+          keyFilePath: keyFile,
+        },
+        command: [nodeCmd, '-e', script],
+      });
+      expect(out.errors).toEqual([]);
+      expect(out.ok).toBe(true);
+      const seen = JSON.parse(out.stdout.trim());
+      expect(seen.base).toBe(`http://127.0.0.1:${PROXY_BRIDGE_PORT}/v1`);
+      expect(seen.status).toBe(200);
+      expect(seen.body).toEqual({ ok: true, via: 'r6-bridge' });
+      // The host proxy, not the sandbox, injected the real upstream key.
+      expect(upstreamAuth).toBe('Bearer sk-r6-upstream');
+      expect(out.stdout).not.toContain('sk-r6-host-secret');
+      expect(out.plan.policySummary.proxyBridgePort).toBe(PROXY_BRIDGE_PORT);
     });
 
     it('R1 adversarial: command argv is never re-parsed by the wrapper shell, and a directory-shaped marker is not evidence', () => {

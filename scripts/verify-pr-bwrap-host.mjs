@@ -826,6 +826,13 @@ function readSingleLinkJsonFile(filePath, label) {
 // marker is absent.
 export const ROUND_START_MARKER = '.verify-round-started';
 export const GUEST_CONTEXT_PATH = '/verify-context.json';
+// Fixed because the sandbox owns its netns: nothing else can bind it, and a
+// dynamic port would have to be discovered before the workload starts.
+export const PROXY_BRIDGE_PORT = 8317;
+export const PROXY_BRIDGE_GUEST_PATH = '/proxy-bridge.mjs';
+const BRIDGE_SOURCE = readFileSync(
+  fileURLToPath(new URL('./verify-pr-proxy-bridge.mjs', import.meta.url)),
+);
 
 // Every host path the plan binds into the sandbox, resolved. `--ro-bind-try`
 // sources may be absent on this host; those bind nothing and are skipped.
@@ -876,6 +883,8 @@ export function buildBwrapLaunchPlan({
   workCwd = '/work',
   hostHome = null,
   contextFile = null,
+  proxyBridgePort = null,
+  guestNodePath = 'node',
 } = {}) {
   if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) {
     throw new Error(
@@ -1116,6 +1125,16 @@ export function buildBwrapLaunchPlan({
       ),
     },
   ];
+  if (proxyBridgePort !== null) {
+    // Delivered as bind-data rather than a file in the proxy directory: the
+    // reaper removes that directory with a non-recursive rmdir on purpose, so
+    // an extra file there would fail teardown closed.
+    dataFiles.push({
+      guestPath: PROXY_BRIDGE_GUEST_PATH,
+      filename: 'proxy-bridge.mjs',
+      content: BRIDGE_SOURCE,
+    });
+  }
 
   const artifactInsideClone = withinPrefix(realPrClone, realArtifact);
   const rootLinkArgs = detectHostRootLinks();
@@ -1281,10 +1300,22 @@ export function buildBwrapLaunchPlan({
   // `command -v` resolves the program the way exec will, so a missing or
   // non-executable command leaves no marker: the sandbox started but the
   // workload never did, and the round must not be certified.
+  //
+  // With the model proxy enabled, the shipped CLI needs an HTTP baseURL while
+  // the host proxy listens on a Unix socket. Loopback is up inside the unshared
+  // netns, so a loopback-only bridge is started first and the workload only
+  // runs once it signals readiness; a bridge that never comes up fails closed.
+  const bridgeReadyPath = '/tmp/verify-proxy-ready';
+  const bridgeBlock =
+    proxyBridgePort === null
+      ? ''
+      : `"${guestNodePath}" ${PROXY_BRIDGE_GUEST_PATH} ${proxyBridgePort} /proxy/model.sock ${bridgeReadyPath} &\n` +
+        `i=0\nwhile [ ! -f ${bridgeReadyPath} ] && [ "$i" -lt 200 ]; do i=$((i+1)); sleep 0.05; done\n` +
+        `[ -f ${bridgeReadyPath} ] || exit 127\n`;
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',
-    'if command -v "$1" >/dev/null 2>&1; then : > "$0"; exec "$@"; fi; exit 127',
+    `if command -v "$1" >/dev/null 2>&1; then\n${bridgeBlock}: > "$0"; exec "$@"\nfi\nexit 127`,
     guestMarkerPath,
     ...command,
   );
@@ -1312,6 +1343,7 @@ export function buildBwrapLaunchPlan({
     toolchainMounts: normalizedToolchains.map((tc) => tc.guestPath),
     trustedScriptsMounted: Boolean(realTrustedScripts),
     proxySocketMounted: Boolean(realProxyDir),
+    proxyBridgePort,
     contextMounted: Boolean(realContextFile),
     startMarkerPath: guestMarkerPath,
     artifactInsideClone,
@@ -2046,6 +2078,9 @@ export async function runBwrapRound({
     }
     roundEnv.QWEN_VERIFY_PROXY_SOCKET = '/proxy/model.sock';
     roundEnv.QWEN_VERIFY_PROXY_TOKEN = token;
+    // The shipped provider reads OPENAI_BASE_URL; without it the CLI has no
+    // route to the proxy at all, since it speaks HTTP and the proxy is a UDS.
+    roundEnv.OPENAI_BASE_URL = `http://127.0.0.1:${PROXY_BRIDGE_PORT}/v1`;
   } else {
     try {
       writeAtomicPrivate(
@@ -2080,6 +2115,11 @@ export async function runBwrapRound({
       maxFsizeBytes,
       workCwd,
       contextFile: realContext,
+      proxyBridgePort: proxyOptions ? PROXY_BRIDGE_PORT : null,
+      guestNodePath:
+        toolchainBinds.find((tc) => tc?.name === 'node') !== undefined
+          ? '/opt/node/bin/node'
+          : 'node',
     });
     result.plan = {
       runId: plan.runId,
