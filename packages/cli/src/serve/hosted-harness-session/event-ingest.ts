@@ -236,7 +236,8 @@ export function registerHostedEventPushRoute(
   epoch: string,
 ): void {
   app.post('/session/:id/events/push', (req, res) => {
-    const session = identity(req, sessions);
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
     if (!session) return error(res, 404, 'hosted_session_not_found');
     const body = object(req.body);
     const turnId = body?.['turnId'];

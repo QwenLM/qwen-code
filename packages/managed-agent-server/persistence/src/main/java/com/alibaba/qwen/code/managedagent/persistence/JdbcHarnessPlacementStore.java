@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +58,13 @@ public class JdbcHarnessPlacementStore
     private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
             + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
             + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
+    private static final String UNRELEASED_OWNERSHIP = "m.harness_instance_id = ?"
+            + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
+            + " AND m.harness_placement_state <> 'RELEASED'"
+            + " AND (m.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED') OR EXISTS ("
+            + " SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.session_id = m.session_id"
+            + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND h.writer_lease_until > "
+            + ManagedSchemaTime.SQL_NOW + "))";
     private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
 
@@ -88,14 +96,37 @@ public class JdbcHarnessPlacementStore
     }
 
     public boolean hasUnreleasedOwnership(String instance, String boot) {
-        return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE m.harness_instance_id = ?"
-                + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
-                + " AND m.harness_placement_state <> 'RELEASED'"
-                + " AND (m.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED') OR EXISTS ("
-                + " SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.session_id = m.session_id"
-                + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND h.writer_lease_until > "
-                + ManagedSchemaTime.SQL_NOW + ")) LIMIT 1",
+        return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE " + UNRELEASED_OWNERSHIP + " LIMIT 1",
                 (row, index) -> row.getString(1), instance, boot).isEmpty();
+    }
+
+    @Override
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions) {
+        if (sessions == null || sessions.isEmpty()) {
+            return Map.of();
+        }
+        List<SessionKey> all = List.copyOf(sessions);
+        Map<SessionKey, Long> active = new HashMap<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(2 + batch.size() * 2);
+            arguments.add(instance);
+            arguments.add(boot);
+            batch.forEach(session -> {
+                arguments.add(session.tenantId());
+                arguments.add(session.sessionId());
+            });
+            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            jdbc.query("SELECT m.tenant_id, m.session_id, m.harness_placement_epoch FROM ma_session m"
+                            + " WHERE " + UNRELEASED_OWNERSHIP + " AND ("
+                            + String.join(" OR ", Collections.nCopies(batch.size(),
+                                    "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
+                    (RowCallbackHandler) row -> active.put(
+                            new SessionKey(row.getString(1), row.getString(2)), row.getLong(3)),
+                    arguments.toArray());
+        }
+        return active;
     }
 
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId) {
