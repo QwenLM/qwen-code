@@ -45,11 +45,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> drainInstance(String instanceId, String operationId) {
-        return call(() -> delegate.drainInstance(instanceId, operationId));
-    }
-
-    @Override
     public Map<String, Object> releaseOwnership(String tenantId, String sessionId,
             String operationId, long expectedPlacementEpoch) {
         return call(() -> delegate.releaseOwnership(tenantId, sessionId, operationId, expectedPlacementEpoch));
@@ -132,6 +127,12 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        run(() -> delegate.cancelSideQuery(tenantId, sessionId, queryId, instanceId, bootId, claim));
+    }
+
+    @Override
     public boolean supportsEventIngest() {
         return call(delegate::supportsEventIngest);
     }
@@ -142,18 +143,13 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
-        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities, placesNew));
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities));
     }
 
     @Override
     public boolean awaitsContract() {
         return call(delegate::awaitsContract);
-    }
-
-    @Override
-    public boolean pullOnly() {
-        return call(delegate::pullOnly);
     }
 
     @Override
@@ -164,6 +160,17 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
+    }
+
+    @Override
+    public boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return call(() -> delegate.servesClaim(placement, lifecycle));
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsPackagePreparation(instanceId, bootId));
     }
 
     @Override

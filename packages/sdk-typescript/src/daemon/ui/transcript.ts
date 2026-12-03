@@ -556,7 +556,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':
@@ -2829,7 +2835,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

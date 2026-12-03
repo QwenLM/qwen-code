@@ -115,6 +115,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
   upsertSessionPr,
@@ -859,6 +860,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_side_task',
   'session_sub_session_send',
   'session_prompt',
+  'session_references',
   'session_turn_status',
   'session_turn_feedback',
   'session_attachments',
@@ -997,6 +999,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_branch_worktree',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'workspace_channel_observed_contacts',
   'workspace_display_name',
   'workspace_qualified_rest_core',
@@ -1130,6 +1133,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_branch_worktree' &&
       f !== 'workspace_model_reload' &&
       f !== 'channel_delivery' &&
+      f !== 'scheduled_task_multi_delivery' &&
       f !== 'workspace_channel_observed_contacts' &&
       f !== 'workspace_display_name' &&
       f !== 'workspace_qualified_rest_core' &&
@@ -1203,6 +1207,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_reload',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'channel_reload',
   'channel_control',
   'channel_management',
@@ -3624,6 +3629,62 @@ describe('detectFromLoopback (#4335 / 3272581557)', () => {
 });
 
 describe('createServeApp', () => {
+  it('restores multi-channel scheduled delivery authorization on server boot', async () => {
+    const workspace = await fsp.realpath(
+      await fsp.mkdtemp(path.join(serverTestEnvironmentRoot, 'scheduled-')),
+    );
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+    const taskId = 'report';
+    const targets = [
+      { channelName: 'team-a', type: 'chat', id: 'default' },
+      { channelName: 'team-b', type: 'chat', id: 'default' },
+    ] as const;
+    const firedAt = Date.now();
+    await updateCronTasks(workspace, () => [
+      {
+        id: taskId,
+        sessionId,
+        cron: '0 9 * * *',
+        prompt: 'Send the report',
+        recurring: true,
+        createdAt: firedAt - 60_000,
+        lastFiredAt: null,
+        deliveries: targets.map((target) => ({ kind: 'channel', target })),
+      },
+    ]);
+
+    const bridge = fakeBridge();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    const app = createServeApp({ ...baseOpts, workspace }, undefined, {
+      bridge,
+      manageScheduledTaskSessions: true,
+      primaryWorkspaceTrusted: true,
+      channelDeliveryAuthorizations: authorizations,
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(bridge.resumeCalls).toContainEqual(
+          expect.objectContaining({ sessionId }),
+        ),
+      );
+      const fire = {
+        source: 'scheduled' as const,
+        sessionId,
+        taskId,
+        deliveryId: `${taskId}:${firedAt}`,
+        firedAt,
+        targets,
+      };
+      expect(
+        authorizations.consume(workspace, { ...fire, targets: [targets[0]] }),
+      ).toBe(false);
+      expect(authorizations.consume(workspace, fire)).toBe(true);
+      expect(authorizations.consume(workspace, fire)).toBe(false);
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+
   it.each([
     'managed',
     'unowned',
@@ -6735,6 +6796,46 @@ describe('createServeApp', () => {
       expect(after.status).toBe(200);
       expect(after.body.features).toContain('multi_workspace_sessions');
       expect(after.body.workspaces).toHaveLength(2);
+    });
+
+    it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
+      const invokeWorkspaceCommand = vi
+        .fn()
+        .mockResolvedValueOnce({ restartRequired: true })
+        .mockResolvedValueOnce({ restartRequired: false });
+      const bridge = {
+        ...fakeBridge({ knownClientIds: ['client-1'] }),
+        invokeWorkspaceCommand,
+        publishWorkspaceEvent: vi.fn(),
+      } as unknown as AcpSessionBridge;
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp({ ...baseOpts, token: 'secret' }, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        persistSetting: vi.fn(async () => undefined),
+      });
+      const save = (scope: 'user' | 'workspace', value: boolean) =>
+        request(app)
+          .post('/workspace/settings')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer secret')
+          .set('X-Qwen-Client-Id', 'client-1')
+          .send({ scope, key: 'experimental.generatedUi', value });
+
+      const user = await save('user', true).expect(200);
+      expect(user.body.requiresRestart).toBe(true);
+      const workspace = await save('workspace', false).expect(200);
+      expect(workspace.body).toMatchObject({
+        requiresRestart: false,
+        restartCheckCoversAllWorkspaces: true,
+      });
     });
 
     it('fans a user-scope Session Workflow write out to sibling workspace bridges (R6-4)', async () => {
@@ -41473,14 +41574,6 @@ describe('createServeApp', () => {
   });
 
   describe('bearer auth', () => {
-    it('is open by default (loopback developer convenience)', async () => {
-      const app = createServeApp(baseOpts);
-      const res = await request(app)
-        .get('/health')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(res.status).toBe(200);
-    });
-
     // Switched probe endpoint from `/health` to `/capabilities` for
     // these auth-rejection tests because per #3889 review A8dZT
     // `/health` is now intentionally registered BEFORE the bearer

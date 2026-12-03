@@ -2953,6 +2953,7 @@ let fencedWriterJson: string | undefined;
 try {
   const harnessToken = randomBytes(24).toString('base64url');
   const brokerToken = randomBytes(24).toString('base64url');
+  const sessionStoreBindingKey = randomBytes(32).toString('hex');
   const credentialKey = randomBytes(32).toString('base64');
   const capabilityDigest = `sha256:${randomBytes(32).toString('hex')}`;
   const tenant = continuationFailover
@@ -3413,10 +3414,13 @@ try {
         QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
           verificationMode === 'expiry' ? '30s' : '5m',
         QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-        QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${harnessPort}`,
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+        QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+        MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+          'readinessState,db,harnessContract',
         // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
@@ -3486,7 +3490,7 @@ try {
   await waitUntil(
     'Spring Managed Agent Server',
     async () => {
-      const response = await fetch(`${springUrl}/actuator/health`);
+      const response = await fetch(`${springUrl}/actuator/health/liveness`);
       return response.ok;
     },
     60_000,
@@ -3581,6 +3585,8 @@ try {
         QWEN_HOME: path.join(harnessHome, '.qwen'),
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness',
+        QWEN_MANAGED_HARNESS_WORK_URL: springUrl,
         QWEN_SERVER_TOKEN: harnessToken,
         ...(durableFailover || loopSkill || loopFire
           ? {
@@ -3605,7 +3611,11 @@ try {
           headers: { authorization: `Bearer ${harnessToken}` },
         },
       );
-      return response.ok;
+      if (!response.ok) {
+        return false;
+      }
+      const readiness = await fetch(`${springUrl}/actuator/health/readiness`);
+      return readiness.ok;
     },
     60_000,
     harness,
@@ -4774,10 +4784,14 @@ try {
             QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
               verificationMode === 'expiry' ? '30s' : '5m',
             QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-            QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${replacementHarnessPort}`,
             QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
             QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
             QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+            QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
+              sessionStoreBindingKey,
+            MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+            MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+              'readinessState,db,harnessContract',
             QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
             ...(registerStorage
               ? {
@@ -4814,7 +4828,7 @@ try {
         'Replacement Spring Managed Agent Server',
         async () => {
           const response = await fetch(
-            `${replacementSpringUrl}/actuator/health`,
+            `${replacementSpringUrl}/actuator/health/liveness`,
           );
           return response.ok;
         },
@@ -4872,6 +4886,8 @@ try {
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+            QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness-replacement',
+            QWEN_MANAGED_HARNESS_WORK_URL: replacementSpringUrl,
             QWEN_SERVER_TOKEN: harnessToken,
             OPENAI_API_KEY: 'fake-key',
             OPENAI_BASE_URL: fakeBaseUrl,
@@ -4908,7 +4924,13 @@ try {
             `http://127.0.0.1:${replacementHarnessPort}/health?deep=1`,
             { headers: { authorization: `Bearer ${harnessToken}` } },
           );
-          return response.ok;
+          if (!response.ok) {
+            return false;
+          }
+          const readiness = await fetch(
+            `${replacementSpringUrl}/actuator/health/readiness`,
+          );
+          return readiness.ok;
         },
         60_000,
         next,
