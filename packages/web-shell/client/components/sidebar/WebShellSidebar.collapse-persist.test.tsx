@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { WebShellLanguage } from '../../i18n';
 import type { WebShellSidebarSessionActionsOptions } from './WebShellSidebar';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import sidebarStyles from './WebShellSidebar.module.css';
@@ -103,6 +104,7 @@ function renderSidebar(
   props: {
     archivedSessionsTarget?: HTMLElement | null;
     onNewSession?: () => Promise<boolean> | boolean;
+    onError?: React.ComponentProps<typeof WebShellSidebar>['onError'];
     onSelectCurrentSession?: () => void;
     currentSessionActive?: boolean;
     onLoadStandaloneSession?: (sessionId: string) => void;
@@ -119,6 +121,7 @@ function renderSidebar(
     strict?: boolean;
     showLive?: boolean;
     onOpenLive?: () => void;
+    language?: WebShellLanguage;
   } = {},
 ) {
   const sidebar = (
@@ -148,17 +151,60 @@ function renderSidebar(
       mobileOpen={props.mobileOpen}
       onMobileClose={props.onMobileClose}
       footer={props.footer}
-      onError={() => {}}
+      onError={props.onError ?? (() => {})}
       sessionActions={props.sessionActions}
     />
   );
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={props.language ?? 'en'}>
         {props.strict ? <StrictMode>{sidebar}</StrictMode> : sidebar}
       </I18nProvider>,
     );
   });
+}
+
+async function openCollapsedGroupActions(
+  props: Parameters<typeof renderSidebar>[1] = {},
+): Promise<{
+  switcher: HTMLElement;
+  moreActions: HTMLButtonElement;
+  groupItem: HTMLElement;
+}> {
+  renderSidebar(true, props);
+  await flushSidebar();
+
+  const trigger = container.querySelector<HTMLElement>(
+    '[data-web-shell-collapsed-session-trigger]',
+  );
+  act(() => {
+    trigger!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+  });
+  await flushSidebar();
+
+  const switcher = document.querySelector<HTMLElement>(
+    '[data-web-shell-collapsed-session-switcher]',
+  );
+  const moreActions = switcher?.querySelector<HTMLButtonElement>(
+    'button[aria-label="More actions"]',
+  );
+  expect(moreActions).not.toBeNull();
+  act(() => {
+    moreActions!.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  await flushSidebar();
+
+  const groupItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Group'));
+  expect(groupItem).not.toBeNull();
+  return {
+    switcher: switcher!,
+    moreActions: moreActions!,
+    groupItem: groupItem!,
+  };
 }
 
 function groupHeader(label: string): HTMLButtonElement {
@@ -1446,16 +1492,13 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       );
       expect(more).not.toBeNull();
       act(() => {
-        more!.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-        );
+        more!.click();
       });
       await flushSidebar();
-      const menu = document.querySelector<HTMLElement>('[role="menu"]');
-      expect(menu).not.toBeNull();
-      expect(menu?.style.zIndex).toBe(
-        'calc(var(--web-shell-popover-z-index, 1000) + 1)',
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-session-action-sheet]',
       );
+      expect(sheet).not.toBeNull();
 
       await act(async () => {
         switcher?.dispatchEvent(
@@ -1464,7 +1507,9 @@ describe('WebShellSidebar collapsed session group persistence', () => {
         await new Promise((resolve) => setTimeout(resolve, 250));
       });
       expect(switcher?.dataset.state).toBe('open');
-      expect(document.querySelector('[role="menu"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-session-action-sheet]'),
+      ).not.toBeNull();
     } finally {
       window.matchMedia = previousMatchMedia;
     }
@@ -1921,38 +1966,146 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(after === null || after.dataset.state === 'closed').toBe(true);
   });
 
-  it('keeps the switcher open while the group picker is open', async () => {
-    renderSidebar(true);
-    await flushSidebar();
-
-    const trigger = container.querySelector<HTMLElement>(
-      '[data-web-shell-collapsed-session-trigger]',
+  it('keeps the switcher open while the group catalog is pending', async () => {
+    const { switcher, moreActions, groupItem } =
+      await openCollapsedGroupActions();
+    let resolveGroups!: (catalog: {
+      groups: never[];
+      colorOptions: string[];
+    }) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>((resolve) => {
+          resolveGroups = resolve;
+        }),
     );
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(groupItem!.isConnected).toBe(false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(moreActions);
+
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+    moreActions!.blur();
+    expect(switcher?.contains(document.activeElement)).toBe(false);
     act(() => {
-      trigger!.dispatchEvent(
-        new PointerEvent('pointerover', { bubbles: true }),
+      switcher!.dispatchEvent(
+        new PointerEvent('pointerout', { bubbles: true }),
       );
     });
-    await flushSidebar();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(switcher?.dataset.state).toBe('open');
 
-    const switcher = document.querySelector<HTMLElement>(
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).not.toBeNull();
+    expect(switcher?.dataset.state).toBe('open');
+  });
+
+  it.each(['escape', 'outside'] as const)(
+    'allows explicit %s dismissal while the group catalog is pending',
+    async (kind) => {
+      const onError = vi.fn();
+      const { moreActions, groupItem } = await openCollapsedGroupActions({
+        onError,
+      });
+      let rejectGroups!: (reason: Error) => void;
+      workspaceActions.listSessionGroups.mockImplementationOnce(
+        () =>
+          new Promise<{ groups: never[]; colorOptions: string[] }>(
+            (_resolve, reject) => {
+              rejectGroups = reject;
+            },
+          ),
+      );
+      await act(async () => {
+        click(groupItem!, true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+
+      act(() => {
+        if (kind === 'escape') {
+          moreActions.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        } else {
+          click(document.body, true);
+        }
+      });
+      await flushSidebar();
+      const closed = document.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-switcher]',
+      );
+      expect(closed === null || closed.dataset.state === 'closed').toBe(true);
+
+      await act(async () => {
+        rejectGroups(new Error('catalog arrived after explicit dismissal'));
+        await Promise.resolve();
+      });
+      expect(onError).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[data-web-shell-session-group-menu]'),
+      ).toBeNull();
+    },
+  );
+
+  it('releases the pending close guard after a catalog rejection', async () => {
+    const { switcher, moreActions, groupItem } =
+      await openCollapsedGroupActions();
+    let rejectGroups!: (reason: Error) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>(
+          (_resolve, reject) => {
+            rejectGroups = reject;
+          },
+        ),
+    );
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    moreActions.blur();
+    await act(async () => {
+      rejectGroups(new Error('catalog failed'));
+      await Promise.resolve();
+    });
+
+    act(() => {
+      switcher.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    const closed = document.querySelector<HTMLElement>(
       '[data-web-shell-collapsed-session-switcher]',
     );
-    const moreActions = switcher?.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions"]',
-    );
-    expect(moreActions).not.toBeNull();
-    act(() => {
-      moreActions!.dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    await flushSidebar();
+    expect(closed === null || closed.dataset.state === 'closed').toBe(true);
+  });
 
-    const groupItem = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.includes('Group'));
-    expect(groupItem).not.toBeNull();
+  it('keeps the switcher open while the group picker is open', async () => {
+    const { switcher, groupItem } = await openCollapsedGroupActions();
     act(() => {
       click(groupItem!, true);
     });
@@ -2967,6 +3120,45 @@ describe('WebShellSidebar rail navigation', () => {
       '420px',
     );
   });
+
+  it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
+    renderSidebar(false, { layout: 'rail', language: 'ar' });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '356px',
+    );
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          clientX: 400,
+          pointerId: 1,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 350, pointerId: 1 }),
+      );
+    });
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '406px',
+    );
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 460, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { clientX: 460, pointerId: 1 }),
+      );
+    });
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '296px',
+    );
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
+    ).toBe('296');
+  });
 });
 
 describe('Recent sessions shared rows', () => {
@@ -3441,6 +3633,175 @@ describe('Recent sessions shared rows', () => {
     ).toBeNull();
     expect(active.archiveSession).not.toHaveBeenCalled();
   });
+
+  it.each(['session', 'group'] as const)(
+    'suppresses hover details while the %s menu is open',
+    async (kind) => {
+      if (kind === 'session') {
+        vi.spyOn(window, 'matchMedia').mockImplementation(
+          (query) =>
+            ({
+              matches: query === TOUCH_COMPOSER_QUERY,
+              addEventListener: () => {},
+              removeEventListener: () => {},
+            }) as unknown as MediaQueryList,
+        );
+      }
+      enableRecentSessions();
+      if (kind === 'group') {
+        connection.capabilities = {
+          ...organizationCapabilities,
+          features: [
+            ...organizationCapabilities.features,
+            'workspace_qualified_rest_core',
+          ],
+          workspaces: [
+            {
+              id: 'primary',
+              cwd: '/tmp/project',
+              primary: true,
+              trusted: true,
+            },
+            {
+              id: 'untrusted-secondary',
+              cwd: '/tmp/second',
+              primary: false,
+              trusted: false,
+            },
+          ],
+        };
+        workspace.capabilities = connection.capabilities;
+        const baseWorkspaceClient =
+          workspace.client.workspaceByCwd('/tmp/project');
+        workspace.client.workspaceByCwd.mockImplementation((cwd) => {
+          const client = {
+            ...baseWorkspaceClient,
+            workspaceGit: vi.fn().mockResolvedValue({
+              v: 2,
+              workspaceCwd: cwd,
+              branch: 'main',
+            }),
+          };
+          if (cwd !== '/tmp/second') return client;
+          return {
+            ...client,
+            listWorkspaceSessions: vi.fn().mockResolvedValue([
+              makeSession('readonly-hover', {
+                displayName: 'Read-only hover',
+                workspaceCwd: '/tmp/second',
+              }),
+            ]),
+          };
+        });
+      }
+      workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [active.sessions[0]],
+      });
+      renderSidebar();
+      await flushSidebar();
+      const recent = container.querySelector(
+        '[data-testid="recent-sessions"]',
+      )!;
+      const hover = async (element: HTMLElement) => {
+        await act(async () => {
+          element.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        });
+      };
+      // Coarse Recent offers Pin/Archive; Group lives on the canonical row.
+      const row =
+        kind === 'session'
+          ? recent.querySelector<HTMLElement>(
+              `div.${sidebarStyles.sessionRow}`,
+            )!
+          : [
+              ...container.querySelectorAll<HTMLElement>(
+                `div.${sidebarStyles.sessionRow}`,
+              ),
+            ].find(
+              (candidate) =>
+                !recent.contains(candidate) &&
+                candidate.textContent?.includes('API review'),
+            )!;
+      const otherHoverTargets =
+        kind === 'group'
+          ? [
+              container.querySelector<HTMLElement>('[role="note"]')!,
+              container.querySelector<HTMLElement>(
+                '[data-sidebar-workspace="/tmp/project"] button[aria-expanded]',
+              )!,
+            ]
+          : [];
+      const more = row.querySelector<HTMLButtonElement>(
+        '[aria-label="More actions"]',
+      )!;
+      await hover(row);
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      for (const target of otherHoverTargets) {
+        await hover(target);
+        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      }
+      await act(async () => {
+        click(more, true);
+        await flushSidebar();
+      });
+      if (kind === 'group') {
+        const groupItem = [
+          ...document.body.querySelectorAll<HTMLElement>(
+            '[data-slot="dropdown-menu-content"] [role="menuitem"]',
+          ),
+        ].find((item) => item.textContent === 'Group')!;
+        await act(async () => {
+          click(groupItem, true);
+          await flushSidebar();
+        });
+      }
+      const menu =
+        kind === 'group'
+          ? document.body.querySelector<HTMLElement>(
+              '[data-web-shell-session-group-menu]',
+            )
+          : document.body.querySelector<HTMLElement>(
+              '[data-web-shell-session-action-sheet]',
+            );
+      expect(menu).not.toBeNull();
+      if (kind === 'group') {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      await act(async () => {
+        row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+      if (kind === 'group') {
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      for (const target of otherHoverTargets) {
+        await hover(target);
+        expect(
+          document.querySelector('[data-web-shell-session-details-content]'),
+        ).toBeNull();
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      await act(async () => {
+        const escapeTarget = kind === 'group' ? document.activeElement : menu!;
+        escapeTarget?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await flushSidebar();
+      });
+      expect(document.body.contains(menu!)).toBe(false);
+      await hover(row);
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+    },
+  );
 
   it('disables archive for current and running sessions and provides the standard hover details', async () => {
     enableRecentSessions();

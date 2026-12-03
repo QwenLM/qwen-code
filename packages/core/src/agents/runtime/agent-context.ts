@@ -36,6 +36,7 @@ export interface RuntimeContentGeneratorView {
 interface AgentContext {
   readonly chat?: LlmChat;
   readonly agentId?: string;
+  readonly launch?: { sessionId: string; promptId: string };
   readonly runtimeView?: RuntimeContentGeneratorView;
   /**
    * The owning agent's effective positive `toolConfig.tools` allowlist.
@@ -68,6 +69,25 @@ interface AgentContext {
 }
 
 const storage = new AsyncLocalStorage<AgentContext>();
+
+export function getAgentLaunchPromptId(sessionId: string): string | undefined {
+  const launch = storage.getStore()?.launch;
+  return launch?.sessionId === sessionId ? launch.promptId : undefined;
+}
+
+export function runWithAgentLaunchPromptId<T>(
+  sessionId: string,
+  promptId: string | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return storage.run(
+    {
+      ...storage.getStore(),
+      launch: promptId ? { sessionId, promptId } : undefined,
+    },
+    fn,
+  );
+}
 
 export function runWithAgentContext<T>(
   agentId: string,

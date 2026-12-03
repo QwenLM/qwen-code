@@ -124,13 +124,14 @@ function mockOnlyFile(file: string, text: string) {
 
 const makeConfig = (opts: {
   customPrompt?: string;
+  model?: string;
   style?: OutputStyleDefinition;
   codeModeOnly?: boolean;
   interactive: boolean;
   acp: boolean;
 }) => ({
   getSystemPrompt: () => opts.customPrompt,
-  getModel: () => 'test-model',
+  getModel: () => opts.model ?? 'test-model',
   getOutputStyle: () => opts.style,
   getCodeModeOnly: () => opts.codeModeOnly ?? false,
   getExperimentalZedIntegration: () => opts.acp,
@@ -160,6 +161,54 @@ describe('Core System Prompt (prompts.ts)', () => {
 
   it('should return the base prompt when no userMemory is provided', () => {
     expectBasePrompt(unsandboxed(), '# Executing actions with care');
+  });
+
+  it.each([
+    ['interactive', 'qwen4-max'],
+    ['headless', 'qwen4-max'],
+    ['acp', 'Qwen4-Max'],
+  ] as const)(
+    'adds plain-language guidance for Qwen4 Max in %s mode',
+    (mode, model) => {
+      const prompt = getMainSessionBaseSystemPrompt(
+        makeConfig({
+          model,
+          interactive: mode === 'interactive',
+          acp: mode === 'acp',
+        }),
+      );
+
+      expect(prompt).toContain('Use plain, literal language');
+      expect(prompt).toContain('only when the user asks for them');
+    },
+  );
+
+  it.each(['qwen4-flash', 'qwen4-max-preview', 'gpt-4'])(
+    'omits Qwen4 Max style guidance for %s',
+    (model) => {
+      const config = makeConfig({ model, interactive: true, acp: false });
+      expect(getMainSessionBaseSystemPrompt(config)).not.toContain(
+        'Use plain, literal language',
+      );
+    },
+  );
+
+  it('omits plain-language guidance from standalone core prompts', () => {
+    expect(unsandboxed({ model: 'qwen4-max' })).not.toContain(
+      'Use plain, literal language',
+    );
+  });
+
+  it('respects a custom system prompt for Qwen4 Max', () => {
+    vi.stubEnv('QWEN_SYSTEM_MD', '1');
+    mockAnyFile();
+
+    const config = makeConfig({
+      model: 'qwen4-max',
+      interactive: true,
+      acp: false,
+    });
+    expect(getMainSessionBaseSystemPrompt(config)).toBe(CUSTOM);
   });
 
   it('keeps the merged verification and faithful-reporting rules', () => {
@@ -285,7 +334,10 @@ describe('Core System Prompt (prompts.ts)', () => {
   ] as const)(
     'keeps %s headless examples free of follow-up questions',
     (_name, model, codeMode) => {
-      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        _name === 'general' ? 'general' : undefined,
+      );
       const prompt = corePrompt({ model, mode: 'headless', codeMode });
       const responses = [
         ...prompt.matchAll(
@@ -1195,7 +1247,11 @@ describe('Model-specific tool call formats', () => {
     ['gemma4', 'gemma-4'],
   ])(
     'reads the write target before establishing absence in the %s tool-call example',
-    (_style, model) => {
+    (style, model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        style === 'generic' ? 'general' : undefined,
+      );
       const prompt = modelPrompt(model);
       const exampleStart = prompt.indexOf('user: Write tests for someFile.ts');
       const exampleEnd = prompt.indexOf('</example>', exampleStart);
@@ -1249,7 +1305,8 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format for generic models', () => {
+  it('should use bracket format for an explicit general override', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     const prompt = modelPrompt('gpt-4');
     // Bracket-style calls, and neither the XML nor the JSON style.
     expectText(
@@ -1260,16 +1317,23 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format when no model is specified', () => {
-    const prompt = modelPrompt();
-    // Bracket-style calls by default, and neither the XML nor the JSON style.
-    expectText(
-      prompt,
-      [BRACKET_CALL, 'because it must run in the background]'],
-      [XML_CALL, JSON_CALL],
-    );
-    expect(prompt).toMatchSnapshot();
-  });
+  it.each([undefined, 'gpt-4'])(
+    'omits automatic examples for the general model %s',
+    (model) => {
+      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      const prompt = modelPrompt(model);
+      expectText(
+        prompt,
+        [
+          '# Executing actions with care',
+          'If confirmation is needed and the current interaction mode cannot receive it, stop and report the blocker.',
+          'Prior approval applies only within its original scope.',
+          'Protect existing user work',
+        ],
+        ['# Examples', BRACKET_CALL, XML_CALL, JSON_CALL],
+      );
+    },
+  );
 
   it('should preserve model-specific formats with user memory', () => {
     const prompt = modelPrompt(
@@ -1321,6 +1385,7 @@ describe('Model-specific tool call formats', () => {
 describe('resident tool gating (#12032)', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     vi.mocked(isGitRepository).mockReturnValue(false);
   });
 
@@ -1382,6 +1447,10 @@ describe('resident tool gating (#12032)', () => {
   it.each(['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4'])(
     'omits the examples heading when no %s example tools are declared',
     (model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        model === 'gpt-4' ? 'general' : undefined,
+      );
       const declaredTools = new Set([ToolNames.ASK_USER_QUESTION]);
       expectText(
         corePrompt({ model, declaredTools }),
@@ -1597,6 +1666,10 @@ describe('resident tool gating (#12032)', () => {
       // config-independent version of the invariant above, and the check that
       // would have caught the example notations going ungated.
       for (const model of ['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4']) {
+        vi.stubEnv(
+          'QWEN_CODE_TOOL_CALL_STYLE',
+          model === 'gpt-4' ? 'general' : undefined,
+        );
         for (const tool of everyTool) {
           // `ask_user_question` is exempt from `tools.eager`, so it is declared
           // in practice, and the interaction-mode bullet naming it also carries
@@ -1677,8 +1750,8 @@ describe('CodeModeOnly tool guidance', () => {
       codeModePrompt(),
       [
         'as `tools.<jsName>(args)`',
-        "use the top-level 'tool_search' when available",
-        'Read its returned schema and JavaScript name',
+        'filter `ALL_TOOLS`',
+        'matching signature with `text()`',
         'To read files use `tools.read_file`',
       ],
       ["To read files use 'read_file'"],
@@ -1751,6 +1824,7 @@ describe('CodeModeOnly tool guidance', () => {
   });
 
   it('keeps direct calls and parallelism in Direct mode', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     expectText(
       getCoreSystemPrompt(undefined, 'gpt-4'),
       [

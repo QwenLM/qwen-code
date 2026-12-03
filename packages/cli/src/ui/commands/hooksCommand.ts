@@ -12,12 +12,12 @@ import type {
 } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
-import type {
-  Config,
-  HookRegistryEntry,
-  SessionHookEntry,
-} from '@qwen-code/qwen-code-core';
-import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  formatCommandHook,
+  HookEventName,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { supportsMatchers } from '../components/hooks/constants.js';
 import { normalizeMatcher } from '../components/hooks/matcherGrouping.js';
@@ -42,7 +42,7 @@ const debugLogger = createDebugLogger('HOOKS_COMMAND');
 async function reloadHooksFromSettings(
   config: Config,
   settings: LoadedSettings,
-): Promise<void> {
+): Promise<Error | undefined> {
   const hookSystem = config.getHookSystem();
   if (!hookSystem) {
     return;
@@ -91,10 +91,11 @@ async function reloadHooksFromSettings(
     const paths = systemScopes
       .map((scope) => settings.forScope(scope).path)
       .join(', ');
-    throw new Error(
+    return new Error(
       `System settings could not be read (${paths}); hooks from them are unchanged, and other hook edits were applied.`,
     );
   }
+  return undefined;
 }
 
 /**
@@ -186,6 +187,14 @@ const listCommand: SlashCommand = {
     const totalHooks = configHooks.length + sessionHooks.length + withheldCount;
 
     if (totalHooks === 0) {
+      const warnings = hookSystem.getConfigWarnings();
+      if (warnings.length > 0) {
+        return {
+          type: 'message',
+          messageType: 'warning',
+          content: [t('No hooks were loaded.'), ...warnings].join('\n'),
+        };
+      }
       return {
         type: 'message',
         messageType: 'info',
@@ -223,41 +232,29 @@ const listCommand: SlashCommand = {
       bucket.push(hook);
     };
 
-    const extractName = (config: {
-      type: string;
-      command?: string;
-      url?: string;
-      name?: string;
-    }): string =>
-      config.name ||
-      (config.type === 'command' ? config.command : undefined) ||
-      (config.type === 'http' ? config.url : undefined) ||
-      'unnamed';
+    const extractName = (config: HookConfig): string => {
+      if (config.type === 'command' && Array.isArray(config.args)) {
+        const command = formatCommandHook(config);
+        return config.name ? `${config.name} · ${command}` : command;
+      }
+      return (
+        config.name ||
+        (config.type === 'command' ? config.command : undefined) ||
+        (config.type === 'http' ? config.url : undefined) ||
+        'unnamed'
+      );
+    };
 
     for (const hook of configHooks) {
-      const configHook = hook as HookRegistryEntry;
-      const config = configHook.config as {
-        type: string;
-        command?: string;
-        url?: string;
-        name?: string;
-      };
-      addHook(configHook.eventName, normalizeMatcher(configHook.matcher), {
-        name: extractName(config),
-        source: formatHookSource(configHook.source),
+      addHook(hook.eventName, normalizeMatcher(hook.matcher), {
+        name: extractName(hook.config),
+        source: formatHookSource(hook.source),
       });
     }
 
     for (const hook of sessionHooks) {
-      const sessionHook = hook as SessionHookEntry;
-      const config = sessionHook.config as {
-        type: string;
-        command?: string;
-        url?: string;
-        name?: string;
-      };
-      addHook(sessionHook.eventName, normalizeMatcher(sessionHook.matcher), {
-        name: extractName(config),
+      addHook(hook.eventName, normalizeMatcher(hook.matcher), {
+        name: extractName(hook.config),
         source: formatHookSource('session'),
       });
     }
@@ -273,14 +270,7 @@ const listCommand: SlashCommand = {
           for (const hookConfig of def.hooks) {
             if (!hookConfig || typeof hookConfig !== 'object') continue;
             addHook(eventName, normalizeMatcher(def.matcher), {
-              name: extractName(
-                hookConfig as {
-                  type: string;
-                  command?: string;
-                  url?: string;
-                  name?: string;
-                },
-              ),
+              name: extractName(hookConfig),
               source: `${formatHookSource('project')}; disabled (${withheldReason})`,
             });
           }
@@ -336,7 +326,18 @@ export const hooksCommand: SlashCommand = {
       const { config, settings } = context.services;
       if (config) {
         try {
-          await reloadHooksFromSettings(config, settings);
+          const systemReloadError = await reloadHooksFromSettings(
+            config,
+            settings,
+          );
+          for (const warning of config.getHookSystem()?.getConfigWarnings() ??
+            []) {
+            context.ui.addItem(
+              { type: MessageType.WARNING, text: warning },
+              Date.now(),
+            );
+          }
+          if (systemReloadError) throw systemReloadError;
         } catch (error) {
           // The menu still opens on the hooks loaded so far.
           debugLogger.warn(`Failed to reload hooks for /hooks: ${error}`);

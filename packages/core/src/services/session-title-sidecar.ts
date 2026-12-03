@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 
 /**
  * Where a persisted display name came from. `prompt` is derived from the
@@ -65,10 +66,23 @@ export function readSessionTitleSidecar(
   filePath: string,
 ): SessionTitleSidecar | undefined {
   let raw: string;
+  let fd: number | undefined;
   try {
-    raw = fs.readFileSync(filePath, 'utf8');
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+    if (!fs.fstatSync(fd).isFile()) {
+      return undefined;
+    }
+    raw = fs.readFileSync(fd, 'utf8');
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort descriptor cleanup.
+      }
+    }
   }
   let parsed: unknown;
   try {
