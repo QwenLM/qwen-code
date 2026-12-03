@@ -192,6 +192,69 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
+  it('publishes the review identity without publishing the credential', () => {
+    const jobs = parse(workflow).jobs;
+    // `GET /user` answers 403 to the read-only job token, so the fork lane can
+    // never name the account that posts its review. The trusted authorize job
+    // already holds CI_BOT_PAT in its permission step — it checks out nothing
+    // and reads no PR content — so the login is resolved there and published
+    // alone; the credential stays where it already was.
+    const authorize = jobs['authorize'];
+    expect(authorize.outputs.review_login).toBe(
+      '${{ steps.principal_permission.outputs.review_login }}',
+    );
+    // A new step would be a new credential surface, and the step list is
+    // pinned by the routing test; the lookup rides the existing one.
+    expect(authorize.steps.map((step) => step.name)).toEqual([
+      'Check principal write permission',
+    ]);
+    const permission = authorize.steps[0];
+    expect(permission.run).toContain(
+      'review_login="$(gh api user --jq \'.login\' 2>/dev/null || true)"',
+    );
+    // Shape-checked before it is published, and empty is allowed: the lane
+    // falls back to its own credential.
+    expect(permission.run).toContain("''|*[!A-Za-z0-9-]*) review_login=''");
+    expect(permission.run).toContain(
+      'echo "review_login=${review_login}" >> "$GITHUB_OUTPUT"',
+    );
+    // The resolution runs before the automatic-arm early exit, or the fork
+    // lane's ordinary pull_request_target run would publish nothing.
+    expect(permission.run.indexOf('review_login="$(gh api user')).toBeLessThan(
+      permission.run.indexOf('should_review=true'),
+    );
+
+    const review = jobs['review-pr'].steps.find((step) => step.id === 'review');
+    expect(review.env.REVIEW_IDENTITY_LOGIN).toBe(
+      '${{ needs.authorize.outputs.review_login }}',
+    );
+    // The fork allowlist is an explicit `env -i` list: an entry missing here
+    // means the fork lane reviews anonymously and the ledger split, the
+    // critical-marker re-check and the supersede witness all diverge.
+    const start = review.run.indexOf('AGENT_ENV=(');
+    const end = review.run.indexOf('set +e', start);
+    const agentLaunch = review.run.slice(start, end);
+    expect(agentLaunch).toContain(
+      '"REVIEW_IDENTITY_LOGIN=${REVIEW_IDENTITY_LOGIN:-}"',
+    );
+    // …and the credential itself still never reaches the agent.
+    expect(agentLaunch).not.toContain('CI_BOT_PAT');
+
+    // The witness must read the resolved login BEFORE shelling out to
+    // `gh api user`: the fork lane's call fails, and an unreadable identity
+    // keeps the red failure instead of ceding.
+    const witnessStart = review.run.indexOf('supersede_reverted_during_run()');
+    expect(witnessStart).toBeGreaterThan(-1);
+    const witness = review.run.slice(
+      witnessStart,
+      review.run.indexOf('\n\n', witnessStart),
+    );
+    const envAt = witness.indexOf('bot_login="${REVIEW_IDENTITY_LOGIN:-}"');
+    const ghAt = witness.indexOf('api user --jq');
+    expect(envAt).toBeGreaterThan(-1);
+    expect(ghAt).toBeGreaterThan(envAt);
+  });
+
   it('keeps privileged credentials away from the review agent', () => {
     const review = parse(workflow).jobs['review-pr'].steps.find(
       (step) => step.id === 'review',
@@ -600,6 +663,7 @@ describe('qwen pr review runner routing', () => {
           `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}
 case "$2" in
+  user) printf 'qwen-code-review-bot\\n'; exit 0 ;;
 ${cases}
   *) printf 'HTTP 404: Not Found\\n' >&2; exit 1 ;;
 esac
@@ -662,6 +726,7 @@ esac
     expect(reqExternal.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'false',
+      review_login: 'qwen-code-review-bot',
     });
 
     // 2. Maintainer comments /review on their own fork PR (review / review_comment / issue_comment):
@@ -681,8 +746,20 @@ esac
       expect(ownFork.outputs, eventName).toEqual({
         should_review: 'true',
         verified_write_permission: 'true',
+        review_login: 'qwen-code-review-bot',
       });
-      expect(ownFork.calls, eventName).toHaveLength(1);
+      // One permission lookup for the principal — the author, here — plus the
+      // single identity read every branch owes the fork lane. Counting them
+      // apart keeps the "reused lookup" intent from hiding behind the extra
+      // call, and pins that the identity is resolved once, not per branch.
+      expect(
+        ownFork.calls.filter((call) => call.includes('/collaborators/')),
+        eventName,
+      ).toHaveLength(1);
+      expect(
+        ownFork.calls.filter((call) => call === 'api user --jq .login'),
+        eventName,
+      ).toHaveLength(1);
     }
 
     // 3. Maintainer comments /review on an external or read-only collaborator's fork PR:
@@ -701,8 +778,12 @@ esac
       expect(extFork.outputs, author).toEqual({
         should_review: 'true',
         verified_write_permission: 'false',
+        review_login: 'qwen-code-review-bot',
       });
-      expect(extFork.calls, author).toHaveLength(2);
+      expect(
+        extFork.calls.filter((call) => call.includes('/collaborators/')),
+        author,
+      ).toHaveLength(2);
     }
 
     // 4. Maintainer comments /review on another maintainer's fork PR:
@@ -717,8 +798,11 @@ esac
     expect(peerFork.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'true',
+      review_login: 'qwen-code-review-bot',
     });
-    expect(peerFork.calls).toHaveLength(2);
+    expect(
+      peerFork.calls.filter((call) => call.includes('/collaborators/')),
+    ).toHaveLength(2);
 
     // 5. workflow_dispatch carries no PR author context: verified_write_permission=false.
     const dispatch = runAuth({
@@ -730,6 +814,7 @@ esac
     expect(dispatch.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'false',
+      review_login: 'qwen-code-review-bot',
     });
   });
 });

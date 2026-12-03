@@ -423,6 +423,12 @@ jobs:
     outputs:
       should_review: '${{ steps.principal_permission.outputs.should_review }}'
       verified_write_permission: '${{ steps.principal_permission.outputs.verified_write_permission }}'
+      # The account CI_BOT_PAT posts as, resolved by the same step with that
+      # same credential and handed to the fork lane as public data (see
+      # REVIEW_IDENTITY_ENV in packages/cli/src/commands/review/lib/gh.ts).
+      # Empty when the lookup fails or the secret is absent; every consumer
+      # falls back to `gh api user`, with the lane's own credential.
+      review_login: '${{ steps.principal_permission.outputs.review_login }}'
     steps:
       - name: 'Check principal write permission'
         id: 'principal_permission'
@@ -463,6 +469,24 @@ jobs:
           # RUNNER_TEMP survives between jobs on the persistent pool; do not
           # leave the minted config dir behind.
           trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          # The account this credential posts as. `GET /user` answers 403 to
+          # the fork lane's read-only job token, so the lane cannot name the
+          # account that will post its review — and the ledger split, the
+          # critical-marker re-check and the supersede witness all hinge on
+          # that identity. Resolve it here, where CI_BOT_PAT already lives, and
+          # publish only the login: it is public, so the fork lane gains no
+          # capability from it. Fail-soft — an unresolved identity must never
+          # redden the permission gate; the automatic pull_request_target arm
+          # below allows the run without proving the credential works, so this
+          # is also the first place an absent secret can be noticed for free.
+          review_login="$(gh api user --jq '.login' 2>/dev/null || true)"
+          case "$review_login" in
+            ''|*[!A-Za-z0-9-]*) review_login='' ;;
+          esac
+          if [ -z "$review_login" ]; then
+            echo '::warning::could not resolve the reviewing account; the review lane falls back to its own credential.'
+          fi
+          echo "review_login=${review_login}" >> "$GITHUB_OUTPUT"
           # Select the principal whose permission gates this trigger.
           case "$EVENT_NAME" in
             pull_request_target)
@@ -1400,6 +1424,11 @@ jobs:
           FORK_OPENAI_API_KEY: "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}"
           GITHUB_TOKEN: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.CI_BOT_PAT || '' }}"
           JOB_GH_TOKEN: '${{ github.token }}'
+          # Public login of the account CI_BOT_PAT posts as, resolved by the
+          # trusted `authorize` job. The fork lane's job token cannot answer
+          # `GET /user`, so this is the only way its review knows who it is;
+          # empty falls back to `gh api user` on the trusted lane.
+          REVIEW_IDENTITY_LOGIN: '${{ needs.authorize.outputs.review_login }}'
           OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
           # Review model, plus the canary split that sends a PR-number slice
           # of reviews to a second model. All three arrive as variables so a
@@ -2487,6 +2516,7 @@ jobs:
               AGENT_ENV=(
                 "HOME=/home/review-agent" "USER=review-agent" "PATH=$PATH" "TMPDIR=$TMPDIR"
                 "GH_TOKEN=$GH_TOKEN"
+                "REVIEW_IDENTITY_LOGIN=${REVIEW_IDENTITY_LOGIN:-}"
                 "GITHUB_WORKSPACE=$AGENT_WORKSPACE" "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
                 "GITHUB_SERVER_URL=$GITHUB_SERVER_URL" "GITHUB_API_URL=$GITHUB_API_URL"
                 "GITHUB_ACTIONS=true" "GITHUB_RUN_ID=$GITHUB_RUN_ID" "CI=true"
@@ -3073,7 +3103,12 @@ jobs:
             # signals adds no capability the author lacks; excluding the
             # author would instead turn the common legitimate shape — the
             # author's own revert during a run — into a red failure.
-            bot_login="$("${QWEN_CI_REAL_GH:-gh}" api user --jq '.login' 2>/dev/null || true)"
+            # The account this run posts as: the trusted workflow resolved it
+            # with CI_BOT_PAT, because the fork lane's job token cannot answer
+            # `GET /user`. Empty only when that lookup failed; then the lane's
+            # own credential is asked, and an unreadable identity keeps the red.
+            bot_login="${REVIEW_IDENTITY_LOGIN:-}"
+            [ -n "$bot_login" ] || bot_login="$("${QWEN_CI_REAL_GH:-gh}" api user --jq '.login' 2>/dev/null || true)"
             [ -n "$bot_login" ] || return 1
             events="$("${QWEN_CI_REAL_GH:-gh}" api graphql -f query='query($owner:String!, $repo:String!, $number:Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { timelineItems(last: 25, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { ... on HeadRefForcePushedEvent { createdAt beforeCommit { oid } afterCommit { oid } actor { login } } } } } } }' -F owner="$owner" -F repo="$repo" -F number="${PR_NUMBER:-}" --jq '.data.repository.pullRequest.timelineItems.nodes[]? | (.beforeCommit.oid // "") + " " + (.afterCommit.oid // "") + " " + (.createdAt // "") + " " + (.actor.login // "")' 2>/dev/null)" || return 1
             [ -n "$events" ] || return 1
