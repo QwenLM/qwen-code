@@ -1592,58 +1592,57 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       );
     }
     if (boundaryMode === 'bwrap') {
-      // A negation exempts only the claim it governs, never the whole clause.
-      // For a claim introduced by its own execution preposition the scope is
-      // fail-closed: only verbs and articles may intervene, so a completed
-      // noun phrase ("without network access inside a Docker container") ends
-      // it. A bare noun-phrase claim ("no Docker container image") keeps its
-      // modifiers, and its scope ends at the next preposition or conjunction.
+      // A negation exempts only the claim it governs. "no"/"without"/"non-"
+      // negate a noun phrase, which is complete before a following execution
+      // preposition, so they never govern a prepositional claim. "not"/"never"/
+      // "neither"/"nor" negate the predicate and do govern it, until a
+      // preposition, connective, focus particle or completed noun phrase ends
+      // their scope. These are closed classes, so no verb inventory is needed.
+      // Cue and scope positions are scanned once per clause and walked with
+      // monotone pointers: a per-claim rescan is quadratic on a cue-heavy line.
       const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
+      const npCue = /^(?:no|without|non-)$/i;
       const scopeBreak =
-        /\b(?:in|on|inside|within|using|via|with|and|but|or)\b/i;
-      const governsAcross = new Set([
-        'ran',
-        'run',
-        'running',
-        'executed',
-        'used',
-        'using',
-        'was',
-        'were',
-        'is',
-        'are',
-        'be',
-        'been',
-        'a',
-        'an',
-        'the',
-        'any',
-        'some',
-      ]);
-      const governed = (prefix, matchText) => {
-        let last = null;
-        for (const m of prefix.matchAll(cue)) last = m;
-        if (!last) return false;
-        const between = prefix.slice(last.index + last[0].length);
-        if (/^(?:in|on|inside|within|using|via)\b/i.test(matchText)) {
-          return between
-            .trim()
-            .toLowerCase()
-            .split(/\s+/)
-            .filter(Boolean)
-            .every((word) => governsAcross.has(word));
-        }
-        return !scopeBreak.test(between);
-      };
+        /\b(?:in|on|inside|within|using|via|with|and|but|because|while|when|since|though|although|despite|only)\b/gi;
+      const npComplete = /\b(?:a|an|the|any|some)\s+\S/gi;
+      const prepositional = /^(?:in|on|inside|within|using|via)\b/i;
       const claim =
         /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
       const hasContradictoryClause = content
         .split(/[,;()—–]|:\s+|\.\s+/)
         .some((clause) => {
           const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
+          const cues = [...stripped.matchAll(cue)];
+          const breaks = [...stripped.matchAll(scopeBreak)];
+          const npEnds = [...stripped.matchAll(npComplete)];
+          let ci = 0;
+          let bi = 0;
+          let ni = 0;
           for (const match of stripped.matchAll(claim)) {
-            if (!governed(stripped.slice(0, match.index), match[0]))
-              return true;
+            while (
+              ci < cues.length &&
+              cues[ci].index + cues[ci][0].length <= match.index
+            )
+              ci++;
+            const last = ci > 0 ? cues[ci - 1] : null;
+            if (!last) return true;
+            const cueEnd = last.index + last[0].length;
+            const isPrepositional = prepositional.test(match[0]);
+            if (isPrepositional && npCue.test(last[0])) return true;
+            while (
+              bi < breaks.length &&
+              breaks[bi].index + breaks[bi][0].length <= match.index
+            )
+              bi++;
+            if (bi > 0 && breaks[bi - 1].index >= cueEnd) return true;
+            if (isPrepositional) {
+              while (
+                ni < npEnds.length &&
+                npEnds[ni].index + npEnds[ni][0].length <= match.index
+              )
+                ni++;
+              if (ni > 0 && npEnds[ni - 1].index >= cueEnd) return true;
+            }
           }
           return false;
         });

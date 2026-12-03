@@ -7070,6 +7070,39 @@ describe('bwrap lightweight backend contract', () => {
       // R8-2: a completed noun phrase ends the negation's scope, so the later
       // prepositional claim is affirmed even though the line also names bwrap.
       'bwrap sandbox without network access inside a Docker container.',
+      // F8 (round-16): an unrelated earlier negation cannot excuse the later
+      // claim. A noun-phrase negator ("no"/"without") never governs a
+      // prepositional claim at all; a verbal negator loses its scope at a
+      // subordinator, connective or completed noun phrase.
+      'No exception was raised because the round ran inside a Docker container.',
+      'The boundary was not waived even though the round ran inside a Docker container.',
+      'There was no network access while the round ran inside a Docker container.',
+      'No objection was raised when the round ran inside a Docker container.',
+      'The run did not fail since it ran inside a Docker container.',
+      'Not a problem that the round ran inside a Docker container.',
+      'No isolation was lost despite the round running inside a Docker container.',
+      'not only did it run a VM it also ran inside a Docker container.',
+      'The boundary was not waived although the round ran inside a Docker container.',
+      // F11 (round-16): `and`, `but` and `with` are each a load-bearing scope
+      // break; dropping any one of them silences these true positives.
+      'The round did not stop and it ran inside a Docker container.',
+      'The round did not stop but ran inside a Docker container.',
+      'The boundary was not waived with a container image.',
+      'No sandbox was used with a container image.',
+      // Isolating shapes for each connective above: a verbal negator with no
+      // article before the claim, so the named word is the only possible
+      // break. Without these, a dropped connective survives because the
+      // noun-phrase rule already ends the scope in the natural shapes. The
+      // last shape isolates that noun-phrase rule instead, with no connective.
+      'The run did not fail because it ran inside a Docker container.',
+      'The run did not fail while it ran inside a Docker container.',
+      'The run did not fail when it ran inside a Docker container.',
+      'The run did not fail though it ran inside a Docker container.',
+      'The run did not fail although it ran inside a Docker container.',
+      'The run did not fail even though it ran inside a Docker container.',
+      'The run did not fail despite running inside a Docker container.',
+      'not only did it run inside a Docker container.',
+      'Not a problem the round ran inside a Docker container.',
     ]) {
       const proseWarn = checkArtifacts({
         files: validFiles({
@@ -7119,6 +7152,23 @@ describe('bwrap lightweight backend contract', () => {
       // R8-2: a host toolchain reference is not a container image claim; the
       // image tag must be introduced by an execution preposition.
       'bwrap sandbox using the host node:22 toolchain.',
+      // F6/F8 (round-16): a verbal negation governs the execution preposition
+      // through any verb or adverb, so no verb inventory may gate it. The
+      // first form is a bare-noun-phrase control; the five after it regressed
+      // when the exemption used a closed verb list.
+      'The round did not use a container image.',
+      'The round did not execute inside a Docker container.',
+      'The round did not rely on a Docker container image.',
+      'The round was not actually run inside a Docker container.',
+      'The round did not rely on a base container image.',
+      'The boundary was not based on a container image.',
+      // F11 (round-16): `or` under a negation stays inside its scope, so it is
+      // not a scope break; dropping it from the break list repairs this form.
+      'Ran without network access or a container image.',
+      // A negated speech act denies the claim instead of affirming it, so the
+      // complementizer `that` must not end the negation's scope.
+      'The report did not say that it ran inside a Docker container.',
+      'never said that it ran inside a Docker container.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
@@ -7137,6 +7187,64 @@ describe('bwrap lightweight backend contract', () => {
       expect(noWarn.errors).toEqual([]);
       expect(noWarn.warnings).toEqual([]);
     }
+
+    // Accepted limitations, pinned so the trade-off cannot drift silently.
+    // Both are truthful prose that warns: a `with` complement reads the same
+    // as "not waived with a container image" above, and a completed noun
+    // phrase inside a negated complement ("not true that the round …") ends
+    // the scope. Separating either needs a deeper parse than function words.
+    for (const limitationProse of [
+      // F9 (round-16).
+      'The round was not executed with a container image.',
+      // Undirected adversarial probe against this delta; also warns at the
+      // pre-delta head, so it is a family limitation, not a new regression.
+      'It is not true that the round ran inside a Docker container.',
+    ]) {
+      const limitation = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${limitationProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(limitation.errors, limitationProse).toEqual([]);
+      expect(limitation.warnings.join('\n'), limitationProse).toMatch(
+        /boundary\.json records a bwrap sandbox/,
+      );
+    }
+
+    // F10 (round-16): cue and scope positions are scanned once per clause and
+    // walked with monotone pointers. A per-claim rescan is quadratic: on this
+    // 118,750-character line the rescan mutation measured ~3.9 s against ~7 ms
+    // for the pointer walk, so the ceiling leaves ~140x headroom for the
+    // linear scan and still fails the quadratic one by ~3.9x.
+    const cueHeavy = 'no '.repeat(6250) + 'virtual machine '.repeat(6250);
+    const scaleStartedAt = performance.now();
+    const scaled = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${cueHeavy}\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+    });
+    const scaleElapsedMs = performance.now() - scaleStartedAt;
+    expect(scaled.errors).toEqual([]);
+    expect(scaled.warnings).toEqual([]);
+    expect(scaleElapsedMs).toBeLessThan(1000);
 
     // Preflight host/VM executionApproval contradicts mode:bwrap.
     const approvalConflict = executionApprovalErrors(boundaryText, {
