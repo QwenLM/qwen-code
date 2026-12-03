@@ -4662,6 +4662,31 @@ class QwenHostedHarnessConnectorTest {
         verify(definitions, times(2)).pinnedContent(session);
     }
 
+    @Test
+    void cancelSideQueryChecksIdentityAndForwardsThroughBoundary() {
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getFeatures()).thenReturn(List.of("side-query/1"));
+        when(capabilities.getInstanceId()).thenReturn("instance-a");
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+
+        QwenHostedHarnessConnector connector = new QwenHostedHarnessConnector(
+                properties(), sessions(), mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(connector, "client", client);
+        SdkHarnessBoundary boundary = new SdkHarnessBoundary(connector);
+        Map<String, Object> claim = Map.of("instanceId", "instance-a", "bootId", BOOT_ID,
+                "generation", 1L, "token", "claim-token");
+
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-1", "instance-a", BOOT_ID, claim);
+        verify(client).cancelSideQuery("query-1", claim);
+
+        // Mismatched instance or boot is ignored without contacting the client.
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-2", "other-instance", BOOT_ID, claim);
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-3", "instance-a", "other-boot", claim);
+        verify(client, times(1)).cancelSideQuery(any(), any());
+    }
+
     private static ManagedAgentProperties properties() {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setToken("token");

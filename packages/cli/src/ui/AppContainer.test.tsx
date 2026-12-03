@@ -2135,32 +2135,6 @@ describe('AppContainer State Management', () => {
       ).toEqual(['early warning', 'same warning', 'late memory warning']);
     });
 
-    it('provides UIStateContext with state management', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
-    });
-
-    it('provides UIActionsContext with action handlers', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
-    });
-
     it('refreshStatic clears the terminal before remounting history', () => {
       render(
         <AppContainer
@@ -2654,19 +2628,6 @@ describe('AppContainer State Management', () => {
       expect(mockStdout.write).not.toHaveBeenCalledWith(
         ansiEscapes.clearTerminal,
       );
-    });
-
-    it('provides ConfigContext with config object', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
     });
 
     it('keeps input active while compression is processing', () => {

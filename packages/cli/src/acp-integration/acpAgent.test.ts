@@ -34889,10 +34889,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       'qwen-code.daemon.session_restore.partial_replay',
       false,
     );
-    expect(mockAddDaemonRequestAttribute).toHaveBeenCalledWith(
-      'qwen-code.daemon.session_restore.partial_replay',
-      false,
-    );
 
     expect(mockHistoryReplay.mock.invocationCallOrder[0]!).toBeLessThan(
       lastSessionMock!.primeTurnState.mock.invocationCallOrder[0],

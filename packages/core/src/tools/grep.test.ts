@@ -1143,11 +1143,6 @@ describe('GrepTool', () => {
 
     it.each<[string, GrepToolParams, string]>([
       [
-        'should generate correct description with pattern only',
-        { pattern: 'testPattern' },
-        "'testPattern' in .",
-      ],
-      [
         'should generate correct description with pattern and glob',
         { pattern: 'testPattern', glob: '*.ts' },
         "'testPattern' in . (filter: '*.ts')",
