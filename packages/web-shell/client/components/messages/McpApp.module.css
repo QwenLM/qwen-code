@@ -59,12 +59,23 @@
   font-size: 12px;
 }
 
+.replacedNote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  white-space: normal;
+}
+
 .builtInBar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 6px 0 12px;
+  padding-block: 4px 0;
+  padding-inline: 12px 6px;
   color: var(--muted-foreground);
   font-size: 12px;
 }

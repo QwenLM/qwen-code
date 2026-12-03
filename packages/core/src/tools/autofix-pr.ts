@@ -85,31 +85,34 @@ export interface AutofixPrParams {
   host?: string;
   take_over?: boolean;
   in_place?: boolean;
+  watch?: boolean;
   task?: string;
   run_id?: string;
   lines?: number;
   plan?: string;
   no_post?: boolean;
+  no_resolve?: boolean;
   discard?: boolean;
   every?: number;
   no_reply?: boolean;
   instructions?: boolean;
   again?: boolean;
   attempt?: string;
+  snapshot_round?: string;
 }
 
 type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
 
 /** The options each command takes; any other is a refusal. */
 const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
-  prepare: ['repo', 'host', 'take_over', 'in_place'],
+  prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'lines', 'task'],
-  push: ['task'],
+  push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
-  reply: ['plan', 'no_post', 'task'],
+  reply: ['plan', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
-  schedule: ['every', 'no_reply', 'instructions', 'again'],
+  schedule: ['every', 'no_reply', 'no_resolve', 'instructions', 'again'],
   'fix-end': ['attempt', 'task'],
   status: [],
   cleanup: ['take_over'],
@@ -128,7 +131,9 @@ const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
 const BOOLEAN_OPTIONS = new Set<OptionName>([
   'take_over',
   'in_place',
+  'watch',
   'no_post',
+  'no_resolve',
   'discard',
   'no_reply',
   'instructions',
@@ -147,6 +152,8 @@ const STRING_SHAPES: Readonly<Partial<Record<OptionName, RegExp>>> = {
   run_id: /^\d{1,15}$/,
   // The id the session opened a background fix's attempt with.
   attempt: /^[0-9a-f]{12}$/,
+  // The roundId printed by the initiating snapshot / fix-end.
+  snapshot_round: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/,
 };
 
 /** Every helper finishes well within this; `push` gives hooks nine minutes. */
@@ -223,6 +230,13 @@ export function validateAutofixPrParams(
       return `"${command}" needs "${option}".`;
     }
   }
+  if (
+    command === 'prepare' &&
+    params.watch === true &&
+    params.in_place !== true
+  ) {
+    return '"watch" needs "in_place".';
+  }
   return null;
 }
 
@@ -257,11 +271,14 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   value('every', params.every);
   value('task', params.task);
   value('attempt', params.attempt);
+  value('snapshot-round', params.snapshot_round);
   flag('take-over', params.take_over);
   flag('in-place', params.in_place);
+  flag('watch', params.watch);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('no-reply', params.no_reply);
+  flag('no-resolve', params.no_resolve);
   flag('instructions', params.instructions);
   flag('again', params.again);
   return args;
@@ -1066,11 +1083,13 @@ class AutofixPrInvocation extends BaseToolInvocation<
     }
     if (this.params.command === 'prepare') {
       if (this.params.in_place) {
-        return `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; the round pushes what the branch holds — your commits included — and replies on the PR.`;
+        return this.params.take_over
+          ? `Takes the in-place watch of PR #${pr} over from any other session that holds it: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`
+          : `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`;
       }
       return this.params.take_over
-        ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking.`
-        : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking.`;
+        ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
+        : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
     }
     if (this.params.command === 'cleanup' && this.params.take_over) {
       return `Stops the watch of PR #${pr}, taking it from any other session that holds it.`;
@@ -1270,11 +1289,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
     fix.claim();
     // The watch's options as this session's `schedule` printed them: the
     // turn goes on with these, whatever the follow-up it read said.
-    const { task, reply, instructions } = fix.task;
+    const { task, reply, resolve, instructions } = fix.task;
     const out = JSON.stringify({
       ...(printed !== null && typeof printed === 'object' ? printed : {}),
       agent: ended,
-      watch: { task, reply, instructions },
+      watch: { task, reply, resolve: resolve ?? true, instructions },
     });
     return { llmContent: out, returnDisplay: out };
   }
@@ -1333,7 +1352,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * goes on with these options, whatever the state file says later. */
   private recordTask(sessionId: string, out: string): void {
     const printed = lastJsonLine(out) as
-      | { task?: unknown; reply?: unknown; instructions?: unknown }
+      | {
+          task?: unknown;
+          reply?: unknown;
+          resolve?: unknown;
+          instructions?: unknown;
+        }
       | undefined;
     if (
       typeof printed?.task === 'string' &&
@@ -1343,6 +1367,9 @@ class AutofixPrInvocation extends BaseToolInvocation<
       recordWatchTask(sessionId, this.params.pr!, {
         task: printed.task,
         reply: printed.reply,
+        ...(typeof printed.resolve === 'boolean'
+          ? { resolve: printed.resolve }
+          : {}),
         instructions: printed.instructions,
       });
     }
@@ -1515,7 +1542,12 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           in_place: {
             type: 'boolean',
             description:
-              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, one round per start, nothing ever discarded.",
+              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, never unattended or background, nothing ever discarded.",
+          },
+          watch: {
+            type: 'boolean',
+            description:
+              '--watch (prepare, with --in-place): record consent for scheduled in-place rounds.',
           },
           task: {
             type: 'string',
@@ -1537,6 +1569,10 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           no_post: {
             type: 'boolean',
             description: 'reply --no-post.',
+          },
+          no_resolve: {
+            type: 'boolean',
+            description: 'reply / schedule --no-resolve.',
           },
           discard: {
             type: 'boolean',
@@ -1562,6 +1598,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'string',
             description:
               "The background fix's attempt, from its completion notification (fix-end): --attempt.",
+          },
+          snapshot_round: {
+            type: 'string',
+            description:
+              'push --snapshot-round (the roundId from the initiating snapshot or fix-end).',
           },
         },
         required: ['command'],

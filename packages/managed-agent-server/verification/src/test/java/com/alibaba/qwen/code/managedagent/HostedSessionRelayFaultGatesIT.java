@@ -6,7 +6,6 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
@@ -513,9 +512,8 @@ class HostedSessionRelayFaultGatesIT {
             relay.countDown();
         }
         settleAndCheckDelivered(lead);
-        // The relay discovers only planned, accepting and unknown entries:
-        // one withdrawn before its first claim never enters the ledger,
-        // however many scans ran since the release.
+        // A cancelled command is discoverable through an existing open ledger row.
+        // This one was withdrawn before its first claim, so it has no row to reconcile.
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND"
                         + " delivery_id = ?",
@@ -1983,8 +1981,7 @@ class HostedSessionRelayFaultGatesIT {
             harnessPort = reservation.getLocalPort();
             startSpring(cli, node, caseCount, letter);
             port = spring.getWebServer().getPort();
-            brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                    .getPort();
+            brokerPort = port;
             storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
             publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         }
@@ -2057,7 +2054,6 @@ class HostedSessionRelayFaultGatesIT {
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",

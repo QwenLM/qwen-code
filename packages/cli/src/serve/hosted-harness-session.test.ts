@@ -478,6 +478,49 @@ describe('Hosted Harness no-tool session', () => {
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 
+  it.each([
+    ['matches the allowed work origin', 'http://ma.internal:19099', 200],
+    ['has no allowed work origin', undefined, 409],
+    ['names a different origin', 'http://ma.internal:19098', 409],
+    ['adds a path prefix', 'http://ma.internal:19099', 409, '/store'],
+  ] as const)(
+    'validates a pooled HTTP Store when it %s',
+    async (_label, origin, status, pathPrefix: string = '') => {
+      const server = await app(false, 'pod-a', true, {
+        insecureSessionStoreOrigin: origin,
+      });
+      state.storeOptions.length = 0;
+      const writerToken = 'a'.repeat(32);
+      const response = await headers(supertest(server).post('/session')).send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: {
+          ...store(),
+          baseUrl: `http://ma.internal:19099${pathPrefix}`,
+          writerToken,
+          allowInsecureHttp: true,
+        },
+        harnessPlacement: {
+          instanceId: 'pod-a',
+          bootId: BOOT_ID,
+          placementEpoch: 1,
+        },
+      });
+      expect(response.status).toBe(status);
+      if (status === 200) {
+        expect(state.storeOptions.at(-1)).toMatchObject({
+          baseUrl: origin,
+          writerToken,
+          allowInsecureHttp: true,
+        });
+        await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+      } else {
+        expect(response.body.error).toBe('hosted_harness_placement_mismatch');
+        expect(state.storeOptions).toHaveLength(0);
+      }
+    },
+  );
+
   it('answers 400 when the store factory refuses the descriptor', async () => {
     const server = await app();
     const created = await headers(supertest(server).post('/session')).send({
@@ -741,6 +784,68 @@ describe('Hosted Harness no-tool session', () => {
       await headers(supertest(server).delete(`/session/${SESSION_ID}`));
     },
   );
+
+  it('pushes the events of a replayed admission that asks for ingest', async () => {
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    const prompt = [{ type: 'text', text: 'hello' }];
+    const payloadDigest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    const submit = (clientId: string, turnId?: string) =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          payloadDigest,
+          ...(turnId ? { eventDelivery: { mode: 'ingest', turnId } } : {}),
+        });
+    const admitted = await submit(created.body.clientId as string);
+    expect(admitted.status).toBe(202);
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', created.body.clientId as string);
+        expect(status.body.hasActivePrompt).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(state.ingestRequests).toHaveLength(0);
+
+    // The in-memory admission answers the retry.
+    const replayed = await submit(created.body.clientId as string, 'turn_a');
+    expect(replayed.status).toBe(202);
+    await vi.waitFor(() => {
+      expect(state.ingestRequests[0]).toMatchObject({
+        turnId: 'turn_a',
+        promptId: PROMPT_ID,
+        afterSequence: replayed.body.lastEventId,
+      });
+    });
+
+    // After a reload the journal answers it.
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+    const loaded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({ managedSessionStore: store() });
+    expect(loaded.status).toBe(200);
+    const fromJournal = await submit(loaded.body.clientId as string, 'turn_b');
+    expect(fromJournal.status).toBe(202);
+    await vi.waitFor(() => {
+      expect(
+        state.ingestRequests.find((request) => request['turnId'] === 'turn_b'),
+      ).toMatchObject({
+        promptId: PROMPT_ID,
+        afterSequence: fromJournal.body.lastEventId,
+      });
+    });
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  });
 
   it('replays a settled prompt admission from the journal after a reload', async () => {
     // After a load, session.admissions is empty, so the idempotent retry is
@@ -2135,6 +2240,52 @@ describe('Hosted Harness no-tool session', () => {
     expect(settled.payload['outcome']).toBe('error');
     expect(settled.payload['stopReason']).toBe(stopReason);
     expect(state.model).not.toHaveBeenCalled();
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  });
+
+  it('answers committed recovery status to a control plane that did not load the Session', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    const clientId = created.body.clientId as string;
+    const prompt = [{ type: 'text', text: 'status from another instance' }];
+    const digest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({ prompt, promptId: PROMPT_ID, payloadDigest: digest })
+      .expect(202);
+    const statusPath = `/session/${SESSION_ID}/status?promptId=${PROMPT_ID}`;
+    await vi.waitFor(
+      async () => {
+        const owner = await headers(supertest(server).get(statusPath)).set(
+          'X-Qwen-Client-Id',
+          clientId,
+        );
+        expect(owner.body.hasActivePrompt).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    const owner = await headers(supertest(server).get(statusPath))
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(200);
+    // Another control-plane instance holds no client id; it reads the same
+    // committed evidence without attaching.
+    const other = await headers(supertest(server).get(statusPath)).expect(200);
+    expect(other.body).toEqual(owner.body);
+    // A client id that is not this Session's attachment is still refused.
+    await headers(supertest(server).get(statusPath))
+      .set('X-Qwen-Client-Id', randomUUID())
+      .expect(404);
+    await headers(supertest(server).get(statusPath))
+      .set('X-Qwen-Client-Id', '')
+      .expect(404);
+    await headers(
+      supertest(server).get(`/session/${randomUUID()}/status`),
+    ).expect(404);
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 });
