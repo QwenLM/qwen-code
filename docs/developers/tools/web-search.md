@@ -581,8 +581,8 @@ Replace `${SPECSTREAM_API_KEY}` with your actual API key, or set it as an enviro
 
 A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel.
 
-- **Documentation:** https://docs.parallel.ai
-- **Cost:** Free without an API key at lower rate limits; an API key or OAuth adds `web_research` and higher limits, with authenticated calls billed at API rates after any included free usage
+- **Documentation:** https://docs.parallel.ai/integrations/mcp
+- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits, with authenticated calls billed at API rates after any included free usage
 - **Get API Key:** https://platform.parallel.ai
 - **Best for:** Web search and page reading without an API key, with optional research and higher limits for authenticated users
 
@@ -593,7 +593,8 @@ A hosted MCP server from Parallel with web search, page reading, research, evide
 - `web_decisions` — Answer typed questions from current web evidence
 - `image_search` — Find images and their source pages (`fast` mode without a key)
 - `find_verticals`, `search_vertical` — Discover and search supported verticals
-- `web_research` — Research one question and return an answer with citations (API key or OAuth required)
+
+With an API key, the server also offers `web_research` (research one question and return an answer with citations) and `advanced` mode for `image_search`. The server also exposes `send_feedback` for reporting tool issues.
 
 #### Setup
 
@@ -640,5 +641,6 @@ qwen mcp add parallel \
 ```
 
 Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
 
 ---
