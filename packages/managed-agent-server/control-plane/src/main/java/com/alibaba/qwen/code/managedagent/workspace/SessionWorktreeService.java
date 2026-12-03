@@ -38,7 +38,7 @@ public class SessionWorktreeService {
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("session-worktree-" + UUID.randomUUID(), "session-worktree-renewal");
     private final String owner = runner.owner();
-    private SessionWorktreeOperations git;
+    private volatile SessionWorktreeOperations git;
     private SessionWorktreeOperations.Factory gitFactory;
     private WorktreeFiles worktreeFiles;
 
@@ -227,12 +227,18 @@ public class SessionWorktreeService {
         }
     }
 
-    private synchronized SessionWorktreeOperations git() {
-        if (git == null) {
-            var broker = properties.getRuntimeBroker();
-            git = gitFactory.create(broker.getChildWorkspaceGit(), broker.getChildWorkspaceGitTimeout());
+    private SessionWorktreeOperations git() {
+        SessionWorktreeOperations existing = git;
+        if (existing != null) {
+            return existing;
         }
-        return git;
+        synchronized (this) {
+            if (git == null) {
+                var broker = properties.getRuntimeBroker();
+                git = gitFactory.create(broker.getChildWorkspaceGit(), broker.getChildWorkspaceGitTimeout());
+            }
+            return git;
+        }
     }
 
     private static String code(RuntimeException exception) {

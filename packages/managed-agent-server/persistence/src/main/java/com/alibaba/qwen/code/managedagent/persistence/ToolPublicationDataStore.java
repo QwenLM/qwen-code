@@ -1650,8 +1650,9 @@ public final class ToolPublicationDataStore {
         return grants.lockPublicationPlacement(key, publicationId, requirePlacement);
     }
 
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        return grants.lockOriginalSettledResult(key, publicationId, finished);
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        return grants.lockPublicationPlacementMatchingBinding(key, publicationId, expectedBinding, requirePlacement);
     }
 
     private JsonNode exactSucceededReplay(String scope, String publicationId, String operationId, String slot, String requestDigest) {

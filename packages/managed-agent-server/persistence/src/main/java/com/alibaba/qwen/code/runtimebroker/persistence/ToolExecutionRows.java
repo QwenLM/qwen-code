@@ -40,6 +40,30 @@ final class ToolExecutionRows {
         }
     }
 
+    record LockedExecution(ToolExecutionRecord record, String sharedDispatchClass) {
+    }
+
+    static LockedExecution selectByExecutionIdWithClassForUpdate(
+            Connection connection, String executionCallId) throws SQLException {
+        String sql = "SELECT " + EXECUTION_COLUMNS + ", shared_dispatch_class"
+                + " FROM ma_tool_execution WHERE execution_call_id = ? FOR UPDATE";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(10);
+            JdbcRepositorySupport.setIdentity(statement, 1, executionCallId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                if (!executionCallId.equals(result.getString("execution_call_id"))) {
+                    throw new IllegalStateException("Tool execution-call hash collision");
+                }
+                return new LockedExecution(
+                        mapExecution(result),
+                        result.getString("shared_dispatch_class"));
+            }
+        }
+    }
+
     static ToolExecutionRecord selectByExecutionId(
             Connection connection, String executionCallId, boolean forUpdate)
             throws SQLException {
