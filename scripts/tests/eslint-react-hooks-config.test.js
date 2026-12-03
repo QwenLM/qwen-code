@@ -15,6 +15,15 @@ import { ESLint } from 'eslint';
 // than config text alone.
 describe('dual-track Oxlint + ESLint config integration', () => {
   const repoRoot = process.cwd();
+  const isWin = process.platform === 'win32';
+  // `node_modules/.bin/*` shims are `.cmd` wrappers on Windows and need a
+  // shell to execute.
+  const spawnBin = (name, args) =>
+    spawnSync(
+      path.join(repoRoot, 'node_modules', '.bin', isWin ? `${name}.cmd` : name),
+      args,
+      { cwd: repoRoot, encoding: 'utf8', shell: isWin },
+    );
   const eslint = new ESLint({
     cwd: repoRoot,
     overrideConfigFile: 'eslint.config.js',
@@ -62,11 +71,7 @@ describe('dual-track Oxlint + ESLint config integration', () => {
       ].join('\n'),
     );
     try {
-      const oxlintBin = path.join(repoRoot, 'node_modules/.bin/oxlint');
-      const res = spawnSync(oxlintBin, ['--deny-warnings', probeFile], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-      });
+      const res = spawnBin('oxlint', ['--deny-warnings', probeFile]);
       expect(res.status, res.stdout + res.stderr).toBe(1);
       expect(res.stdout + res.stderr).toContain('no-danger-with-children');
     } finally {
@@ -117,13 +122,14 @@ describe('dual-track Oxlint + ESLint config integration', () => {
     const depFile = path.join(probeDir, 'widget.mjs');
     const importerFile = path.join(probeDir, 'use-widget.ts');
     mkdirSync(probeDir, { recursive: true });
-    const eslintBin = path.join(repoRoot, 'node_modules/.bin/eslint');
     const runEslint = () =>
-      spawnSync(
-        eslintBin,
-        ['--ext', '.ts,.tsx', '--max-warnings', '0', importerFile],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
+      spawnBin('eslint', [
+        '--ext',
+        '.ts,.tsx',
+        '--max-warnings',
+        '0',
+        importerFile,
+      ]);
 
     try {
       writeFileSync(
