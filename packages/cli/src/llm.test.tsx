@@ -2918,6 +2918,7 @@ describe('llm.tsx main function', () => {
     sessionId = '123e4567-e89b-12d3-a456-426614174000',
     command: 'docker' | 'podman' | 'sandbox-exec' = 'sandbox-exec',
     parsedArgs: Partial<CliArgs> = { debug: true, prompt: 'hello' },
+    runtimeOutputDir?: string,
   ): Promise<string[]> => {
     const originalArgv = process.argv;
     process.argv = argv;
@@ -2943,7 +2944,7 @@ describe('llm.tsx main function', () => {
     vi.mocked(loadSettings).mockReturnValue({
       errors: [],
       merged: {
-        advanced: {},
+        advanced: { runtimeOutputDir },
         security: { auth: {} },
         ui: {},
       },
@@ -3013,6 +3014,29 @@ describe('llm.tsx main function', () => {
     expect(mockMaybeRelinkResumeSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: resumeId, cwd: process.cwd() }),
     );
+  });
+
+  it('selects the configured runtime store before host resume recovery', async () => {
+    const resumeId = '11111111-1111-4111-8111-111111111111';
+    const runtimeOutputDir = '/tmp/qwen-relink-custom-runtime';
+    const previousRuntimeDir = Storage.getRuntimeBaseDir();
+    let selectedRuntimeDir: string | undefined;
+    mockMaybeRelinkResumeSession.mockImplementationOnce(async () => {
+      selectedRuntimeDir = Storage.getRuntimeBaseDir();
+      return { status: 'unchanged' };
+    });
+    try {
+      await runSandboxRelaunch(
+        ['node', 'script.js', '--resume', resumeId],
+        'host-bootstrap-session',
+        'docker',
+        { resume: resumeId },
+        runtimeOutputDir,
+      );
+      expect(selectedRuntimeDir).toBe(runtimeOutputDir);
+    } finally {
+      Storage.setRuntimeBaseDir(previousRuntimeDir);
+    }
   });
 
   it('starts a fresh CLI after the host update completes', async () => {

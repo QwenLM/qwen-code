@@ -203,6 +203,10 @@ const SESSION_RELINK_ARTIFACT_SUFFIXES = [
   '.pr.json',
   '.ledger.jsonl',
   '.title.json',
+  '.prompt-time.json',
+  '.branch.json',
+  '.artifacts.json',
+  '.goal.json',
 ] as const;
 
 export type SessionRelinkBlockedReason =

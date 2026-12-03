@@ -719,6 +719,15 @@ export async function main() {
     }
   };
 
+  // The host performs explicit resume recovery before the sandbox child starts.
+  // Resolve the same project store that loadCliConfig will use in the child.
+  if (argv.resume !== undefined) {
+    Storage.setRuntimeBaseDir(
+      settings.merged.advanced?.runtimeOutputDir,
+      process.cwd(),
+    );
+  }
+
   // hop into sandbox if we are outside and sandboxing is enabled
   if (!process.env['SANDBOX']) {
     const memoryArgs = settings.merged.advanced?.autoConfigureMemory
@@ -1098,11 +1107,6 @@ export async function main() {
   // sessions stored under a custom runtimeOutputDir (setRuntimeBaseDir is
   // idempotent and will be called again inside loadCliConfig).
   if (argv.resume !== undefined) {
-    Storage.setRuntimeBaseDir(
-      settings.merged.advanced?.runtimeOutputDir,
-      process.cwd(),
-    );
-
     let resolvedSessionId: string | undefined;
 
     if (argv.resume === '') {

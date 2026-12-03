@@ -124,6 +124,18 @@ describe('SessionService project relinking', () => {
       titlePath,
       '{"version":1,"displayName":"kept title","source":"manual","updatedAt":"2026-09-24T00:00:00.000Z"}\n',
     );
+    const additionalSidecars = [
+      '.prompt-time.json',
+      '.branch.json',
+      '.artifacts.json',
+      '.goal.json',
+    ];
+    for (const suffix of additionalSidecars) {
+      fs.writeFileSync(
+        path.join(fixture.oldChatsDir, `${SESSION_ID}${suffix}`),
+        `{"sidecar":"${suffix}"}\n`,
+      );
+    }
     const projectTempDir = fixture.oldStorage.getProjectTempDir();
     fs.mkdirSync(projectTempDir, { recursive: true });
     const tempSentinel = path.join(projectTempDir, 'unrelated-project-data');
@@ -145,6 +157,17 @@ describe('SessionService project relinking', () => {
     expect(fs.existsSync(prPath)).toBe(false);
     expect(fs.existsSync(ledgerPath)).toBe(false);
     expect(fs.existsSync(titlePath)).toBe(false);
+    for (const suffix of additionalSidecars) {
+      expect(
+        fs.existsSync(path.join(fixture.oldChatsDir, `${SESSION_ID}${suffix}`)),
+      ).toBe(false);
+      expect(
+        fs.readFileSync(
+          path.join(newChatsDir, `${SESSION_ID}${suffix}`),
+          'utf8',
+        ),
+      ).toBe(`{"sidecar":"${suffix}"}\n`);
+    }
     expect(fs.readFileSync(tempSentinel, 'utf8')).toBe('leave me');
 
     const migratedRecords = fs
@@ -398,6 +421,27 @@ describe('SessionService project relinking', () => {
       fs.existsSync(fixture.service.getSessionTranscriptPath(SESSION_ID)),
     ).toBe(false);
     expect(fs.readFileSync(targetSidecar, 'utf8')).toBe('{"number":99}\n');
+  });
+
+  it.each([
+    '.prompt-time.json',
+    '.branch.json',
+    '.artifacts.json',
+    '.goal.json',
+  ])('refuses an existing %s target before moving files', async (suffix) => {
+    const fixture = makeFixture();
+    fs.rmSync(fixture.oldCwd, { recursive: true });
+    const targetChatsDir = path.dirname(
+      fixture.service.getSessionTranscriptPath(SESSION_ID),
+    );
+    fs.mkdirSync(targetChatsDir, { recursive: true });
+    const targetPath = path.join(targetChatsDir, `${SESSION_ID}${suffix}`);
+    fs.writeFileSync(targetPath, 'existing');
+    await expect(
+      fixture.service.findRelinkCandidate(SESSION_ID),
+    ).resolves.toMatchObject({ status: 'blocked', reason: 'target_conflict' });
+    expect(fs.readFileSync(targetPath, 'utf8')).toBe('existing');
+    expect(fs.existsSync(fixture.transcriptPath)).toBe(true);
   });
 
   it('refuses a session with a live runtime writer', async () => {

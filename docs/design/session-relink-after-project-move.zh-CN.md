@@ -37,6 +37,10 @@
 - `<id>.pr.json`
 - `<id>.ledger.jsonl`
 - `<id>.title.json`
+- `<id>.prompt-time.json`
+- `<id>.branch.json`
+- `<id>.artifacts.json`
+- `<id>.goal.json`
 
 标题、PR 和 ledger 文件保留原始字节。恢复时，只改写位于旧项目内的运行时工作路径。会话带有工作树元数据或后台子代理状态时，恢复会停止。如果新旧路径对应同一存储目录，恢复会在原处更新会话记录和运行时路径。
 

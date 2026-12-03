@@ -44,6 +44,10 @@ artifact set is one shared invariant used by discovery and mutation:
 - `<id>.pr.json`
 - `<id>.ledger.jsonl`
 - `<id>.title.json`
+- `<id>.prompt-time.json`
+- `<id>.branch.json`
+- `<id>.artifacts.json`
+- `<id>.goal.json`
 
 Title, PR and ledger files retain their original bytes. Recovery remaps the runtime working directory only inside the old project. Worktree metadata or per-session subagent state blocks the move. When both paths map to the same storage directory, recovery updates the transcript and runtime paths in place.
 
