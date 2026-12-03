@@ -12,12 +12,14 @@
 # Growing a file is allowed — deliberately. Prefer moving prose into the
 # sibling .md and long steps into .github/scripts/ first; if the growth is
 # real, bump the number and say why in the PR.
+1422 approval-gate-signal.yml
+4150 approval-gate.yml
 2226 assign-issue-owner.yml
 3555 assign-pr-owner.yml
 8197 audio-capture-prebuilds.yml
 9023 auto-minimize-spam.yml
 11494 build-and-publish-image.yml
-55276 cd-cua-driver.yml
+60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
 221514 ci.yml
 4193 codeql.yml
@@ -28,6 +30,7 @@
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
 14321 finalize-release.yml
+1704 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
 14543 managed-agent-gate.yml
@@ -49,8 +52,8 @@
 11687 qwen-pr-safety-precheck.yml
 3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
-466381 qwen-triage.yml
-16030 qwen-verify-cancel-on-close.yml
+461763 qwen-triage.yml
+36383 qwen-verify-cancel-on-close.yml
 18383 release-chrome-extension.yml
 28497 release-managed-agent-reference.yml
 13464 release-managed-runtime.yml
@@ -74,7 +77,7 @@
 11206 sync-release-to-oss.yml
 32064 tui-parity.yml
 11477 update-ecs-runner-qwen.yml
-6206 verify-landlock-helper.yml
+10275 verify-landlock-helper.yml
 5575 verify-maven-repo.yml
 11540 web-shell-managed-host.yml
 2307 web-shell-visuals-cleanup.yml

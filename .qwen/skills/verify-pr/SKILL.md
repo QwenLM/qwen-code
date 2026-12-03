@@ -103,9 +103,10 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   sibling modules required by the base worktree, or copy the repository and
   pass a separate `-Dmaven.repo.local` to the base side. Install HEAD's
   required siblings again before any further HEAD measurement.
-  This is JDK 21 only, with no database. MariaDB/MySQL failsafe integration
+  This is JDK 21 only, with no database. MySQL 8.4 failsafe integration
   tests and the hosted harness need a database and a bundled `dist/cli.js`;
-  leave them under _Not covered_. The Java 11/17 matrix stays on
+  leave them under _Not covered_ (see `references/database.md` for local
+  isolated database runs). The Java 11/17 matrix stays on
   `sdk-java.yml`.
   If the diff touches `packages/sdk-java/` or `packages/managed-agent-server/`
   and `QWEN_VERIFY_JAVA` is unset,
@@ -149,7 +150,7 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   ships no `zstd` binary, which silently changes how `actions/cache`
   identifies an entry. Facts established this way are deterministic, like a
   build result — they need no A/B.
-- **Time budget ≈ 110 minutes** of agent time (hard 120-minute kill; install
+- **Time budget ≈ 250 minutes** of agent time (hard 260-minute kill; install
   and build happen before your clock starts and do not eat it). Pick scope
   first (below); when time runs out, ship the report with what ran.
   This budget is large on purpose. It is enough to bisect a threshold
@@ -878,33 +879,66 @@ no `executionApproval`, and relies on the host launcher's
 
 1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
    non-symlink single-link regular files): build an OCI image from
-   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
-   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
-   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
-   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
-   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
-   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
-   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (`standard` is the
+   default final target under BuildKit, or pass `--target standard`,
+   `--target java`, `--target browser`, or `--target full` explicitly —
+   required on the classic Docker builder; pin `BASE_IMAGE` to a digest of
+   `node:22-bookworm` matching the Dockerfile header example alongside
+   `QWEN_CLI_SPEC`, plus optional `APT_MIRROR` / `NPM_REGISTRY` /
+   `JDK_DOWNLOAD_URL` + `JDK_SHA256` / `MAVEN_DOWNLOAD_URL` /
+   `PLAYWRIGHT_VERSION` build args), then convert it offline with
+   `<trusted-clone>/scripts/verify-pr-vm-image.mjs` using the `build-golden`
+   subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
+   `--out`, `--manifest-out`, and matching `--approved-root`; `build-golden`
+   also accepts `minimal` for custom non-`qwen` test images). Store the golden
+   kernel (`golden-vmlinuz`, `golden-vmlinuz-virt`, or `golden-Image`), golden
+   rootfs (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), sibling `.manifest.json` (required with a matching
+   `profile` for `java`, `browser`, and `full`), and on macOS `vfkit` the golden
+   initramfs (`golden-initramfs.cpio.gz`) in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
-   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
-   `QWEN_VERIFY_VM_ROOTFS`).
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic `QWEN_VERIFY_VM_ROOTFS`;
+   precedence is `--rootfs`, then `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, then
+   generic `QWEN_VERIFY_VM_ROOTFS`, then profile filename discovery, so prefer
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>` when multiple profiles are staged).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
-   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
-   otherwise; never silently downgrades to container or host).
+   (and optional `--profile standard|java|browser|full`; standalone
+   `--preflight --profile auto` is unsupported because preflight has no PR
+   diff; exits 0 when KVM/vfkit and matching golden assets with a satisfying
+   profile manifest are ready, 1 with missing items or manifest profile
+   mismatch otherwise; never silently downgrades to container or host). Note
+   that under `--profile auto` in step 3, hardware readiness is checked before
+   prepare, whereas the selected profile's golden rootfs and manifest can only
+   be verified after merge-base diff classification. Staging `java` and
+   `browser` images does not satisfy `full` (only a manifest declaring `full`
+   does), so to guarantee all assets are staged before touching PR code,
+   preflight `standard`, `java`, `browser`, and `full` (including `full` for
+   cross-stack PRs) or pass the same explicit profile in steps 2 and 3.
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
-   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
+   `--profile auto|standard|java|browser|full` — omitting `--profile` defaults
+   to `standard` and skips auto-selection; pass `--profile auto` to classify
+   the PR merge-base diff, or name `java`, `browser`, or `full` directly —
+   together with optional `--enable-dep-gateway` to enable the default
+   read-only mirrors over vsock port 55, `--dep-npm-mirror` or
+   `--dep-maven-mirror` to select alternative HTTPS repository upstreams, and
+   `--dep-allow-host` to add a hostname to the gateway's fetch allowlist for
+   both redirects from configured mirrors and direct absolute-URL fetches). It
    reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
    `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
-   ports 52/53/54 execution via `runHardwareRound`, teardown +
-   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
-   checker, and end guard comparison. If host prepare already ran with
+   ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown
+   with `execution-record.json` and `boundary.json` (`mode: "microvm"`), the
+   host checker, and end guard comparison. If host prepare already ran with
    `--execution microvm` and `--context-out`, pass `--skip-prepare`,
-   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
-   PRs requiring uncached external package downloads stay under _Not covered_
-   until the host dependency gateway lands.
+   `--context`, and `--context-sha256`. Without `--enable-dep-gateway` (or a
+   mirror/allow-host flag that implies it), guest rounds are NIC-less (offline)
+   and PRs needing uncached package downloads stay under _Not covered_; with
+   the gateway enabled, unconfigured private repositories, unapproved hosts,
+   and MySQL/Hosted integration layers stay under _Not covered_.
 
 ## Watch mode (local only)
 
@@ -1450,12 +1484,12 @@ Use the same uploader as CI, from the trusted checkout:
 ```bash
 node <trusted-clone>/scripts/verify-pr-assets.mjs \
   --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> \
-  --reviewed-repo <owner/repo> --prefix verify/pr<n>/<unique-round-id> \
+  --reviewed-repo <owner>/<repo> --prefix verify/pr<n>/<unique-round-id> \
   <evidence-file.png> ...
 ```
 
 It creates a missing branch from the assets repository's default branch,
-uploads at most eight validated PNGs (2 MiB each) through `gh api --input -`,
+uploads at most eight validated PNGs (2 MiB each) through the REST upload endpoint with `--input -`,
 and prints the commit-pinned raw URL prefix. Append each file's basename to
 that prefix for the comment. Keep the assets branch and its history after
 the PR closes. Upload failures must be disclosed in the report, with the
@@ -1800,7 +1834,10 @@ central claim the verdict is `inconclusive`, never `merge-ready`. Instance:
 MySQL or process-recovery behaviour, so a claim about SQL, transactions,
 locking, writer leases or recovery is not tested by the H2 battery; its real
 runtime is the `mysql-integration`, `hosted-harness-mysql`,
-`hosted-harness-gates` and `o4-mysql-gates` profiles.
+`hosted-harness-gates`, `o4-mysql-gates` and
+`event-transport-multi-node-gates` profiles. Packaged failover arms belong to
+`hosted-failover-e2e`. Read `references/database.md` for the isolated database
+verification recipe.
 
 **Name every triggered suite the round cannot run.** The round's environment
 carries a subset of the repository's toolchains, services and platforms. A
@@ -2944,6 +2981,38 @@ or contract version too.
   run, and how to drive the WebView through CDP. Check the Android workflow's
   trigger filters even for web-shell-only changes; report _lane never ran_
   when untriggered, and name any Android behaviour left _Not covered_.
+- **Database-backed PRs** (SQL, transactions, locking, leases, schema
+  validation or migrations, crash recovery — including
+  `packages/managed-agent-server/` on MySQL 8.4): read
+  [the database verification recipe](references/database.md) before scoping.
+  The CI `node:22-bookworm` verify container ships no database service, so
+  real-engine claims go under _Not covered_ there (and `inconclusive` when
+  central). Locally, before running a host-created seed/sidecar/battery
+  topology, register the round under `--execution host` or `--execution vm`
+  using the full prepare invocation in _Local invocation_ (supplying `--round`,
+  `--context-out`, `--trust-pr-head` or `--approval ... --state-root ...`, plus
+  `--attestation` for `vm`, and a `--reason` naming the seed container and its
+  mirror-egress network alongside the sidecar image, battery image, and
+  `--internal` DB network) — a round already registered under the `container`
+  recipe must **not** declare `mode:"container"` for a host-created battery
+  (re-run prepare with `--execution host|vm` and tear down the old round
+  container/proxy first per step 5, keeping prepare's validated `boundary.json`
+  untouched). Inside that approved round, have the host operator start clean
+  vendor database sidecars on a dedicated per-arm `--internal` network while
+  seeding PR build caches inside a disposable seed container on its dedicated
+  mirror-egress network and running PR tests copied into a separate
+  credential-free battery container attached to the `--internal` network (or
+  run a private local server process inside an approved `vm`/`waived` boundary)
+  with a fresh database per arm and separate instances for server-global state
+  such as multi-fork InnoDB deadlock counters. Under the container-battery
+  topology, PR build code runs in the disposable seed container on its
+  mirror-egress network and PR tests run in the disposable battery container on
+  the `--internal` DB network rather than directly on the host; `--internal`
+  blocks off-subnet `FORWARD` egress for the battery (note it does not filter
+  packets aimed at the host bridge gateway `INPUT`, so keep host services and
+  any model proxy off that bridge while the battery runs); record prepare's
+  approved execution mode alongside the seed container/network, sidecar image,
+  and `--internal` network in `**Boundary.**`.
 - **Java-centred PRs** (`packages/sdk-java/` or
   `packages/managed-agent-server/`) in the CI lane: JDK 21 and Maven are
   provisioned for these diffs, gated on `QWEN_VERIFY_JAVA=1` (see

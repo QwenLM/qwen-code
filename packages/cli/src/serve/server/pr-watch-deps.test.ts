@@ -182,9 +182,7 @@ describe('createPrWatchDeps', () => {
     return deps;
   }
 
-  it('returns undefined when the subscription subscribes nothing', () => {
-    // The single enablement gate: no event means no deps, so neither the tick
-    // nor the drain can claim the watch directory or spend gh.
+  it('keeps UI observation available while disabling drain with no subscription', () => {
     const deps = createPrWatchDeps({
       workspaceRegistry: { listAll: () => [runtime()] } as never,
       subscription: resolvePrWatchSubscription(
@@ -201,7 +199,67 @@ describe('createPrWatchDeps', () => {
       restore: restore as never,
       hostedGithubChannels: () => [],
     });
-    expect(deps).toBeUndefined();
+    expect(deps.drainEnabled).toBe(false);
+    expect(deps.watch.drainEnabled).toBe(false);
+    expect(deps.watch.viewCommentActivity).toBeDefined();
+    expect(deps.watch.watchDir).toContain('pr-watch-ui');
+  });
+
+  it('isolates observation-only watch directories per primary workspace so two unsubscribed daemons do not block each other (R2-1)', () => {
+    const emptySub = resolvePrWatchSubscription(
+      {
+        events: new Set(),
+        explicit: true,
+        wakeDormant: true,
+        actions: undefined,
+      },
+      [],
+    );
+    const depsA = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [
+          runtime({ workspaceCwd: '/work/alpha', primary: true }),
+        ],
+      } as never,
+      subscription: emptySub,
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    const depsB = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [runtime({ workspaceCwd: '/work/beta', primary: true })],
+      } as never,
+      subscription: emptySub,
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    const subscribed = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [
+          runtime({ workspaceCwd: '/work/alpha', primary: true }),
+        ],
+      } as never,
+      subscription: resolvePrWatchSubscription(
+        {
+          events: new Set(['ci_failure']),
+          explicit: true,
+          wakeDormant: true,
+          actions: undefined,
+        },
+        [],
+      ),
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    });
+    expect(depsA.watch.watchDir).not.toBe(depsB.watch.watchDir);
+    expect(depsA.watch.watchDir).not.toBe(subscribed.watch.watchDir);
+    expect(depsB.watch.watchDir).not.toBe(subscribed.watch.watchDir);
   });
 
   it('maps a channel base URL to the bare web host', () => {

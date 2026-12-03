@@ -53,7 +53,7 @@
           "type": "object",
           "properties": {
             "events": {
-              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change. Empty (the default) runs no view and delivers nothing. QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
+              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -207,7 +207,7 @@
           "default": false
         },
         "language": {
-          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, pt, fr, ca",
+          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, pt, fr, ca, ar",
           "enum": [
             "auto",
             "en",
@@ -218,7 +218,8 @@
             "ja",
             "pt",
             "fr",
-            "ca"
+            "ca",
+            "ar"
           ],
           "default": "auto"
         },
@@ -279,7 +280,7 @@
           "default": true
         },
         "sandbox": {
-          "description": "Run the REVIEWED repository's own commands — `npm ci` with its install scripts, the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and today those commands inherit the review process's whole environment (on CI that includes the model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers and runs directly when neither does; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container or host); \"off\" is today's behaviour and stays the default, because containerising a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
+          "description": "Run the REVIEWED repository's own commands — dependency installation (using two-phase online `--ignore-scripts` acquisition plus offline lifecycle rebuild in shared-kernel sandboxes), the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and unsandboxed commands inherit the review process's whole environment (on CI that includes model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers, falls back to Linux bubblewrap (`bwrap`) when no container runtime answers on Linux, and runs directly when none is available; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container first with Linux `bwrap` fallback for trusted PRs, container-only for external content-allowlist downgrades, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container, bwrap, or host); \"off\" is today's behaviour and stays the default, because sandboxing a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
           "enum": [
             "off",
             "auto",
@@ -532,6 +533,13 @@
           "type": "boolean",
           "default": true
         },
+        "followupSuggestionCount": {
+          "description": "Number of follow-up prompts generated after each answer in Web Shell (1-3). 1 keeps the single inline ghost-text suggestion; 2-3 replaces it with a clickable chip list.",
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 3
+        },
         "enableCacheSharing": {
           "description": "Use cache-aware forked queries for suggestion generation. Reduces cost on providers that support prefix caching (experimental).",
           "type": "boolean",
@@ -569,7 +577,7 @@
           "default": false
         },
         "useTerminalBuffer": {
-          "description": "Render conversation history in an in-app scrollable viewport instead of the terminal scrollback buffer. Enabled by default in compatible interactive terminals to avoid flicker, scroll-storm, and interface freeze on long sessions, after Ctrl+O, after Ctrl+E / Ctrl+F (expand), after window resize, or when alt-tabbing back. Screen reader mode and non-interactive output such as piped stdout or CI use append-only terminal output instead. Scroll with Shift+↑/↓ (line), PgUp/PgDn (page), Ctrl+Home/End (top/bottom), or the mouse wheel. Also enables mouse interactions: click an option in a menu/dialog to select it, hover to highlight it, and click in the prompt to position the cursor. Does NOT use the host terminal scrollback while enabled. Drag to select text in the viewport (double/triple click selects a word/line), copied on release. To use the terminal’s own selection instead, hold Shift (or Option on macOS) while dragging. A single click opens an http(s) hyperlink under the pointer (other link schemes are copied to the clipboard), and right-click over a link or a text selection opens an in-app context menu. These mouse interactions are controlled by ui.mouseTracking; disable that setting to hand the mouse fully back to the terminal.",
+          "description": "Render conversation history in an in-app scrollable viewport instead of the terminal scrollback buffer. Enabled by default in compatible interactive terminals to avoid flicker, scroll-storm, and interface freeze on long sessions, after Ctrl+O, after Ctrl+E / Ctrl+F (expand), after window resize, or when alt-tabbing back. Screen reader mode and non-interactive output such as piped stdout or CI use append-only terminal output instead. Scroll with Shift+↑/↓ (line), PgUp/PgDn (page), Ctrl+Home/End (top/bottom), or the mouse wheel. Also enables mouse interactions: click an option in a menu/dialog to select it, hover to highlight it, and click in the prompt to position the cursor. Does NOT use the host terminal scrollback while enabled. Drag to select text in the viewport (double/triple click selects a word/line), copied on release. To use the terminal’s own selection instead, hold Shift (or Option on macOS) while dragging. A single click opens an http(s) hyperlink under the pointer (other link schemes are copied to the clipboard). Ink right-click over a link or a text selection opens an in-app context menu; OpenTUI copies a completed selection, clears the transcript selection on right-click, or pastes the clipboard into the composer (see ui.mouseTracking). These mouse interactions are controlled by ui.mouseTracking; disable that setting to hand the mouse fully back to the terminal.",
           "type": "boolean",
           "default": true
         },
@@ -594,7 +602,7 @@
           "default": false
         },
         "showToolCallDetails": {
-          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; click a summary in Virtualized History or press Ctrl+O to expand its details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
+          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; in the Ink renderer's Virtualized History, click the summary to expand it and the first row of the expanded group to collapse it again, or press Ctrl+O for full details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
           "type": "boolean",
           "default": true
         },
@@ -1052,7 +1060,7 @@
               "type": "number"
             },
             "streamIdleTimeoutMs": {
-              "description": "Maximum inactivity between streamed chunks for OpenAI-compatible and Anthropic models, in milliseconds. Set to 0 to disable the idle guard. For provider-backed models, configure this field in the selected modelProviders entry.",
+              "description": "Maximum inactivity between streamed chunks for OpenAI-compatible, Anthropic, Gemini, and Vertex AI models, in milliseconds. Set to 0 to disable the idle guard. For provider-backed models, configure this field in the selected modelProviders entry.",
               "type": "integer",
               "minimum": 0,
               "maximum": 2147483647
@@ -2187,8 +2195,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2253,6 +2268,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2299,8 +2322,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2365,6 +2395,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2411,8 +2449,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2477,6 +2522,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2523,8 +2576,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2589,6 +2649,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2635,8 +2703,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2701,6 +2776,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2747,8 +2830,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2813,6 +2903,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2859,8 +2957,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2925,6 +3030,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -2971,8 +3084,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3037,6 +3157,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3083,8 +3211,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3149,6 +3284,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3195,8 +3338,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3261,6 +3411,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3307,8 +3465,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3373,6 +3538,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3419,8 +3592,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3485,6 +3665,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3531,8 +3719,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3597,6 +3792,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3643,8 +3846,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3709,6 +3919,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3755,8 +3973,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3821,6 +4046,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3867,8 +4100,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3933,6 +4173,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -3979,8 +4227,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4045,6 +4300,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4091,8 +4354,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4157,6 +4427,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4203,8 +4481,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4269,6 +4554,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4315,8 +4608,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4381,6 +4681,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4427,8 +4735,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4493,6 +4808,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4539,8 +4862,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4605,6 +4935,14 @@
                       "enum": [
                         "bash",
                         "powershell"
+                      ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
                       ]
                     }
                   },
@@ -4651,8 +4989,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4718,6 +5063,14 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
                     }
                   },
                   "required": [
@@ -4738,7 +5091,7 @@
       "type": "object",
       "properties": {
         "generatedUi": {
-          "description": "Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. Restart the owning session to apply changes.",
+          "description": "Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off from Web Shell settings applies to running sessions at once. To turn it back on, recreate any eligible session that did not activate the built-in feature at startup. Changes made outside Web Shell settings may require restarting the owning session.",
           "type": "boolean",
           "default": true
         },
@@ -4819,7 +5172,7 @@
           "type": "boolean"
         },
         "eventBusAgentLoop": {
-          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions and the Ink TUI run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for headless and the Ink TUI. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
+          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless and ACP sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those four. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
           "type": "boolean"
         },
         "modelAvailabilityTracking": {

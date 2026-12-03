@@ -13,8 +13,10 @@ import { createPortal } from 'react-dom';
 import { DAEMON_APPROVAL_MODES } from './test/sidebarHarness';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
   isScheduledTaskCancellation,
 } from './utils/scheduledTaskManualRun';
+import { hasPendingLocalCommands } from './utils/message-deletion';
 const notificationScrollToBottom = vi.hoisted(() => vi.fn());
 const messageListScrollToMessage = vi.hoisted(() =>
   vi.fn((_messageId: string, _callId?: string) => true),
@@ -104,6 +106,7 @@ import type {
 } from './voice/voice-workspace-target';
 import type {
   ChatHeaderRenderInfo,
+  WebShellArtifactCustomization,
   WebShellAssistantFeedbackOptions,
   WebShellComposerToolbarRenderInfo,
 } from './customization';
@@ -303,6 +306,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
   displayName: string | undefined;
@@ -414,7 +418,9 @@ type ChatEditorTestProps = {
   }) => void;
   onInputTextChange?: (text: string) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
+  onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
+  addMenuScopeKey?: string;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
   commands?: Array<{ name: string }>;
@@ -486,6 +492,30 @@ type ChatEditorTestProps = {
   onOpenContextUsage?: () => void;
   contextUsageControls?: ContextUsageControls;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
+};
+
+type MockComposerHandle = {
+  clear: () => void;
+  addTags: (tags: unknown, options?: unknown) => void;
+  hasAttachments: () => boolean;
+  hasInput: () => boolean;
+  insertText: (text: string) => void;
+  getText: () => string;
+  setText: (text: string) => void;
+  restoreImages: (
+    images: readonly { data: string; media_type: string }[],
+  ) => void;
+  restoreFiles: (
+    files: readonly { name: string; media_type: string; text: string }[],
+  ) => void;
+  restoreInputAnnotations: (
+    inputAnnotations: readonly DaemonInputAnnotation[],
+  ) => void;
+  retainDraftDuringSessionCreation: <T>(
+    operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
+  ) => Promise<T>;
+  submit: (input?: { text?: string }) => void;
+  focus: () => void;
 };
 
 type AddWorkspaceDialogTestProps = {
@@ -624,6 +654,16 @@ const {
         available: true,
         pullRequests: [],
       }),
+      workspaceGitHubResolvePullRequest: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/workspace',
+        status: 'error',
+        reason: 'failed',
+      }),
+      updateSessionMetadata: vi.fn().mockResolvedValue({
+        sessionId: 'session-1',
+        prs: [],
+      }),
     })),
     workspaceVoice: rootWorkspaceVoice,
     workspaceById: vi.fn(() => ({
@@ -636,6 +676,7 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
       available: true,
@@ -782,6 +823,10 @@ const {
     clearSession: vi.fn().mockResolvedValue(undefined),
     releaseSession: vi.fn().mockResolvedValue(undefined),
     renameSession: vi.fn().mockResolvedValue(undefined),
+    bindSessionPr: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
     recapSession: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       recap: null,
@@ -965,6 +1010,7 @@ const {
       clear: vi.fn(),
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
+      latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
       turnChoices:
@@ -1015,6 +1061,9 @@ const {
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
+      latestArtifactCustomization: undefined as
+        | WebShellArtifactCustomization
+        | undefined,
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
@@ -1034,6 +1083,7 @@ const {
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
+      latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1276,6 +1326,19 @@ const {
         }) => void;
         onError?: (error: unknown, fallback: string) => void;
       } | null,
+      autofixCtx: null as {
+        startInNewSession?: (request: {
+          prompt: string;
+          workspaceCwd?: string;
+          sessionTitle?: string;
+        }) => Promise<void>;
+        startInSession?: (request: {
+          prompt: string;
+          sessionId: string;
+          workspaceCwd?: string;
+          failureFallback?: string;
+        }) => Promise<void>;
+      } | null,
       latestPrWatchesProps: null as {
         onRunPrompt?: (
           prompt: string,
@@ -1288,6 +1351,11 @@ const {
           workspaceCwd?: string;
           sessionTitle?: string;
         }) => Promise<void>;
+        onError?: (
+          error: unknown,
+          fallback: string,
+          includeErrorContext?: boolean,
+        ) => void;
       } | null,
       latestGoalsProps: null as {
         onCreateGoal?: (
@@ -1395,12 +1463,17 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     useActions: () => mockSessionActions,
     useConnection: () => mockConnection,
     useDaemonSessionOwnerGuard: () => ownerGuard,
-    useDaemonFollowupSuggestion: () => ({
-      followupState: null,
-      clear: mockFollowup.clear,
-      onAcceptFollowup: mockFollowup.onAcceptFollowup,
-      onDismissFollowup: mockFollowup.onDismissFollowup,
-    }),
+    useDaemonFollowupSuggestion: (options?: {
+      onAccept?: (suggestion: string) => void;
+    }) => {
+      mockFollowup.latestOnAccept = options?.onAccept;
+      return {
+        followupState: null,
+        clear: mockFollowup.clear,
+        onAcceptFollowup: mockFollowup.onAcceptFollowup,
+        onDismissFollowup: mockFollowup.onDismissFollowup,
+      };
+    },
     useSessionNotices: () => ({
       notices: testState.notices,
       dismissNotice: testState.dismissNotice,
@@ -1681,36 +1754,14 @@ vi.mock('./components/ChatEditor', async () => {
     ChatEditor: React.memo(
       React.forwardRef(function ChatEditor(
         props: ChatEditorTestProps,
-        ref: React.ForwardedRef<{
-          clear: () => void;
-          addTags: (tags: unknown, options?: unknown) => void;
-          hasAttachments: () => boolean;
-          hasInput: () => boolean;
-          insertText: (text: string) => void;
-          getText: () => string;
-          setText: (text: string) => void;
-          restoreImages: (
-            images: readonly { data: string; media_type: string }[],
-          ) => void;
-          restoreFiles: (
-            files: readonly {
-              name: string;
-              media_type: string;
-              text: string;
-            }[],
-          ) => void;
-          restoreInputAnnotations: (
-            inputAnnotations: readonly DaemonInputAnnotation[],
-          ) => void;
-          submit: (input?: { text?: string }) => void;
-          focus: () => void;
-        }>,
+        ref: React.ForwardedRef<MockComposerHandle>,
       ) {
         testState.chatEditorRenderCount += 1;
         testState.latestChatEditorProps = props;
         const { onAttachmentsChange } = props;
         const customization = useWebShellCustomization();
         testState.latestModelPicker = customization.modelPicker;
+        testState.latestArtifactCustomization = customization.artifact;
         React.useEffect(() => {
           onAttachmentsChange?.(
             Boolean(
@@ -1722,44 +1773,52 @@ vi.mock('./components/ChatEditor', async () => {
         React.useLayoutEffect(() => {
           testState.onChatEditorLayout?.(props);
         });
-        React.useImperativeHandle(ref, () => ({
-          clear: () => {
-            testState.prompt = '';
-            testState.promptImages = undefined;
-            props.onInputTextChange?.('');
-            editorClear();
-          },
-          hasAttachments: () =>
-            Boolean(
-              testState.promptImages?.length ||
-                testState.inputAnnotations?.length,
-            ),
-          hasInput: () => testState.prompt.trim().length > 0,
-          addTags: editorAddTags,
-          insertText: editorInsertText,
-          getText: () => testState.prompt,
-          setText: (text) => {
-            testState.prompt = text;
-          },
-          restoreImages: editorRestoreImages,
-          restoreFiles: editorRestoreFiles,
-          restoreInputAnnotations: editorRestoreInputAnnotations,
-          submit: (input) => {
-            const accepted = props.onSubmit(
-              input?.text ?? testState.prompt,
-              testState.promptImages,
-              undefined,
-              editorCommit,
-              testState.inputAnnotations
-                ? { inputAnnotations: testState.inputAnnotations }
-                : undefined,
-            );
-            if (accepted) editorCommit();
-          },
-          // The panel focus effect calls editorRef.current?.focus() when a panel
-          // closes with no pending approval (e.g. resuming a session).
-          focus: editorFocus,
-        }));
+        const latestPropsRef = React.useRef(props);
+        latestPropsRef.current = props;
+        const handleRef = React.useRef<MockComposerHandle | null>(null);
+        if (!handleRef.current) {
+          handleRef.current = {
+            clear: () => {
+              testState.prompt = '';
+              testState.promptImages = undefined;
+              latestPropsRef.current.onInputTextChange?.('');
+              editorClear();
+            },
+            hasAttachments: () =>
+              Boolean(
+                testState.promptImages?.length ||
+                  testState.inputAnnotations?.length,
+              ),
+            hasInput: () => testState.prompt.trim().length > 0,
+            addTags: editorAddTags,
+            insertText: editorInsertText,
+            getText: () => testState.prompt,
+            setText: (text) => {
+              testState.prompt = text;
+            },
+            restoreImages: editorRestoreImages,
+            restoreFiles: editorRestoreFiles,
+            restoreInputAnnotations: editorRestoreInputAnnotations,
+            retainDraftDuringSessionCreation: async (operation) =>
+              operation(() => {}),
+            submit: (input) => {
+              const accepted = latestPropsRef.current.onSubmit(
+                input?.text ?? testState.prompt,
+                testState.promptImages,
+                undefined,
+                editorCommit,
+                testState.inputAnnotations
+                  ? { inputAnnotations: testState.inputAnnotations }
+                  : undefined,
+              );
+              if (accepted) editorCommit();
+            },
+            // The panel focus effect calls editorRef.current?.focus() when a
+            // panel closes with no pending approval (e.g. resuming a session).
+            focus: editorFocus,
+          };
+        }
+        React.useImperativeHandle(ref, () => handleRef.current!, []);
         return React.createElement(
           'div',
           {
@@ -2095,7 +2154,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
   return {
     ModelDialog: (props: {
       mode?: string;
-      models?: Array<{ id: string }>;
+      models?: Array<{ id: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
     }) =>
@@ -2103,6 +2162,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
         'button',
         {
           'data-testid': 'model-select',
+          'data-models': JSON.stringify(props.models ?? []),
           type: 'button',
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
@@ -2177,13 +2237,15 @@ vi.mock('./components/dialogs/DialogShell', async (importOriginal) => {
 
 vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
   const React = await import('react');
+  const autofixContext = await import(
+    './components/autofixPr/AutofixPrContext'
+  );
   const actual =
     await importOriginal<
       typeof import('./components/sidebar/WebShellSidebar')
     >();
   return {
-    DEFAULT_SESSION_ACTION_ITEMS: actual.DEFAULT_SESSION_ACTION_ITEMS,
-    SIDEBAR_RAIL_WIDTH: actual.SIDEBAR_RAIL_WIDTH,
+    ...actual,
     WebShellSidebar: (props: {
       collapsed?: boolean;
       onCollapsedChange?: (collapsed: boolean) => void;
@@ -2251,6 +2313,9 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      // The real menu is not rendered here, so capture the context App provides
+      // to let tests drive the production in-session dispatch and its catch.
+      testState.autofixCtx = autofixContext.useAutofixPrOptional();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -2669,12 +2734,14 @@ vi.doMock('./components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onReturnToInput?: (text?: string) => void;
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -2688,10 +2755,14 @@ vi.doMock('./components/StreamingStatus', async () => {
       startedAt,
       hasActivePrompt,
       trailing,
+      onCancel,
+      cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
       trailing?: import('react').ReactNode;
+      onCancel?: () => void;
+      cancelArmed?: boolean;
     }) =>
       React.createElement(
         'div',
@@ -2699,7 +2770,14 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-has-cancel': String(typeof onCancel === 'function'),
+          'data-cancel-armed': String(cancelArmed === true),
         },
+        React.createElement('button', {
+          'data-testid': 'streaming-cancel-click',
+          onClick: onCancel,
+          disabled: !onCancel,
+        }),
         testState.renderStreamingTrailing ? trailing : null,
       ),
   };
@@ -2756,7 +2834,28 @@ vi.doMock('./components/dialogs/ApprovalModeDialog', async () => {
 mockComponent('./components/dialogs/ResumeDialog', 'ResumeDialog');
 mockComponent('./components/dialogs/ToolsDialog', 'ToolsDialog');
 mockComponent('./components/tools/ToolsManagerPage', 'ToolsManagerPage');
-mockComponent('./components/skills/SkillsManagerPage', 'SkillsManagerPage');
+vi.doMock('./components/skills/SkillsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    SkillsManagerPage: (props: {
+      onClose?: () => void;
+      onUseSkill?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'skills-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-use-skill',
+            onClick: () => props.onUseSkill?.('my-skill'),
+          },
+          'Use skill',
+        ),
+      ),
+  };
+});
 vi.doMock('./components/dialogs/DaemonStatusDialog', async () => {
   const React = await import('react');
   return {
@@ -3299,7 +3398,28 @@ mockComponent(
   'ReleaseSessionDialog',
 );
 mockComponent('./components/dialogs/RewindDialog', 'RewindDialog');
-mockComponent('./components/agents/AgentsManagerPage', 'AgentsManagerPage');
+vi.doMock('./components/agents/AgentsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    AgentsManagerPage: (props: {
+      onClose?: () => void;
+      onMentionAgent?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'agents-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-mention-agent',
+            onClick: () => props.onMentionAgent?.('helper-agent'),
+          },
+          'Mention agent',
+        ),
+      ),
+  };
+});
 mockComponent('./components/messages/MemoryMessage', 'MemoryMessage');
 vi.doMock('./components/messages/AuthMessage', async () => {
   const React = await import('react');
@@ -11129,6 +11249,199 @@ describe('task activity key', () => {
     expect(mockSessionActions.getTaskRuntime).not.toHaveBeenCalled();
   });
 
+  it('hydrates an evicted background shell tab from sessionTaskRuntime with its readable description', async () => {
+    const evictedShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_evicted_1',
+      label: 'Capture review-pr completion (stage 1)',
+      description: 'Capture review-pr completion (stage 1)',
+      command: 'sleep 590 # intentional-sleep\ngh run view 123',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 601_000,
+      runtimeMs: 600_000,
+      exitCode: 0,
+      toolUseId: 'call_stage1',
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'nested-session',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'nested-session',
+      taskId: 'bg_evicted_1',
+      runtime: { outputTail: '{"status":"in_progress"}\n' },
+      task: evictedShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:nested-session:bg_evicted_1',
+          tabs: [
+            {
+              id: 'shell:nested-session:bg_evicted_1',
+              kind: 'shell',
+              title: 'Capture review-pr completion (stage 1)',
+              taskId: 'bg_evicted_1',
+              sessionId: 'nested-session',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'nested-session',
+      'bg_evicted_1',
+    );
+    const restored = testState.latestArtifactPanelProps?.tabs.find(
+      (tab) => tab.kind === 'shell',
+    );
+    expect(restored).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 1)',
+      task: evictedShell,
+    });
+  });
+
+  it('hydrates a current-session evicted background shell tab from sessionTaskRuntime', async () => {
+    const evictedShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_evicted_current',
+      label: 'Capture review-pr completion (stage 2)',
+      description: 'Capture review-pr completion (stage 2)',
+      command: 'sleep 590 && gh run view',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 601_000,
+      runtimeMs: 600_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_evicted_current',
+      runtime: { outputTail: 'ok' },
+      task: evictedShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_evicted_current',
+          tabs: [
+            {
+              id: 'shell:bg_evicted_current',
+              kind: 'shell',
+              title: 'Capture review-pr completion (stage 2)',
+              taskId: 'bg_evicted_current',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_evicted_current',
+    );
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(
+      tabs.find((tab) => tab.id === 'shell:bg_evicted_current'),
+    ).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 2)',
+      task: evictedShell,
+    });
+  });
+
+  it('rejects a mismatched task id returned by sessionTaskRuntime when hydrating the active evicted shell tab', async () => {
+    const wrongShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_different_id',
+      label: 'Wrong task',
+      description: 'Wrong task',
+      command: 'echo wrong',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 2_000,
+      runtimeMs: 1_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_missing',
+      runtime: { outputTail: 'wrong' },
+      task: wrongShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_missing',
+          tabs: [
+            {
+              id: 'shell:bg_missing',
+              kind: 'shell',
+              title: 'Missing shell',
+              taskId: 'bg_missing',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_missing',
+    );
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(tabs.find((tab) => tab.id === 'shell:bg_missing')?.kind).toBe(
+      'pending',
+    );
+  });
+
   it('does not restart current-session task restoration on transcript updates', async () => {
     const tasks =
       deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
@@ -11713,6 +12026,57 @@ describe('task activity key', () => {
     expect(sidebarShell?.className).not.toContain('chatViewHidden');
     expect(contextShell?.getAttribute('aria-hidden')).toBeNull();
     expect(contextShell?.className).not.toContain('chatViewHidden');
+  });
+
+  it('labels the fullscreen right panel dialog in Chinese under zh-CN', async () => {
+    const task: DaemonSessionMonitorTaskStatus = {
+      kind: 'monitor',
+      id: 'monitor-zh-1',
+      label: 'monitor-label',
+      description: 'watch server log',
+      status: 'running',
+      startTime: 1_000,
+      runtimeMs: 5_000,
+      command: 'tail -f server.log',
+      eventCount: 3,
+      lastEventTime: 5_000,
+      droppedLines: 0,
+      toolUseId: 'monitor-call',
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 6_000,
+      tasks: [task],
+    });
+    mockConnection.capabilities.features = ['session_monitor_tool_correlation'];
+    const { container } = renderApp({ language: 'zh-CN' });
+    await flush();
+
+    await act(async () => {
+      await testState.latestMonitorDetailsOnOpen?.({
+        callId: 'monitor-call',
+        toolName: 'monitor',
+        status: 'completed',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    const enterFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="全屏"]',
+    );
+    expect(enterFullscreen).not.toBeNull();
+    await act(async () => {
+      enterFullscreen?.click();
+      await Promise.resolve();
+    });
+
+    const fullscreenOverlay = document.querySelector(
+      '[class*="artifactPanelFullscreen"]',
+    );
+    expect(fullscreenOverlay?.getAttribute('role')).toBe('dialog');
+    expect(fullscreenOverlay?.getAttribute('aria-label')).toBe('右侧面板');
   });
 
   it('merges a reopened monitor into its existing tab', async () => {
@@ -15872,6 +16236,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
   mockConnection.currentMode = 'default';
@@ -15952,11 +16317,28 @@ beforeEach(() => {
       available: true,
       pullRequests: [],
     }),
+    workspaceGitHubResolvePullRequest: vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/workspace',
+      status: 'error',
+      reason: 'failed',
+    }),
+    updateSessionMetadata: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
   }));
   mockWorkspace.client.workspaceById.mockClear();
   mockWorkspace.client.sessionStatus.mockReset();
   mockWorkspace.client.sessionStatus.mockResolvedValue({
     workspaceCwd: '/tmp/project',
+  });
+  mockWorkspace.client.sessionSupportedCommands.mockReset();
+  mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    availableCommands: [],
+    availableSkills: [],
   });
   mockWorkspace.client.startLive.mockReset();
   mockWorkspace.client.startLive.mockResolvedValue({
@@ -16057,6 +16439,13 @@ beforeEach(() => {
   mockPaneSessionActions.getContextUsage.mockResolvedValue(paneContextFixture);
   mockWorkspace.client.sessionTaskCancel.mockReset();
   mockWorkspace.client.sessionTaskCancel.mockResolvedValue({ cancelled: true });
+  mockWorkspace.client.sessionTaskRuntime.mockReset();
+  mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    taskId: '',
+    runtime: null,
+  });
   mockWorkspace.client.renameStandaloneSession.mockReset();
   mockWorkspace.client.renameStandaloneSession.mockResolvedValue(undefined);
   mockWorkspace.client.unarchiveStandaloneSessions.mockReset();
@@ -16098,6 +16487,7 @@ beforeEach(() => {
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
   testState.latestModelPicker = undefined;
+  testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
@@ -16106,6 +16496,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnSelectTask = null;
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
+  testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
@@ -16194,6 +16585,7 @@ beforeEach(() => {
     requiresRestart: false,
   });
   mockFollowup.clear.mockClear();
+  mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
   }
@@ -16213,6 +16605,10 @@ beforeEach(() => {
   mockSessionActions.clearSession.mockResolvedValue(undefined);
   mockSessionActions.releaseSession.mockResolvedValue(undefined);
   mockSessionActions.renameSession.mockResolvedValue(undefined);
+  mockSessionActions.bindSessionPr.mockResolvedValue({
+    sessionId: 'session-1',
+    prs: [],
+  });
   mockSessionActions.recapSession.mockResolvedValue({
     sessionId: 'session-1',
     recap: null,
@@ -18197,6 +18593,33 @@ describe('App session workflow', () => {
   });
 });
 
+describe('App composer ready callback', () => {
+  it('notifies once per editor handle when the callback identity changes', async () => {
+    const onComposerReady = vi.fn();
+    const { rerender } = renderApp({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+    rerender({ onComposerReady: (api) => onComposerReady(api) });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies a callback supplied after the editor is already mounted', async () => {
+    const { rerender } = renderApp();
+    await flush();
+    const onComposerReady = vi.fn();
+    rerender({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+  });
+});
+
 describe('App composer footer renderer', () => {
   it('passes composer state and keeps the header, composer, and footers ordered', async () => {
     const composerFooterProps: WebShellComposerToolbarRenderInfo[] = [];
@@ -18742,9 +19165,35 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     rerender();
     await flush();
 
+    // The status line carries the same cancel affordance as the composer.
+    const status = () =>
+      document.querySelector('[data-testid="streaming-status"]');
+    expect(status()?.getAttribute('data-has-cancel')).toBe('true');
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('false');
+
     pressEscape(); // arm the two-press cancel
+    expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     pressEscape(); // confirm it
     expect(mockSessionActions.cancel).toHaveBeenCalled();
+  });
+
+  it('cancels the turn when the status-line stop is clicked', async () => {
+    testState.streamingState = 'responding';
+    renderApp();
+    await flush();
+
+    const button = document.querySelector(
+      '[data-testid="streaming-cancel-click"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.hasAttribute('disabled')).toBe(false);
+    editorFocus.mockClear();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalled();
+    // The status line unmounts on settle; focus returns to the editor.
+    expect(editorFocus).toHaveBeenCalled();
   });
 });
 
@@ -20083,6 +20532,704 @@ describe('App read-only local commands mid-turn', () => {
         localCommandId: expect.stringMatching(/^local-command:/),
       }),
     );
+  });
+
+  it('runs /pr <number> immediately while streaming without queueing or splitting the active turn', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const resolvePr = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/project',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'merged',
+    });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+      ],
+    };
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    expect(accepted).toBe(true);
+    expect(resolvePr).toHaveBeenCalledWith('16865', undefined, undefined);
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+    expect(mockStore.dispatch).toHaveBeenCalledWith([
+      expect.objectContaining({
+        type: 'status',
+        promptId: expect.stringMatching(/^local-command:echo:/),
+        clearActiveText: false,
+        text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
+      }),
+    ]);
+    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+      '/tmp/project',
+    );
+    expect(hasPendingLocalCommands(mockStore)).toBe(false);
+  });
+
+  it('echoes the local user message when /pr runs while idle', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+    renderApp({});
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(mockStore.appendLocalUserMessage).toHaveBeenCalledWith(
+      '/pr',
+      undefined,
+      expect.objectContaining({
+        source: 'local_command',
+        localCommandId: expect.stringMatching(/^local-command:echo:/),
+      }),
+    );
+  });
+
+  it('binds to the original captured sessionId and suppresses UI dispatch if the user switches sessions mid-resolve', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    let resolvePending!: (value: unknown) => void;
+    const resolvePr = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+      ],
+    };
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(resolvePr).toHaveBeenCalled();
+      });
+    });
+
+    // Simulate switching to session-2 before gh resolves.
+    mockConnection.sessionId = 'session-2';
+    testState.ownerVersion += 1;
+    mockStore.dispatch.mockClear();
+
+    await act(async () => {
+      resolvePending({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    // Must write ONLY to the captured session-1, never session-2, and must not
+    // dispatch status into session-2's transcript.
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('lists bound PRs on bare /pr while streaming without queueing', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+        },
+      ],
+    });
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'Bound PRs: #42 (open)\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(accepted).toBe(true);
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('skips the local user echo for /pr during a silent active-prompt gap', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'idle';
+      testState.sessionHasActivePrompt = true;
+      rerender({});
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not intercept /pr when shadowed by a custom command or disabled via slashCommands.disabled', async () => {
+    for (const commands of [
+      [
+        {
+          name: 'pr',
+          description: 'Custom PR workflow',
+          source: 'skill-dir-command' as const,
+        },
+      ],
+      [
+        {
+          name: 'help',
+          description: 'Help',
+          source: 'builtin-command' as const,
+        },
+      ],
+    ]) {
+      mockSessionActions.sendPrompt.mockClear();
+      mockConnection.commands = commands;
+      renderApp({});
+      await flush();
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('/pr 42');
+        await flush();
+      });
+
+      expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr 42',
+        expect.anything(),
+      );
+    }
+  });
+
+  it('does not intercept /pr when hidden by hiddenSlashCommands', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ hiddenSlashCommands: ['pr'] });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await flush();
+    });
+
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/pr 42',
+      expect.anything(),
+    );
+  });
+
+  it('falls through to prompt creation for /pr on a session-less New chat draft instead of blocking with noSession toast', async () => {
+    const onToast = vi.fn();
+    mockConnection.sessionId = undefined;
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-created';
+      return { sessionId: 'session-created' };
+    });
+
+    renderApp({ onToast });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await vi.waitFor(() => {
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+          '/pr 42',
+          expect.anything(),
+        );
+      });
+    });
+
+    expect(mockSessionActions.createSession).toHaveBeenCalledTimes(1);
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it('refuses /pr with images, files, or inputAnnotations with an error toast and preserves the draft', async () => {
+    const onToast = vi.fn();
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ onToast });
+    await flush();
+
+    const cases: Array<
+      [
+        string,
+        Parameters<
+          NonNullable<typeof testState.latestChatEditorProps>['onSubmit']
+        >,
+      ]
+    > = [
+      ['image', ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]]],
+      [
+        'file',
+        [
+          '/pr 16865',
+          undefined,
+          [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
+        ],
+      ],
+      [
+        'inputAnnotation',
+        [
+          '/pr 16865',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 6,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        ],
+      ],
+    ];
+
+    for (const [_label, args] of cases) {
+      onToast.mockClear();
+      let accepted: boolean | void;
+      await act(async () => {
+        accepted = testState.latestChatEditorProps?.onSubmit(...args);
+        await flush();
+      });
+      expect(accepted).toBe(false);
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before /pr.',
+      );
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    }
+  });
+
+  it('lets host onSlashCommand override built-in /pr before direct execution', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const onSlashCommand = vi.fn(() => true);
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ onSlashCommand });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await flush();
+    });
+
+    expect(onSlashCommand).toHaveBeenCalledWith({
+      command: 'pr',
+      args: '42',
+      input: '/pr 42',
+    });
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    for (const kind of ['standalone', 'live'] as const) {
+      mockSessionActions.sendPrompt.mockClear();
+      updateSessionMetadata.mockClear();
+      mockConnection.sessionContext = { kind };
+      mockConnection.workspaceCwd =
+        kind === 'standalone' ? '/tmp/project' : '/tmp/live-session';
+
+      renderApp({});
+      await flush();
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '/pr https://github.com/o/r/pull/42',
+        );
+        await flush();
+      });
+
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr https://github.com/o/r/pull/42',
+        expect.anything(),
+      );
+    }
+  });
+
+  it('forwards the session managed worktree path and sessionId from App state to workspaceGitHubResolvePullRequest', async () => {
+    const worktreePath = '/tmp/project/.qwen/worktrees/feat-pr';
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.capabilities = {
+      features: [
+        'workspace_github_pr_resolve',
+        'workspace_qualified_rest_core',
+        'session_worktree_handoff_v1',
+      ],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    const resolvePr = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/project',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'open',
+    });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'open',
+        },
+      ],
+    });
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'feat-pr' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    // Initial mount populates App's sessionWorktree; the in-command status
+    // response omits `worktree` so this pins App's `worktreePath:
+    // sessionWorktree?.path` forwarding rather than executeDirectPrCommand's
+    // status fallback.
+    mockWorkspace.client.sessionStatus
+      .mockResolvedValueOnce({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        worktree: { slug: 'feat-pr', path: worktreePath, branch: 'feat-pr' },
+        prs: [],
+      })
+      .mockResolvedValue({
+        sessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+        prs: [],
+      });
+
+    renderApp({});
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    expect(resolvePr).toHaveBeenCalledWith('16865', worktreePath, 'session-1');
   });
 
   it('runs /about immediately while streaming and skips the echo', async () => {
@@ -21983,7 +23130,7 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(mockSessionActions.getStats).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
   });
 
   it('exposes context usage to a custom chat header only when opted in', async () => {
@@ -22034,7 +23181,7 @@ describe('App session callbacks', () => {
     await flush();
     for (const label of [
       'Context Usage',
-      'Session token usage',
+      'Session usage and time',
       'Context Usage',
     ]) {
       await act(async () => {
@@ -22075,7 +23222,7 @@ describe('App session callbacks', () => {
       container.querySelector('button[aria-label="Close Context Usage"]'),
     ).toBeNull();
     expect(
-      container.querySelector('button[aria-label="Close Token Usage"]'),
+      container.querySelector('button[aria-label="Close Usage & Time"]'),
     ).toBeNull();
   });
 
@@ -22195,7 +23342,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -22206,7 +23353,7 @@ describe('App session callbacks', () => {
 
     expect(mockSessionActions.getStats).toHaveBeenCalled();
     // Docked right panel on the main chat view renders in the container.
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
     expect(container.textContent).toContain('qwen-plus::hybrid');
     expect(
       JSON.parse(
@@ -22216,7 +23363,7 @@ describe('App session callbacks', () => {
     ).toContainEqual({
       id: 'token-usage:session-1',
       kind: 'token_usage',
-      title: 'Token Usage',
+      title: 'Usage & Time',
       sessionId: 'session-1',
     });
 
@@ -26086,7 +27233,7 @@ describe('App session callbacks', () => {
       ),
     ).toBeNull();
     expect(
-      header?.querySelector('button[aria-label="Session token usage"]'),
+      header?.querySelector('button[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(
       header?.querySelector('button[aria-label="Context Usage"]'),
@@ -27158,12 +28305,18 @@ describe('App session callbacks', () => {
         '[data-testid="environment-panel"]:not([hidden])',
       ),
     ).not.toBeNull();
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     testState.backgroundTasks = [{ ...shell, runtimeMs: 8000 }];
     rerender();
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     act(() => shellButton?.click());
-    expect(container.querySelector('button[title="node"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[title="Run the development server"]'),
+    ).not.toBeNull();
     expect(container.textContent).toContain('/tmp/project');
     expect(testState.latestBackgroundTasksRefreshTrigger).toBe(3);
   });
@@ -33025,6 +34178,176 @@ describe('App session callbacks', () => {
       5_000,
     );
     expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('prepares a session for a session-required Skills menu without submitting', async () => {
+    mockConnection.sessionId = undefined;
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['session-skill'],
+      availableCommands: [
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          input: { hint: '<request>' },
+        },
+      ],
+    });
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The real connection hook commits the allocated id before attach resolves.
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestChatEditorProps?.skills).toEqual([
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          argumentHint: '<request>',
+        },
+      ]);
+    });
+    // Every read targets the session the menu prepared, never the workspace
+    // catalog; the identity transition may read more than once.
+    expect(
+      new Set(
+        mockWorkspace.client.sessionSupportedCommands.mock.calls.map(
+          ([sessionId]) => sessionId,
+        ),
+      ),
+    ).toEqual(new Set(['session-1']));
+    expect(mockWorkspaceActions.loadSkillsStatus).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).toBe(
+      menuScopeBefore,
+    );
+  });
+
+  it('reuses the session a Skills menu is preparing for a prompt sent meanwhile', async () => {
+    mockConnection.sessionId = undefined;
+    const created = Promise.withResolvers<void>();
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.createSession.mockImplementation(async () => {
+      await created.promise;
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The menu's creation is still in flight when the prompt arrives.
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await act(async () => created.resolve());
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalled();
+    });
+  });
+
+  it('drops a session Skills read that resolves after the composer switched sessions', async () => {
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    const stale = deferred<{
+      v: number;
+      sessionId: string;
+      availableSkills: string[];
+      availableCommands: Array<{ name: string; description: string }>;
+    }>();
+    mockWorkspace.client.sessionSupportedCommands.mockImplementation(
+      (sessionId: string) =>
+        sessionId === 'session-1'
+          ? stale.promise
+          : Promise.resolve({
+              v: 1,
+              sessionId,
+              availableSkills: ['fresh-skill'],
+              availableCommands: [
+                { name: 'fresh-skill', description: 'Fresh' },
+              ],
+            }),
+    );
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    mockConnection.sessionId = 'session-2';
+    rerender({ skillsRequireSession: true });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+      ).toEqual(['fresh-skill']),
+    );
+    stale.resolve({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['stale-skill'],
+      availableCommands: [{ name: 'stale-skill', description: 'Stale' }],
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+    ).toEqual(['fresh-skill']);
+  });
+
+  it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
+    mockConnection.skills = undefined;
+    const skills = [{ name: 'review', description: 'Review', status: 'ok' }];
+    mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({ skills });
+    const { rerender } = renderApp({ renderFooter: () => null });
+    await flush();
+    await vi.waitFor(() =>
+      expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce(),
+    );
+    // A footer-only host never prepares a session merely by mounting.
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
+    mockConnection.sessionId = 'session-2';
+    rerender({ renderFooter: () => null });
+    await flush();
+    expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce();
+    expect(
+      mockWorkspace.client.sessionSupportedCommands,
+    ).not.toHaveBeenCalled();
+    // Only the first allocation keeps the key; a real session switch remounts
+    // the menu onto the new session's items.
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).not.toBe(
+      menuScopeBefore,
+    );
   });
 
   it('shows command refresh failures and clears them on retry', async () => {
@@ -39697,7 +41020,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persist: true },
+      { persistIfUnset: true },
     );
   });
 
@@ -39722,7 +41045,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persist: !standalone },
+        { persistIfUnset: !standalone },
       );
     },
   );
@@ -39845,7 +41168,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -39965,7 +41288,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persist: true },
+          { persistIfUnset: true },
         );
       }
     },
@@ -48137,7 +49460,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -48149,7 +49472,7 @@ describe('App session callbacks', () => {
     expect(mockPaneSessionActions.getStats).toHaveBeenCalled();
     // The right panel (floating drawer on split view) opened with the token
     // usage tab and its live data, portaled into document.body.
-    expect(document.body.textContent).toContain('Token Usage');
+    expect(document.body.textContent).toContain('Usage & Time');
     expect(document.body.textContent).toContain('qwen-plus::hybrid');
     expect(document.body.textContent).toContain('600K');
 
@@ -49048,7 +50371,7 @@ describe('App session callbacks', () => {
       actions!.querySelector('[aria-label="Mobile access"]'),
     ).not.toBeNull();
     expect(
-      actions!.querySelector('[aria-label="Session token usage"]'),
+      actions!.querySelector('[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(actions!.querySelector('[aria-label="Context Usage"]')).toBeNull();
   });
@@ -53677,8 +55000,10 @@ describe('App session callbacks', () => {
 
   it('opens a settings-launched voice picker allowed by the allowlist across rerenders', async () => {
     const { voiceStatus, voiceResult } = armVoiceWorkspacePicker();
+    const onToast = vi.fn();
     const { container, rerender } = renderApp({
       settings: { includeItems: ['setting:voice-model'] },
+      onToast,
     });
     await flush();
     testState.prompt = '/settings';
@@ -53691,11 +55016,21 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(qualifiedWorkspaceVoice).toHaveBeenCalledOnce();
+    expect(qualifiedWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+      refreshModels: true,
+    });
     await act(async () => {
-      voiceResult.resolve(voiceStatus);
+      voiceResult.resolve({
+        ...voiceStatus,
+        modelCatalogWarning: 'Using cached account models',
+      });
       await Promise.resolve();
     });
     await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'warning',
+      'Using cached account models',
+    );
     expect(
       container.querySelector('[data-testid="model-select"]'),
     ).not.toBeNull();
@@ -54212,6 +55547,62 @@ describe('App session callbacks', () => {
     return { voiceStatus, voiceResult };
   }
 
+  it('reports unavailable direct voice selection without fetching or writing', async () => {
+    armVoiceWorkspacePicker();
+    mockWorkspace.capabilities!.features = [];
+    const onToast = vi.fn();
+    const { container } = renderApp({ onToast });
+    await flush();
+    testState.prompt = '/model --voice qwen-subscription:server-asr';
+    await clickSubmit(container);
+    await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      expect.stringContaining(
+        'Voice model settings are unavailable for this workspace.',
+      ),
+    );
+    expect(qualifiedWorkspaceVoice).not.toHaveBeenCalled();
+    expect(rootWorkspaceVoice).not.toHaveBeenCalled();
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'refreshes models before a direct voice selection and guards workspace changes (%s)',
+    async (changeWorkspace) => {
+      const { voiceStatus, voiceResult } = armVoiceWorkspacePicker();
+      const { container, rerender } = renderApp();
+      await flush();
+      testState.prompt = '/model --voice qwen-subscription:server-asr';
+      await clickSubmit(container);
+      expect(qualifiedWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+        refreshModels: true,
+      });
+      expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      if (changeWorkspace) {
+        mockConnection.workspaceCwd = '/work/primary';
+        rerender();
+        await flush();
+      }
+      await act(async () => {
+        voiceResult.resolve(voiceStatus);
+        await Promise.resolve();
+      });
+      await flush();
+      if (changeWorkspace) {
+        expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      } else {
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+          'workspace',
+          'voiceModel',
+          'qwen-subscription:server-asr',
+        );
+      }
+      expect(rootWorkspaceVoice).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['exclusion', 'allowlist'] as const)(
     'closes a settings fallbacks dialog when its item is hidden (%s)',
     async (filter) => {
@@ -54252,6 +55643,88 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
     expect(testState.latestSettingsPresentation).toBe(settings);
+  });
+
+  it('shows the inherited image model in the settings picker without marking it disabled', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="model-select"]')
+        ?.getAttribute('data-current-model-id'),
+    ).toBe(selected);
+  });
+
+  it('does not mark the current image model unavailable before its catalog request completes', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const pending = deferred<{ models: [] }>();
+    const scopedClient = {
+      ...mockWorkspace.client.workspaceByCwd('/workspace'),
+      imageModelConfigurations: vi.fn(() => pending.promise),
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(scopedClient.imageModelConfigurations).toHaveBeenCalledOnce();
+    const currentRow = () =>
+      (
+        JSON.parse(
+          container
+            .querySelector('[data-testid="model-select"]')
+            ?.getAttribute('data-models') ?? '[]',
+        ) as Array<{ id: string; disabled?: boolean }>
+      ).find((model) => model.id === selected);
+    expect(currentRow()?.disabled).not.toBe(true);
+    await act(async () => pending.resolve({ models: [] }));
+    await flush();
+    expect(currentRow()?.disabled).toBe(true);
   });
 
   it.each([
@@ -55482,6 +56955,8 @@ describe('App session callbacks', () => {
     ['/language ui en --project', 'en', 'workspace'],
     ['/language ui --global ru', 'ru', 'user'],
     ['/language ui ru --global', 'ru', 'user'],
+    ['/language ui --project ar', 'ar', 'workspace'],
+    ['/language ui ar --global', 'ar', 'user'],
     ['/language ui zh-TW', 'zh-TW', 'user'],
   ])(
     'accepts UI language scope flags in %s',
@@ -59326,6 +60801,347 @@ describe('App PR watches from another context', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
   });
+
+  it('reports an in-session autofix start refused because another run is dispatching', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    // Dispatch the first run but never admit it: `dispatchStarted` is set before
+    // the prompt is enqueued and the entry only clears at admission, so the next
+    // click is refused rather than superseding a waiting attempt.
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    await act(async () => {
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/81 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await flush();
+
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/82 --in-place --watch',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+      });
+    });
+    await flush();
+
+    // The refusal is an AbortError, which the generic sink discards; only the
+    // abort-aware sink surfaces it. Reverting the sink makes this go silent.
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    // Directly observe what startInSession dispatched, not just its error path.
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/81 --in-place --watch',
+      expect.anything(),
+    );
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+
+    // A resume carries its own copy, so a refused resume must not read as a
+    // failed start. Reverting the fallback read to the constant would mislabel
+    // exactly this case.
+    toasts.length = 0;
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr resume 103',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+        failureFallback: 'Could not resume the watch',
+      });
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toContain('Could not resume the watch');
+    expect(toasts.map(([, m]) => m)).not.toContain(
+      'Could not start /autofix-pr',
+    );
+  });
+
+  it('wires the PR watches page to the abort-aware error sink so a dropped row action is reported', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onError } = testState.latestPrWatchesProps!;
+    expect(typeof onError).toBe('function');
+
+    act(() => {
+      onError!(
+        createScheduledTaskDrop('superseded by another run'),
+        'Could not stop the watch',
+      );
+    });
+    await flush();
+
+    // The generic sink discards every AbortError, which would leave a stop that
+    // never reached the daemon looking like it worked.
+    expect(toasts.map(([, m]) => m)).toContain('Could not stop the watch');
+    // At the 2-argument sink the tag selects the localized copy, so the toast is
+    // exactly the fallback and never leaks the producer's internal text.
+    expect(
+      toasts.every(([, m]) => !m.includes('superseded by another run')),
+    ).toBe(true);
+
+    // Also exercise the clause where it is observable: with error context
+    // requested, both tagged abort kinds yield the localized copy, whereas an
+    // untagged AbortError appends its message.
+    toasts.length = 0;
+    act(() => {
+      onError!(
+        createScheduledTaskCancellation('Another run is already dispatching'),
+        'Could not stop the watch',
+        true,
+      );
+      onError!(
+        createScheduledTaskDrop('superseded by another run'),
+        'Could not stop the watch',
+        true,
+      );
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toEqual([
+      'Could not stop the watch',
+      'Could not stop the watch',
+    ]);
+
+    toasts.length = 0;
+    act(() => {
+      onError!(
+        new DOMException('revalidation failed', 'AbortError'),
+        'Could not stop the watch',
+        true,
+      );
+    });
+    await flush();
+    expect(toasts.map(([, m]) => m)).toEqual([
+      'Could not stop the watch: revalidation failed',
+    ]);
+  });
+
+  it('stays silent when a waiting in-session autofix start is superseded by a later bound run', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    // Keep the replay catching up on the very session being targeted, so the
+    // first bound run stays latched and no navigation replaces its target. A
+    // later bound run therefore drops it rather than replacing it.
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.catchingUp = true;
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    let superseded!: Promise<void>;
+    await act(async () => {
+      superseded = Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      // A second bound run arriving while the first still waits drops it.
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/78 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await superseded;
+
+    // A deliberately dropped attempt must emit NO toast at all: deleting the
+    // drop early-return, or untagging its producer, surfaces a failure toast
+    // (with or without a `: <reason>` suffix).
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+  });
+
+  it('stays silent when a dedicated-session start supersedes a waiting in-session autofix start', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.catchingUp = true;
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    expect(typeof startInSession).toBe('function');
+    expect(typeof startInNewSession).toBe('function');
+
+    let superseded!: Promise<void>;
+    await act(async () => {
+      superseded = Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/79 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      // Drive the second drop producer in startAutofixPrInNewSession directly.
+      void Promise.resolve(
+        startInNewSession!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/80',
+          workspaceCwd: '/tmp/project',
+          sessionTitle: 'Autofix PR #80',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await superseded;
+
+    // Untagging the sibling drop producer in startAutofixPrInNewSession makes
+    // startInSession report a failed start (with `: superseded by another run`)
+    // and turns this empty-toast assertion red.
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+  });
+
+  it('reports a dedicated-session autofix start refused while an in-session start is dispatching', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    expect(typeof startInSession).toBe('function');
+    expect(typeof startInNewSession).toBe('function');
+
+    // Enter dispatchStarted=true via an in-session run that never admits.
+    await act(async () => {
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/83 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Now the dedicated-session start hits the "already dispatching" refusal
+    // and must surface a toast instead of silently returning on AbortError.
+    await act(async () => {
+      await startInNewSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/84',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #84',
+      });
+    });
+    await flush();
+
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+  });
 });
 
 describe('App /goal command', () => {
@@ -62926,6 +64742,25 @@ describe('artifact customization plumbing', () => {
     const composer = container.querySelector('[data-web-shell-composer]');
     expect(composer?.getAttribute('data-artifact-image-renderer')).toBe('true');
   });
+
+  it('keeps shallow-equal artifact customization stable and forwards renderer changes', async () => {
+    const renderActions = () => null;
+    const artifact = { renderActions };
+    const { rerender } = renderApp({ artifact });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    rerender({ artifact: { renderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization).toBe(artifact);
+
+    const nextRenderActions = () => false;
+    rerender({ artifact: { renderActions: nextRenderActions } });
+    await flush();
+    expect(testState.latestArtifactCustomization?.renderActions).toBe(
+      nextRenderActions,
+    );
+  });
 });
 
 describe('App connection error reporting (#10406)', () => {
@@ -63644,6 +65479,225 @@ describe('settings-derived theme and language (#11955)', () => {
     expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledTimes(1);
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(onLanguageResolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('Arabic RTL layout', () => {
+  it('sets dir="rtl" and lang="ar" on the shell and portal roots', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.getAttribute('lang')).toBe('ar');
+    expect(root?.getAttribute('dir')).toBe('rtl');
+    expect(portal?.getAttribute('lang')).toBe('ar');
+    expect(portal?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('opens the floating right panel drawer from the left edge in Arabic RTL mode', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const drawerContent = document.querySelector<HTMLElement>(
+        '[data-web-shell-portal-root] [data-slot="drawer-content"]',
+      );
+      expect(drawerContent).not.toBeNull();
+      expect(drawerContent?.getAttribute('data-vaul-drawer-direction')).toBe(
+        'left',
+      );
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('mirrors docked right-panel pointer drag resize deltas in Arabic RTL mode', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1400,
+    });
+    try {
+      const { container } = renderApp({ language: 'ar' });
+      await flush();
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="تبديل اللوحة الجانبية"]',
+          )
+          ?.click();
+      });
+      await flush();
+
+      const separator = container.querySelector<HTMLElement>(
+        '[role="separator"][aria-orientation="vertical"]',
+      );
+      expect(separator).not.toBeNull();
+      expect(separator?.getAttribute('aria-valuenow')).toBe('320');
+      if (!separator!.setPointerCapture) {
+        separator!.setPointerCapture = () => {};
+        separator!.hasPointerCapture = () => false;
+        separator!.releasePointerCapture = () => {};
+      }
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 300,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 450 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 450 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('470');
+
+      act(() => {
+        separator!.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            bubbles: true,
+            clientX: 450,
+          }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 350 }),
+        );
+        window.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 350 }),
+        );
+      });
+      expect(separator?.getAttribute('aria-valuenow')).toBe('370');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The five full-page headers share one back control; four of them paint an
+  // inline SVG rather than the shared icon, so each needs its own mirror.
+  it('mirrors the back arrow on every full page in Arabic', async () => {
+    const originalInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    // Below the rail breakpoint, where the back button is the way out.
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 700,
+    });
+    mockConnection.supportedCommands = { workflowsEnabled: true };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+    };
+    try {
+      const { container } = renderApp({
+        language: 'ar',
+        sidebar: { showLive: true, primaryNav: { items: ['live'] } },
+      });
+      await flush();
+
+      const expectMirroredBack = (page: string) => {
+        const arrow = container.querySelector(
+          `[data-testid="${page}"] [class*="fullPageBack"] svg`,
+        );
+        expect(arrow).not.toBeNull();
+        expect(arrow!.getAttribute('class') ?? '').toContain(
+          'rtl:-scale-x-100',
+        );
+      };
+      const submit = async (command: string) => {
+        testState.prompt = command;
+        await clickSubmit(container);
+        await flush();
+      };
+
+      await submit('/schedule');
+      expectMirroredBack('scheduled-tasks-page');
+
+      await submit('/workflows');
+      expectMirroredBack('workflow-runs-page');
+
+      await submit('/goal');
+      expectMirroredBack('goals-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('pr-watches-page');
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-live"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expectMirroredBack('live-settings-page');
+    } finally {
+      if (originalInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', originalInnerWidth);
+      }
+    }
+  });
+
+  // The in-place panel header paints its own inline chevron instead of the
+  // shared icon, so the five full-page mirrors above never reach it.
+  it('mirrors the in-place panel back chevron in Arabic', async () => {
+    const { container } = renderApp({ language: 'ar' });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const arrow = container.querySelector('[data-testid="panel-back"] svg');
+    expect(arrow).not.toBeNull();
+    expect(arrow!.getAttribute('class') ?? '').toContain('rtl:-scale-x-100');
   });
 });
 
@@ -67793,5 +69847,736 @@ describe('App main chat ChatSurface convergence (slice 2f.3)', () => {
     await act(async () => {
       modeDeferred.resolve({ mode: 'plan', planExecutionMode: 'yolo' });
     });
+  });
+});
+
+describe('App mobile composer collapse', () => {
+  function enableTouchComposer() {
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === TOUCH_COMPOSER_QUERY || matchMedia(query).matches,
+    }));
+  }
+
+  const seedMessage = {
+    role: 'user' as const,
+    content: 'seeded message',
+  };
+
+  function seedPopulatedMessages() {
+    testState.messages = [seedMessage];
+  }
+
+  function composerWrapper(container: HTMLElement): HTMLElement {
+    const composer = container.querySelector('[data-web-shell-composer]');
+    expect(composer).not.toBeNull();
+    return composer!.parentElement!;
+  }
+
+  it('omits onCollapseComposer on desktop, empty mobile sessions (with or without sessionId), and simple composerVariant', async () => {
+    // Desktop (non-touch) populated session -> no collapse callback or FAB.
+    seedPopulatedMessages();
+    const desktop = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      desktop.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    desktop.unmount();
+
+    // Touch empty session without sessionId -> no collapse callback.
+    enableTouchComposer();
+    testState.messages = [];
+    mockConnection.sessionId = undefined;
+    const emptyMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    emptyMobile.unmount();
+
+    // Touch session WITH a sessionId but zero messages (F1) -> no collapse callback.
+    mockConnection.sessionId = 'session-empty-with-id';
+    testState.messages = [];
+    const emptyWithIdMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      emptyWithIdMobile.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    emptyWithIdMobile.unmount();
+
+    // Touch populated session with composerVariant="simple" -> no collapse callback.
+    mockConnection.sessionId = 'session-1';
+    seedPopulatedMessages();
+    const simpleMobile = renderApp({ composerVariant: 'simple' });
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    simpleMobile.unmount();
+  });
+
+  it('collapses composer without unmounting, updates draft dot and bottom inset, and expands without focusing', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    const firstCollapseCallback =
+      testState.latestChatEditorProps?.onCollapseComposer;
+    expect(firstCollapseCallback).toBeDefined();
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBe(
+      firstCollapseCallback,
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    // Collapse idle composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe('Show input');
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    const footer = expandButton!.closest('div[style]') as HTMLElement | null;
+    expect(footer).not.toBeNull();
+    expect(
+      footer!.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer!.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Unsent draft text toggles the draft indicator dot and accessible label.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('unsent prompt');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe(
+      'Show input (unsent draft)',
+    );
+
+    // Clearing whitespace-only text clears the dot; attachments re-enable it.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('   ');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onAttachmentsChange?.(true);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+
+    // Expanding restores the composer without pulling focus (no soft keyboard).
+    editorFocus.mockClear();
+    act(() => {
+      expandButton!.click();
+    });
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(editorFocus).not.toHaveBeenCalled();
+  });
+
+  it('shows a direct Stop button while running, omits it when idle, respects sessionHasActivePrompt and preparing disabled state, and suspends during approvals', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Idle collapsed composer must NOT render a Stop button.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).toBeNull();
+
+    // sessionHasActivePrompt alone (with streamingState === 'idle') renders Stop.
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-stop]'),
+    ).not.toBeNull();
+
+    // Streaming ('responding') renders Stop and invokes cancel on click.
+    testState.sessionHasActivePrompt = false;
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    const stopButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(stopButton).not.toBeNull();
+    expect(stopButton!.disabled).toBe(false);
+    expect(stopButton!.getAttribute('aria-label')).toBe('Stop');
+    act(() => {
+      stopButton!.click();
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalledOnce();
+
+    // While preparing a prompt (e.g. pending /plan mode transition),
+    // Stop stays disabled and clicking does not issue a duplicate cancel.
+    mockSessionActions.cancel.mockClear();
+    mockSessionActions.setApprovalMode.mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    testState.streamingState = 'idle';
+    testState.sessionHasActivePrompt = false;
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/plan build a plan');
+    });
+    testState.sessionHasActivePrompt = true;
+    rerender();
+    await flush();
+    const preparingStop = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(preparingStop).not.toBeNull();
+    expect(preparingStop!.disabled).toBe(true);
+    act(() => {
+      preparingStop!.click();
+    });
+    expect(mockSessionActions.cancel).not.toHaveBeenCalled();
+
+    // Pending approval temporarily hides the floating cluster without erasing
+    // the collapsed preference; once the approval clears, collapsed mode resumes.
+    testState.streamingState = 'responding';
+    testState.blocks = [
+      {
+        id: 'perm-1',
+        kind: 'permission',
+        requestId: 'req-collapse-1',
+        status: 'pending',
+        title: 'Run shell command',
+        toolName: 'run_shell_command',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    ];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    testState.blocks = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+  });
+
+  it('auto-expands on session switch, clearing to zero messages, and rising-edge blocking alerts while still allowing re-collapse', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Collapse, then clear all messages on the same sessionId -> auto-expands
+    // and removes Hide input while empty.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    testState.messages = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+
+    // Restore messages so the session is populated again -> stays expanded,
+    // Hide input returns, and switching sessions auto-expands after collapsing.
+    seedPopulatedMessages();
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Collapse again, then trigger runtimeStopped rising edge -> auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.runtimeStopped = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // User can still collapse again to read history while runtimeStopped stays true.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+
+    // Queued prompts show the draft dot; editing a non-existent id stays
+    // collapsed, while editing an existing queued prompt auto-expands.
+    mockConnection.runtimeStopped = false;
+    testState.queuedPrompts = [{ id: 1, text: 'queued follow-up' }];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
+      void onEdit?.(999);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
+      void onEdit?.(1);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('keeps expanded typing zero-rerender, syncs draft dot on collapse, and auto-expands on follow-up accept, skill use, and actionable recovery', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const ComposerFooter = vi.fn(() => <div data-testid="custom-footer" />);
+    const { container, rerender } = renderApp({
+      renderFooter: ComposerFooter,
+    });
+    await flush();
+
+    // Typing while expanded must not rerender App / footer.
+    const rendersBeforeTyping = ComposerFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('typed while open');
+    });
+    await flush();
+    expect(ComposerFooter).toHaveBeenCalledTimes(rendersBeforeTyping);
+
+    // Collapsing immediately reads composerTextRef and shows the draft dot.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-web-shell-collapsed-composer-expand]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Show input (unsent draft)');
+
+    // Accepting a follow-up suggestion auto-expands the collapsed composer.
+    expect(mockFollowup.latestOnAccept).toBeDefined();
+    act(() => {
+      mockFollowup.latestOnAccept?.('suggested follow-up');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Opening Skills while collapsed and clicking Use skill closes the panel
+    // and auto-expands the composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/skills');
+    });
+    await flush();
+    const useSkillButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-use-skill"]',
+    );
+    expect(useSkillButton).not.toBeNull();
+    act(() => {
+      useSkillButton!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Rising edge of actionable session recovery auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    mockConnection.context = {
+      sessionId: 'session-1',
+      state: {},
+      recovery: {
+        kind: 'degraded_history',
+        canContinue: true,
+      },
+    } as typeof mockConnection.context;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('auto-expands on cancelled-turn take-back, artifact file reference, agent mention, task-chip return, and pop queued prompt', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    testState.blocks = [
+      { id: 'u0', kind: 'user', text: 'first' },
+      { id: 'a0', kind: 'assistant', text: 'answer' },
+    ];
+    let settleSend: (result: { stopReason: string }) => void = () => {};
+    mockSessionActions.sendPrompt.mockImplementation(
+      (
+        text: string,
+        options?: {
+          onAdmissionStarted?: () => void;
+          onAdmitted?: (info: { promptId: string }) => void;
+        },
+      ) => {
+        testState.blocks = [
+          ...testState.blocks,
+          { id: 'u1', kind: 'user', text, promptId: 'http-prompt-collapse' },
+        ];
+        options?.onAdmissionStarted?.();
+        options?.onAdmitted?.({ promptId: 'http-prompt-collapse' });
+        return new Promise((resolve) => {
+          settleSend = resolve;
+        });
+      },
+    );
+    mockSessionActions.cancel.mockImplementation(async () => {
+      settleSend({ stopReason: 'cancelled' });
+      await Promise.resolve();
+      testState.blocks = [
+        ...testState.blocks,
+        { id: 'c1', kind: 'prompt_cancelled' },
+      ];
+    });
+    mockSessionActions.getRewindSnapshots.mockResolvedValue({ snapshots: [] });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [
+        {
+          id: 'shell-1',
+          kind: 'local_shell',
+          label: 'npm run build',
+          status: 'running',
+          command: 'npm run build',
+        },
+      ],
+    });
+
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // 1. Cancelling an empty turn from the collapsed Stop button expands the
+    // composer when takeBackCancelledPrompt restores the prompt text.
+    testState.prompt = '';
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('restore me');
+      await Promise.resolve();
+    });
+    testState.streamingState = 'responding';
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-stop]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    testState.streamingState = 'idle';
+    rerender();
+    await act(async () => {
+      for (const listener of testState.promptSettledListeners) {
+        listener({
+          sessionId: 'session-1',
+          promptId: 'http-prompt-collapse',
+          outcome: 'cancelled',
+          originatorClientId: mockConnection.clientId,
+        });
+      }
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(testState.prompt).toBe('restore me');
+
+    // 2. Referencing a file from ArtifactPanel while collapsed auto-expands.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestArtifactPanelProps?.onReferenceFile).toBeDefined();
+    act(() => {
+      testState.latestArtifactPanelProps?.onReferenceFile?.('src/example.ts');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(editorAddTags).toHaveBeenCalled();
+
+    // 3. Mentioning an agent from AgentsManagerPage while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/agents');
+    });
+    await flush();
+    const mentionBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-mention-agent"]',
+    );
+    expect(mentionBtn).not.toBeNull();
+    act(() => {
+      mentionBtn!.click();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 4. Returning to input from ComposerTaskChips while collapsed auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(testState.latestTaskChipsOnReturnToInput).not.toBeNull();
+    act(() => {
+      testState.latestTaskChipsOnReturnToInput?.('follow up on shell');
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // 5. Popping the last queued prompt (ArrowUp / onPopQueuedMessages) stays
+    // collapsed when nothing is popped, and auto-expands when an entry is popped.
+    testState.queuedPrompts = [{ id: 7, text: 'queued tail' }];
+    rerender();
+    await flush();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(false);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    editLastQueuedPrompt.mockReturnValueOnce(true);
+    act(() => {
+      testState.latestChatEditorProps?.onPopQueuedMessages?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('hides ComposerUsageStats while collapsed and avoids double 56px inset when a /btw card is active', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    mockWorkspace.client.sessionStats.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      sessionStartTimeMs: 1000,
+      durationMs: 42000,
+      promptCount: 2,
+      models: {
+        qwen: {
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 2000 },
+          tokens: {
+            prompt: 800,
+            candidates: 400,
+            total: 1200,
+            cached: 400,
+            thoughts: 0,
+            tool: 0,
+          },
+        },
+      },
+      tools: {
+        totalCalls: 0,
+        totalSuccess: 0,
+        totalFail: 0,
+        totalDurationMs: 0,
+        byName: {},
+      },
+      files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
+      sources: [],
+    });
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-btw',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      tasks: [shell],
+    });
+
+    const { container } = renderApp({
+      header: { items: ['title', 'tokenUsage'] },
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
+    );
+
+    // Collapsing hides ComposerUsageStats and sets bottom inset to 56px.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-composer-usage]'),
+    ).toBeNull();
+    const footer = container
+      .querySelector('[data-web-shell-collapsed-composer-expand]')!
+      .closest('div[style]') as HTMLElement;
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Opening a /btw card while collapsed keeps the 56px collapsed inset on
+    // .btwPanel and drops MessageList's bottom-panel-inset to 0px so the gap
+    // is never applied twice.
+    await act(async () => {
+      testState.latestTaskChipsOnExplainTask?.(shell);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.querySelector('[class*="btwPanel"]')).not.toBeNull();
+    expect(
+      footer.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('0px');
+
+    // Expanding restores ComposerUsageStats.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-web-shell-composer-usage]'),
+      ).not.toBeNull(),
+    );
   });
 });

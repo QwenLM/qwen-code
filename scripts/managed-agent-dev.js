@@ -184,9 +184,9 @@ export function loopbackHttpPort(javaUrl) {
 }
 
 export function renderSpringEnv({
-  harnessPort,
   harnessToken,
   capabilityDigest,
+  sessionStoreBindingKey,
   javaUrl = DEFAULT_JAVA_URL,
 }) {
   const serverPort = loopbackHttpPort(javaUrl);
@@ -195,11 +195,11 @@ export function renderSpringEnv({
     '# and capability digest rotate on every run: start Spring with this file,',
     '# and restart Spring whenever the launcher restarts.',
     `export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'`,
-    `export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://${HOST}:${harnessPort}'`,
     `export QWEN_MANAGED_AGENT_HARNESS_TOKEN='${harnessToken}'`,
     `export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='${capabilityDigest}'`,
     `export QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED='true'`,
     `export QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=${shellQuote(javaUrl)}`,
+    `export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='${sessionStoreBindingKey}'`,
     `export QWEN_MANAGED_AGENT_WORKSPACE_ID='${DEV_WORKSPACE_ID}'`,
     ...(serverPort === undefined
       ? []
@@ -211,9 +211,9 @@ export function renderSpringEnv({
 // PowerShell sibling for Windows developers: `source` and bash `export` do
 // not exist there, while Windows CI does build this stack.
 export function renderSpringPs1Env({
-  harnessPort,
   harnessToken,
   capabilityDigest,
+  sessionStoreBindingKey,
   javaUrl = DEFAULT_JAVA_URL,
 }) {
   const serverPort = loopbackHttpPort(javaUrl);
@@ -222,11 +222,11 @@ export function renderSpringPs1Env({
     '# and capability digest rotate on every run: start Spring with this file,',
     '# and restart Spring whenever the launcher restarts.',
     `$env:QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'`,
-    `$env:QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://${HOST}:${harnessPort}'`,
     `$env:QWEN_MANAGED_AGENT_HARNESS_TOKEN='${harnessToken}'`,
     `$env:QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='${capabilityDigest}'`,
     `$env:QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED='true'`,
     `$env:QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=${ps1Quote(javaUrl)}`,
+    `$env:QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='${sessionStoreBindingKey}'`,
     `$env:QWEN_MANAGED_AGENT_WORKSPACE_ID='${DEV_WORKSPACE_ID}'`,
     ...(serverPort === undefined
       ? []
@@ -507,6 +507,7 @@ export function generateHarnessSecrets() {
   return {
     harnessToken: generateDaemonToken(),
     capabilityDigest: `sha256:${crypto.randomBytes(32).toString('hex')}`,
+    sessionStoreBindingKey: crypto.randomBytes(32).toString('hex'),
   };
 }
 
@@ -515,7 +516,8 @@ export function buildHarnessWiring({
   workspace,
   harnessToken,
   capabilityDigest,
-  javaUrl,
+  sessionStoreBindingKey = crypto.randomBytes(32).toString('hex'),
+  javaUrl = DEFAULT_JAVA_URL,
 }) {
   return {
     harnessPort,
@@ -536,17 +538,19 @@ export function buildHarnessWiring({
     extraEnv: {
       QWEN_SERVER_TOKEN: harnessToken,
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'dev-harness',
+      QWEN_MANAGED_HARNESS_WORK_URL: javaUrl,
     },
     springEnv: renderSpringEnv({
-      harnessPort,
       harnessToken,
       capabilityDigest,
+      sessionStoreBindingKey,
       javaUrl,
     }),
     springPs1Env: renderSpringPs1Env({
-      harnessPort,
       harnessToken,
       capabilityDigest,
+      sessionStoreBindingKey,
       javaUrl,
     }),
   };
@@ -985,6 +989,7 @@ async function main() {
     workspace,
     harnessToken: secrets.harnessToken,
     capabilityDigest: secrets.capabilityDigest,
+    sessionStoreBindingKey: secrets.sessionStoreBindingKey,
     javaUrl: options.javaUrl,
   });
 

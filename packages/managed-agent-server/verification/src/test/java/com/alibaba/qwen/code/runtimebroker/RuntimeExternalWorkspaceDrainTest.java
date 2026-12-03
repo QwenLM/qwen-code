@@ -429,6 +429,34 @@ class RuntimeExternalWorkspaceDrainTest {
         }
     }
 
+    @Test
+    void drainReleasesExternalPlacementSlotOnCompletedRetirement() {
+        try (var fixture = new Fixture()) {
+            fixture.acquireAndExecute();
+            var activeRequest = fixture.binding().getRequest();
+            for (int n = 1; n < 1024; n++) {
+                fixture.bootIdentity.ensureResource(activeRequest,
+                        RuntimeProvisionSeed.create("fill-binding-" + n, 1), null).toCompletableFuture().join();
+            }
+            var overflow = RuntimeProvisionSeed.create("overflow-binding", 1);
+            var exhausted = (RuntimeBrokerException) assertThrows(CompletionException.class,
+                    () -> fixture.bootIdentity.ensureResource(activeRequest, overflow, null)
+                            .toCompletableFuture().join()).getCause();
+            assertEquals("runtime_external_capacity", exhausted.getCode());
+
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.drain();
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+            assertEquals(1, fixture.forgottenBindings.size());
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.forgottenBindings.getFirst().getState());
+            assertEquals(fixture.binding().getBindingId(), fixture.forgottenBindings.getFirst().getBindingId());
+
+            // Drain freed the retired binding's slot in ExternalWorkspaceProvisioner without restarting.
+            assertNotNull(fixture.bootIdentity.ensureResource(activeRequest, overflow, null)
+                    .toCompletableFuture().join());
+        }
+    }
+
     /** One UUID-named database per H2 fixture, kept alive for the JVM. */
     private static JdbcDataSource newDataSource() {
         var source = new JdbcDataSource();
@@ -510,6 +538,7 @@ class RuntimeExternalWorkspaceDrainTest {
         // provisioner derives from the registration, so the ensure step uses it.
         private final ExternalWorkspaceProvisioner bootIdentity;
         private final List<String> events = new ArrayList<>();
+        private final List<RuntimeBindingRecord> forgottenBindings = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;
         private boolean refuseDetach;
@@ -557,6 +586,11 @@ class RuntimeExternalWorkspaceDrainTest {
                 stopped = binding;
                 assertTrue(executions.findByIdempotencyKey("key") == null || events.contains("ack"));
                 return pendingStop == null ? CompletableFuture.completedFuture(receipt(binding)) : pendingStop;
+            }
+            @Override
+            public void forgetPlacement(RuntimeBindingRecord binding) {
+                forgottenBindings.add(binding);
+                bootIdentity.forgetPlacement(binding);
             }
         };
         private final RuntimeTransport transport = new RuntimeTransport() {

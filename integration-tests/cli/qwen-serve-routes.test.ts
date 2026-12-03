@@ -40,6 +40,7 @@ import {
   DaemonHttpError,
   type DaemonSessionSummary,
 } from '@qwen-code/sdk';
+import { isNonBlockingAccepted } from '@qwen-code/sdk/daemon';
 import { AcpWsTransport } from '@qwen-code/sdk/daemon/transports';
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -411,6 +412,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_side_task',
       'session_sub_session_send',
       'session_prompt',
+      'session_references',
       'session_turn_status',
       'session_turn_feedback',
       'session_attachments',
@@ -515,6 +517,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_setup',
       'workspace_github_prs',
       'workspace_github_pr_files',
+      'workspace_github_pr_resolve',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
@@ -524,6 +527,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mod_rows',
       'session_generation',
       'workspace_generation',
+      'workspace_generation_options',
       'session_btw',
       'session_btw_stream',
       'mcp_workspace_pool',
@@ -543,6 +547,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_reload',
       'workspace_model_reload',
       'channel_delivery',
+      'scheduled_task_multi_delivery',
       'channel_control',
       'channel_management',
       'channel_delete_config_loss_convergence',
@@ -577,6 +582,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_worktree_restore_v1',
       'session_worktree_branch_v1',
       'session_worktree_handoff_v1',
+      'session_move_v1',
       'voice_transcribe',
       'web_terminal',
     ]);
@@ -1091,6 +1097,138 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
     });
     expect(missing.status).toBe(404);
   });
+
+  it.each([
+    { saved: 'none', first: 'picker' },
+    { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'command' },
+  ] as const)(
+    'keeps reasoning effort scoped with default $saved and $first first',
+    async ({ saved, first }) => {
+      const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
+      const original = readFileSync(settingsPath, 'utf-8');
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          ...JSON.parse(original),
+          model: { reasoningEffort: saved },
+        }),
+      );
+      const sessions: string[] = [];
+      const create = async () => {
+        const session = await client.createOrAttachSession({
+          workspaceCwd: REPO_ROOT,
+          sessionScope: 'thread',
+          startupConfig: { modelServiceId: 'qwen-startup-test(openai)' },
+        });
+        sessions.push(session.sessionId);
+        return session;
+      };
+      const readOptions = async (session: Awaited<ReturnType<typeof create>>) =>
+        (await client.sessionContext(session.sessionId, session.clientId)).state
+          .configOptions;
+      const option = (value: string) =>
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: value,
+          }),
+        ]);
+      const choose = async (
+        session: Awaited<ReturnType<typeof create>>,
+        entry: 'picker' | 'command',
+        value: 'high' | 'low',
+      ) => {
+        const shouldPersist = saved === undefined && value === 'high';
+        if (entry === 'picker') {
+          const result = await client.setSessionConfigOption(
+            session.sessionId,
+            'reasoning_effort',
+            value,
+            { clientId: session.clientId, persistIfUnset: true },
+          );
+          expect(result).toMatchObject({
+            configOptions: option(value),
+            persisted: shouldPersist,
+          });
+        } else {
+          const signal = AbortSignal.timeout(15_000);
+          const accepted = await client.promptNonBlocking(
+            session.sessionId,
+            { prompt: [{ type: 'text', text: `/effort ${value}` }] },
+            signal,
+            session.clientId,
+          );
+          if (!isNonBlockingAccepted(accepted)) {
+            throw new Error('Expected a non-blocking prompt receipt');
+          }
+          const updates: unknown[] = [];
+          let completion;
+          for await (const event of client.subscribeEvents(session.sessionId, {
+            signal,
+            clientId: session.clientId,
+            lastEventId: accepted.lastEventId,
+            epoch: accepted.eventEpoch,
+          })) {
+            if (event.type === 'session_update') updates.push(event.data);
+            if (event.type === 'turn_complete' || event.type === 'turn_error') {
+              completion = event;
+              break;
+            }
+          }
+          expect(completion).toMatchObject({
+            type: 'turn_complete',
+            data: { promptId: accepted.promptId, stopReason: 'end_turn' },
+          });
+          expect(updates).toContainEqual(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'config_option_update',
+                configOptions: option(value),
+                ...(shouldPersist
+                  ? {
+                      _meta: expect.objectContaining({
+                        'qwenCode/reasoningSelectionPersisted': true,
+                      }),
+                    }
+                  : {}),
+              }),
+            }),
+          );
+        }
+      };
+
+      try {
+        const firstTask = await create();
+        const secondTask = await create();
+        const beforeFirst = readFileSync(settingsPath, 'utf-8');
+        await choose(firstTask, first, 'high');
+        const afterFirst = readFileSync(settingsPath, 'utf-8');
+        if (saved === undefined) {
+          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
+        } else {
+          expect(afterFirst).toBe(beforeFirst);
+        }
+
+        await choose(
+          secondTask,
+          first === 'picker' ? 'command' : 'picker',
+          'low',
+        );
+        await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
+        await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        await expect(readOptions(await create())).resolves.toEqual(
+          option(saved ?? 'high'),
+        );
+      } finally {
+        writeFileSync(settingsPath, original);
+        for (const sessionId of sessions) {
+          await client.closeSession(sessionId);
+        }
+      }
+    },
+  );
 
   it('rolls back rejected standalone startup so its caller id can be reused', async () => {
     const sessionId = randomUUID();

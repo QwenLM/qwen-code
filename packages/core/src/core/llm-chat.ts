@@ -166,6 +166,10 @@ import {
   getUsageOutputTokenCountForPromptEstimate,
 } from '../services/tokenEstimation.js';
 import {
+  deferTextAttachments,
+  TEXT_ATTACHMENT_METADATA,
+} from '../services/text-attachment-context.js';
+import {
   microcompactHistory,
   getFunctionCallIdentity,
   FILE_PATH_TOOLS,
@@ -199,6 +203,7 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
 import {
@@ -3082,6 +3087,8 @@ export class LlmChat {
     currentUserContent?: Content,
     history = this.history,
   ): Content[] {
+    // Keep the stored history intact so rewinding uses the current setting.
+    history = projectBundledGeneratedUiSkill(history, this.config);
     const curatedHistory = extractCuratedHistory(
       this.config.getAutoMemoryContext?.()
         ? history
@@ -4157,6 +4164,33 @@ export class LlmChat {
           }
         }
 
+        const requestTools = { ...this.generationConfig, ...params.config }
+          .tools;
+        const canReadAttachments = requestTools?.some(
+          (tool) =>
+            'functionDeclarations' in tool &&
+            tool.functionDeclarations?.some((declaration) =>
+              [ToolNames.READ_FILE, ToolNames.SHELL, ToolNames.EXEC].some(
+                (name) => canonicalToolName(declaration.name ?? '') === name,
+              ),
+            ),
+        );
+        const canDeferAttachments =
+          canReadAttachments &&
+          !this.config.getExecutionEnvironment?.() &&
+          userContent.parts?.some(
+            (part) => part.partMetadata?.[TEXT_ATTACHMENT_METADATA],
+          );
+        if (canDeferAttachments) {
+          userContent = deferTextAttachments(
+            userContent,
+            hard,
+            (pending) =>
+              estimateContentTokens([pending], imageTokenEstimate) +
+              ESTIMATE_CLAMP_OVERHEAD_PAD,
+          );
+        }
+
         // Hard-tier rescue: when the estimated prompt size is at or above the
         // hard threshold (effectiveWindow - HARD_BUFFER), force compaction in
         // this send instead of waiting for the API to reject the request as too
@@ -4250,7 +4284,8 @@ export class LlmChat {
               precomputedEffectiveTokens: effectiveTokens,
               requestGenerationConfig: params.config,
               requestRouteKey,
-              deferChatCompressionRecord: shouldForceFromHard,
+              deferChatCompressionRecord:
+                shouldForceFromHard || canDeferAttachments,
               // Hard-rescue is force=true to bypass the cheap-gate breaker
               // but it remains a semantically AUTOMATIC trigger. Tag the
               // compactTrigger explicitly as 'auto' so PostCompact hooks are
@@ -4276,6 +4311,18 @@ export class LlmChat {
             ...(userContent.parts ?? []),
             createUserPromptSubmitContextPart(options.suppressedHookContext),
           ];
+        }
+        const contentBeforeAttachmentBudget = userContent;
+        if (canDeferAttachments) {
+          userContent = deferTextAttachments(
+            userContent,
+            hard,
+            (pending) =>
+              estimatePendingPrompt(pending, true) +
+              (this.promptCountIsEstimateDerived()
+                ? ESTIMATE_CLAMP_OVERHEAD_PAD
+                : 0),
+          );
         }
         const localPromptTokensAfterCompression = shouldForceFromHard
           ? estimatePendingPrompt(userContent)
@@ -4358,7 +4405,7 @@ export class LlmChat {
           throw new Error(message);
         }
         if (
-          shouldForceFromHard &&
+          (shouldForceFromHard || canDeferAttachments) &&
           compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
         ) {
           // Keep the pending question with the compressed answer on resume.
@@ -4396,7 +4443,8 @@ export class LlmChat {
         // it instead of paying a second full shallow-history walk.
         promptTokensForClamp =
           this.lastPromptTokenCount === 0 &&
-          manualPlanExitNoticeVersion === undefined
+          manualPlanExitNoticeVersion === undefined &&
+          userContent === contentBeforeAttachmentBudget
             ? effectiveTokens
             : estimatePendingPrompt(userContent, true);
 

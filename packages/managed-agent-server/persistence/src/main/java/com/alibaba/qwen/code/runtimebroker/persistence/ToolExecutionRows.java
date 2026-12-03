@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import java.sql.Connection;
@@ -190,6 +191,7 @@ final class ToolExecutionRows {
             throw new IllegalArgumentException(
                     "candidate must be a new prepared execution");
         }
+        BrokerValues.requireExecutionIdempotencyKey(candidate.getIdempotencyKey());
     }
 
     static void requireReplacement(ToolExecutionRecord expected,

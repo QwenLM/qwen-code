@@ -251,6 +251,11 @@ const ACTIVE_TOOLBAR_ACTIONS = [
 const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
+const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
+
+function followupKey(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
 
 interface ChatEditorProps {
   onSubmit: (
@@ -396,6 +401,11 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
@@ -411,6 +421,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  /** Ranked prompts displayed as chips above the composer. Clicking one
+   * submits its text through this composer's own submit route. */
+  followupSuggestions?: string[];
   sessionId?: string;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
@@ -426,6 +439,7 @@ interface ChatEditorProps {
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
+  onCollapseComposer?: () => void;
 }
 
 const CHAT_EDITOR_THEME = {
@@ -503,6 +517,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -548,7 +563,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1039,7 +1056,7 @@ function ToolbarPopover({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [submenuOpen, setSubmenuOpen] = useState(false);
   // Touch and narrow viewports have no room beside the popover for the model
@@ -1187,7 +1204,9 @@ function ToolbarPopover({
       enterKeyHint={touchSearchField ? 'search' : undefined}
       onChange={(event) => setSearchQuery(event.target.value)}
       onKeyDown={(event) => {
-        if (!submenu || event.key !== 'ArrowLeft' || searchQuery) return;
+        if (!submenu || searchQuery) return;
+        const closeKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+        if (event.key !== closeKey) return;
         event.preventDefault();
         returningFromSubmenuRef.current = true;
         setSubmenuOpen(false);
@@ -1432,7 +1451,8 @@ function ToolbarPopover({
                     aria-expanded={submenuOpen}
                     aria-label={submenu.triggerAriaLabel}
                     onKeyDown={(event) => {
-                      if (event.key !== 'ArrowRight') return;
+                      const openKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+                      if (event.key !== openKey) return;
                       event.preventDefault();
                       setSubmenuOpen(true);
                     }}
@@ -1440,11 +1460,14 @@ function ToolbarPopover({
                     <span title={submenu.triggerLabel}>
                       {submenu.triggerLabel}
                     </span>
-                    <ChevronRightIcon aria-hidden="true" />
+                    <ChevronRightIcon
+                      className="rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent
-                  side="right"
+                  side={isRtl ? 'left' : 'right'}
                   align="end"
                   alignOffset={-10}
                   sideOffset={15}
@@ -2184,6 +2207,7 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
       workspaceFeaturesEnabled = true,
@@ -2197,6 +2221,7 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      followupSuggestions = EMPTY_FOLLOWUP_SUGGESTIONS,
       sessionId,
       sessionName,
       composerInput,
@@ -2211,7 +2236,13 @@ export const ChatEditor = memo(
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
+      onCollapseComposer,
     } = props;
+
+    const followupChipFiringRef = useRef(false);
+    useEffect(() => {
+      followupChipFiringRef.current = false;
+    }, [followupSuggestions]);
 
     const {
       renderComposerToolbarStart: ToolbarStart,
@@ -3991,7 +4022,11 @@ export const ChatEditor = memo(
           onOpenChange={(open) => {
             if (open) core.closeSlashMenu();
           }}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={
@@ -4025,8 +4060,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -4270,7 +4307,9 @@ export const ChatEditor = memo(
                       </span>
                     </span>
                     {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -4294,7 +4333,9 @@ export const ChatEditor = memo(
                     data-disabled={workflowControl.disabled ? '' : undefined}
                   >
                     {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     ) : (
                       <span className={styles.toolBtnModeIcon}>
                         <GitBranchIcon />
@@ -4636,6 +4677,52 @@ export const ChatEditor = memo(
       touchFollowupCompletionRaw.length > core.mobileComposer.value.length
         ? touchFollowupCompletionRaw
         : null;
+
+    const followupChipsRow = followupSuggestions.length > 0 && (
+      <div
+        className={styles.followupChips}
+        data-web-shell-followup-chips
+        role="group"
+        aria-label={t('chat.followupSuggestions')}
+      >
+        <div className={styles.followupChipList}>
+          {followupSuggestions.map((text) => (
+            <button
+              key={followupKey(text)}
+              type="button"
+              className={styles.followupChip}
+              data-web-shell-followup-chip
+              disabled={core.submitBlocked}
+              title={text}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                // A bubble would reach the composer surface handler and
+                // refocus it, popping the keyboard back up on touch.
+                event.stopPropagation();
+                if (followupChipFiringRef.current) return;
+                followupChipFiringRef.current = true;
+                const commit = onDismissFollowup ?? (() => {});
+                try {
+                  // Keep the row alive when the submit is refused; the
+                  // latch is released after this gesture so the click can
+                  // be retried once the host is ready.
+                  core.selectFollowupChip(text, commit);
+                } finally {
+                  // Same latch scope as the followup hook's
+                  // `onFireFollowup`: a same-tick double click still
+                  // submits once, but the row is never dead afterwards.
+                  queueMicrotask(() => {
+                    followupChipFiringRef.current = false;
+                  });
+                }
+              }}
+            >
+              <span className={styles.followupChipText}>{text}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
 
     const primaryInput = (
       <>
@@ -5125,7 +5212,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5234,7 +5321,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5319,6 +5406,7 @@ export const ChatEditor = memo(
                                 {t('editor.pastedTextShowInEditor')}
                                 <ChevronRightIcon
                                   size={12}
+                                  className="rtl:-scale-x-100"
                                   aria-hidden="true"
                                 />
                               </button>
@@ -5476,23 +5564,49 @@ export const ChatEditor = memo(
                     <HistoryIcon />
                   </button>
                   <div className={styles.mobileEditingTail}>
-                    <button
-                      type="button"
-                      className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
-                        mobileFocused ? '' : styles.mobileKeyboardPlaceholder
-                      }`}
-                      disabled={!mobileFocused}
-                      aria-hidden={!mobileFocused}
-                      aria-label={t('composerMobile.hideKeyboard')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        clearSlashPanelPointerState();
-                        core.closeSlashMenu();
-                        core.mobileComposer?.textareaRef.current?.blur();
-                      }}
-                    >
-                      <KeyboardIcon />
-                    </button>
+                    {!mobileFocused && onCollapseComposer ? (
+                      <button
+                        key="mobile-collapse-composer"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                        aria-label={t('composerMobile.collapseComposer')}
+                        title={t('composerMobile.collapseComposer')}
+                        data-web-shell-mobile-collapse-composer
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          if (searchMode) closeSearch(true, false);
+                          setModeDropdownOpen(false);
+                          setModelDropdownOpen(false);
+                          setActiveContextMenu(null);
+                          setExpandedEditor(false);
+                          onCollapseComposer();
+                        }}
+                      >
+                        <PanelBottomCloseIcon />
+                      </button>
+                    ) : (
+                      <button
+                        key="mobile-hide-keyboard"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
+                          mobileFocused ? '' : styles.mobileKeyboardPlaceholder
+                        }`}
+                        disabled={!mobileFocused}
+                        aria-hidden={!mobileFocused}
+                        aria-label={t('composerMobile.hideKeyboard')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.mobileComposer?.textareaRef.current?.blur();
+                        }}
+                      >
+                        <KeyboardIcon />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
@@ -5557,6 +5671,7 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
+            {followupChipsRow}
             <div className={styles.inputRow}>
               {isSimple && renderAddMenu()}
               {primaryInput}
@@ -5705,7 +5820,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5728,7 +5845,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}

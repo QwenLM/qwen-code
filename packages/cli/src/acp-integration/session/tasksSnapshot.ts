@@ -145,14 +145,28 @@ function serializeAgentTask(
   };
 }
 
-function serializeShellTask(
-  entry: ShellTask,
+export function serializeShellTask(
+  entry: Pick<
+    ShellTask,
+    | 'id'
+    | 'description'
+    | 'status'
+    | 'startTime'
+    | 'endTime'
+    | 'outputFile'
+    | 'command'
+    | 'cwd'
+    | 'pid'
+    | 'exitCode'
+    | 'error'
+    | 'toolUseId'
+  >,
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
     id: entry.id,
-    label: entry.command,
+    label: entry.description || entry.command,
     description: entry.description,
     status: entry.status,
     startTime: entry.startTime,
@@ -164,6 +178,7 @@ function serializeShellTask(
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
     ...optionalField('error', entry.error),
+    ...optionalField('toolUseId', entry.toolUseId),
   };
 }
 

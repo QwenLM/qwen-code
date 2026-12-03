@@ -12,6 +12,11 @@ import { enforceFunctionResponseBudget } from '../tools/tool-response-finalizer.
 import { buildTranscriptMarker } from '../tools/agent/transcript-marker.js';
 import * as outputTruncation from '../tools/truncation.js';
 import * as sizeLoggers from '../telemetry/loggers.js';
+import {
+  PROMPT_HOOK_ID,
+  recordPromptHookTiming,
+  recordToolApiTiming,
+} from '../telemetry/tool-duration.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
 import { SpanStatusCode } from '@opentelemetry/api';
@@ -4439,6 +4444,27 @@ describe('CoreToolScheduler', () => {
     expect(outputOfTool(calls, 'defaultTool')).toBe('a'.repeat(8000));
   });
 
+  it('does not report blank output normalization as a budget cut', async () => {
+    const { calls } = await runLoneTool(
+      toolReturning('blankTool', {
+        llmContent: [{ text: ' '.repeat(128) }],
+        returnDisplay: '',
+      }),
+      'blank-call',
+      'blank-prompt',
+      { waitForCompletion: true },
+    );
+    expect(outputOfTool(calls, 'blankTool')).toBe(
+      '(blankTool completed with no output)',
+    );
+    expect(
+      getToolOutputProvenance(calls[0].response.responseParts[0]),
+    ).toMatchObject({
+      truncated: false,
+      rawSize: { chars: 128 },
+    });
+  });
+
   it('does not measure a self-bounded producer body as its own raw size', async () => {
     // grep/ripGrep shorten their own render and then declare the raw size
     // unknown: the pre-reduction size is no longer recoverable, and the
@@ -5311,6 +5337,55 @@ describe('CoreToolScheduler', () => {
     expectFailedToolSpan(ToolNames.SHELL, 'auto-denied', 'permission_denied');
   });
 
+  it('records API overlap for the AUTO classifier and PermissionDenied hook', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const logged = vi.spyOn(sizeLoggers, 'logToolCall');
+    const harness = hookedAutoScheduler(askingTool());
+    runSideQueryMock
+      .mockImplementationOnce(async () => {
+        now += 1_000;
+        recordToolApiTiming('test-session-id', {
+          prompt_id: 'side-query:permission_classifier_stage1',
+          duration_ms: 1_000,
+        });
+        return { shouldBlock: true };
+      })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'blocked by classifier',
+        thinking: 'confirmed',
+      });
+    harness.hookSystem.firePermissionDeniedEvent.mockImplementationOnce(
+      async () => {
+        now += 2_000;
+        recordPromptHookTiming('test-session-id', {
+          prompt_id: PROMPT_HOOK_ID,
+          duration_ms: 2_000,
+        });
+      },
+    );
+
+    try {
+      await scheduleAndSettle(
+        harness,
+        shellRequest('denied-with-prompt-hook', 'touch review-fixture.txt'),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'denied-with-prompt-hook',
+          status: 'error',
+          duration_ms: 3_000,
+          duration_overlap_ms: 3_000,
+        }),
+      );
+    } finally {
+      logged.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it('routes only an exact blocked-action retry to one manual confirmation', async () => {
     queueClassifierBlocks(
       'dangerous shell command',
@@ -5498,6 +5573,101 @@ describe('CoreToolScheduler', () => {
     await vi.waitFor(() =>
       expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
     );
+  });
+
+  it('attributes late permission notification API time to the call and its queued sibling', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const logged = vi.spyOn(sizeLoggers, 'logToolCall');
+    const notification = deferred();
+    const adjustment = deferred<ReturnType<typeof recordPromptHookTiming>>();
+    const read = new MockTool({
+      name: ToolNames.READ_FILE,
+      kind: Kind.Read,
+      getDefaultPermission: async () => 'allow',
+      execute: async () => {
+        now += 20;
+        return textResult('read result');
+      },
+    });
+    const { scheduler, onToolCallsUpdate, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(read, askingTool()),
+        approvalMode: ApprovalMode.DEFAULT,
+        messageBus: hookBus(async (request) => {
+          if (request.eventName === 'Notification') {
+            now += 900;
+            await notification.promise;
+            now += 300;
+            adjustment.resolve(
+              recordPromptHookTiming('test-session-id', {
+                prompt_id: PROMPT_HOOK_ID,
+                duration_ms: 1_220,
+              }),
+            );
+          }
+          return hookResponse(`${request.eventName}-hook`, {});
+        }),
+        disableHooks: false,
+      });
+
+    try {
+      await scheduleBatch(
+        scheduler,
+        toolRequest(
+          'notification-sibling',
+          ToolNames.READ_FILE,
+          {},
+          'prompt-notification-timing',
+        ),
+        shellRequest('notification-timing', 'touch review-fixture.txt'),
+      );
+      const waiting = await waitForApproval(onToolCallsUpdate);
+      await waiting.confirmationDetails.onConfirm(
+        ToolConfirmationOutcome.ProceedOnce,
+      );
+      await vi.waitFor(() =>
+        expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-timing',
+          status: 'success',
+          duration_ms: 920,
+        }),
+      );
+      expect(logged).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          call_id: 'notification-sibling',
+          status: 'success',
+          duration_ms: 920,
+        }),
+      );
+      expect(
+        logged.mock.calls.map(([, event]) => event.duration_overlap_ms),
+      ).toEqual([undefined, undefined]);
+      notification.resolve();
+      await expect(adjustment.promise).resolves.toEqual({
+        functionName: ToolNames.SHELL,
+        promptId: 'prompt-notification-timing',
+        callId: 'notification-timing',
+        overlapMs: 920,
+        attributedDeltaMs: 0,
+        additional: [
+          {
+            functionName: ToolNames.READ_FILE,
+            overlapMs: 900,
+            attributedDeltaMs: 20,
+          },
+        ],
+      });
+    } finally {
+      notification.resolve();
+      logged.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('marks invalid PermissionRequest rewrites as pre-execution span failures', async () => {
