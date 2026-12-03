@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
-import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 
 import java.util.Collection;
@@ -52,6 +51,30 @@ public interface HarnessPlacementStore {
     public record DemandBacklog(long count, long oldestAgeMillis) {
     }
 
+    /** Negotiated Hosted Harness feature contract shared across control-plane replicas. */
+    public record HarnessContract(Set<String> features, int titleProtocolVersion, int lifecycleProtocolVersion,
+            Set<String> lifecycleV2Profiles) {
+        public HarnessContract {
+            features = features == null ? Set.of() : Set.copyOf(features);
+            lifecycleV2Profiles = lifecycleV2Profiles == null ? Set.of() : Set.copyOf(lifecycleV2Profiles);
+        }
+
+        /** Whether this contract offers every feature, profile and protocol version required by {@code required}. */
+        public boolean satisfies(HarnessContract required) {
+            return required != null
+                    && features.containsAll(required.features())
+                    && lifecycleV2Profiles.containsAll(required.lifecycleV2Profiles())
+                    && (required.titleProtocolVersion() == 0
+                            || titleProtocolVersion == required.titleProtocolVersion())
+                    && (required.lifecycleProtocolVersion() == 0
+                            || lifecycleProtocolVersion == required.lifecycleProtocolVersion());
+        }
+    }
+
+    /** Persisted shared Harness contract row with its canonical hash, generation and lease liveness. */
+    public record SharedContract(HarnessContract contract, String hash, long generation, boolean live) {
+    }
+
     public Placement get(String tenant, String session);
 
     /** The placement with its pull-held state; a null placement when the Session has none. */
@@ -62,20 +85,14 @@ public interface HarnessPlacementStore {
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
 
-    /** Finds expired clean suspensions whose owners are not protected from background reclamation. */
-    public List<Placement> findExpiredSuspensions(Set<String> excludedInstanceIds, int limit);
+    /**
+     * Current placement epochs of the given Sessions that still have unreleased ownership on {@code (instance, boot)}.
+     * Sessions omitted from the returned map, or whose epoch differs, are stale on that holder channel.
+     */
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions);
 
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId);
-
-    public Placement assign(String tenant, String session, String instance, String boot);
-
-    public Placement assignForLifecycle(OperationRecord operation, String instance, String boot);
-
-    public boolean quiesce(String tenant, String session, Placement expected);
-
-    public Placement takeover(String tenant, String session, Placement expected, String instance, String boot);
-
-    public Placement takeoverForLifecycle(OperationRecord operation, Placement expected, String instance, String boot);
 
     /** Records claim demand once and returns its age in database milliseconds. */
     public long recordDemand(String tenant, String session);
@@ -87,11 +104,10 @@ public interface HarnessPlacementStore {
     public Long unclaimedDemandAgeMillis(String tenant, String session);
 
     /**
-     * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
-     * that poller alone; a pull-held claim is then reached only through the poller's own poll.
+     * Takes over the placement, or places a Session never placed, for a poller and reserves the new pull-held
+     * placement for that poller alone.
      */
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
-            boolean pullHeld);
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
 
     /**
      * Lapses a claim its poller refused before acquiring a writer, while this instance and boot still hold that
@@ -100,21 +116,16 @@ public interface HarnessPlacementStore {
      */
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
-    /** Whether this instance and boot hold a pull-held placement that has not been released. */
-    public boolean holdsPullHeld(String instance, String boot);
-
-    /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
-    public List<Placement> findClaimCandidates(int limit);
-
     /**
-     * The candidates of a poller that can take a placement-only claim: also Sessions never placed and, with
-     * {@code lifecycle}, Sessions pending close, archive or delete while their operation's claim lasts.
+     * Sessions with claim demand, no live reservation and no live writer, oldest demand first: placed Sessions
+     * ready for takeover, Sessions never placed, and Sessions pending close, archive or delete while their
+     * operation's claim lasts.
      */
-    public List<Candidate> findFirstPlacementCandidates(int limit, boolean lifecycle);
+    public List<Candidate> findClaimCandidates(int limit);
 
     /**
-     * Claims a Session pending close, archive or delete for a pull holder, placement-only, with the checks of
-     * {@link #takeoverForLifecycle} against the operation's claim.
+     * Claims a Session pending close, archive or delete for a pull holder, placement-only, fenced against the
+     * operation's claim.
      */
     public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot);
 
@@ -127,6 +138,19 @@ public interface HarnessPlacementStore {
     public DemandMark unreservedDemand();
 
     public DemandBacklog demandBacklog();
+
+    /**
+     * Reads the persisted shared Harness contract for {@code capabilityDigest}, or {@code null} when no poller has
+     * established one yet. An expired row is still returned with {@code live == false}.
+     */
+    public SharedContract findContract(String capabilityDigest);
+
+    /**
+     * Records a poller's negotiated contract for {@code capabilityDigest}. Inserts on cold start, renews monotonically
+     * when matching the stored hash, preserves an active differing contract, and promotes atomically (incrementing
+     * {@code generation}) when the active lease has expired.
+     */
+    public SharedContract observeContract(String capabilityDigest, HarnessContract offered, long leaseMillis);
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;

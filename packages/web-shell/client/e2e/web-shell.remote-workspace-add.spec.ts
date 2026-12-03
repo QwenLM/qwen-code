@@ -205,7 +205,6 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   );
 
   const sourceUrl = await gotoSourceShell(page);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()

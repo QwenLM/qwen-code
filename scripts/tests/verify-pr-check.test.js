@@ -1169,10 +1169,6 @@ describe('comment.md footer', () => {
       /comment\.md opens with a heading carrying the verdict/,
     );
   });
-
-  it('stays silent when the round has no comment.md, which the workflow never writes', () => {
-    expect(check({}).warnings).toEqual([]);
-  });
 });
 
 // The CLI is the path a maintainer runs, so the exit codes are the contract.

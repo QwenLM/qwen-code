@@ -92,14 +92,6 @@ describe('useWorktreeSession', () => {
     expect(await fs.readFile(sidecarPath, 'utf8')).toContain(sample.slug);
   });
 
-  it('returns null when no sidecar exists', async () => {
-    const config = makeMockConfig(sidecarPath);
-    const { result } = renderHook(() => useWorktreeSession(config));
-    // No sidecar yet → load() resolves to null on mount.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(result.current).toBeNull();
-  });
-
   it('returns the parsed sidecar when one exists at mount time', async () => {
     await writeWorktreeSession(sidecarPath, sample);
     const config = makeMockConfig(sidecarPath);

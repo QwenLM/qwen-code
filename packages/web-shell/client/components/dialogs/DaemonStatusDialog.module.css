@@ -403,3 +403,175 @@
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
+
+.metricsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.overloadCard {
+  border-color: color-mix(in srgb, var(--warning-color) 48%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 6%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.overloadHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.overloadHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.overloadIcon {
+  color: var(--warning-color);
+  flex: 0 0 auto;
+}
+
+.overloadTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.overloadReasonTitle {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadDescription,
+.overloadImpact,
+.overloadTip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.overloadDescription {
+  color: var(--foreground);
+}
+
+.overloadImpact,
+.overloadTip {
+  color: var(--muted-foreground);
+}
+
+.overloadMetricsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+}
+
+.overloadMetric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--background) 75%, transparent);
+}
+
+.overloadMetricValue {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.overloadThreshold {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+
+.overloadHintRow {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.overloadSlowSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.overloadSubTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadEmpty {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+}
+
+.slowRoutesWrap {
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 8px;
+}
+
+.slowRoutesTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.slowRoutesTable th,
+.slowRoutesTable td {
+  padding: 5px 8px;
+  text-align: start;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.slowRoutesTable th {
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+}
+
+.slowRoutesTable tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.slowRoutesRouteHeader,
+.slowRoutesTable th.slowRoutesRouteHeader {
+  text-align: left;
+}
+
+.slowRoutesRoute,
+.slowRoutesTable td.slowRoutesRoute {
+  font-family: var(--font-mono, monospace);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  word-break: break-all;
+}
+
+.slowRoutesNum,
+.slowRoutesTable th.slowRoutesNum,
+.slowRoutesTable td.slowRoutesNum {
+  text-align: end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

@@ -120,6 +120,21 @@ export function getComposerTaskChipGroups(
     const kind = chipKindFor(task, options.includeAgents);
     if (!kind) continue;
     const group = byKind.get(kind);
+    if (group && task.kind === 'session') {
+      const index = group.findIndex(
+        (entry) =>
+          entry.kind === 'session' &&
+          entry.workspaceCwd === task.workspaceCwd &&
+          entry.sessionId === task.sessionId,
+      );
+      const existing = group[index];
+      if (existing?.kind === 'session') {
+        if (task.waitingForInput && !existing.waitingForInput) {
+          group[index] = { ...existing, waitingForInput: true };
+        }
+        continue;
+      }
+    }
     if (group) group.push(task);
     else byKind.set(kind, [task]);
   }

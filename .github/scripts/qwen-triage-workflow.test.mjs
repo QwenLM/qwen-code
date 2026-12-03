@@ -37,6 +37,13 @@ const cacheProducerPath = join(
   'pnpm-store.yml',
 );
 const cacheProducerDoc = parse(readFileSync(cacheProducerPath, 'utf8'));
+const mavenRepoProducerPath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'workflows',
+  'verify-maven-repo.yml',
+);
+const mavenRepoProducerDoc = parse(readFileSync(mavenRepoProducerPath, 'utf8'));
 const prWorkflowPath = join(
   dirname(fileURLToPath(import.meta.url)),
   '..',
@@ -1974,6 +1981,60 @@ describe('qwen-triage: pnpm store producer workflow', () => {
   });
 });
 
+describe('qwen-triage: container proxy env', () => {
+  it('publishes lowercase aliases without entering the scrubbed PR-test workloads', () => {
+    const expected = {
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}',
+    };
+    const bootstrap = 'Configure lowercase proxy aliases';
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      const step = doc.jobs[jobName].steps.find((s) => s.name === bootstrap);
+      assert.ok(step, `${jobName} must publish the lowercase aliases`);
+      assert.ok(step.run.includes("printf '%s_proxy=%s\\n'"), jobName);
+    }
+    // triage alone falls back to ubuntu-latest under the kill-switch, where
+    // nothing listens on the host bridge: its proxy must ride the same guard
+    // so the emergency path degrades to a direct connection, not a refusal.
+    for (const key of Object.keys(expected)) {
+      assert.ok(
+        doc.jobs.triage.env[key]?.includes(
+          "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+        ),
+        `triage ${key} must be gated on the kill-switch`,
+      );
+    }
+    for (const producer of [cacheProducerDoc, mavenRepoProducerDoc]) {
+      assert.deepEqual(producer.jobs.save.env, expected);
+    }
+    // The gate re-execs through `env -i` with an explicit allowlist, so the
+    // job-level proxy vars cannot reach the PR test code it samples.
+    for (const stepName of [
+      'Record changed test files for the flakiness gate',
+      'Stage flakiness gate log for upload',
+    ]) {
+      for (const step of [
+        verifyJob.steps.find((s) => s.name === stepName),
+        verifyJob.steps.find((s) => s.id === 'flake'),
+      ]) {
+        const start = step.run.indexOf('exec /usr/bin/env -i');
+        const end = step.run.indexOf('--flake-clean-child', start);
+        assert.ok(
+          start >= 0 && end > start,
+          `${stepName} must re-exec through env -i`,
+        );
+        assert.doesNotMatch(
+          step.run.slice(start, end),
+          /[A-Za-z_]*PROXY=/i,
+          `${stepName} must exclude all proxy aliases`,
+        );
+      }
+    }
+  });
+});
+
 describe('qwen-triage: flakiness gate (#9125)', () => {
   const recordStep = verifyJob.steps.find(
     (s) => s.name === 'Record changed test files for the flakiness gate',
@@ -2491,14 +2552,15 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       gatePreKill !== -1 && gateReExec !== -1 && gatePreKill < gateReExec,
       'node survivors must be killed (and their absence verified) BEFORE the re-exec snapshot re-reads this script from disk',
     );
-    // Actions merges workflow- and job-level env into every step: the
-    // step-key pin above is only exhaustive while those levels stay empty.
+    // The gate runs before its scrubbed re-exec, so additions to the job
+    // environment are part of its security boundary, not inert overrides.
     assert.equal(doc.env, undefined, 'no workflow-level env may appear');
-    assert.equal(
-      verifyJob.env,
-      undefined,
-      'no verify-job-level env may appear — it would flow into the gate',
-    );
+    assert.deepEqual(Object.keys(verifyJob.env ?? {}).sort(), [
+      'ALL_PROXY',
+      'HTTPS_PROXY',
+      'HTTP_PROXY',
+      'NO_PROXY',
+    ]);
     // Keys AND the one non-blank value: FLAKE_ROUNDS must come from the
     // repo variable, not a hardcoded count or a PR-influenced expression.
     assert.equal(
