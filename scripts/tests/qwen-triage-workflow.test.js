@@ -4657,11 +4657,20 @@ describe('qwen-triage verify hardening', () => {
       verifyJob.indexOf('Run verification agent'),
     );
     const commands = prepare.match(/runuser -u node -- env[\s\S]*?\n/g) ?? [];
-    expect(commands.length).toBe(10);
+    expect(commands.length).toBe(11);
+    // Unwrap shell line continuations before checking so neither single-line
+    // nor multi-line `runuser -u node -- \` invocations can omit `env`.
+    const unwrappedPrepare = prepare.replace(/[ \t]*\\\n\s*/g, ' ');
+    const bareRunuser =
+      unwrappedPrepare.match(/runuser -u node --\s+(?!env\b)/g) ?? [];
+    expect(bareRunuser).toEqual([]);
     expect(step('Run verification agent')).toContain(
       'runuser -u node -- env -i',
     );
     for (const cmd of commands) {
+      if (cmd.includes('runuser -u node -- env -i')) {
+        continue;
+      }
       for (const v of [
         'GITHUB_OUTPUT',
         'GITHUB_STATE',
@@ -13926,12 +13935,22 @@ describe('qwen-triage verify round-3 hardening', () => {
     expect(browser).not.toMatch(/playwright@[\d.]/);
     expect(browser).toContain('PLAYWRIGHT_BROWSERS_PATH');
     // The CLI runs PR-controlled code ($PW_CLI resolves from the PR's
-    // node_modules), so it must drop the same runner-injected cache
-    // credentials the prepare and agent steps unset — a doctored
-    // playwright package could otherwise write to the Actions cache.
-    expect(browser).toContain('-u ACTIONS_RUNTIME_TOKEN');
-    expect(browser).toContain('-u ACTIONS_RUNTIME_URL');
-    expect(browser).toContain('-u ACTIONS_CACHE_URL');
+    // node_modules), so every runuser -u node call must run under an explicit
+    // env -i allowlist (after unsetting Actions cache credentials) — a
+    // doctored playwright package could otherwise read runner tokens or write
+    // to the Actions cache.
+    expect(browser).toContain(
+      'unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL',
+    );
+    expect(browser).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    // Every `runuser -u node --` call in Install evidence browser must use `env -i`.
+    const runuserLines = browser
+      .split('\n')
+      .filter((line) => line.includes('runuser -u node --'));
+    expect(runuserLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of runuserLines) {
+      expect(line).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    }
     // Marker is written ONLY inside the success branch (M6): the if
     // condition must precede the marker write, and the else branch must
     // carry the warning instead. The condition must ALSO require the deps
@@ -14493,9 +14512,9 @@ describe('qwen-triage verify round-3 hardening', () => {
         [
           '#!/usr/bin/env bash',
           'if [ "$1 $2" = "pnpm install" ]; then',
-          '  printf "install\\n" >> "$INSTALL_CALLS"',
-          '  n=$(wc -l < "$INSTALL_CALLS" | tr -d " ")',
-          '  if [ "$n" -le "$INSTALL_FAILURES" ]; then',
+          `  printf "install\\n" >> ${JSON.stringify(calls)}`,
+          `  n=$(wc -l < ${JSON.stringify(calls)} | tr -d " ")`,
+          `  if [ "$n" -le ${failures} ]; then`,
           '    echo "ERR_PNPM_LIFECYCLE ETXTBSY" >&2',
           '    exit 1',
           '  fi',
@@ -14510,10 +14529,6 @@ describe('qwen-triage verify round-3 hardening', () => {
         mode: 0o755,
       });
       return {
-        extraEnv: {
-          INSTALL_CALLS: calls,
-          INSTALL_FAILURES: String(failures),
-        },
         readExtra: () => ({
           attempts: readFileSync(calls, 'utf8').trim()
             ? readFileSync(calls, 'utf8').trim().split('\n').length
@@ -14605,8 +14620,8 @@ describe('qwen-triage verify round-3 hardening', () => {
             [
               '#!/usr/bin/env bash',
               'if [ "$1 $2" = "run build" ]; then',
-              '  printf "build\\n" >> "$BUILD_CALLS"',
-              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              `  printf "build\\n" >> ${JSON.stringify(buildLog)}`,
+              `  if [ ${buildFail ? '1' : '0'} = "1" ]; then exit 1; fi`,
               'fi',
               'exit 0',
             ].join('\n'),
@@ -14619,7 +14634,7 @@ describe('qwen-triage verify round-3 hardening', () => {
             [
               '#!/usr/bin/env bash',
               'if [ "$1 $2" = "pnpm install" ]; then',
-              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              `  printf "install\\n" >> ${JSON.stringify(installLog)}`,
               "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
               '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
               '    npm run build || exit $?',
@@ -14634,11 +14649,6 @@ describe('qwen-triage verify round-3 hardening', () => {
             return t ? t.split('\n').length : 0;
           };
           return {
-            extraEnv: {
-              INSTALL_CALLS: installLog,
-              BUILD_CALLS: buildLog,
-              STUB_BUILD_FAIL: buildFail ? '1' : '0',
-            },
             readExtra: () => ({
               installs: count(installLog),
               builds: count(buildLog),
@@ -14685,6 +14695,240 @@ describe('qwen-triage verify round-3 hardening', () => {
     const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
     expect(bundleIdx).toBeGreaterThan(-1);
     expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
+  });
+
+  it('scrubs leaked runner/bot tokens from verify Install and build PR app via env -i allowlist', () => {
+    const res = runPrepareScaffold('verify', 'verify-results', ({ dir }) => {
+      const installEnvDump = join(dir, 'install.env');
+      const buildEnvDump = join(dir, 'build.env');
+      writeFileSync(
+        join(dir, 'corepack'),
+        [
+          '#!/usr/bin/env bash',
+          `env > ${JSON.stringify(installEnvDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, 'npm'),
+        [
+          '#!/usr/bin/env bash',
+          `env > ${JSON.stringify(buildEnvDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      return {
+        extraEnv: {
+          CI: '',
+          CI_BOT_PAT: 'pat-must-not-leak',
+          ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
+          CUSTOM_SECRET: 'custom-must-not-leak',
+          HTTP_PROXY: 'http://127.0.0.1:8888',
+          COREPACK_HOME: '/tmp/pinned-corepack-home',
+        },
+        readExtra: () => ({
+          installEnv: readFileSync(installEnvDump, 'utf8'),
+          buildEnv: readFileSync(buildEnvDump, 'utf8'),
+        }),
+      };
+    });
+    expect(res.status, res.stderr).toBe(0);
+    for (const dumped of [res.installEnv, res.buildEnv]) {
+      expect(dumped).not.toContain('pat-must-not-leak');
+      expect(dumped).not.toContain('runtime-must-not-leak');
+      expect(dumped).not.toContain('custom-must-not-leak');
+      expect(dumped).not.toContain('GITHUB_OUTPUT=');
+      expect(dumped).not.toContain('GITHUB_ENV=');
+      expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      expect(dumped).toContain('COREPACK_HOME=/tmp/pinned-corepack-home');
+      expect(dumped).toContain('HOME=/home/node');
+      expect(dumped).toContain('USER=node');
+      expect(dumped).toContain('CI=true');
+      expect(dumped).toContain('LANG=');
+      expect(dumped).toContain('PATH=');
+      expect(dumped).toContain('QWEN_SKIP_PREPARE=1');
+    }
+
+    // Step-level QWEN_SKIP_PREPARE knob must control both install and build
+    // (single source of truth in BUILD_ENV rather than duplicated literal prefixes).
+    const skipOverrideRes = runPrepareScaffold(
+      'verify',
+      'verify-results',
+      ({ dir }) => {
+        const installDump = join(dir, 'install-override.env');
+        const buildDump = join(dir, 'build-override.env');
+        writeFileSync(
+          join(dir, 'corepack'),
+          `#!/usr/bin/env bash\nenv > ${JSON.stringify(installDump)}\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(dir, 'npm'),
+          `#!/usr/bin/env bash\nenv > ${JSON.stringify(buildDump)}\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        return {
+          extraEnv: { QWEN_SKIP_PREPARE: '0' },
+          readExtra: () => ({
+            installEnv: readFileSync(installDump, 'utf8'),
+            buildEnv: readFileSync(buildDump, 'utf8'),
+          }),
+        };
+      },
+    );
+    expect(skipOverrideRes.status, skipOverrideRes.stderr).toBe(0);
+    expect(skipOverrideRes.installEnv).toContain('QWEN_SKIP_PREPARE=0');
+    expect(skipOverrideRes.buildEnv).toContain('QWEN_SKIP_PREPARE=0');
+  });
+
+  it('pins MVN_ENV and PW_ENV allowlist contents and secret scrubbing behaviorally (R1-2)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-env-allowlist-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const runnerTemp = join(dir, 'rt');
+      const summary = join(dir, 'summary');
+      const mvnDump = join(dir, 'mvn.env');
+      const pwResolveDump = join(dir, 'pw-resolve.env');
+      const pwInstallDump = join(dir, 'pw-install.env');
+      const fakeCli = join(dir, 'fake-pw-cli.js');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(summary, '');
+      writeFileSync(fakeCli, '');
+      writeFileSync(join(runnerTemp, 'verify-chromium-deps-ok'), 'ok\n');
+
+      // Minimal stubs for external privilege/timeout wrappers so env -i runs for real.
+      writeFileSync(
+        join(binDir, 'runuser'),
+        '#!/usr/bin/env bash\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\nexit 2\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'timeout'),
+        '#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(join(binDir, 'chown'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(binDir, 'mvn'),
+        `#!/usr/bin/env bash\nenv > ${JSON.stringify(mvnDump)}\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'node'),
+        [
+          '#!/usr/bin/env bash',
+          'if [ "${1:-}" = "-p" ]; then',
+          `  env > ${JSON.stringify(pwResolveDump)}`,
+          `  printf '%s\\n' ${JSON.stringify(fakeCli)}`,
+          '  exit 0',
+          'fi',
+          `env > ${JSON.stringify(pwInstallDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const baseEnv = {
+        PATH: `${binDir}:/usr/bin:/bin`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: join(dir, 'gh-out'),
+        GITHUB_ENV: join(dir, 'gh-env'),
+        GITHUB_TOKEN: 'ghs-must-not-leak',
+        CI_BOT_PAT: 'pat-must-not-leak',
+        ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
+        CUSTOM_SECRET: 'custom-must-not-leak',
+        HTTP_PROXY: 'http://127.0.0.1:8888',
+        CI: '',
+      };
+
+      // 1. Execute the extracted Install Java modules allowlist + run_mvn block.
+      const javaRun = stepIn('verify', 'Install Java modules');
+      const mvnBlockMatch = javaRun.match(
+        /(unset ACTIONS_RUNTIME_TOKEN[\s\S]*?\n *\})/,
+      );
+      expect(mvnBlockMatch).not.toBeNull();
+      const mvnScript = [
+        'set -uo pipefail',
+        `repo=${JSON.stringify(join(runnerTemp, 'verify-maven-repo'))}`,
+        mvnBlockMatch[1],
+        'run_mvn packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install',
+      ].join('\n');
+      const mvnRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', mvnScript],
+        {
+          env: baseEnv,
+          encoding: 'utf8',
+        },
+      );
+      expect(mvnRes.status, mvnRes.stderr).toBe(0);
+      const mvnText = readFileSync(mvnDump, 'utf8');
+      for (const secret of [
+        'ghs-must-not-leak',
+        'pat-must-not-leak',
+        'runtime-must-not-leak',
+        'custom-must-not-leak',
+        'GITHUB_OUTPUT=',
+        'GITHUB_ENV=',
+      ]) {
+        expect(mvnText).not.toContain(secret);
+      }
+      expect(mvnText).toContain('JAVA_HOME=/opt/verify-java/jdk');
+      expect(mvnText).toContain('HOME=/home/node');
+      expect(mvnText).toContain('USER=node');
+      expect(mvnText).toContain('CI=true');
+      expect(mvnText).toContain('LANG=');
+      expect(mvnText).toContain(
+        'PATH=/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:',
+      );
+      expect(mvnText).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+
+      // 2. Execute the verbatim Install evidence browser `run:` body (WEB_SHELL unset -> Chromium resolver + install).
+      const browserRun = parse(workflow).jobs.verify.steps.find(
+        (s) => s.name === 'Install evidence browser',
+      ).run;
+      const pwRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', browserRun],
+        {
+          env: { ...baseEnv, WEB_SHELL: '' },
+          encoding: 'utf8',
+        },
+      );
+      expect(pwRes.status, pwRes.stderr).toBe(0);
+      expect(pwRes.stderr, pwRes.stderr).toBe('');
+      const pwResolveText = readFileSync(pwResolveDump, 'utf8');
+      const pwInstallText = readFileSync(pwInstallDump, 'utf8');
+      for (const dumped of [pwResolveText, pwInstallText]) {
+        for (const secret of [
+          'ghs-must-not-leak',
+          'pat-must-not-leak',
+          'runtime-must-not-leak',
+          'custom-must-not-leak',
+          'GITHUB_OUTPUT=',
+          'GITHUB_ENV=',
+        ]) {
+          expect(dumped).not.toContain(secret);
+        }
+        expect(dumped).toContain('HOME=/home/node');
+        expect(dumped).toContain('USER=node');
+        expect(dumped).toContain('CI=true');
+        expect(dumped).toContain('LANG=');
+        expect(dumped).toContain(`PATH=${binDir}:/usr/bin:/bin`);
+        expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      }
+      expect(pwInstallText).toContain(
+        `PLAYWRIGHT_BROWSERS_PATH=${join(runnerTemp, 'pw-browsers')}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // The verify comment's retry clause is rendered for real by the publish
@@ -16066,10 +16310,11 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verify.indexOf("'Install Java modules'")).toBeLessThan(
       verify.indexOf("'Install evidence browser'"),
     );
-    expect(modules).toContain('runuser -u node');
+    expect(modules).toContain('runuser -u node -- env -i "${MVN_ENV[@]}"');
     expect(modules).toContain('timeout -k 30 300');
-    expect(modules).toContain('-u ACTIONS_RUNTIME_TOKEN');
-    expect(modules).toContain('-u GITHUB_TOKEN');
+    expect(modules).toContain(
+      'unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL',
+    );
     expect(modules).toContain('-Dgpg.skip=true');
     expect(modules).not.toContain('runtime-broker/pom.xml');
     expect(modules).toContain('java-prepare.log');
@@ -16356,22 +16601,10 @@ describe('verify lane path-gated WebKit', () => {
     expect(webkitBlock).toContain(
       'if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then',
     );
-    expect(webkitBlock).toContain('runuser -u node -- env');
-    for (const stripped of [
-      '-u GITHUB_OUTPUT',
-      '-u GITHUB_STATE',
-      '-u GITHUB_ENV',
-      '-u GITHUB_PATH',
-      '-u GITHUB_STEP_SUMMARY',
-      '-u ACTIONS_RUNTIME_TOKEN',
-      '-u ACTIONS_RUNTIME_URL',
-      '-u ACTIONS_CACHE_URL',
-      '-u GITHUB_TOKEN',
-      '-u GH_TOKEN',
-    ]) {
-      expect(webkitBlock).toContain(stripped);
-    }
-    expect(webkitBlock).toContain('timeout -k 30 300 runuser -u node');
+    expect(webkitBlock).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    expect(webkitBlock).toContain(
+      'timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}"',
+    );
     expect(webkitBlock).toContain('node "$PW_WEBKIT_CLI" install webkit');
     const depsGate = webkitBlock.indexOf(
       'if [ ! -f /opt/verify-webkit/deps-ok ]; then',
@@ -18785,6 +19018,158 @@ describe('qwen-triage workflow-command containment', () => {
     // The assembled form still has to produce the real marker, or the guard
     // tests above would be asserting against a string nothing ever emits.
     expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
+});
+
+describe('qwen-triage verify post-install trust boundary hardening', () => {
+  it('isolates start_openai_proxy outside $RUNNER_TEMP, sweeps node /tmp leftovers, and rejects symlinked prepare.log', () => {
+    const runStep = stepIn('verify', 'Run verification agent');
+    const killIdx = runStep.indexOf('pkill -KILL -u node');
+    const tmpSweepIdx = runStep.indexOf(
+      'find /tmp -mindepth 1 -maxdepth 1 -user node -exec rm -rf -- {} +',
+    );
+    const proxyIdx = runStep.indexOf('start_openai_proxy() {');
+    expect(killIdx).toBeGreaterThan(-1);
+    expect(tmpSweepIdx).toBeGreaterThan(killIdx);
+    expect(proxyIdx).toBeGreaterThan(tmpSweepIdx);
+
+    // Proxy script and port file live in a root-only 0700 mktemp dir under /tmp,
+    // never inside uid-1000-writable $RUNNER_TEMP, and are cleaned up on EXIT.
+    const proxyFn = runStep.slice(
+      proxyIdx,
+      runStep.indexOf('\n          start_openai_proxy\n', proxyIdx),
+    );
+    expect(proxyFn).toContain(
+      'proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"',
+    );
+    expect(proxyFn).toContain('chmod 700 "$proxy_dir"');
+    expect(proxyFn).toContain(
+      'proxy_script="${proxy_dir}/qwen-openai-proxy.js"',
+    );
+    expect(proxyFn).toContain(
+      'port_file="${proxy_dir}/qwen-openai-proxy.port"',
+    );
+    expect(proxyFn).not.toContain('${RUNNER_TEMP:-/tmp}/qwen-openai-proxy');
+    expect(proxyFn).toContain('rm -rf "${OPENAI_PROXY_DIR:-}"');
+
+    // Execute the exact prepare.log preservation block against both a regular
+    // log and a symlink pointing at a secret canary: only the regular file survives.
+    const keepMatch = runStep.match(
+      /(prepare_keep_dir="\$\(mktemp -d \/tmp\/qwen-prepare-keep\.XXXXXX\)"[\s\S]*?rm -rf "\$prepare_keep_dir")/,
+    );
+    expect(keepMatch).not.toBeNull();
+    const keepSnippet = keepMatch[1].replace(/^ {10}/gm, '');
+
+    const base = mkdtempSync(join(tmpdir(), 'verify-prepare-keep-'));
+    try {
+      const secretFile = join(base, 'host-secret.txt');
+      writeFileSync(secretFile, 'TOP_SECRET_CANARY');
+
+      // Case 1: planted leaf symlink must NOT be dereferenced into the surviving prepare.log.
+      const rtSym = join(base, 'rt-sym');
+      mkdirSync(join(rtSym, 'verify-results'), { recursive: true });
+      symlinkSync(secretFile, join(rtSym, 'verify-results', 'prepare.log'));
+      const symRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtSym },
+          encoding: 'utf8',
+        },
+      );
+      expect(symRes.status, symRes.stderr).toBe(0);
+      expect(existsSync(join(rtSym, 'verify-results', 'prepare.log'))).toBe(
+        false,
+      );
+
+      // Case 1b (#A4): planted symlink at parent dir $RUNNER_TEMP/verify-results
+      // pointing to a directory with a regular prepare.log must NOT survive either.
+      const secretDir = join(base, 'secret-dir');
+      mkdirSync(secretDir, { recursive: true });
+      writeFileSync(join(secretDir, 'prepare.log'), 'SECRET_DIR_CANARY');
+      const rtParentSym = join(base, 'rt-parent-sym');
+      mkdirSync(rtParentSym, { recursive: true });
+      symlinkSync(secretDir, join(rtParentSym, 'verify-results'));
+      const parentSymRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtParentSym },
+          encoding: 'utf8',
+        },
+      );
+      expect(parentSymRes.status, parentSymRes.stderr).toBe(0);
+      expect(
+        existsSync(join(rtParentSym, 'verify-results', 'prepare.log')),
+      ).toBe(false);
+      // And rm -rf must NOT delete through the symlink into secretDir.
+      expect(readFileSync(join(secretDir, 'prepare.log'), 'utf8')).toBe(
+        'SECRET_DIR_CANARY',
+      );
+
+      // Case 2: real regular prepare.log survives the verify-results re-flush.
+      const rtReg = join(base, 'rt-reg');
+      mkdirSync(join(rtReg, 'verify-results'), { recursive: true });
+      writeFileSync(
+        join(rtReg, 'verify-results', 'prepare.log'),
+        'genuine build log\n',
+      );
+      const regRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtReg },
+          encoding: 'utf8',
+        },
+      );
+      expect(regRes.status, regRes.stderr).toBe(0);
+      expect(
+        readFileSync(join(rtReg, 'verify-results', 'prepare.log'), 'utf8'),
+      ).toBe('genuine build log\n');
+
+      // Case 3 (N1 / M12): early EXIT trap in start_openai_proxy prologue removes
+      // OPENAI_PROXY_DIR when setup fails before the second trap is registered.
+      const prologueMatch = proxyFn.match(
+        /(proxy_dir="\$\(mktemp -d \/tmp\/qwen-openai-proxy\.XXXXXX\)"[\s\S]*?proxy_script="\$\{proxy_dir\}\/qwen-openai-proxy\.js")/,
+      );
+      expect(prologueMatch).not.toBeNull();
+      const prologueSnippet = [
+        prologueMatch[1].replace(/^ {12}/gm, ''),
+        'printf "%s\\n" "$OPENAI_PROXY_DIR"',
+        'exit 42',
+      ].join('\n');
+      const earlyFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', prologueSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(earlyFailRes.status).toBe(42);
+      const createdProxyDir = earlyFailRes.stdout.trim();
+      expect(createdProxyDir).toMatch(/^\/tmp\/qwen-openai-proxy\./);
+      expect(existsSync(createdProxyDir)).toBe(false);
+
+      // Case 4 (N2): prepare_keep_dir EXIT trap removes the staging dir on mid-block failure.
+      const keepPrologueMatch = runStep.match(
+        /(prepare_keep_dir="\$\(mktemp -d \/tmp\/qwen-prepare-keep\.XXXXXX\)"[\s\S]*?chmod 700 "\$prepare_keep_dir")/,
+      );
+      expect(keepPrologueMatch).not.toBeNull();
+      const keepFailSnippet = [
+        keepPrologueMatch[1].replace(/^ {10}/gm, ''),
+        'printf "%s\\n" "$prepare_keep_dir"',
+        'exit 43',
+      ].join('\n');
+      const keepFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepFailSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(keepFailRes.status).toBe(43);
+      const createdKeepDir = keepFailRes.stdout.trim();
+      expect(createdKeepDir).toMatch(/^\/tmp\/qwen-prepare-keep\./);
+      expect(existsSync(createdKeepDir)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
