@@ -166,19 +166,33 @@ public class JdbcHarnessPlacementStore
     @Transactional
     public long recordDemand(String tenant, String session) {
         var rows = jdbc.query("SELECT harness_claim_requested_at FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                        + " WHERE tenant_id = ? AND session_id = ?",
                 (row, index) -> row.getObject(1, Long.class), tenant, session);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");
         }
         Long requestedAt = rows.getFirst();
         long now = now(jdbc);
-        if (requestedAt == null) {
+        if (requestedAt != null) {
+            return Math.max(0, now - requestedAt);
+        }
+        if (jdbc.update("UPDATE ma_session SET harness_claim_requested_at = ? WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NULL", now, tenant, session) == 1) {
+            return 0;
+        }
+        var locked = jdbc.query("SELECT harness_claim_requested_at FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                (row, index) -> row.getObject(1, Long.class), tenant, session);
+        if (locked.isEmpty()) {
+            throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");
+        }
+        Long current = locked.getFirst();
+        if (current == null) {
             jdbc.update("UPDATE ma_session SET harness_claim_requested_at = ? WHERE tenant_id = ? AND session_id = ?",
                     now, tenant, session);
             return 0;
         }
-        return Math.max(0, now - requestedAt);
+        return Math.max(0, now - current);
     }
 
     public Long unclaimedDemandAgeMillis(String tenant, String session) {

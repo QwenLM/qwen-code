@@ -146,7 +146,7 @@ final class AgentLifecycleOperations {
         String namespace = "UNARCHIVE_WORKSPACE_SESSION";
         // Replay first, like every other mutation path: a recorded success
         // must not 404 after a later delete.
-        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, true);
+        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, false);
         if (existing.isPresent()) {
             if (!existing.get().requestDigest().equals(requestDigest) || !existing.get().sessionId().equals(sessionId)) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
@@ -165,7 +165,7 @@ final class AgentLifecycleOperations {
                         || !List.of("CLOSED", "ARCHIVED").contains(session.status()))) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         AgentSessionPolicies.requireSessionStatus(session.status(), "ARCHIVED");
         sessionPolicies.requireNoOpenOperation(tenantId, sessionId);
         if (!sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId)) {
@@ -417,7 +417,7 @@ final class AgentLifecycleOperations {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
-            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+            WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         }
         if (kind == OperationKind.DELETE && List.of("CLOSED", "ARCHIVED").contains(session.status())) {
             protocolVersion = 0;
