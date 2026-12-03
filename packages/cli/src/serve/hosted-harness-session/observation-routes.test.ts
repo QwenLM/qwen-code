@@ -208,6 +208,7 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
     expect(await firstFrame(server, id - 1)).toBe(
       `id: ${id}\nevent: managed_journal_event\ndata: ${JSON.stringify(record)}`,
     );
+    expect(range).not.toHaveBeenCalled();
   } finally {
     server.closeAllConnections();
     await server[Symbol.asyncDispose]();
@@ -237,6 +238,7 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
   expect(replay.afterSequence).toBe(start + 1);
   expect(replay.events[0]).toMatchObject(chunk('world'));
   expect(replay.events.at(-1)).toEqual(record);
+  expect(range).not.toHaveBeenCalled();
   // The index must remember the first delta, not the latest: a continuation
   // after the first chunk still proves the message streamed before a commit.
   const handoffId = randomUUID();

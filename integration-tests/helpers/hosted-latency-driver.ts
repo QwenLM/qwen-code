@@ -304,6 +304,7 @@ try {
     ];
     const timer = setTimeout(() => streamAbort.abort(), 60_000);
     const preambleFrames: string[] = [];
+    let afterPreamble = '';
     try {
       started = performance.now();
       await json(
@@ -347,6 +348,16 @@ try {
               `the tool round must stream its preamble first, observed ${JSON.stringify(text)}`,
             );
             preambleFrames.push(text);
+          } else if (sample.scenario === 'tool') {
+            // Keep observing after the two-delta preamble: a projection that
+            // also emits the committed message would restart it. The round-2
+            // answer arrives on the same promptId, so only text that remains a
+            // prefix of the preamble is a re-delivery.
+            afterPreamble += text;
+            assert(
+              !HOSTED_TOOL_PREAMBLE.startsWith(afterPreamble),
+              `the tool round preamble must be projected exactly once, observed a re-delivery ${JSON.stringify(afterPreamble)}`,
+            );
           }
         }
         if (envelope.type === 'turn_complete') {

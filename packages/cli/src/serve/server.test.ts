@@ -25,7 +25,6 @@ import { updateModelContextWindow } from './model-configuration.js';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { MockInstance } from 'vitest';
 import {
   describe,
   it,
@@ -583,41 +582,60 @@ async function stopCreatedApps() {
 // Observe real sweepers through the ordinary afterEach, so teardown failures
 // name the route fixture that left a repeating timer behind. The guard is
 // installed by every direct-app fixture, not only by tests that ask for it.
-let fixtureIntervalSpies:
-  | { scheduled: MockInstance; cleared: MockInstance }
+// Plain wrappers rather than vi spies keep the observation alive across a
+// nested afterEach that restores mocks before this module-level hook runs.
+let fixtureIntervalObserver:
+  | {
+      scheduled: Map<NodeJS.Timeout, number | undefined>;
+      cleared: Set<NodeJS.Timeout>;
+      restore: () => void;
+    }
   | undefined;
 function expectFixtureIntervalsReleased() {
-  if (fixtureIntervalSpies) return;
-  // A test that spied the timer API owns interval observation; wrapping its
-  // spy would hide the calls it asserts on.
+  if (fixtureIntervalObserver) return;
+  // A test that mocked the timer API owns interval observation; wrapping its
+  // mock would hide the calls it asserts on.
   if (vi.isMockFunction(globalThis.setInterval)) return;
-  fixtureIntervalSpies = {
-    scheduled: vi.spyOn(globalThis, 'setInterval'),
-    cleared: vi.spyOn(globalThis, 'clearInterval'),
+  const scheduled = new Map<NodeJS.Timeout, number | undefined>();
+  const cleared = new Set<NodeJS.Timeout>();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((
+    ...args: Parameters<typeof originalSetInterval>
+  ) => {
+    const handle = originalSetInterval(...args);
+    scheduled.set(handle, args[1]);
+    return handle;
+  }) as typeof originalSetInterval;
+  globalThis.clearInterval = ((
+    handle?: Parameters<typeof originalClearInterval>[0],
+  ) => {
+    cleared.add(handle as NodeJS.Timeout);
+    return originalClearInterval(handle);
+  }) as typeof originalClearInterval;
+  fixtureIntervalObserver = {
+    scheduled,
+    cleared,
+    restore: () => {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+    },
   };
 }
 function assertFixtureIntervalsReleased() {
-  const spies = fixtureIntervalSpies;
-  fixtureIntervalSpies = undefined;
-  if (!spies) return;
+  const observer = fixtureIntervalObserver;
+  fixtureIntervalObserver = undefined;
+  if (!observer) return;
   try {
-    const released = new Set(
-      spies.cleared.mock.calls.map(([handle]) => handle),
+    const leaked = [...observer.scheduled.keys()].filter(
+      (handle) => !observer.cleared.has(handle),
     );
-    const calls = spies.scheduled.mock.calls;
-    const leaked = spies.scheduled.mock.results
-      .map((result, index) => ({ result, index }))
-      .filter(
-        ({ result }) => result.type === 'return' && !released.has(result.value),
-      )
-      .map(({ index }) => ({ delay: calls[index]?.[1], args: calls[index] }));
     expect(
-      leaked.map((entry) => `${String(entry.delay)}ms`).join(', '),
+      leaked.map((handle) => `${observer.scheduled.get(handle)}ms`).join(', '),
       'intervals surviving app teardown',
     ).toBe('');
   } finally {
-    spies.scheduled.mockRestore();
-    spies.cleared.mockRestore();
+    observer.restore();
   }
 }
 
@@ -54591,6 +54609,22 @@ describe('Deferred #17502 review pins (issue #17554, follow-up 4)', () => {
       { timeout: 5_000 },
     );
   }, 15_000);
+
+  it('reports an interval that survives a nested restore hook', () => {
+    createServeApp(baseOpts);
+    // This describe's afterEach restores mocks before the module-level guard
+    // runs. Simulate that ordering: the guard must observe timers through its
+    // own wrappers, not through restored spy history. The interval is real
+    // because fake timers would install a mock the guard deliberately skips;
+    // it is cleared immediately and never awaited.
+    vi.restoreAllMocks();
+    const leaked = setInterval(() => {}, 60_000);
+    try {
+      expect(() => assertFixtureIntervalsReleased()).toThrow('60000ms');
+    } finally {
+      clearInterval(leaked);
+    }
+  });
 });
 
 it('auto-records prompt, mid-turn-message, and shell inputs into workspace input history', async () => {

@@ -137,6 +137,28 @@ describe('Hosted latency baseline gate', () => {
       },
     ],
     [
+      'tool preamble frames include an empty frame',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [HOSTED_TOOL_PREAMBLE, ''];
+      },
+    ],
+    [
+      'tool preamble split into three frames',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [
+          'Preparing ',
+          'the Workspace ',
+          'file.',
+        ];
+      },
+    ],
+    [
+      'no-tool sample carries tool preamble frames',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[0].toolPreambleFrames = ['unexpected'];
+      },
+    ],
+    [
       'nonfinite time',
       (r: HostedLatencyMeasurement) => {
         r.samples[0].turnCompleteMs = NaN;

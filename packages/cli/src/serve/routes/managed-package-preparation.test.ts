@@ -131,10 +131,19 @@ it('answers the declared draining status for archives requested after shutdown',
 });
 
 it('does not wait for an undrained archive download on shutdown', async () => {
-  const bytes = Buffer.alloc(4 * 1024 * 1024, 0x61);
+  // A paused client must keep the archive unread. The body has to exceed the
+  // loopback socket buffers: a small archive drains on its own before the
+  // shutdown signal can abort it, and the test would pass without the signal.
+  const archiveSize = 64 * 1024 * 1024;
   prepare.mockImplementationOnce(async (_source, options) => {
     directories.push(options.destination);
-    await fs.writeFile(path.join(options.destination, 'package.tar.gz'), bytes);
+    const archive = path.join(options.destination, 'package.tar.gz');
+    const handle = await fs.open(archive, 'w');
+    try {
+      await handle.truncate(archiveSize);
+    } finally {
+      await handle.close();
+    }
     return {
       packageDigest: 'c'.repeat(64),
       manifest: {},
@@ -147,8 +156,13 @@ it('does not wait for an undrained archive download on shutdown', async () => {
   const download = http.get(base + archiveUrl);
   const [incoming] = await once(download, 'response');
   incoming.pause();
+  const closed = deferred();
+  incoming.once('close', closed.resolve);
   try {
     await stopPreparation();
+    await closed.promise;
+    // The pipeline must have been aborted, not left to drain the whole file.
+    expect(incoming.complete).toBe(false);
   } finally {
     download.destroy();
     incoming.destroy();
