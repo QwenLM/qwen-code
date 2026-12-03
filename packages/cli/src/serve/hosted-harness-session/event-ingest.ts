@@ -44,10 +44,6 @@ export function startHostedEventIngest(options: {
   const stores = session.stores!;
   const authority = session.managed.authority;
   let cursor = options.afterSequence;
-  // The deltas already streamed through `seededThrough`, as the events
-  // route keeps them, so a committed message never projects a second chunk.
-  let streamedDeltaIds = new Set<string>();
-  let seededThrough = -1;
   let renewAfterMs = DEFAULT_RENEW_AFTER_MS;
   let lastSentAt = 0;
   let notReadySince: number | undefined;
@@ -65,19 +61,15 @@ export function startHostedEventIngest(options: {
   const stop = (): void => finish();
 
   const batch = async (): Promise<{ events: unknown[]; through: number }> => {
-    if (seededThrough !== cursor) {
-      streamedDeltaIds = authority.streamedDeltaMessageIds(cursor);
-    }
     const events: unknown[] = [];
     let through = cursor;
     for (const event of await authority.readCommittedEvents({
       afterSequence: cursor,
       limit: MAX_EVENTS,
     })) {
-      events.push(await eventEnvelope(session, event, streamedDeltaIds));
+      events.push(await eventEnvelope(session, event));
       through = event.sequence;
     }
-    seededThrough = through;
     return { events, through };
   };
 
