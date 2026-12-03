@@ -150,14 +150,21 @@ while a route behind the gate answered 401 on both.
 
 #### Link grants
 
-`qwen daemon link grant <label> [--workspace <path-or-id>]...` creates a
+`qwen daemon link grant <label> [--port <port>] [--workspace <path-or-id>]...` creates a
 256-bit secret from a cryptographically secure random source and prints it
-once, alone on standard output, so a script can capture it. It stores only the
-secret's SHA-256 hash with the label and the optional workspace list in
-`~/.qwen/daemon-link-grants.json` (mode 0600). The
-coordinator stores Agent Host secrets the same way, by hash only. Revoking a
-grant refuses its next request and ends its open streams. Their turns keep
-running.
+once, alone on standard output, so a script can capture it. The command needs
+a local daemon discovery record. Pass `--port` to choose one when multiple
+daemons are registered. `list` and `revoke` select the daemon the same way.
+
+The store saves the secret as a SHA-256 hash alongside the label and optional
+workspace list (mode 0600). It lives under `daemon/link-grants/` in the
+selected daemon's runtime directory and is keyed by its primary listener and
+primary workspace. Use the same runtime directory as the daemon. Reissue any
+grant from the earlier shared file to select its intended daemon. Workspace
+paths are made canonical when issued. Omit `--workspace` to grant all trusted
+workspaces, or supply a non-empty selector each time it is used. Revoking a
+grant refuses new requests and pending prompts that have yet to be dispatched.
+It also ends open streams while already dispatched turns keep running.
 
 #### Routes
 

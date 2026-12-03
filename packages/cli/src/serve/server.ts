@@ -431,7 +431,10 @@ import {
   registerDaemonLinkRoutes,
   type DaemonLinkWorkspaces,
 } from './routes/daemon-link.js';
-import { createDaemonLinkGrantAuthenticator } from './daemon-link-grants.js';
+import {
+  createDaemonLinkGrantAuthenticator,
+  daemonLinkGrantsPath,
+} from './daemon-link-grants.js';
 import {
   registerAgentHostRelayRoutes,
   relayBaseUrl,
@@ -2740,7 +2743,13 @@ export function createServeApp(
   // routes accept only a link grant this daemon's operator issued.
   if (deps.subSessionWorkspaces) {
     registerDaemonLinkRoutes(app, {
-      authenticator: createDaemonLinkGrantAuthenticator(),
+      authenticator: createDaemonLinkGrantAuthenticator(() =>
+        daemonLinkGrantsPath({
+          port: getPort(),
+          hostname: opts.hostname,
+          primaryWorkspace: boundWorkspace,
+        }),
+      ),
       workspaces: deps.subSessionWorkspaces,
       workspaceRegistry,
       ...(rateLimiter ? { rateLimiter } : {}),

@@ -60,6 +60,7 @@ const LAUNCH_REFUSAL_STATUS = {
   too_many: 429,
   parent_not_persisted: 503,
   approval_mode_incompatible: 400,
+  unauthorized: 401,
 } as const;
 
 // eslint-disable-next-line no-control-regex
@@ -195,12 +196,13 @@ export function registerDaemonLinkRoutes(
   };
 
   /** Whether the grant reaches a workspace; a grant without a list reaches all. */
-  const reaches = (grant: DaemonLinkGrant, workspaceId: string) =>
+  const reaches = (
+    grant: DaemonLinkGrant,
+    workspace: SubSessionTargetWorkspace,
+  ) =>
     grant.workspaces === undefined ||
-    grant.workspaces.some((entry) => {
-      const listed = deps.workspaces.resolve(entry);
-      return listed.kind === 'found' && listed.workspaceId === workspaceId;
-    });
+    grant.workspaces.includes(workspace.workspaceId) ||
+    grant.workspaces.includes(workspace.workspaceCwd);
 
   const objectBody = (req: Request) => {
     const body: unknown = req.body;
@@ -238,7 +240,7 @@ export function registerDaemonLinkRoutes(
   const admit = (res: Response, grant: DaemonLinkGrant, selector: string) => {
     const usable = deps.workspaces
       .listTargets()
-      .filter((target) => reaches(grant, target.workspaceId));
+      .filter((target) => reaches(grant, target));
     if (deps.isDaemonDraining?.()) {
       refuse(res, 503, 'draining', 'This daemon is shutting down.');
       return undefined;
@@ -247,7 +249,7 @@ export function registerDaemonLinkRoutes(
     const inScope =
       grant.workspaces === undefined ||
       (resolution.kind === 'found'
-        ? reaches(grant, resolution.workspaceId)
+        ? reaches(grant, resolution)
         : grant.workspaces.includes(selector));
     if (!inScope) {
       refuse(
@@ -450,8 +452,17 @@ export function registerDaemonLinkRoutes(
       const caller = {
         approvalMode: launch.approvalMode,
         assertCurrent() {
-          if (revoked || streamClosed) {
+          if (streamClosed) {
             throw new Error('The launch stream closed before dispatch.');
+          }
+          const live = revoked
+            ? undefined
+            : deps.authenticator.currentGrant(grant);
+          if (!live || !reaches(live, target)) {
+            throw new SubSessionLaunchRefusal(
+              'unauthorized',
+              'A valid daemon link grant for this workspace is required.',
+            );
           }
           target.assertCurrent();
         },
@@ -540,7 +551,12 @@ export function registerDaemonLinkRoutes(
           const message =
             error instanceof Error ? error.message : String(error);
           if (accepted) {
-            fail('launch_failed', message, true);
+            const code =
+              error instanceof SubSessionLaunchRefusal &&
+              error.code === 'unauthorized'
+                ? 'revoked'
+                : 'launch_failed';
+            fail(code, message, code !== 'revoked');
             return;
           }
           releaseStream();

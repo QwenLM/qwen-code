@@ -4114,7 +4114,7 @@ describe('launches from another daemon', () => {
         report,
       };
     };
-    return { fake, launch };
+    return { fake, launch, launcher };
   };
 
   it('records the link marker as the parent and counts every caller of one grant together', async () => {
@@ -4163,6 +4163,33 @@ describe('launches from another daemon', () => {
     expect(fake.prompts).toEqual([]);
     expect(fake.closes).toEqual(['sub-1']);
   });
+
+  it.each(['sent', 'first-turn'] as const)(
+    'rolls back an undispatched %s launch if the grant check fails',
+    async (completion) => {
+      let current = true;
+      const { fake, launcher } = target({
+        beforePromptDispatch: () => {
+          current = false;
+        },
+      });
+      const { info, caller } = linkCaller('a');
+      caller.assertCurrent = () => {
+        if (!current) {
+          throw new SubSessionLaunchRefusal(
+            'unauthorized',
+            'Grant is no longer current.',
+          );
+        }
+      };
+
+      await expect(
+        launcher.launchForRemoteCaller({ ...info, completion }, caller),
+      ).rejects.toMatchObject({ code: 'unauthorized' });
+      expect(fake.prompts).toEqual([]);
+      expect(fake.closes).toEqual(['sub-1']);
+    },
+  );
 
   it('refuses an approval mode it cannot combine with its own, with a code', async () => {
     const { fake, launch } = target({ defaultMode: 'auto' });

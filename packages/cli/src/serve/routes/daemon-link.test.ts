@@ -76,7 +76,10 @@ function setup(
   };
   const app = express();
   registerDaemonLinkRoutes(app, {
-    authenticator: { authenticate },
+    authenticator: {
+      authenticate,
+      currentGrant: () => (revoked ? undefined : held),
+    },
     workspaces: { resolve, listTargets: () => [WS_A, WS_B] },
     workspaceRegistry: {
       getByWorkspaceId: () =>
@@ -432,6 +435,22 @@ describe('POST /daemon-link/sub-sessions', () => {
         mayHaveStarted: true,
       },
     });
+  });
+
+  it('refuses dispatch if the grant is no longer current', async () => {
+    const dispatch = vi.fn();
+    const ctx = setup({
+      launch: async (_info, caller) => {
+        ctx.revoke();
+        caller.assertCurrent();
+        dispatch();
+        return { sessionId: 'child-1' };
+      },
+    });
+    const res = await ctx.launch(launchBody({ completion: 'sent' }));
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe('unauthorized');
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('ends an open stream when the grant is revoked, without stopping the turn', async () => {

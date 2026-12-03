@@ -82,7 +82,9 @@ B 的这两条路由和 Agent Host 的传输路由一样，挂在 bearer 鉴权�
 
 #### 关联授权
 
-`qwen daemon link grant <label> [--workspace <path-or-id>]...` 用密码学安全的随机源生成一个 256 位密钥，只打印一次，而且标准输出上只有这个密钥，方便脚本直接取用。它只把密钥的 SHA-256 哈希连同标签和可选的 workspace 列表存进 `~/.qwen/daemon-link-grants.json`（权限 0600）。协调端存 Agent Host 密钥也是同样的做法，只存哈希。撤销后，这个授权的下一个请求就会被拒绝，它已经打开的流也会结束，但其中的轮次继续运行。
+`qwen daemon link grant <label> [--port <port>] [--workspace <path-or-id>]...` 用密码学安全的随机源生成一个 256 位密钥，只打印一次，而且标准输出上只有这个密钥，方便脚本直接取用。命令需要本地 daemon 发现记录。同时注册多个 daemon 时，用 `--port` 选择目标。`list` 和 `revoke` 用同样的方式选 daemon。
+
+授权文件以 SHA-256 哈希保存密钥，并记录标签和可选的 workspace 列表，文件权限为 0600。它位于所选 daemon 运行目录下的 `daemon/link-grants/`，按主监听地址、端口和主 workspace 分开存放。运行命令时使用与 daemon 一致的运行目录。旧共享文件里的授权需要重新签发，以选定目标 daemon。签发时会把 workspace 路径解析成实际路径。省略 `--workspace` 才会授权所有受信 workspace，每次传入该选项都必须给出非空的 selector。撤销后会拒绝新请求和仍未派发的 prompt，也会结束已打开的流。已经派发的轮次继续运行。
 
 #### 路由
 

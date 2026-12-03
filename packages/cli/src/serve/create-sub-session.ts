@@ -302,6 +302,7 @@ export class SubSessionLaunchRefusal extends Error {
     readonly code:
       | 'too_many'
       | 'parent_not_persisted'
+      | 'unauthorized'
       | 'approval_mode_incompatible',
     message: string,
   ) {
@@ -2196,11 +2197,13 @@ export function createSubSessionLauncher(
       try {
         const turnError: Promise<never> = turn.then(
           () => new Promise<never>(() => {}), // never resolves on success
-          (err) =>
+          (err: unknown) =>
             Promise.reject(
-              new Error(
-                `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-              ),
+              err instanceof SubSessionLaunchRefusal
+                ? err
+                : new Error(
+                    `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+                  ),
             ),
         );
         const firstTurn = awaitFirstTurn(
