@@ -45,6 +45,8 @@ import {
   type HostTurnAssignment,
   type HostTurnEventBatch,
   type HostTurnResult,
+  type RemoteSessionTarget,
+  type RemoteSessionTargetKind,
   type SessionAgentPermissionPrompt,
   type SessionAgentProgram,
   type SessionAgentStep,
@@ -349,16 +351,78 @@ function readPermissionPrompt(
   };
 }
 
+const REMOTE_SESSION_TARGET_KINDS = new Set<RemoteSessionTargetKind>([
+  'qwen-session',
+  'qwen-agent-session',
+  'adapter-session',
+]);
+
+function readRemoteTarget(
+  value: unknown,
+  expectedNativeSessionId?: string,
+): RemoteSessionTarget | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const {
+    version,
+    kind,
+    ownerId,
+    workspaceId,
+    program,
+    nativeSessionId,
+    workspaceGeneration,
+  } = value as Record<string, unknown>;
+  if (
+    version !== 1 ||
+    typeof kind !== 'string' ||
+    !REMOTE_SESSION_TARGET_KINDS.has(kind as RemoteSessionTargetKind) ||
+    !isId(workspaceId) ||
+    !isId(program) ||
+    !isId(nativeSessionId) ||
+    !isId(workspaceGeneration) ||
+    (ownerId !== undefined && !isId(ownerId)) ||
+    (expectedNativeSessionId !== undefined &&
+      nativeSessionId !== expectedNativeSessionId)
+  ) {
+    return undefined;
+  }
+  return {
+    version: 1,
+    kind: kind as RemoteSessionTargetKind,
+    ...(ownerId !== undefined ? { ownerId } : {}),
+    workspaceId,
+    program,
+    nativeSessionId,
+    workspaceGeneration,
+  };
+}
+
 /** One adapter event from a Host, validated field by field. */
 export function readHostEvent(value: unknown): AgentAdapterEvent | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { type, text, nativeSessionId, step, prompt, requestId, totalTokens } =
-    value as Record<string, unknown>;
+  const {
+    type,
+    text,
+    nativeSessionId,
+    remoteTarget,
+    step,
+    prompt,
+    requestId,
+    totalTokens,
+  } = value as Record<string, unknown>;
   switch (type) {
-    case 'native_session':
-      return isId(nativeSessionId)
-        ? { type: 'native_session', nativeSessionId }
-        : undefined;
+    case 'native_session': {
+      if (!isId(nativeSessionId)) return undefined;
+      if (remoteTarget !== undefined) {
+        const parsedTarget = readRemoteTarget(remoteTarget, nativeSessionId);
+        if (!parsedTarget) return undefined;
+        return {
+          type: 'native_session',
+          nativeSessionId,
+          remoteTarget: parsedTarget,
+        };
+      }
+      return { type: 'native_session', nativeSessionId };
+    }
     case 'text_delta':
       return boundedString(text, MAX_EVENT_TEXT)
         ? { type: 'text_delta', text }
@@ -437,14 +501,23 @@ export function readHostTurnResult(
     outputText,
     error,
     nativeSessionId,
+    remoteTarget,
     resumeRejected,
     totalTokens,
   } = result as Record<string, unknown>;
+  const parsedRemoteTarget =
+    remoteTarget !== undefined
+      ? readRemoteTarget(
+          remoteTarget,
+          typeof nativeSessionId === 'string' ? nativeSessionId : undefined,
+        )
+      : undefined;
   if (
     (status !== 'completed' && status !== 'failed' && status !== 'cancelled') ||
     !boundedString(outputText, MAX_OUTPUT_TEXT) ||
     (error !== undefined && typeof error !== 'string') ||
     (nativeSessionId !== undefined && !isId(nativeSessionId)) ||
+    (remoteTarget !== undefined && !parsedRemoteTarget) ||
     (resumeRejected !== undefined && typeof resumeRejected !== 'boolean') ||
     (totalTokens !== undefined && !isTokenCount(totalTokens))
   ) {
@@ -457,6 +530,9 @@ export function readHostTurnResult(
       ? { error: error.slice(0, MAX_ERROR_TEXT) }
       : {}),
     ...(nativeSessionId !== undefined ? { nativeSessionId } : {}),
+    ...(parsedRemoteTarget !== undefined
+      ? { remoteTarget: parsedRemoteTarget }
+      : {}),
     ...(resumeRejected !== undefined ? { resumeRejected } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
   };

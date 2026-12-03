@@ -29,6 +29,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_source_metadata: [],
   session_side_task: ['tasks'],
   session_sub_session_send: [],
+  remote_session_access: [],
   session_prompt: [],
   turn_skill_file_snapshot: [],
   turn_skill_session_effects_check: [],

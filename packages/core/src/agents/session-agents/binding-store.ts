@@ -459,6 +459,41 @@ export async function findSessionAgentBinding(
 }
 
 /**
+ * Whether this workspace has a stored Qwen agent-session ownership record
+ * (live or completed) pointing at `nativeSessionId`. Used by the read-only
+ * remote-session projection so hidden Host sessions are authorized from
+ * stored ownership rather than a bare session catalog hit.
+ */
+export async function hasStoredQwenAgentSessionOwnership(
+  projectRoot: string,
+  nativeSessionId: string | undefined,
+): Promise<boolean> {
+  if (!nativeSessionId) return false;
+  const ids = (await listSessionAgentsSessionIds(projectRoot)).slice(
+    0,
+    MAX_BINDING_SCAN_FILES,
+  );
+  for (const chatSessionId of ids) {
+    let file: SessionAgentsFile | undefined;
+    try {
+      file = await readFileUnlocked(projectRoot, chatSessionId);
+    } catch {
+      continue;
+    }
+    if (!file) continue;
+    for (const binding of Object.values(file.bindings)) {
+      if (
+        binding.nativeSessionId === nativeSessionId &&
+        (binding.program === undefined || binding.program === 'qwen')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Whether an agent's native session (and with it the read cursor) can be
  * reused for a turn on `runtimeId` with `program`. A native session lives on
  * one runtime and belongs to one program; anywhere else the agent starts a

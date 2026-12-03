@@ -37,6 +37,7 @@ import {
   type HostTurnAssignment,
   type HostTurnEventBatch,
   type HostTurnResult,
+  type RemoteSessionTarget,
   type SessionAgentPermissionPrompt,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -113,6 +114,10 @@ export interface AgentHostConnectionOptions {
   serverUrl: string;
   workspaceId: string;
   workspaceCwd: string;
+  /** Host daemon's own workspace id, for advertising direct remote-session targets. */
+  localWorkspaceId?: string;
+  /** Host daemon's current runtime generation UUID for this workspace. */
+  localWorkspaceGeneration?: string;
   enrollmentToken?: string;
   allowHttp?: boolean;
   name?: string;
@@ -1578,6 +1583,28 @@ async function connectAgentHost(
         agentId: assignment.agent.agentId,
         ...(qwenSessionSend ? { sessionSend: qwenSessionSend } : {}),
       });
+      const buildRemoteTarget = (
+        resolvedNativeSessionId: string | undefined,
+      ): RemoteSessionTarget | undefined => {
+        if (
+          !resolvedNativeSessionId ||
+          !options.localWorkspaceId ||
+          !options.localWorkspaceGeneration
+        ) {
+          return undefined;
+        }
+        return {
+          version: 1,
+          kind:
+            assignment.program === 'qwen'
+              ? 'qwen-agent-session'
+              : 'adapter-session',
+          workspaceId: options.localWorkspaceId,
+          program: assignment.program,
+          nativeSessionId: resolvedNativeSessionId,
+          workspaceGeneration: options.localWorkspaceGeneration,
+        };
+      };
       result = await adapter.runTurn({
         prompt: assignment.prompt,
         ...(assignment.freshPrompt !== undefined
@@ -1591,9 +1618,22 @@ async function connectAgentHost(
         cwd: options.workspaceCwd,
         ...(sessionSendServer ? { sessionSendServer } : {}),
         signal: turn.controller.signal,
-        onEvent: (event) => pushEvent(turn, event),
+        onEvent: (event) => {
+          if (event.type === 'native_session' && !event.remoteTarget) {
+            const remoteTarget = buildRemoteTarget(event.nativeSessionId);
+            pushEvent(turn, remoteTarget ? { ...event, remoteTarget } : event);
+            return;
+          }
+          pushEvent(turn, event);
+        },
         awaitPermission: (prompt) => awaitPermission(turn, prompt),
       });
+      if (result.nativeSessionId && !result.remoteTarget) {
+        const remoteTarget = buildRemoteTarget(result.nativeSessionId);
+        if (remoteTarget) {
+          result = { ...result, remoteTarget };
+        }
+      }
     } catch (error) {
       result = {
         status: turn.controller.signal.aborted ? 'cancelled' : 'failed',

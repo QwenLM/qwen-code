@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
+
+const mockGetHostClient = vi.fn();
+const mockReadRemoteConnections = vi.fn<() => string[]>(() => []);
+const mockReadWorkspaceHosts = vi.fn<() => Array<{ origin: string }>>(() => []);
+const mockGetDaemonToken = vi.fn<(origin?: string) => string | undefined>(
+  () => undefined,
+);
+
+vi.mock('../config/host-fanout', () => ({
+  getHostClient: (...args: unknown[]) => mockGetHostClient(...args),
+}));
+
+vi.mock('../config/remote-connections', () => ({
+  readRemoteConnections: () => mockReadRemoteConnections(),
+}));
+
+vi.mock('../config/workspace-hosts', () => ({
+  readWorkspaceHosts: () => mockReadWorkspaceHosts(),
+}));
+
+vi.mock('../config/daemon', () => ({
+  getDaemonToken: (origin?: string) => mockGetDaemonToken(origin),
+  getAllowedDaemonOrigin: (raw: string) => {
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return undefined;
+    }
+  },
+}));
+
+import {
+  resolveRemoteSessionTarget,
+  setPreferredRemoteOrigin,
+} from './remote-session-resolver';
+
+const TARGET: RemoteSessionTarget = {
+  version: 1,
+  kind: 'qwen-agent-session',
+  workspaceId: 'ws-b',
+  program: 'qwen',
+  nativeSessionId: 'sess-123',
+  workspaceGeneration: 'gen-abc',
+};
+
+describe('resolveRemoteSessionTarget', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockGetHostClient.mockReset();
+    mockReadRemoteConnections.mockReturnValue([]);
+    mockReadWorkspaceHosts.mockReturnValue([]);
+    mockGetDaemonToken.mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('rejects adapter-session targets without issuing network requests', async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const result = await resolveRemoteSessionTarget(
+      { ...TARGET, kind: 'adapter-session', program: 'claude' },
+      {
+        activeOrigin: 'http://127.0.0.1:8080',
+        coversOrigin: () => true,
+      },
+    );
+    expect(result.status).toBe('unsupported_adapter');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports csp_blocked when a saved origin is not covered by current CSP', async () => {
+    mockReadRemoteConnections.mockReturnValue(['https://host-b.example']);
+    mockGetHostClient.mockReturnValue({
+      capabilities: async () => ({ workspaces: [] }),
+    });
+
+    const result = await resolveRemoteSessionTarget(TARGET, {
+      activeOrigin: 'http://127.0.0.1:8080',
+      coversOrigin: (origin) => origin === 'http://127.0.0.1:8080',
+    });
+    expect(result).toEqual({
+      status: 'csp_blocked',
+      origins: ['https://host-b.example'],
+    });
+  });
+
+  it('requires explicit selection when multiple saved origins match the same workspace generation', async () => {
+    mockReadRemoteConnections.mockReturnValue([
+      'http://127.0.0.1:9001',
+      'https://host-b.example',
+    ]);
+    mockGetHostClient.mockImplementation((origin: string) => ({
+      capabilities: async () => ({
+        workspaces:
+          origin === 'http://127.0.0.1:8080'
+            ? []
+            : [
+                {
+                  id: 'ws-b',
+                  cwd: '/repo',
+                  trusted: true,
+                  workspaceGeneration: 'gen-abc',
+                },
+              ],
+      }),
+    }));
+
+    const ambiguous = await resolveRemoteSessionTarget(TARGET, {
+      activeOrigin: 'http://127.0.0.1:8080',
+      coversOrigin: () => true,
+    });
+    expect(ambiguous.status).toBe('ambiguous');
+    if (ambiguous.status === 'ambiguous') {
+      expect(ambiguous.candidates.map((c) => c.origin)).toEqual([
+        'http://127.0.0.1:9001',
+        'https://host-b.example',
+      ]);
+    }
+
+    // Saving a preferred origin resolves directly using that origin's own token.
+    setPreferredRemoteOrigin(TARGET, 'https://host-b.example');
+    mockGetDaemonToken.mockImplementation((origin) =>
+      origin === 'https://host-b.example' ? 'token-b' : 'token-other',
+    );
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        target: TARGET,
+        workspaceCwd: '/repo',
+        accessMode: 'read-only',
+        live: true,
+        capabilities: {
+          readTranscript: true,
+          subscribeEvents: true,
+          answerQuestion: false,
+          approveTool: false,
+          stopTurn: false,
+          sendPrompt: false,
+        },
+      }),
+    }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const resolved = await resolveRemoteSessionTarget(TARGET, {
+      activeOrigin: 'http://127.0.0.1:8080',
+      coversOrigin: () => true,
+    });
+    expect(resolved.status).toBe('ready');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://host-b.example/workspaces/ws-b/remote-sessions/resolve',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          Authorization: 'Bearer token-b',
+        }),
+      }),
+    );
+  });
+});

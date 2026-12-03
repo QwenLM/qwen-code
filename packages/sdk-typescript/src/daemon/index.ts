@@ -792,6 +792,9 @@ export type {
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
   DaemonSessionSubSessionTaskStatus,
+  RemoteSessionAccessMode,
+  RemoteSessionCapabilities,
+  RemoteSessionResolutionResponse,
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
@@ -1021,6 +1024,8 @@ export {
 } from './session-agents.js';
 export type {
   QwenAgentMessageMeta,
+  RemoteSessionTarget,
+  RemoteSessionTargetKind,
   SessionAgentAuthor,
   SessionMessageTarget,
   SessionAgentChangedFrame,

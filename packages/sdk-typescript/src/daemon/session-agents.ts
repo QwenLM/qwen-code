@@ -89,6 +89,21 @@ export interface SessionAgentPermissionPrompt {
   }>;
 }
 
+export type RemoteSessionTargetKind =
+  | 'qwen-session'
+  | 'qwen-agent-session'
+  | 'adapter-session';
+
+export interface RemoteSessionTarget {
+  version: 1;
+  kind: RemoteSessionTargetKind;
+  ownerId?: string;
+  workspaceId: string;
+  program: string;
+  nativeSessionId: string;
+  workspaceGeneration: string;
+}
+
 /** Live run frame from `GET /workspaces/:ws/agent/session-events?sessionId=`. */
 export interface SessionAgentRunFrame {
   type: 'run';
@@ -97,6 +112,8 @@ export interface SessionAgentRunFrame {
   author: SessionAgentAuthor;
   /** Available for managed-host runs even before a Host claims the run. */
   executionMode?: 'managed-host';
+  /** Validated remote session target reported by the owning Host lease. */
+  remoteTarget?: RemoteSessionTarget;
   status: SessionAgentRunStatus;
   queuePosition?: number;
   outputText?: string;

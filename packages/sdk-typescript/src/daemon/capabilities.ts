@@ -70,6 +70,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/sub-sessions`: a person starts or follows up a
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
+  // `POST /workspaces/:workspace/remote-sessions/resolve` and read-only
+  // remote transcript/events projections for delegated sessions.
+  remote_session_access: { since: 'v1' },
   session_prompt: { since: 'v1' },
   session_turn_status: { since: 'v1' },
   // `POST /session/:id/feedback` records a per-turn satisfied/not-satisfied

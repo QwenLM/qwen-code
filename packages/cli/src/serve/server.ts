@@ -236,6 +236,7 @@ import {
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import { registerRemoteSessionRoutes } from './routes/remote-sessions.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
@@ -4497,6 +4498,11 @@ export function createServeApp(
     virtualSubagentSessions,
     resolveSubagentSessionRuntime,
     conversationRuntimeActivity,
+  });
+
+  registerRemoteSessionRoutes(app, {
+    workspaceRegistry,
+    isPrimaryWorkspaceTrusted,
   });
 
   // Official ACP Streamable HTTP transport (RFD #721) mounted at `/acp`

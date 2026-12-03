@@ -438,6 +438,8 @@ const RESTORE_WATCH_MS = 5_000;
 export interface AgentHostRestoreRuntime {
   bridge: AcpSessionBridge;
   workspaceCwd: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
   generationGuard?: WorkspaceGenerationGuard;
 }
 
@@ -505,6 +507,12 @@ export async function restoreAgentHostConnections(
             ...record,
             bridge: runtime.bridge,
             workspaceCwd: runtime.workspaceCwd,
+            ...(runtime.workspaceId
+              ? { localWorkspaceId: runtime.workspaceId }
+              : {}),
+            ...(runtime.workspaceGeneration
+              ? { localWorkspaceGeneration: runtime.workspaceGeneration }
+              : {}),
             ...(runtime.generationGuard
               ? { generationGuard: runtime.generationGuard }
               : {}),

@@ -242,6 +242,28 @@ export const QWEN_AGENT_MESSAGE_META_KEY = 'qwenAgentMessage' as const;
 
 /**
  * In-flight state is NOT in the transcript. The daemon publishes it on the
+/**
+ * Shared target identity for opening a delegated remote session directly in a
+ * side panel (Phase 1 incremental mode uses workspaceId + workspaceGeneration +
+ * nativeSessionId; durable ownerId is optional until Phase 2).
+ */
+export type RemoteSessionTargetKind =
+  | 'qwen-session'
+  | 'qwen-agent-session'
+  | 'adapter-session';
+
+export interface RemoteSessionTarget {
+  version: 1;
+  kind: RemoteSessionTargetKind;
+  ownerId?: string;
+  workspaceId: string;
+  program: string;
+  nativeSessionId: string;
+  workspaceGeneration: string;
+}
+
+/**
+ * Live run frame from the workspace agent event stream.
  * workspace agent event stream (`GET /workspaces/:ws/agent/session-events?sessionId=`) as `run`
  * frames, keyed by session. The browser renders these as live agent messages
  * at the bottom of the session and drops them once the terminal record lands.
@@ -253,6 +275,8 @@ export interface SessionAgentRunFrame {
   author: SessionAgentAuthor;
   /** Available for managed-host runs even before a Host claims the run. */
   executionMode?: 'managed-host';
+  /** Validated remote session target reported by the owning Host lease. */
+  remoteTarget?: RemoteSessionTarget;
   status: SessionAgentRunStatus;
   /** 1-based position among this agent's queued runs, when queued. */
   queuePosition?: number;
@@ -490,7 +514,11 @@ export interface SessionSquadView extends SessionSquad {
 /* ------------------------------------------------------------------------ */
 
 export type AgentAdapterEvent =
-  | { type: 'native_session'; nativeSessionId: string }
+  | {
+      type: 'native_session';
+      nativeSessionId: string;
+      remoteTarget?: RemoteSessionTarget;
+    }
   | { type: 'text_delta'; text: string }
   | { type: 'thought_delta'; text: string }
   | { type: 'step'; step: SessionAgentStep }
@@ -542,6 +570,7 @@ export interface AgentAdapterTurnResult {
   outputText: string;
   error?: string;
   nativeSessionId?: string;
+  remoteTarget?: RemoteSessionTarget;
   /** True when the requested resume was refused and a fresh session was used. */
   resumeRejected?: boolean;
   totalTokens?: number;

@@ -17,6 +17,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type { RemoteSessionTarget } from './session-agents.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -192,6 +193,8 @@ export interface DaemonWorkspaceCapability {
   removable?: boolean;
   /** Daemon-owned Live conversation runtime. */
   kind?: 'live';
+  /** Current live runtime generation UUID for direct remote-session matching. */
+  workspaceGeneration?: string;
 }
 
 export interface DaemonWorkspaceUpdate {
@@ -4275,6 +4278,30 @@ export interface DaemonSessionSubSessionTaskStatus {
    * that predate it.
    */
   waitingForInput?: boolean;
+  /**
+   * Present when this sub-session runs on another daemon. Clients must resolve
+   * it through the remote-session access flow rather than opening locally.
+   */
+  remoteTarget?: RemoteSessionTarget;
+}
+
+export type RemoteSessionAccessMode = 'interactive' | 'read-only';
+
+export interface RemoteSessionCapabilities {
+  readTranscript: boolean;
+  subscribeEvents: boolean;
+  answerQuestion: boolean;
+  approveTool: boolean;
+  stopTurn: boolean;
+  sendPrompt: boolean;
+}
+
+export interface RemoteSessionResolutionResponse {
+  target: RemoteSessionTarget;
+  workspaceCwd: string;
+  accessMode: RemoteSessionAccessMode;
+  live: boolean;
+  capabilities: RemoteSessionCapabilities;
 }
 
 /**

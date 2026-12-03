@@ -74,6 +74,7 @@ import {
   type HostTurnAssignment,
   type HostTurnEventBatch,
   type HostTurnResult,
+  type RemoteSessionTarget,
   type SessionAgentAuthor,
   type SessionAgentPermissionPrompt,
   type SessionAgentProgram,
@@ -383,6 +384,8 @@ interface LiveRun {
    */
   offeredFreshPrompt?: boolean;
   nativeSessionId?: string;
+  /** Validated remote session target reported by the authenticated Host lease. */
+  remoteTarget?: RemoteSessionTarget;
   totalTokens?: number;
   sendCount: number;
   /** Serializes `session_send` handling so records keep their order. */
@@ -557,6 +560,8 @@ interface FinishOutcome {
   outputText: string;
   error?: string;
   nativeSessionId?: string;
+  /** Validated remote session target reported by the authenticated Host lease. */
+  remoteTarget?: RemoteSessionTarget;
   totalTokens?: number;
   /** The program refused the resume and used a fresh native session. */
   resumeRejected?: boolean;
@@ -2363,6 +2368,14 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
+        if (
+          event.remoteTarget &&
+          live.remote &&
+          event.remoteTarget.program === live.remote.program &&
+          event.remoteTarget.nativeSessionId === event.nativeSessionId
+        ) {
+          live.remoteTarget = event.remoteTarget;
+        }
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(
@@ -3347,6 +3360,7 @@ export class SessionAgentOrchestrator {
       ...live.frame,
       author: this.authorOf(live),
       status: live.run.status,
+      ...(live.remoteTarget ? { remoteTarget: live.remoteTarget } : {}),
       ...(live.frame.steps ? { steps: [...live.frame.steps] } : {}),
     };
     if (position !== undefined) frame.queuePosition = position;

@@ -558,6 +558,7 @@ export interface CapabilitiesEnvelope {
     workflowsEnabled?: boolean;
     removable?: boolean;
     kind?: 'live';
+    workspaceGeneration?: string;
   }>;
   /**
    * Transport families this daemon supports. Always includes `'rest'`;

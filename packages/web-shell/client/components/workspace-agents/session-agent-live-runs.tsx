@@ -14,6 +14,7 @@ import {
 } from 'react';
 import {
   CheckIcon,
+  ExternalLinkIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   SquareIcon,
@@ -302,6 +303,7 @@ function LiveRun({
   onCancel,
   onRespond,
   onRetry,
+  onOpenRemoteSession,
 }: {
   run: SessionAgentRunFrame;
   now: number;
@@ -314,6 +316,7 @@ function LiveRun({
     optionId: string,
   ) => Promise<void>;
   onRetry?: (runId: string) => Promise<void>;
+  onOpenRemoteSession?: (run: SessionAgentRunFrame) => void;
 }) {
   const { t } = useI18n();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -351,6 +354,19 @@ function LiveRun({
       <div className={assistantStyles.author}>
         <AuthorAvatar name={run.author.name} color={run.author.color} />
         <span className={assistantStyles.authorName}>{run.author.name}</span>
+        {onOpenRemoteSession &&
+          run.remoteTarget &&
+          run.remoteTarget.kind !== 'adapter-session' && (
+            <Button
+              size="xs"
+              variant="ghost"
+              data-testid={`open-remote-session-${run.runId}`}
+              onClick={() => onOpenRemoteSession(run)}
+            >
+              <ExternalLinkIcon className="mr-1 h-3 w-3" />
+              Open session
+            </Button>
+          )}
         {!terminal && (
           <Button
             size="xs"
@@ -589,6 +605,7 @@ export function SessionAgentLiveRuns({
   onCancel,
   onRespond,
   onRetry,
+  onOpenRemoteSession,
 }: {
   runs: readonly SessionAgentRunFrame[];
   focusRequest?: { runId: string; target: RefObject<HTMLDivElement | null> };
@@ -601,6 +618,8 @@ export function SessionAgentLiveRuns({
   ) => Promise<void>;
   /** Offered on a failed run the daemon marked retryable. */
   onRetry?: (runId: string) => Promise<void>;
+  /** Offered on managed-host runs that expose a supported remote session target. */
+  onOpenRemoteSession?: (run: SessionAgentRunFrame) => void;
 }) {
   const now = useNow(runs.some((run) => run.status === 'running'));
   if (runs.length === 0) return null;
@@ -619,6 +638,7 @@ export function SessionAgentLiveRuns({
           onCancel={onCancel}
           onRespond={onRespond}
           onRetry={onRetry}
+          onOpenRemoteSession={onOpenRemoteSession}
         />
       ))}
     </div>

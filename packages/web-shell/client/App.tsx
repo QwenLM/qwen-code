@@ -1,4 +1,6 @@
 import { randomUUID } from './utils/random-uuid.js';
+import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
+import { remoteSessionTabId } from './utils/remote-session-resolver';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -2852,6 +2854,7 @@ function serializeArtifactPanelTabs(
           { id, title, kind: tab.kind, url: tab.url, viewport: tab.viewport },
         ];
       case 'source':
+      case 'remote-session':
         return [];
       case 'turn_calls':
         // Projection-local turn IDs can identify a different turn after reload.
@@ -7429,6 +7432,38 @@ export function App({
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
+      };
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(tab.id);
+      setArtifactPanelWidth((width) =>
+        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
+      );
+      setArtifactPanelOpen(true);
+    },
+    [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
+  );
+  const openRemoteSessionPanel = useCallback(
+    (
+      target: RemoteSessionTarget,
+      title: string,
+      hostRun?: {
+        sourceSessionId: string;
+        runId: string;
+        agentName: string;
+      },
+    ) => {
+      if (lockedWorkspaceCwd) {
+        pushToast('error', t('send.workspaceLocked'));
+        return;
+      }
+      const tab: ArtifactPanelTab = {
+        id: remoteSessionTabId(target),
+        kind: 'remote-session',
+        title: title || target.nativeSessionId.slice(0, 8),
+        target,
+        ...(hostRun ? { hostRun } : {}),
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -21922,6 +21957,13 @@ export function App({
       }
       switch (task.kind) {
         case 'session':
+          if (task.remoteTarget) {
+            openRemoteSessionPanel(
+              task.remoteTarget,
+              task.label || task.sessionId.slice(0, 8),
+            );
+            return;
+          }
           openSessionPanel(task);
           return;
         case 'shell':
@@ -21955,6 +21997,7 @@ export function App({
       isComposerTaskOpen,
       locateWorkflowTask,
       messages,
+      openRemoteSessionPanel,
       openSessionPanel,
       openSubagentPanelForSession,
       selectArtifactPanelTab,
@@ -26277,6 +26320,18 @@ export function App({
             onCancel={cancelSessionAgentRun}
             onRespond={respondToSessionAgentPermission}
             onRetry={retrySessionAgentRun}
+            onOpenRemoteSession={
+              lockedWorkspaceCwd
+                ? undefined
+                : (run) => {
+                    if (!run.remoteTarget) return;
+                    openRemoteSessionPanel(run.remoteTarget, run.author.name, {
+                      sourceSessionId: run.sessionId,
+                      runId: run.runId,
+                      agentName: run.author.name,
+                    });
+                  }
+            }
           />
         </>
       ) : undefined,
@@ -26284,6 +26339,8 @@ export function App({
       agentChatEntry.pendingMentions,
       cancelSessionAgentRun,
       currentRunFocus,
+      lockedWorkspaceCwd,
+      openRemoteSessionPanel,
       respondToSessionAgentPermission,
       retrySessionAgentRun,
       sessionAgentRuns.runs,
@@ -26940,9 +26997,14 @@ export function App({
     tabs: lockedWorkspaceCwd
       ? artifactPanelTabs.filter(
           (tab) =>
-            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
+            (tab.kind !== 'session' ||
+              tab.workspaceCwd === lockedWorkspaceCwd) &&
+            tab.kind !== 'remote-session',
         )
       : artifactPanelTabs,
+    liveHostRuns: sessionAgentRuns.runs,
+    onCancelHostRun: cancelSessionAgentRun,
+    onRespondHostPermission: respondToSessionAgentPermission,
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,

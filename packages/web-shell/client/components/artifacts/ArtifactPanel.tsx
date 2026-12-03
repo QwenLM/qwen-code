@@ -143,6 +143,14 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
+import type {
+  RemoteSessionTarget,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
+import {
+  RemoteSessionPanel,
+  type RemoteSessionHostRunContext,
+} from './RemoteSessionPanel';
 import { SessionPanel } from './SessionPanel';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -373,6 +381,13 @@ export type ArtifactPanelTab =
       title: string;
       sessionId: string;
       workspaceCwd: string;
+    }
+  | {
+      id: string;
+      kind: 'remote-session';
+      title: string;
+      target: RemoteSessionTarget;
+      hostRun?: RemoteSessionHostRunContext;
     }
   | {
       id: string;
@@ -651,6 +666,13 @@ interface ArtifactPanelProps {
   ) => void;
   onScheduledTasksMutated?: () => void;
   deferSubagentMount?: boolean;
+  liveHostRuns?: readonly SessionAgentRunFrame[];
+  onCancelHostRun?: (runId: string) => Promise<void>;
+  onRespondHostPermission?: (
+    runId: string,
+    requestId: string,
+    optionId: string,
+  ) => Promise<void>;
   onClose: () => void;
   variant?: 'docked' | 'drawer';
   fullscreen?: boolean;
@@ -843,6 +865,9 @@ export function ArtifactPanel({
   onDurableScheduledTaskDeleted,
   onScheduledTasksMutated,
   deferSubagentMount = false,
+  liveHostRuns,
+  onCancelHostRun,
+  onRespondHostPermission,
   onClose,
   variant = 'docked',
   fullscreen = false,
@@ -1911,6 +1936,18 @@ export function ArtifactPanel({
             onArtifactsChange={onNestedArtifactsChange}
             onError={onError}
             onImageIngestionNotice={onImageIngestionNotice}
+          />
+        ) : activeTab.kind === 'remote-session' ? (
+          <RemoteSessionPanel
+            key={activeTab.id}
+            tabId={activeTab.id}
+            title={activeTab.title}
+            target={activeTab.target}
+            hostRun={activeTab.hostRun}
+            liveHostRuns={liveHostRuns}
+            onCancelHostRun={onCancelHostRun}
+            onRespondHostPermission={onRespondHostPermission}
+            onError={onError}
           />
         ) : activeTab.kind === 'side_task' ? (
           <SideTaskPanel
