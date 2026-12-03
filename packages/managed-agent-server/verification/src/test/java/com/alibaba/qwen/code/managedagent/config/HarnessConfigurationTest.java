@@ -170,7 +170,8 @@ class HarnessConfigurationTest {
                         "bootId", bootId,
                         "capabilityDigest", properties.getHarness().getCapabilityDigest(),
                         "protocolVersions", Map.of("current", 1, "supported", List.of(1)),
-                        "features", List.of("managed-package-preparation/1", "managed-package-preparation-link/1"),
+                        "features", List.of("event-ingest/1", "managed-package-preparation/1",
+                                "managed-package-preparation-link/1"),
                         "lifecycleV2Profiles", List.of())));
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),

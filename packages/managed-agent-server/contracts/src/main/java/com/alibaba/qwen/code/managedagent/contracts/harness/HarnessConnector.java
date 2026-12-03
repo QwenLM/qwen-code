@@ -63,7 +63,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     /**
      * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
-     * {@link #recordHolderPoller} whose capabilities match this server's feature contract.
+     * {@link #recordHolderPoller} whose capabilities satisfy the shared active feature contract.
      */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
 
@@ -74,7 +74,7 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
     }
 
-    /** Whether the connector still waits for the first poller's feature contract; readiness stays down until then. */
+    /** Whether the connector still waits for a shared feature contract; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
 
     /**
@@ -87,6 +87,20 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /**
+     * Whether the claimer of this placement has the features that its Session needs or, for the claim of a lifecycle
+     * operation, that the operation needs.
+     */
+    public default boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return true;
+    }
+
+    /** Whether the poller negotiated linked package preparation. */
+    public default boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return true;
+    }
 
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
