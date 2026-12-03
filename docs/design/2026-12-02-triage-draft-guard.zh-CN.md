@@ -58,7 +58,7 @@ triage job 步骤顺序：`Check triage response` → `Sanitize triage drafts` �
 
 ### skill 路径规则
 
-`DRAFT_DIR` 是 setup 围栏的 shell 局部变量；每次 `run_shell_command` 都是新 shell。围栏自己打印 `DRAFT_DIR=<path>`；绝对路径工具（`write_file`、`edit`）逐字复制该打印字符串，shell 追加在同一条命令里重述路径（`DRAFT_DIR=/…/triage-drafts jq -cn … >> "$DRAFT_DIR/actions.jsonl"`）。
+`DRAFT_DIR` 是 setup 围栏的 shell 局部变量；每次 `run_shell_command` 都是新 shell。围栏自己打印 `DRAFT_DIR=<path>`；绝对路径工具（`write_file`、`edit`）逐字复制该打印字符串，shell 追加把路径作为独立语句写在重定向之前（`DRAFT_DIR=/…/triage-drafts; jq -cn … >> "$DRAFT_DIR/actions.jsonl"`）。前缀赋值（`DRAFT_DIR=… jq … >> "$DRAFT_DIR/…"`）不可用：bash 先展开重定向再应用前缀赋值，故仍写到 `/actions.jsonl`。
 
 ## 验证
 

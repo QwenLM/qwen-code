@@ -106,9 +106,13 @@ for `/__w/_temp`, so the drafts landed where upload-artifact never looks
 and the run failed with no drafts.
 
 `run_shell_command` starts a fresh shell on every call, so `$DRAFT_DIR`
-is unset in the next one — re-state the copied path in the same command,
-e.g. `DRAFT_DIR=/…/triage-drafts jq -cn … >> "$DRAFT_DIR/actions.jsonl"`.
-A bare `>> "$DRAFT_DIR/actions.jsonl"` in a later call writes to
+is unset in the next one — re-state the copied path as its own statement
+before the append, e.g.
+`DRAFT_DIR=/…/triage-drafts; jq -cn … >> "$DRAFT_DIR/actions.jsonl"`.
+A prefix assignment (`DRAFT_DIR=… jq … >> "$DRAFT_DIR/…"`) does NOT work:
+bash expands the redirect before applying the command's prefix assignment,
+so `$DRAFT_DIR` is still unset and it writes to `/actions.jsonl`. A bare
+`>> "$DRAFT_DIR/actions.jsonl"` in a later call likewise writes to
 `/actions.jsonl` and appends nothing.
 
 Write each body as a file under `$DRAFT_DIR/bodies/`, then append one JSON

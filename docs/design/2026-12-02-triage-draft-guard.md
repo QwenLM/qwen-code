@@ -58,7 +58,7 @@ Step order in the triage job: `Check triage response` → `Sanitize triage draft
 
 ### Skill path rules
 
-`DRAFT_DIR` is shell-local to the setup fence; every `run_shell_command` is a fresh shell. The fence prints `DRAFT_DIR=<path>` itself; absolute-path tools (`write_file`, `edit`) copy that printed string verbatim, and shell appends re-state the path in the same command (`DRAFT_DIR=/…/triage-drafts jq -cn … >> "$DRAFT_DIR/actions.jsonl"`).
+`DRAFT_DIR` is shell-local to the setup fence; every `run_shell_command` is a fresh shell. The fence prints `DRAFT_DIR=<path>` itself; absolute-path tools (`write_file`, `edit`) copy that printed string verbatim, and shell appends re-state the path as their own statement before the redirect (`DRAFT_DIR=/…/triage-drafts; jq -cn … >> "$DRAFT_DIR/actions.jsonl"`). A prefix assignment (`DRAFT_DIR=… jq … >> "$DRAFT_DIR/…"`) does not work: bash expands the redirect before applying the prefix, so it writes to `/actions.jsonl`.
 
 ## Verification
 

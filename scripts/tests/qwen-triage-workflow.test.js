@@ -14596,19 +14596,31 @@ describe('triage draft presence guard', () => {
   });
 
   // R4-7: the shell channel needs the path re-stated in the same command.
-  it('skill shell channel: re-stating the path in a fresh shell appends', () => {
+  it('skill shell channel: the documented example appends in a fresh shell', () => {
     expect(triageSkillDoc).toContain('starts a fresh shell on every call');
+    // R4-6: run the DOCUMENTED example verbatim (path substituted), not a
+    // hand-built form. A prefix assignment (DRAFT_DIR=… jq … >> "$DRAFT_DIR/…")
+    // expands the redirect before the assignment and writes to /actions.jsonl,
+    // so it fails here; only the separate-statement (;) form lands the append.
+    const m = triageSkillDoc.match(
+      /`(DRAFT_DIR=[^`]*>> "\$DRAFT_DIR\/actions\.jsonl")`/,
+    );
+    expect(m).not.toBeNull();
     const dir = mkdtempSync(join(realpathSync(tmpdir()), 'skill-shell-'));
     try {
       const resolved = join(dir, 'triage-drafts');
-      mkdirSync(join(resolved, 'bodies'), { recursive: true });
-      // A fresh shell with the path re-stated appends successfully.
-      const ok = runBash(
-        `DRAFT_DIR=${JSON.stringify(resolved)}; printf '%s\\n' '{"action":"labels"}' >> "$DRAFT_DIR/actions.jsonl"`,
-        {},
-        dir,
-      );
-      expect(ok.status).toBe(0);
+      mkdirSync(resolved, { recursive: true });
+      const cmd = m[1]
+        .replace('/…/triage-drafts', resolved)
+        .replace('jq -cn …', "jq -cn '{}'");
+      const env = { ...process.env };
+      delete env.DRAFT_DIR; // the fresh-shell state the paragraph declares
+      const r = spawnSync('bash', ['--noprofile', '--norc', '-c', cmd], {
+        encoding: 'utf8',
+        cwd: dir,
+        env,
+      });
+      expect(r.status).toBe(0);
       expect(existsSync(join(resolved, 'actions.jsonl'))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
