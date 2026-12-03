@@ -1829,7 +1829,7 @@ export interface UseComposerCoreReturn {
   ) => void;
   removeInlineTags: (predicate?: (tag: WebShellComposerTag) => boolean) => void;
   insertText: (text: string, options?: WebShellComposerTextOptions) => void;
-  pressEditingKey: (key: 'up' | 'down' | 'right' | 'slash') => void;
+  pressEditingKey: (key: 'up' | 'down' | 'right' | 'slash' | 'at') => void;
   resetVerticalColumn: () => void;
   setComposing: (active: boolean) => void;
   setText: (text: string) => void;
@@ -6275,7 +6275,7 @@ export function useComposerCore(
   // or document-edge boundaries, and Right doubles as the desktop ArrowRight
   // follow-up accept.
   const pressEditingKey = useCallback(
-    (key: 'up' | 'down' | 'right' | 'slash') => {
+    (key: 'up' | 'down' | 'right' | 'slash' | 'at') => {
       if (!isTouchComposer || composingRef.current) return;
       const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
       if (!el) return;
@@ -6313,9 +6313,9 @@ export function useComposerCore(
           return;
         }
       }
-      if (key === 'slash') {
+      if (key === 'slash' || key === 'at') {
         verticalColumnRef.current = null;
-        insertText('/');
+        insertText(key === 'slash' ? '/' : '@');
         return;
       }
       const start = el.selectionStart ?? text.length;
@@ -6344,9 +6344,8 @@ export function useComposerCore(
       if (isBrowsingHistory) {
         closeSlashMenu();
       }
-      // Up/down: only the visual lines around the caret are measured, and
-      // the preferred column is written here alone — a horizontal or slash
-      // move clears it above and must not write the pre-move column back.
+      // Up/down measures nearby visual lines and updates the preferred
+      // column. Horizontal moves and insertions clear it above.
       // At a wrap boundary the anchor is the line the last vertical move
       // landed on, not the line of the character after the caret.
       const caret = el.selectionDirection === 'backward' ? start : end;

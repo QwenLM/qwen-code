@@ -1319,6 +1319,7 @@ const EN: Messages = {
   'composerMobile.caretDown': 'Move cursor down',
   'composerMobile.caretRight': 'Move cursor right',
   'composerMobile.insertSlash': 'Insert slash',
+  'composerMobile.insertAt': 'Insert @',
   'composerMobile.stop': 'Stop',
   'composerMobile.attachments': (v) =>
     `Attached files/images: ${v?.count ?? 0}`,

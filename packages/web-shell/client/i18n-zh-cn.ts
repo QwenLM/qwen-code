@@ -1342,6 +1342,7 @@ export const ZH: Messages = {
   'composerMobile.caretDown': '光标下移',
   'composerMobile.caretRight': '光标右移',
   'composerMobile.insertSlash': '插入斜杠',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已添加附件/图片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此处没有可用的添加操作',
