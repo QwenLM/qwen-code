@@ -68,9 +68,11 @@ const MAX_ORGANIZED_SESSIONS = 50_000;
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
+const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
 const persistedSessionListCache = new PersistedSessionListCache(
   PERSISTED_SESSION_LIST_CACHE_TTL_MS,
   MAX_ORGANIZED_SESSIONS,
+  { watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS },
 );
 // Each row is owned by one persisted snapshot. Its sidecars expire with it.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
@@ -1392,7 +1394,10 @@ async function listAllPersistedSummaries(
     { runtimeBaseDir, workspaceCwd, archiveState },
     (loadSignal) =>
       loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
-    { signal },
+    {
+      signal,
+      watchDir: sessionService.getChatsDirForArchiveState(archiveState),
+    },
   );
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.cache_status',

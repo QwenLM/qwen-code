@@ -1,0 +1,510 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionService } from './sessionService.js';
+import {
+  getRustSessionScanMinFiles,
+  isRustSessionScanDisabled,
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+  scanCatalogWithRust,
+  scanProjectIdsWithRust,
+  sessionScannerPath,
+} from './session-scanner.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from './session-title-sidecar.js';
+
+const hasLocalScanner = resolveSessionScanner() !== undefined;
+
+describe('session-scanner helper resolution', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetSessionScannerCacheForTesting();
+  });
+
+  it('computes platform-scoped vendor paths for supported targets', () => {
+    expect(sessionScannerPath('linux', 'x64')).toMatch(
+      /vendor[/\\]session-scan[/\\]x64-linux[/\\]qwen-session-scan$/,
+    );
+    expect(sessionScannerPath('darwin', 'arm64')).toMatch(
+      /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
+    );
+    expect(sessionScannerPath('win32', 'x64')).toMatch(
+      /vendor[/\\]session-scan[/\\]x64-win32[/\\]qwen-session-scan\.exe$/,
+    );
+    expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
+  });
+
+  it('honors QWEN_DISABLE_RUST_SESSION_SCAN and QWEN_SESSION_SCAN_MIN_FILES', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    expect(isRustSessionScanDisabled()).toBe(true);
+    expect(resolveSessionScanner()).toBeUndefined();
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+    expect(getRustSessionScanMinFiles()).toBe(0);
+
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', 'invalid');
+    expect(getRustSessionScanMinFiles()).toBe(32);
+  });
+
+  it('returns undefined when binary path is missing or relative', async () => {
+    expect(resolveSessionScanner('relative/path')).toBeUndefined();
+    expect(
+      resolveSessionScanner('/nonexistent/qwen-session-scan'),
+    ).toBeUndefined();
+    expect(
+      await scanCatalogWithRust('/tmp', {
+        binaryPath: '/nonexistent/qwen-session-scan',
+      }),
+    ).toBeUndefined();
+    expect(
+      await scanProjectIdsWithRust('/tmp', {
+        binaryPath: '/nonexistent/qwen-session-scan',
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe.skipIf(!hasLocalScanner)(
+  'Rust dual-track SessionService parity',
+  () => {
+    let root: string;
+    let otherRoot: string;
+    let runtimeBaseDir: string;
+    let service: SessionService;
+    let chatsDir: string;
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(tmpdir(), 'qwen-rust-scan-'));
+      otherRoot = path.join(root, 'other-project');
+      runtimeBaseDir = path.join(root, '.qwen');
+      service = new SessionService(root, { runtimeBaseDir });
+      chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    function makeLine(
+      sessionId: string,
+      type: string,
+      fields: Record<string, unknown> = {},
+      cwd = root,
+    ): string {
+      return JSON.stringify({
+        type,
+        uuid: 'rec-uuid',
+        parentUuid: null,
+        cwd,
+        sessionId,
+        timestamp: '2026-12-03T00:00:00.000Z',
+        gitBranch: 'main',
+        ...fields,
+      });
+    }
+
+    function writeSession(
+      sessionId: string,
+      content: string,
+      mtimeMs: number,
+    ): string {
+      const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+      fs.writeFileSync(filePath, content);
+      const sec = mtimeMs / 1000;
+      fs.utimesSync(filePath, sec, sec);
+      return filePath;
+    }
+
+    async function listWithMode(
+      useRust: boolean,
+      options: Parameters<SessionService['listSessions']>[0] = {},
+    ) {
+      if (useRust) {
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+      } else {
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      }
+      return service.listSessions({ forCatalog: true, ...options });
+    }
+
+    it('matches JS output byte-for-byte across diverse transcript shapes', async () => {
+      const baseTime = 1_760_000_000_000;
+      const ids = {
+        crlf: '11111111-1111-4111-8111-111111111111',
+        unicode: '22222222-2222-4222-8222-222222222222',
+        memSnap: '33333333-3333-4333-8333-333333333333',
+        displayEmpty: '44444444-4444-4444-8444-444444444444',
+        legacyEmptySource: '55555555-5555-4555-8555-555555555555',
+        longTailSource: '66666666-6666-4666-8666-666666666666',
+        sidecarOnly: '77777777-7777-4777-8777-777777777777',
+        glued: '88888888-8888-4888-8888-888888888888',
+        managedHeader: '99999999-9999-4999-8999-999999999999',
+        managedOwner: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        longFirstLine: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        otherProject: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        tieA: 'dddddddd-dddd-4ddd-8ddd-ddddddddddda',
+        tieB: 'dddddddd-dddd-4ddd-8ddd-dddddddddddb',
+      };
+
+      // 1. Short CRLF with parent_session, source, auto then manual title
+      writeSession(
+        ids.crlf,
+        [
+          makeLine(ids.crlf, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-001' },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'chan-1' },
+          }),
+          makeLine(ids.crlf, 'user', {
+            message: { role: 'user', parts: [{ text: 'CRLF prompt' }] },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '自动标题', titleSource: 'auto' },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '手动标题 "引号" \\斜杠' },
+          }),
+        ].join('\r\n'),
+        baseTime + 14_000,
+      );
+
+      // 2. Unicode + emoji surrogate pairs exceeding 200 code points
+      const longEmojiPrompt = '🚀中文测试'.repeat(60);
+      writeSession(
+        ids.unicode,
+        [
+          makeLine(ids.unicode, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'default' },
+          }),
+          makeLine(ids.unicode, 'user', {
+            message: { role: 'user', parts: [{ text: longEmojiPrompt }] },
+          }),
+          makeLine(ids.unicode, 'system', {
+            subtype: 'custom_title',
+            systemPayload: {
+              customTitle: '🔥表情标题🎉',
+              titleSource: 'manual',
+            },
+          }),
+        ].join('\n'),
+        baseTime + 13_000,
+      );
+
+      // 3. 55 KiB memory_catalog_snapshot at line 4 (stays fast path on both!)
+      writeSession(
+        ids.memSnap,
+        [
+          makeLine(ids.memSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'default' },
+          }),
+          makeLine(ids.memSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Snapshot fast path' }] },
+          }),
+          makeLine(ids.memSnap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(55 * 1024),
+          }),
+          makeLine(ids.memSnap, 'assistant', {
+            padding: 'a'.repeat(25 * 1024),
+          }),
+        ].join('\n'),
+        baseTime + 12_000,
+      );
+
+      // 4. First user has displayText: "" (must skip to second user's displayText)
+      writeSession(
+        ids.displayEmpty,
+        [
+          makeLine(ids.displayEmpty, 'user', {
+            systemPayload: { displayText: '' },
+            message: { role: 'user', parts: [{ text: 'should-not-use' }] },
+          }),
+          makeLine(ids.displayEmpty, 'user', {
+            systemPayload: { displayText: 'second-user-display' },
+            message: { role: 'user', parts: [{ text: 'ignored-part' }] },
+          }),
+        ].join('\n'),
+        baseTime + 11_000,
+      );
+
+      // 5. Legacy empty sourceType followed by tail session_source
+      writeSession(
+        ids.legacyEmptySource,
+        [
+          makeLine(ids.legacyEmptySource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Legacy source' }] },
+          }),
+          makeLine(ids.legacyEmptySource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: '', sourceId: 'old-id' },
+          }),
+          makeLine(ids.legacyEmptySource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'new-id' },
+          }),
+        ].join('\n'),
+        baseTime + 10_000,
+      );
+
+      // 6. Long >128 KiB file with head title and boundary-aligned tail source
+      const tailSource = `${makeLine(ids.longTailSource, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel', sourceId: 'tail-chan' },
+      })}\n`;
+      const emptyTail = `${makeLine(ids.longTailSource, 'assistant', { padding: '' })}\n`;
+      const padLen = 64 * 1024 - Buffer.byteLength(tailSource + emptyTail);
+      const tail =
+        tailSource +
+        makeLine(ids.longTailSource, 'assistant', {
+          padding: 'x'.repeat(padLen),
+        }) +
+        '\n';
+      writeSession(
+        ids.longTailSource,
+        [
+          makeLine(ids.longTailSource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Long transcript' }] },
+          }),
+          makeLine(ids.longTailSource, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '头部标题', titleSource: 'manual' },
+          }),
+          ...Array(8).fill(makeLine(ids.longTailSource, 'assistant')),
+          makeLine(ids.longTailSource, 'assistant', {
+            padding: 'z'.repeat(130 * 1024),
+          }),
+          tail,
+        ].join('\n'),
+        baseTime + 9_000,
+      );
+
+      // 7. Assistant-only transcript backed by .title.json sidecar
+      writeSession(
+        ids.sidecarOnly,
+        makeLine(ids.sidecarOnly, 'assistant'),
+        baseTime + 8_000,
+      );
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(chatsDir, ids.sidecarOnly),
+        '侧车恢复标题',
+        'manual',
+      );
+
+      // 8. Glued `}{` line -> fallback
+      writeSession(
+        ids.glued,
+        makeLine(ids.glued, 'user', {
+          message: { role: 'user', parts: [{ text: 'Glued prompt' }] },
+        }) +
+          makeLine(ids.glued, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '粘连恢复标题' },
+          }),
+        baseTime + 7_000,
+      );
+
+      // 9. Managed header -> fallback
+      writeSession(
+        ids.managedHeader,
+        [
+          makeLine(ids.managedHeader, 'system', {
+            subtype: 'managed_session_header_v1',
+          }),
+          makeLine(ids.managedHeader, 'user', {
+            message: { role: 'user', parts: [{ text: 'Managed header' }] },
+          }),
+        ].join('\n'),
+        baseTime + 6_000,
+      );
+
+      // 10. Managed execution engine owner -> fallback
+      writeSession(
+        ids.managedOwner,
+        [
+          makeLine(ids.managedOwner, 'system', {
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          }),
+          makeLine(ids.managedOwner, 'user', {
+            message: { role: 'user', parts: [{ text: 'Managed owner' }] },
+          }),
+        ].join('\n'),
+        baseTime + 5_000,
+      );
+
+      // 11. Oversized first line (>64 KiB) -> fallback
+      writeSession(
+        ids.longFirstLine,
+        [
+          makeLine(ids.longFirstLine, 'user', {
+            message: { role: 'user', parts: [{ text: '字'.repeat(30_000) }] },
+          }),
+          makeLine(ids.longFirstLine, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '超长首行' },
+          }),
+        ].join('\n'),
+        baseTime + 4_000,
+      );
+
+      // 12. Another project's session -> filtered out by TS project ownership
+      writeSession(
+        ids.otherProject,
+        makeLine(
+          ids.otherProject,
+          'user',
+          { message: { role: 'user', parts: [{ text: 'Other project' }] } },
+          otherRoot,
+        ),
+        baseTime + 3_000,
+      );
+
+      // 13 & 14. Equal mtime tie-break pair
+      writeSession(
+        ids.tieA,
+        makeLine(ids.tieA, 'user', {
+          message: { role: 'user', parts: [{ text: 'Tie A' }] },
+        }),
+        baseTime + 2_000,
+      );
+      writeSession(
+        ids.tieB,
+        makeLine(ids.tieB, 'user', {
+          message: { role: 'user', parts: [{ text: 'Tie B' }] },
+        }),
+        baseTime + 2_000,
+      );
+
+      // 15. Symlink outside chatsDir -> skipped without fallback on Unix
+      if (process.platform !== 'win32') {
+        const outside = path.join(root, 'outside.jsonl');
+        const symId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+        fs.writeFileSync(
+          outside,
+          makeLine(symId, 'user', {
+            message: { role: 'user', parts: [{ text: 'Symlink target' }] },
+          }),
+        );
+        fs.symlinkSync(outside, path.join(chatsDir, `${symId}.jsonl`));
+      }
+
+      const jsFull = await listWithMode(false, { size: 100 });
+      const rustFull = await listWithMode(true, { size: 100 });
+      expect(rustFull).toEqual(jsFull);
+      // Only the 4 expected fallback shapes (glued, managedHeader, managedOwner, longFirstLine)
+      expect(rustFull.catalogReadFallbacks).toBe(4);
+      expect(rustFull.items).toHaveLength(13);
+
+      // Verify excludeSourceTypes parity
+      const jsFiltered = await listWithMode(false, {
+        size: 100,
+        excludeSourceTypes: ['channel'],
+      });
+      const rustFiltered = await listWithMode(true, {
+        size: 100,
+        excludeSourceTypes: ['channel'],
+      });
+      expect(rustFiltered).toEqual(jsFiltered);
+
+      // Verify paginated cursor traversal including equal-mtime tie group
+      const rustPagedIds: string[] = [];
+      let cursor: number | string | undefined;
+      for (;;) {
+        const page = await listWithMode(true, { size: 3, cursor });
+        rustPagedIds.push(...page.items.map((item) => item.sessionId));
+        cursor = page.nextCursor;
+        if (!page.hasMore || cursor === undefined) break;
+      }
+      expect(rustPagedIds).toEqual(jsFull.items.map((item) => item.sessionId));
+    });
+
+    it('matches JS output for listAllProjectSessionIds', async () => {
+      const own1 = '11111111-1111-4111-8111-111111111111';
+      const ownLong = '22222222-2222-4222-8222-222222222222';
+      const other = '33333333-3333-4333-8333-333333333333';
+      const empty = '44444444-4444-4444-8444-444444444444';
+
+      writeSession(
+        own1,
+        makeLine(own1, 'user', {
+          message: { role: 'user', parts: [{ text: 'hi' }] },
+        }),
+        1_760_000_001_000,
+      );
+      writeSession(
+        ownLong,
+        makeLine(ownLong, 'user', {
+          message: { role: 'user', parts: [{ text: '长'.repeat(30_000) }] },
+        }),
+        1_760_000_002_000,
+      );
+      writeSession(
+        other,
+        makeLine(
+          other,
+          'user',
+          { message: { role: 'user', parts: [{ text: 'other' }] } },
+          otherRoot,
+        ),
+        1_760_000_003_000,
+      );
+      writeSession(empty, '', 1_760_000_004_000);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const jsIds = await service.listAllProjectSessionIds('active');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+      const rustIds = await service.listAllProjectSessionIds('active');
+
+      expect(rustIds).toEqual(jsIds);
+      expect(rustIds).toEqual([own1, ownLong]);
+    });
+
+    it('propagates exact AbortSignal reason and falls back cleanly when binary fails', async () => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      writeSession(
+        id,
+        makeLine(id, 'user', {
+          message: { role: 'user', parts: [{ text: 'ok' }] },
+        }),
+        1_760_000_001_000,
+      );
+
+      const controller = new AbortController();
+      const reason = new Error('caller aborted rust scan');
+      controller.abort(reason);
+      await expect(
+        listWithMode(true, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+
+      // Pointing QWEN_SESSION_SCAN_BIN to a broken path falls back cleanly to JS
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/broken-scanner');
+      const fallbackResult = await listWithMode(true);
+      expect(fallbackResult.items).toHaveLength(1);
+      expect(fallbackResult.items[0]?.sessionId).toBe(id);
+    });
+  },
+);

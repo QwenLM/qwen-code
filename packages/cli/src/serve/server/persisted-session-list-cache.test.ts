@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PersistedSessionListCache,
+  isSessionCatalogRelevantFilename,
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
+  type WatchSessionListDirectory,
 } from './persisted-session-list-cache.js';
 
 const SCOPE: PersistedSessionListScope = {
@@ -444,5 +449,302 @@ describe('PersistedSessionListCache', () => {
     expect(retry.status).toBe('scan');
     await retry.promise;
     cache.clear();
+  });
+
+  describe('directory watcher freshness', () => {
+    interface FakeWatcher {
+      dir: string;
+      emit: (filename: string | null) => void;
+      emitError: () => void;
+      closed: boolean;
+    }
+
+    function createWatcherHarness() {
+      const watchers: FakeWatcher[] = [];
+      const watchDirectory: WatchSessionListDirectory = (
+        dir,
+        onEvent,
+        onError,
+      ) => {
+        const entry: FakeWatcher = {
+          dir,
+          emit: onEvent,
+          emitError: onError,
+          closed: false,
+        };
+        watchers.push(entry);
+        return {
+          close: () => {
+            entry.closed = true;
+          },
+        };
+      };
+      return { watchers, watchDirectory };
+    }
+
+    it('filters catalog-relevant filenames accurately', () => {
+      expect(isSessionCatalogRelevantFilename('abc.jsonl')).toBe(true);
+      expect(isSessionCatalogRelevantFilename('abc.title.json')).toBe(true);
+      expect(isSessionCatalogRelevantFilename(null)).toBe(true);
+      expect(isSessionCatalogRelevantFilename('')).toBe(true);
+      expect(isSessionCatalogRelevantFilename('abc.ledger.jsonl')).toBe(false);
+      expect(isSessionCatalogRelevantFilename('abc.prompt-time.json')).toBe(
+        false,
+      );
+    });
+
+    it('extends TTL to watchedTtlMs while watcher is healthy and closes on expiry', async () => {
+      vi.useFakeTimers();
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      const loader = vi.fn(async () => snapshot());
+
+      await cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).promise;
+      expect(watchers).toHaveLength(1);
+      expect(watchers[0]?.closed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(
+        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }),
+      ).toMatchObject({ status: 'cache_hit', cacheAgeMs: 15_000 });
+
+      // Noisy ledger writes do not invalidate the cached catalog.
+      watchers[0]!.emit('session-1.ledger.jsonl');
+      expect(
+        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
+      ).toBe('cache_hit');
+
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(watchers[0]?.closed).toBe(true);
+      expect(
+        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
+      ).toBe('scan');
+      cache.clear();
+    });
+
+    it('invalidates immediately on relevant watch events and blocks stale in-flight installs', async () => {
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      const firstLoad = deferred<PersistedSessionListSnapshot>();
+      const loader = vi
+        .fn<() => Promise<PersistedSessionListSnapshot>>()
+        .mockImplementationOnce(() => firstLoad.promise)
+        .mockResolvedValueOnce(snapshot(2));
+
+      const pending = cache.lookup(SCOPE, loader, { watchDir: '/chats/one' });
+      await Promise.resolve();
+      expect(watchers).toHaveLength(1);
+
+      // A transcript changes while the initial scan is in flight.
+      watchers[0]!.emit('new-session.jsonl');
+      expect(watchers[0]?.closed).toBe(true);
+
+      firstLoad.resolve(snapshot(1));
+      await expect(pending.promise).resolves.toMatchObject({
+        sessions: [expect.objectContaining({ sessionId: 'session-0' })],
+      });
+
+      // The stale snapshot must NOT have been installed.
+      const next = cache.lookup(SCOPE, loader, { watchDir: '/chats/one' });
+      expect(next.status).toBe('scan');
+      await next.promise;
+
+      // Once cached, a title sidecar event invalidates it immediately.
+      expect(
+        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
+      ).toBe('cache_hit');
+      watchers[1]!.emit('session-0.title.json');
+      expect(watchers[1]?.closed).toBe(true);
+      expect(
+        cache.lookup(SCOPE, loader, { watchDir: '/chats/one' }).status,
+      ).toBe('scan');
+      cache.clear();
+    });
+
+    it('fails closed to short ttlMs when watching throws or emits an error', async () => {
+      vi.useFakeTimers();
+      const throwingCache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => {
+          throw new Error('EMFILE');
+        },
+      });
+      await throwingCache.lookup(SCOPE, async () => snapshot(), {
+        watchDir: '/chats/unavailable',
+      }).promise;
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(
+        throwingCache.lookup(SCOPE, async () => snapshot(), {
+          watchDir: '/chats/unavailable',
+        }).status,
+      ).toBe('scan');
+      throwingCache.clear();
+
+      // Watcher errors after 5s immediately expire a 30s watched snapshot.
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const errorCache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      await errorCache.lookup(SCOPE, async () => snapshot(), {
+        watchDir: '/chats/err',
+      }).promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(
+        errorCache.lookup(SCOPE, async () => snapshot(), {
+          watchDir: '/chats/err',
+        }).status,
+      ).toBe('cache_hit');
+
+      watchers[0]!.emitError();
+      expect(watchers[0]?.closed).toBe(true);
+      expect(
+        errorCache.lookup(SCOPE, async () => snapshot(), {
+          watchDir: '/chats/err',
+        }).status,
+      ).toBe('scan');
+      errorCache.clear();
+    });
+
+    it('closes watchers when snapshots are evicted or cleared', async () => {
+      vi.useFakeTimers();
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 2, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      await cache.lookup(SCOPE, async () => snapshot(2), {
+        watchDir: '/chats/first',
+      }).promise;
+      await vi.advanceTimersByTimeAsync(1);
+      await cache.lookup(
+        { ...SCOPE, workspaceCwd: '/workspace/two' },
+        async () => snapshot(1),
+        { watchDir: '/chats/second' },
+      ).promise;
+
+      expect(watchers[0]?.closed).toBe(true);
+      expect(watchers[1]?.closed).toBe(false);
+      cache.clear();
+      expect(watchers[1]?.closed).toBe(true);
+    });
+
+    it('closes expired watched slots on the read path and guards synchronous watcher errors', async () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+
+      await cache.lookup(SCOPE, async () => snapshot(), {
+        watchDir: '/chats/one',
+      }).promise;
+      expect(watchers[0]?.closed).toBe(false);
+
+      // Jump past watchedTtlMs on the read path without firing timers, then reload without watchDir.
+      now.mockReturnValue(32_000);
+      await cache.lookup(SCOPE, async () => snapshot()).promise;
+      expect(watchers[0]?.closed).toBe(true);
+
+      // The reloaded unwatched entry must expire at short ttlMs (2s), not watchedTtlMs (30s).
+      now.mockReturnValue(34_001);
+      expect(cache.lookup(SCOPE, async () => snapshot()).status).toBe('scan');
+      cache.clear();
+
+      // A synchronous error callback during watchDirectory must close immediately and use short ttlMs.
+      let syncClosed = false;
+      const syncErrCache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: (_dir, _onEvent, onError) => {
+          onError();
+          return {
+            close: () => {
+              syncClosed = true;
+            },
+          };
+        },
+      });
+      now.mockReturnValue(100_000);
+      await syncErrCache.lookup(SCOPE, async () => snapshot(), {
+        watchDir: '/chats/sync-err',
+      }).promise;
+      expect(syncClosed).toBe(true);
+      now.mockReturnValue(102_001);
+      expect(
+        syncErrCache.lookup(SCOPE, async () => snapshot(), {
+          watchDir: '/chats/sync-err',
+        }).status,
+      ).toBe('scan');
+      syncErrCache.clear();
+    });
+
+    it('invalidates via real fs.watch on external create, append, rename, and unlink', async () => {
+      const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-cache-watch-'));
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+      });
+      try {
+        const loader = vi.fn(async () => snapshot());
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+
+        const target = path.join(tempDir, 'external.jsonl');
+        fs.writeFileSync(target, '{"line":1}\n');
+        await vi.waitFor(
+          () => {
+            expect(
+              cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+            ).toBe('scan');
+          },
+          { timeout: 3_000 },
+        );
+
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        fs.appendFileSync(target, '{"line":2}\n');
+        await vi.waitFor(
+          () => {
+            expect(
+              cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+            ).toBe('scan');
+          },
+          { timeout: 3_000 },
+        );
+
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        const renamed = path.join(tempDir, 'renamed.jsonl');
+        fs.renameSync(target, renamed);
+        await vi.waitFor(
+          () => {
+            expect(
+              cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+            ).toBe('scan');
+          },
+          { timeout: 3_000 },
+        );
+
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+        fs.unlinkSync(renamed);
+        await vi.waitFor(
+          () => {
+            expect(
+              cache.lookup(SCOPE, loader, { watchDir: tempDir }).status,
+            ).toBe('scan');
+          },
+          { timeout: 3_000 },
+        );
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
