@@ -1140,6 +1140,37 @@ describe('package scripts', () => {
     expect(Number(pnpmCap)).toBeGreaterThanOrEqual(Number(buildCap));
   });
 
+  it('routes hoisted tsc CLI calls to TypeScript 7 while keeping TypeScript 5.x JS API available', () => {
+    const pkg = readPackageJson();
+    expect(pkg.devDependencies?.['typescript-7']).toMatch(
+      /^npm:typescript@7\./,
+    );
+    expect(pkg.devDependencies?.typescript).toBeUndefined();
+    expect(pkg.dependencies?.typescript).toBeUndefined();
+
+    const tscBin = path.join(
+      root,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
+    );
+    const result = spawnSync(tscBin, ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^Version 7\./);
+
+    const jsApiPkg = JSON.parse(
+      readFileSync(
+        path.join(root, 'node_modules', 'typescript', 'package.json'),
+        'utf8',
+      ),
+    );
+    expect(jsApiPkg.version).toMatch(/^5\./);
+  });
+
   it('keeps the web-shell build heap cap wrapping the whole build chain', () => {
     const webshellPkg = JSON.parse(
       readFileSync(
