@@ -4,7 +4,7 @@
 
 Status: proposal, not implemented (2026-12-02). It extends
 [sub-sessions in another workspace](2026-11-16-cross-workspace-sub-sessions.md)
-from one daemon to two. Step 0 is PR #18974, open. Statements about current
+from one daemon to two. Step 0 is PR #18974, merged. Statements about current
 code were read from `main` at `c2a77137e0` and have not been run unless marked
 otherwise.
 
@@ -186,9 +186,11 @@ one answer:
 | The daemon or the workspace is draining                 | 503 `draining`                     | Same. On an open stream: an `error` event `draining`.                     |
 | The workspace was re-registered since resolution        | Not applicable                     | 409 `workspace_changed`: A must ask for approval again.                   |
 | The target uses `consensus` approvals                   | 409 `consensus_unsupported`        | Same, before dispatch                                                     |
+| The caller's approval mode cannot be combined with B's  | Not applicable                     | 400 `approval_mode_incompatible`, before dispatch                         |
 | B cannot confirm durable parent lineage                 | Not applicable                     | 503 `parent_not_persisted`, before dispatch                               |
 | A grant or workspace launch cap is reached              | Not applicable                     | 429 `too_many`                                                            |
 | Shared stream admission is full                         | Not applicable                     | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
+| The launch fails for any other reason                   | Not applicable                     | 500 `launch_failed`. On an open stream: an `error` event `launch_failed`. |
 
 Resolve also returns B's workspace id, path and `workspaceGeneration`, the
 random UUID assigned when B registers that launcher. A sends the approved
@@ -225,10 +227,12 @@ with a `RemoteSubSessionCaller`:
 - In both modes, B writes `settled` and closes the stream only after it has
   written the result and observed the actual turn end on its bridge. The
   `sent` launcher calls `report.settled()` before delivering its result.
-  Either the five-minute tool wait or the background drain can also time
-  out while the child is still running. In that case B writes the timeout
-  result once and continues reporting the turn until it ends. A terminal
-  `error` closes the stream if B cannot finish the protocol.
+  The five-minute tool wait can time out while the child is still running.
+  B then writes the timeout result once and keeps reporting the turn. B
+  follows a turn until it ends or until its observation budget runs out:
+  30 minutes, paused while the turn waits on a person, the budget a local
+  launch already uses. A `sent` launch's background drain is that budget. A
+  terminal `error` closes the stream if B cannot finish the protocol.
 - `source`: the declared caller session, workspace and title, under the
   grant's label.
 
@@ -238,10 +242,13 @@ Caps:
   per-caller cap (`serve.maxConcurrentSubSessionsPerCaller`, 16). The workspace
   total (`serve.maxConcurrentSubSessionsTotal`, 24) still applies. With the
   defaults, one grant takes at most 16 of a workspace's 24 slots. B reserves
-  both execution slots before spawning and releases them once, on a confirmed
-  pre-dispatch failure or when B observes the turn end (including session
-  teardown). B continues tracking dispatched turns through its own bridge
-  after a tool or drain timeout, stream close, or grant revocation.
+  both execution slots before spawning and releases them once: on a
+  confirmed pre-dispatch failure, when B observes the turn end (including
+  session teardown), or when the observation budget above runs out. B keeps
+  following dispatched turns through its own bridge after the tool wait times
+  out, the stream closes or the grant is revoked. Following past the budget
+  would need a new way to resubscribe to a turn, and the budget already
+  bounds how long a local launch holds its slot.
 - B holds at most 16 open launch streams per grant across all workspaces.
   Each stream counts toward the shared daemon and listener limits, which B
   checks before spawning. The Remote Access listener has a separate ceiling
@@ -310,7 +317,7 @@ it sends the launch, then maps B's stream:
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
   cancelled), the record keeps following B's turn. B follows a `first-turn`
-  turn past the tool's wait only with PR #18974.
+  turn past the tool's wait since PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. So v1 needs no idempotency key.
@@ -377,16 +384,12 @@ recognize only `qwen-session://` and cannot open a remote link locally.
 
 ## Steps
 
-0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (open).
+0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (merged).
    It is useful on its own, and steps 1 and 2 rely on it for `first-turn`
    records.
-1. **PR① B, in two parts.**
-   - PR①a: grants and their commands, and the resolve route. It leaves the
-     launcher unchanged and can be checked with `curl` against one daemon,
-     including through the Remote Access listener.
-   - PR①b: the launch route, caps by grant, the parent marker and the source
-     label. It changes how the launcher holds its slots and follows a turn,
-     which #18974 also changes, so it lands after #18974.
+1. **PR① B.** Grants and their commands, the two routes, caps by grant, the
+   parent marker and the source label. It can be checked with `curl` against
+   one daemon, including through the Remote Access listener.
 2. **PR② A.**
    - Links and their commands, the `daemon` parameter with its rules and
      approval text, and asynchronous resolution.
@@ -441,8 +444,7 @@ Later, each when needed:
 
 ## Verification
 
-- **PR①, unit.** PR①a covers the first two items for the resolve column; the
-  rest is PR①b.
+- **PR①, unit:**
   - the stored hash and the secret printed once;
   - every row of the state table;
   - Send an authenticated request directly to B with a destination
@@ -456,8 +458,9 @@ Later, each when needed:
     tool wait and drop the stream while the child awaits approval. The next
     launch still gets 429. Ending the turn frees exactly one slot.
   - Force the result and turn end in both orders. In each mode the result
-    appears once before terminal `settled` and EOF. If the `sent` drain
-    times out while the turn is live, the stream stays open until the turn ends.
+    appears once before terminal `settled` and EOF. When the `first-turn`
+    wait times out while the turn is live, the stream stays open until the
+    turn ends.
   - Fail the parent write and verify rollback, no prompt and no `accepted`.
   - Change the target policy to `consensus` after resolve. Launch refuses
     before sending a prompt.

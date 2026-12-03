@@ -6,18 +6,33 @@
 
 import express from 'express';
 import type { Application, Request, RequestHandler, Response } from 'express';
-import type {
-  SubSessionTargetWorkspace,
-  SubSessionWorkspaceResolution,
+import {
+  APPROVAL_MODES,
+  type ApprovalMode,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
+import {
+  SubSessionLaunchRefusal,
+  type OutgoingSubSessionStatus,
+  type SubSessionTargetWorkspace,
+  type SubSessionWorkspaceResolution,
 } from '../create-sub-session.js';
 import type {
   DaemonLinkGrant,
   createDaemonLinkGrantAuthenticator,
 } from '../daemon-link-grants.js';
+import type { SseAdmissionCaps } from '../daemon-status.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
+import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 
 export const DAEMON_LINK_PROTOCOL_VERSION = 1;
+
+/** Open launch streams one grant may hold across all workspaces. */
+export const MAX_LAUNCH_STREAMS_PER_GRANT = 16;
+
+const KEEPALIVE_MS = 15_000;
 
 export interface DaemonLinkWorkspaces {
   resolve(selector: string): SubSessionWorkspaceResolution;
@@ -29,7 +44,9 @@ export interface DaemonLinkRouteDeps {
   workspaces: DaemonLinkWorkspaces;
   workspaceRegistry: Pick<WorkspaceRegistry, 'getByWorkspaceId'>;
   rateLimiter?: Pick<RateLimiterInstance, 'checkRate'>;
+  sseAdmissionCaps?: SseAdmissionCaps;
   isDaemonDraining?: () => boolean;
+  keepaliveMs?: number;
 }
 
 const REFUSAL_STATUS = {
@@ -38,6 +55,72 @@ const REFUSAL_STATUS = {
   workspace_not_found: 404,
   workspace_untrusted: 403,
 } as const;
+
+const LAUNCH_REFUSAL_STATUS = {
+  too_many: 429,
+  parent_not_persisted: 503,
+  approval_mode_incompatible: 400,
+} as const;
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+const text = (value: unknown, max: number): value is string =>
+  typeof value === 'string' &&
+  value.trim().length > 0 &&
+  value.length <= max &&
+  !CONTROL_CHARS.test(value);
+
+const LAUNCH_FIELDS: Record<
+  string,
+  { required: boolean; valid: (value: unknown) => boolean }
+> = {
+  protocolVersion: {
+    required: true,
+    valid: (v) => v === DAEMON_LINK_PROTOCOL_VERSION,
+  },
+  workspaceId: { required: true, valid: (v) => text(v, 256) },
+  workspaceCwd: { required: true, valid: (v) => text(v, 4096) },
+  workspaceGeneration: { required: true, valid: (v) => text(v, 256) },
+  prompt: {
+    required: true,
+    valid: (v) =>
+      typeof v === 'string' &&
+      v.trim().length > 0 &&
+      v.length <= MAX_SUB_SESSION_PROMPT_CHARS,
+  },
+  completion: {
+    required: true,
+    valid: (v) => v === 'sent' || v === 'first-turn',
+  },
+  approvalMode: {
+    required: true,
+    valid: (v) => APPROVAL_MODES.includes(v as ApprovalMode),
+  },
+  // It becomes part of the child's parent marker, so no separators.
+  callerSessionId: {
+    required: true,
+    valid: (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v),
+  },
+  callerWorkspaceCwd: { required: true, valid: (v) => text(v, 4096) },
+  callerTitle: { required: false, valid: (v) => text(v, 200) },
+  name: { required: false, valid: (v) => text(v, 200) },
+  model: { required: false, valid: (v) => text(v, 256) },
+};
+
+interface LaunchRequest {
+  workspaceId: string;
+  workspaceCwd: string;
+  workspaceGeneration: string;
+  prompt: string;
+  completion: 'sent' | 'first-turn';
+  approvalMode: ApprovalMode;
+  callerSessionId: string;
+  callerWorkspaceCwd: string;
+  callerTitle?: string;
+  name?: string;
+  model?: string;
+}
 
 /**
  * Routes another daemon calls to start sub-sessions here. They sit before the
@@ -49,7 +132,8 @@ export function registerDaemonLinkRoutes(
   app: Application,
   deps: DaemonLinkRouteDeps,
 ): void {
-  const json = express.json({ limit: '16kb' });
+  const keepaliveMs = deps.keepaliveMs ?? KEEPALIVE_MS;
+  const openStreams = new Map<string, number>();
   const sourceOf = (req: Request) =>
     req.ip || req.socket.remoteAddress || 'unknown';
   const refuse = (
@@ -68,41 +152,46 @@ export function registerDaemonLinkRoutes(
     refuse(res, 429, 'rate_limit_exceeded', 'Rate limit exceeded');
     return true;
   };
+  const bearer = (req: Request) => {
+    const header = req.headers.authorization;
+    return typeof header === 'string' && header.startsWith('Bearer ')
+      ? header.slice('Bearer '.length).trim()
+      : '';
+  };
 
   // Runs before the body is parsed, so a wrong secret gets nothing read on
   // its behalf. Failures are throttled per source, so guessing stays bounded.
-  const authenticated: RequestHandler = (req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const header = req.headers.authorization;
-    const secret =
-      typeof header === 'string' && header.startsWith('Bearer ')
-        ? header.slice('Bearer '.length).trim()
-        : '';
-    void Promise.resolve(
-      secret ? deps.authenticator.authenticate(secret) : undefined,
-    ).then((grant) => {
-      if (!grant) {
-        if (limited(req, res, `daemon-link:auth-failure:${sourceOf(req)}`)) {
+  const authenticated = (limit: string): RequestHandler => {
+    const json = express.json({ limit });
+    return (req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const secret = bearer(req);
+      void Promise.resolve(
+        secret ? deps.authenticator.authenticate(secret) : undefined,
+      ).then((grant) => {
+        if (!grant) {
+          if (limited(req, res, `daemon-link:auth-failure:${sourceOf(req)}`)) {
+            return;
+          }
+          refuse(
+            res,
+            401,
+            'unauthorized',
+            'A valid daemon link grant is required.',
+          );
           return;
         }
-        refuse(
-          res,
-          401,
-          'unauthorized',
-          'A valid daemon link grant is required.',
-        );
-        return;
-      }
-      if (limited(req, res, `daemon-link:${grant.id}`)) return;
-      res.locals['daemonLinkGrant'] = grant;
-      json(req, res, (error?: unknown) => {
-        if (error) {
-          refuse(res, 400, 'invalid_request', 'Invalid JSON request body.');
-          return;
-        }
-        next();
-      });
-    }, next);
+        if (limited(req, res, `daemon-link:${grant.id}`)) return;
+        res.locals['daemonLinkGrant'] = grant;
+        json(req, res, (error?: unknown) => {
+          if (error) {
+            refuse(res, 400, 'invalid_request', 'Invalid JSON request body.');
+            return;
+          }
+          next();
+        });
+      }, next);
+    };
   };
 
   /** Whether the grant reaches a workspace; a grant without a list reaches all. */
@@ -113,30 +202,103 @@ export function registerDaemonLinkRoutes(
       return listed.kind === 'found' && listed.workspaceId === workspaceId;
     });
 
+  const objectBody = (req: Request) => {
+    const body: unknown = req.body;
+    return typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : undefined;
+  };
+
+  const refusedVersion = (
+    res: Response,
+    input: Record<string, unknown> | undefined,
+  ) => {
+    if (
+      input !== undefined &&
+      typeof input['protocolVersion'] === 'number' &&
+      input['protocolVersion'] !== DAEMON_LINK_PROTOCOL_VERSION
+    ) {
+      refuse(
+        res,
+        400,
+        'unsupported_protocol_version',
+        `This daemon speaks daemon link protocol version ${DAEMON_LINK_PROTOCOL_VERSION}.`,
+        { supportedProtocolVersions: [DAEMON_LINK_PROTOCOL_VERSION] },
+      );
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * The workspace this grant may use, or undefined once a refusal is sent.
+   * A grant limited to some workspaces learns nothing about the others, not
+   * even whether they exist.
+   */
+  const admit = (res: Response, grant: DaemonLinkGrant, selector: string) => {
+    const usable = deps.workspaces
+      .listTargets()
+      .filter((target) => reaches(grant, target.workspaceId));
+    if (deps.isDaemonDraining?.()) {
+      refuse(res, 503, 'draining', 'This daemon is shutting down.');
+      return undefined;
+    }
+    const resolution = deps.workspaces.resolve(selector);
+    const inScope =
+      grant.workspaces === undefined ||
+      (resolution.kind === 'found'
+        ? reaches(grant, resolution.workspaceId)
+        : grant.workspaces.includes(selector));
+    if (!inScope) {
+      refuse(
+        res,
+        403,
+        'workspace_not_allowed',
+        `This grant does not reach "${selector}".`,
+        { workspaces: usable },
+      );
+      return undefined;
+    }
+    if (resolution.kind === 'refused') {
+      const messages = {
+        not_ready: 'The workspace is not ready yet. Try again shortly.',
+        draining: 'The workspace is shutting down.',
+        workspace_not_found: `No registered workspace matches "${selector}".`,
+        workspace_untrusted: `The workspace "${selector}" is not trusted.`,
+      };
+      refuse(
+        res,
+        REFUSAL_STATUS[resolution.code],
+        resolution.code,
+        messages[resolution.code],
+        { workspaces: usable },
+      );
+      return undefined;
+    }
+    // A consensus bridge fixes its voters when an approval is issued, so a
+    // person opening the child later could not vote on it.
+    if (
+      deps.workspaceRegistry.getByWorkspaceId(resolution.workspaceId)?.bridge
+        .permissionPolicy === 'consensus'
+    ) {
+      refuse(
+        res,
+        409,
+        'consensus_unsupported',
+        'The workspace uses consensus approvals, which sub-sessions from another daemon do not support.',
+      );
+      return undefined;
+    }
+    return resolution;
+  };
+
   app.post(
     '/daemon-link/sub-sessions/resolve',
-    authenticated,
+    authenticated('16kb'),
     (req: Request, res: Response) => {
       const grant = res.locals['daemonLinkGrant'] as DaemonLinkGrant;
-      const body: unknown = req.body;
-      const input =
-        typeof body === 'object' && body !== null && !Array.isArray(body)
-          ? (body as Record<string, unknown>)
-          : undefined;
-      if (
-        input !== undefined &&
-        typeof input['protocolVersion'] === 'number' &&
-        input['protocolVersion'] !== DAEMON_LINK_PROTOCOL_VERSION
-      ) {
-        refuse(
-          res,
-          400,
-          'unsupported_protocol_version',
-          `This daemon speaks daemon link protocol version ${DAEMON_LINK_PROTOCOL_VERSION}.`,
-          { supportedProtocolVersions: [DAEMON_LINK_PROTOCOL_VERSION] },
-        );
-        return;
-      }
+      const input = objectBody(req);
+      if (refusedVersion(res, input)) return;
       const selector = input?.['workspace'];
       if (
         input === undefined ||
@@ -155,68 +317,240 @@ export function registerDaemonLinkRoutes(
         );
         return;
       }
-
-      const usable = deps.workspaces
-        .listTargets()
-        .filter((target) => reaches(grant, target.workspaceId));
-      if (deps.isDaemonDraining?.()) {
-        refuse(res, 503, 'draining', 'This daemon is shutting down.');
-        return;
-      }
-      const resolution = deps.workspaces.resolve(selector);
-      // A grant limited to some workspaces learns nothing about the others,
-      // not even whether they exist.
-      const inScope =
-        grant.workspaces === undefined ||
-        (resolution.kind === 'found'
-          ? reaches(grant, resolution.workspaceId)
-          : grant.workspaces.includes(selector));
-      if (!inScope) {
-        refuse(
-          res,
-          403,
-          'workspace_not_allowed',
-          `This grant does not reach "${selector}".`,
-          { workspaces: usable },
-        );
-        return;
-      }
-      if (resolution.kind === 'refused') {
-        const messages = {
-          not_ready: 'The workspace is not ready yet. Try again shortly.',
-          draining: 'The workspace is shutting down.',
-          workspace_not_found: `No registered workspace matches "${selector}".`,
-          workspace_untrusted: `The workspace "${selector}" is not trusted.`,
-        };
-        refuse(
-          res,
-          REFUSAL_STATUS[resolution.code],
-          resolution.code,
-          messages[resolution.code],
-          { workspaces: usable },
-        );
-        return;
-      }
-      // A consensus bridge fixes its voters when an approval is issued, so a
-      // person opening the child later could not vote on it.
-      if (
-        deps.workspaceRegistry.getByWorkspaceId(resolution.workspaceId)?.bridge
-          .permissionPolicy === 'consensus'
-      ) {
-        refuse(
-          res,
-          409,
-          'consensus_unsupported',
-          'The workspace uses consensus approvals, which sub-sessions from another daemon do not support.',
-        );
-        return;
-      }
+      const resolution = admit(res, grant, selector);
+      if (!resolution) return;
       res.json({
         protocolVersion: DAEMON_LINK_PROTOCOL_VERSION,
         workspaceId: resolution.workspaceId,
         workspaceCwd: resolution.workspaceCwd,
         workspaceGeneration: resolution.workspaceGeneration,
       });
+    },
+  );
+
+  app.post(
+    '/daemon-link/sub-sessions',
+    authenticated('1mb'),
+    (req: Request, res: Response) => {
+      const grant = res.locals['daemonLinkGrant'] as DaemonLinkGrant;
+      const secret = bearer(req);
+      const input = objectBody(req);
+      if (refusedVersion(res, input)) return;
+      const invalid =
+        input === undefined
+          ? 'the body is not an object'
+          : (Object.keys(input).find(
+              (key) => !Object.hasOwn(LAUNCH_FIELDS, key),
+            ) ??
+            Object.entries(LAUNCH_FIELDS).find(([key, field]) =>
+              input[key] === undefined
+                ? field.required
+                : !field.valid(input[key]),
+            )?.[0]);
+      if (invalid !== undefined) {
+        refuse(
+          res,
+          400,
+          'invalid_launch_request',
+          input === undefined
+            ? 'The launch request must be a JSON object.'
+            : `The launch request field "${invalid}" is missing, invalid or not allowed.`,
+        );
+        return;
+      }
+      const launch = input as unknown as LaunchRequest;
+      const target = admit(res, grant, launch.workspaceId);
+      if (!target) return;
+      // The path is compared, never used: the launcher runs in the
+      // workspace B resolved.
+      if (
+        target.workspaceGeneration !== launch.workspaceGeneration ||
+        target.workspaceCwd !== launch.workspaceCwd
+      ) {
+        refuse(
+          res,
+          409,
+          'workspace_changed',
+          'The workspace changed since it was resolved. Ask for approval again.',
+        );
+        return;
+      }
+      const open = openStreams.get(grant.id) ?? 0;
+      if (open >= MAX_LAUNCH_STREAMS_PER_GRANT) {
+        refuse(
+          res,
+          429,
+          'too_many',
+          `This grant already has ${MAX_LAUNCH_STREAMS_PER_GRANT} launches open; wait for one to finish.`,
+        );
+        return;
+      }
+      if (
+        !checkSseAdmission({
+          surface: 'daemonLink',
+          req,
+          res,
+          caps: deps.sseAdmissionCaps,
+        })
+      ) {
+        return;
+      }
+      openStreams.set(grant.id, open + 1);
+      countSseStream('daemonLink', req, res);
+
+      let accepted = false;
+      let ended = false;
+      let streamClosed = false;
+      let revoked = false;
+      let resultWritten = launch.completion === 'sent';
+      let sentDone = launch.completion === 'first-turn';
+      let settledStatus:
+        | Exclude<OutgoingSubSessionStatus, 'running'>
+        | undefined;
+      let keepalive: ReturnType<typeof setInterval> | undefined;
+      let releasedStream = false;
+      const releaseStream = () => {
+        if (releasedStream) return;
+        releasedStream = true;
+        const count = openStreams.get(grant.id) ?? 1;
+        if (count <= 1) openStreams.delete(grant.id);
+        else openStreams.set(grant.id, count - 1);
+      };
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearInterval(keepalive);
+        releaseStream();
+        if (!res.writableEnded) res.end();
+      };
+      // Closing the stream never cancels the turn: A may stop listening while
+      // a person here is still answering its approval.
+      res.once('close', () => {
+        streamClosed = true;
+        clearInterval(keepalive);
+        releaseStream();
+      });
+      const write = (event: string, data: unknown) => {
+        if (!accepted || ended || streamClosed) return;
+        try {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        } catch {
+          end();
+        }
+      };
+      const fail = (code: string, message: string, mayHaveStarted: boolean) => {
+        write('error', { code, message, mayHaveStarted });
+        end();
+      };
+      const finishIfDone = () => {
+        if (!accepted || !resultWritten || !sentDone || !settledStatus) return;
+        write('settled', { status: settledStatus });
+        end();
+      };
+      const caller = {
+        approvalMode: launch.approvalMode,
+        assertCurrent() {
+          if (revoked || streamClosed) {
+            throw new Error('The launch stream closed before dispatch.');
+          }
+          target.assertCurrent();
+        },
+        async deliverCompletion(notification: unknown) {
+          write('completion', { notification });
+        },
+        releaseCompletionSlot() {
+          sentDone = true;
+          settledStatus ??= 'failed';
+          finishIfDone();
+        },
+        report: {
+          signal: new AbortController().signal,
+          reserve: () => () => {},
+          reserveFirstTurn: () => () => {},
+          started(task: { sessionId: string }) {
+            accepted = true;
+            res.status(200);
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Connection', 'keep-alive');
+            res.flushHeaders();
+            write('accepted', {
+              sessionId: task.sessionId,
+              workspaceId: target.workspaceId,
+              workspaceCwd: target.workspaceCwd,
+              workspaceGeneration: target.workspaceGeneration,
+            });
+            keepalive = setInterval(() => {
+              if (deps.isDaemonDraining?.()) {
+                fail('draining', 'This daemon is shutting down.', true);
+                return;
+              }
+              void Promise.resolve(
+                deps.authenticator.authenticate(secret),
+              ).then((live) => {
+                if (live) return;
+                revoked = true;
+                fail('revoked', 'The daemon link grant was revoked.', true);
+              });
+              if (ended || streamClosed) return;
+              try {
+                res.write(': keepalive\n\n');
+              } catch {
+                end();
+              }
+            }, keepaliveMs);
+            keepalive.unref();
+          },
+          waiting(waitingForInput: boolean) {
+            write('waiting', { waitingForInput });
+          },
+          settled(status: Exclude<OutgoingSubSessionStatus, 'running'>) {
+            settledStatus = status;
+            finishIfDone();
+          },
+        },
+        source: {
+          type: 'source' as const,
+          sessionId: launch.callerSessionId,
+          workspaceCwd: launch.callerWorkspaceCwd,
+          title: launch.callerTitle
+            ? `${grant.label} · ${launch.callerTitle}`
+            : grant.label,
+        },
+        link: { capKey: `daemon-link:${grant.id}` },
+      };
+      const info: CreateSubSessionInfo = {
+        prompt: launch.prompt,
+        completion: launch.completion,
+        callerSessionId: `daemon-link:${grant.id}:${launch.callerSessionId}`,
+        ...(launch.name ? { name: launch.name } : {}),
+        ...(launch.model ? { model: launch.model } : {}),
+      };
+      target.launcher.launchForRemoteCaller(info, caller).then(
+        (result) => {
+          if (launch.completion === 'first-turn') {
+            write('first_turn', {
+              result: result.result ?? '',
+              stopReason: result.stopReason ?? 'end_turn',
+            });
+            resultWritten = true;
+            finishIfDone();
+          }
+        },
+        (error: unknown) => {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          if (accepted) {
+            fail('launch_failed', message, true);
+            return;
+          }
+          releaseStream();
+          if (error instanceof SubSessionLaunchRefusal) {
+            refuse(res, LAUNCH_REFUSAL_STATUS[error.code], error.code, message);
+          } else {
+            refuse(res, 500, 'launch_failed', message);
+          }
+        },
+      );
     },
   );
 }

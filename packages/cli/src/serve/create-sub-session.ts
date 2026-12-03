@@ -296,6 +296,19 @@ const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
  */
 export const MAX_OUTGOING_PER_CALLER = 20;
 
+/** A refusal another daemon's launch route answers with its own code. */
+export class SubSessionLaunchRefusal extends Error {
+  constructor(
+    readonly code:
+      | 'too_many'
+      | 'parent_not_persisted'
+      | 'approval_mode_incompatible',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** What a target launcher needs to know about a caller in another workspace. */
 export interface RemoteSubSessionCaller {
   /** The caller's live approval mode at admission. */
@@ -310,6 +323,12 @@ export interface RemoteSubSessionCaller {
   report?: OutgoingReport;
   /** Who sent it, as the target's transcript names it. */
   source?: SubSessionPromptSource;
+  /**
+   * A launch from another daemon. It is counted under `capKey` instead of the
+   * caller session, refused unless the child's parent marker persisted, and
+   * holds its slot until the turn ends rather than until the tool's wait does.
+   */
+  link?: { capKey: string };
 }
 
 /** The sending session, stamped on the prompt the target receives. */
@@ -536,7 +555,8 @@ function delegatedApprovalMode(
     target === ApprovalMode.AUTO ||
     (caller === ApprovalMode.AUTO && target === ApprovalMode.AUTO_EDIT)
   ) {
-    throw new Error(
+    throw new SubSessionLaunchRefusal(
+      'approval_mode_incompatible',
       `Cannot combine caller approval mode "${caller}" with target mode "${target}" for cross-workspace delegation.`,
     );
   }
@@ -1579,11 +1599,13 @@ export function createSubSessionLauncher(
 
     // Per-caller concurrency key. Always a real, bridge-authenticated session
     // id: an anonymous fallback (a per-launch UUID) would give every call its
-    // own bucket, which is the same as having no cap at all.
-    const key = info.callerSessionId;
+    // own bucket, which is the same as having no cap at all. A launch from
+    // another daemon is counted by its grant.
+    const key = remote?.link?.capKey ?? info.callerSessionId;
     const current = inflight.get(key) ?? 0;
     if (current >= maxConcurrentPerCaller) {
-      throw new Error(
+      throw new SubSessionLaunchRefusal(
+        'too_many',
         `Too many concurrent sub-sessions for this session ` +
           `(cap ${maxConcurrentPerCaller}); wait for one to finish.`,
       );
@@ -1591,7 +1613,8 @@ export function createSubSessionLauncher(
     // Forge-proof backstop: the per-caller cap above trusts `callerSessionId`,
     // this one does not. See MAX_CONCURRENT_SUB_SESSIONS_TOTAL.
     if (inflightTotal >= maxConcurrentTotal) {
-      throw new Error(
+      throw new SubSessionLaunchRefusal(
+        'too_many',
         `Too many concurrent sub-sessions in this workspace ` +
           `(cap ${maxConcurrentTotal}); wait for one to finish.`,
       );
@@ -1713,6 +1736,14 @@ export function createSubSessionLauncher(
       // A reused session is never rolled back: it is not this launch's to close.
       if (!reusing) spawnedSession = sub;
       const sessionId = sub.sessionId;
+      // Without the marker on disk, a restart would let the child delegate
+      // again and lose where it came from.
+      if (remote?.link && sub.parentSessionPersisted !== true) {
+        throw new SubSessionLaunchRefusal(
+          'parent_not_persisted',
+          'The sub-session could not record where it came from; it was not used.',
+        );
+      }
       // Fail closed only for scheduled-task runs; every other caller keeps
       // the bridge's best-effort contract (warn and stay on the agent's
       // default model rather than tearing down the spawned session).
@@ -2155,6 +2186,7 @@ export function createSubSessionLauncher(
         };
       }
 
+      let slotFollowsTurn = false;
       // first-turn: hold the slot synchronously until the turn completes.
       // stopAc.signal is composed inside awaitFirstTurn so stop() aborts
       // the subscription (stopReason: 'shutdown'). Also race against the
@@ -2186,6 +2218,7 @@ export function createSubSessionLauncher(
         // second leaves a full event bus to refuse the record, not the launch.
         const releaseListed = firstTurnReport?.reserveFirstTurn();
         if (firstTurnReport && releaseListed) {
+          slotFollowsTurn = remote?.link !== undefined;
           const listed = firstTurnReport;
           listed.started({
             id: completionTaskId,
@@ -2227,6 +2260,7 @@ export function createSubSessionLauncher(
               followAc.abort();
               listed.settled(status);
               releaseListed();
+              if (slotFollowsTurn) releaseOnce();
             }
           })();
         }
@@ -2244,7 +2278,7 @@ export function createSubSessionLauncher(
             : {}),
         };
       } finally {
-        releaseOnce();
+        if (!slotFollowsTurn) releaseOnce();
         releaseReusedClient();
       }
     } catch (err) {

@@ -2744,6 +2744,7 @@ export function createServeApp(
       workspaces: deps.subSessionWorkspaces,
       workspaceRegistry,
       ...(rateLimiter ? { rateLimiter } : {}),
+      sseAdmissionCaps,
       ...(deps.isChannelControlDraining
         ? { isDaemonDraining: deps.isChannelControlDraining }
         : {}),
