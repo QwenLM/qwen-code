@@ -160,6 +160,8 @@ it('does not wait for an undrained archive download on shutdown', async () => {
   incoming.once('close', closed.resolve);
   try {
     await stopPreparation();
+    // Resume so the paused client observes the server's destroy on macOS.
+    incoming.resume();
     await closed.promise;
     // The pipeline must have been aborted, not left to drain the whole file.
     expect(incoming.complete).toBe(false);
