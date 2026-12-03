@@ -512,6 +512,8 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The example E2E suite's harness scripts also run directly with `node`.
+      'packages/managed-agent-server/verification/example-e2e/**/*.mjs',
       // The same CSI fixtures cold-archived under sdk-java keep the node globals.
       'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
       // Cold-archived Kubernetes deployment scripts and their tests (#17427).

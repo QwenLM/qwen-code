@@ -158,6 +158,7 @@ test(
   'external workspace executes real foreground Shell and file tools across isolated sessions',
   { timeout: 240_000 },
   async () => {
+    let cleanupFailure;
     try {
       const { body: definition } = await request('/example/v1/definition', 200);
       assert.equal(definition.revision, '1');
@@ -298,7 +299,9 @@ test(
       } catch (error) {
         report.cleanupFailure = error.stack ?? String(error);
         report.status = 'failed';
-        throw error;
+        // Rethrowing here would replace the body's error; surface it after the
+        // block instead.
+        cleanupFailure = error;
       } finally {
         report.finishedAt = new Date().toISOString();
         const directory = process.env.E2E_REPORT_DIR;
@@ -310,6 +313,9 @@ test(
           );
         }
       }
+    }
+    if (cleanupFailure) {
+      throw cleanupFailure;
     }
   },
 );

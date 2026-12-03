@@ -25,6 +25,7 @@ test(
   'pre-registered Definition loads and executes real Skill, Suite and MCP inputs on external worker',
   { timeout: 240_000 },
   async () => {
+    let cleanupFailure;
     try {
       const { body: definition } = await request('/example/v1/definition', 200);
       const { body: initialExtensionPins } = await request(
@@ -235,7 +236,9 @@ test(
       } catch (error) {
         report.cleanupFailure = error.stack ?? String(error);
         report.status = 'failed';
-        throw error;
+        // Rethrowing here would replace the body's error; surface it after the
+        // block instead.
+        cleanupFailure = error;
       } finally {
         report.finishedAt = new Date().toISOString();
         const directory = process.env.E2E_REPORT_DIR;
@@ -247,6 +250,9 @@ test(
           );
         }
       }
+    }
+    if (cleanupFailure) {
+      throw cleanupFailure;
     }
   },
 );
