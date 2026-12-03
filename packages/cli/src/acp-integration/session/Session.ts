@@ -975,6 +975,8 @@ type PendingToolResultRecord = {
   policyToolName?: string;
   /** Skip the durable JSONL write; the in-memory result is still produced. */
   skipPersistence?: boolean;
+  /** A question was explicitly declined before lifecycle interruption. */
+  questionDeclined?: true;
   metadata: Omit<Partial<ToolCallResponseInfo>, 'executionStatus'> & {
     status: 'success' | 'error' | 'cancelled';
     executionStatus: ToolExecutionStatus;
@@ -9245,8 +9247,10 @@ export class Session implements SessionContext {
             {
               config: this.config,
               signal: roundSignal,
-              // Each result is recorded as the batch settles it.
-              deferRecording: false,
+              // Cancellation intent must settle before ACP decides whether an
+              // interrupted question batch belongs in the durable transcript.
+              deferRecording:
+                this.config.getRestoreAskUserQuestion?.() === true,
               useEventBus:
                 this.config.isEventBusAgentLoopEnabled?.('acp') === true,
               // The next prompt waits for this one, so a cancelled batch's
@@ -11847,6 +11851,21 @@ export class Session implements SessionContext {
       typeof callId === 'string' &&
       this.restoringAskUserQuestionCallIds?.has(callId) === true &&
       this.restoredAskUserQuestionSkipPersistence
+    );
+  }
+
+  // A later user Stop on the admission signal overrides lifecycle interruption.
+  #shouldPreserveInterruptedAskUserQuestion(
+    signal: AbortSignal,
+    admissionSignal: AbortSignal | undefined,
+  ): boolean {
+    return (
+      this.config.getRestoreAskUserQuestion?.() === true &&
+      signal.aborted &&
+      !this.#isUserPromptCancellation(signal) &&
+      !this.#isUserPromptCancellation(admissionSignal) &&
+      (signal.reason === INTERRUPTED_PROMPT_ABORT_REASON ||
+        signal.reason === SESSION_DISPOSE_ABORT_REASON)
     );
   }
 
@@ -16652,11 +16671,20 @@ export class Session implements SessionContext {
       this.config.getActiveTodoWorkChainOwner(promptId),
     );
     const openCalls = new Set(requests.map(({ callId }) => callId));
+    const admissionSignal =
+      this.pendingPrompt?.signal === abortSignal
+        ? this.pendingPromptAdmissionSignal
+        : undefined;
     this.openToolCalls = { turn: abortSignal, count: () => openCalls.size };
     const batch = await runAcpToolBatch(this.#toolBatchHost(), {
       requests,
       loop,
       signal: abortSignal,
+      preserveInterruptedQuestion: () =>
+        this.#shouldPreserveInterruptedAskUserQuestion(
+          abortSignal,
+          admissionSignal,
+        ),
       onShellMovable: (callId, promote) =>
         this.#trackMovableShell(callId, abortSignal, promote),
       onCallSettled: (callId, status) => {
@@ -16806,6 +16834,10 @@ export class Session implements SessionContext {
       this.config.getActiveTodoWorkChainOwner(promptId),
     );
     const dedupedFunctionCalls = dedupeToolCallsById(functionCalls);
+    const admissionSignal =
+      this.pendingPrompt?.signal === abortSignal
+        ? this.pendingPromptAdmissionSignal
+        : undefined;
     const generatedCallIdBase = randomUUID();
     const executionCallIds = new Map(
       dedupedFunctionCalls.map((functionCall, index) => [
@@ -16875,6 +16907,24 @@ export class Session implements SessionContext {
       if (withHookContext && abortSignal.aborted) {
         finalized = await finalizeRecords(records, false);
       }
+      // Lifecycle interruption leaves a valid question batch dangling;
+      // user Stop still records decline.
+      const userCancelled =
+        this.#isUserPromptCancellation(abortSignal) ||
+        this.#isUserPromptCancellation(admissionSignal) ||
+        records.some((record) => record.questionDeclined === true);
+      const interruptedQuestionCallIds =
+        this.#shouldPreserveInterruptedAskUserQuestion(
+          abortSignal,
+          admissionSignal,
+        ) && records.some((record) => record.metadata.status === 'cancelled')
+          ? restorableAskUserQuestionCallIds({
+              role: 'model',
+              parts: dedupedFunctionCalls.map((functionCall) => ({
+                functionCall,
+              })),
+            })
+          : undefined;
       records.forEach((record, index) => {
         // A restored ask_user_question whose permission wait timed out stays
         // dangling on disk so a later load can re-hang it; only the
@@ -16883,8 +16933,10 @@ export class Session implements SessionContext {
         // unattended must stay dangling too, or the persisted user turn
         // would make the trailing model turn unrestorable.
         if (
-          record.skipPersistence === true ||
-          this.#shouldSkipRestoredAskUserQuestionPersistence(record.callId)
+          !userCancelled &&
+          (record.skipPersistence === true ||
+            interruptedQuestionCallIds?.has(record.callId) === true ||
+            this.#shouldSkipRestoredAskUserQuestionPersistence(record.callId))
         ) {
           return;
         }
@@ -17736,6 +17788,7 @@ export class Session implements SessionContext {
     const hookOwner = captureHookExecutionOwner(this.config);
     const callId = fc.id ?? generatedCallId ?? `${fc.name}-${Date.now()}`;
     const modelFacingToolName = fc.name ?? 'unknown_tool';
+    let questionDeclined = false;
     let args = (fc.args ?? {}) as Record<string, unknown>;
     let executionStatus: ToolExecutionStatus = 'not_started';
     let executionErrorType: ToolErrorType | undefined;
@@ -18061,6 +18114,7 @@ export class Session implements SessionContext {
         persistedOutputFiles: opts.settledMetadata?.persistedOutputFiles,
         policyToolName: guardContext.policyToolName,
         ...(opts.skipPersistence === true ? { skipPersistence: true } : {}),
+        ...(questionDeclined ? { questionDeclined: true as const } : {}),
         metadata: {
           callId,
           status: opts.status,
@@ -19761,6 +19815,14 @@ export class Session implements SessionContext {
                 outcome = ToolConfirmationOutcome.ProceedOnce;
               }
               recordAutoModeFallbackResolution(outcome);
+
+              // Retain a decline even if exit interrupts later awaits.
+              questionDeclined =
+                confirmationDetails.type === 'ask_user_question' &&
+                outcome === ToolConfirmationOutcome.Cancel &&
+                !isUnattendedRestorePermissionCancel(
+                  output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY],
+                );
 
               try {
                 await confirmationDetails.onConfirm(
