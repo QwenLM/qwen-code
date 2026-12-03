@@ -5835,6 +5835,14 @@ describe('qwen-triage verify hardening', () => {
         'type7-html-then-fail',
         '[^env]: <a href="https://e.com">\nBuild: FAIL\n',
       ],
+      [
+        'pre-blank-line-then-fail',
+        '[^env]: <pre>\n    Linux\n\n    build log ends</pre>\nBuild: FAIL\n',
+      ],
+      [
+        'comment-blank-line-then-fail',
+        '[^env]: <!--\n    Linux\n\n    end -->\nBuild: FAIL\n',
+      ],
     ]) {
       const fr = sanitizeVerifyReport(fsrc, '');
       expect(fr.ok, fname).toBe(true);
@@ -5847,6 +5855,37 @@ describe('qwen-triage verify hardening', () => {
     );
     expect(paraInterrupt.ok).toBe(true);
     expect(paraInterrupt.output).toMatch(/\n\n# Build FAIL\n$/);
+
+    // Review #7368650007 (1): an ordered list resuming at `2.` after a footnote
+    // breaks out into a top-level list (keeping all 3 rendered list items),
+    // while unindented `===` followed by `Historical result: FAIL` stays inside
+    // the footnote per cmark-gfm container lazy-continuation rules.
+    for (const [oname, osrc] of [
+      [
+        'ol2-unreferenced-fn',
+        '1. Compile: PASS\n\n[^env]: Linux runner\n2. Tests: FAIL\n3. Packaging: skipped\n',
+      ],
+      [
+        'ol2-referenced-fn',
+        '1. Compile: PASS[^env]\n\n[^env]: Linux runner\n2. Tests: FAIL\n3. Packaging: skipped\n',
+      ],
+    ]) {
+      const or = sanitizeVerifyReport(osrc, '');
+      expect(or.ok, oname).toBe(true);
+      expect(or.output, oname).not.toContain('    2. Tests: FAIL');
+      const ohtml = md.render(or.output);
+      expect((ohtml.match(/<li>/g) || []).length, oname).toBe(3);
+      expect(ohtml, oname).toContain('Tests: FAIL');
+      expect(ohtml, oname).toContain('Packaging: skipped');
+    }
+
+    const unindentedEq = sanitizeVerifyReport(
+      'Build: PASS\n\n[^old]: Historical run\n===\nHistorical result: FAIL\n',
+      '',
+    );
+    expect(unindentedEq.ok).toBe(true);
+    expect(unindentedEq.output).toContain('\n    Historical result: FAIL\n');
+    expect(unindentedEq.output).not.toMatch(/\n\nHistorical result: FAIL\n$/);
 
     // Review #7366660153 (2): a footnote starting with an autolink or inline
     // HTML (`<https://...>`, `<mailto:...>`, `<em>Linux</em> run`,

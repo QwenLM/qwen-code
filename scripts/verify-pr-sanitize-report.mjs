@@ -10,51 +10,51 @@ import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
 const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~:;&"]+$/;
 const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
-const FENCE_MARKER_RE = /(?:`{3,}|~{3,})/;
 
 // Plain CommonMark/GFM parser (no footnote plugin) used as a non-recursive
-// oracle for whether a footnote's accumulated body ends in an open paragraph
-// that accepts an unindented lazy continuation line.
+// oracle matching cmark-gfm's container lazy-continuation rules:
+// 1. The full accumulated footnote body must end in an open paragraph (never
+//    slicing after blank lines, so multi-line `<pre>`/`<!--` HTML blocks and
+//    fences spanning blank lines stay intact).
+// 2. When an unindented line fails the 4-space footnote indent (`all_matched
+//    = false`), cmark-gfm opens new blocks at the parent container first: any
+//    standalone non-paragraph block (`2. item`, `-`, `---`, `#`, `>`, fence,
+//    HTML block, or another `[^id]:`) ends the footnote, while standalone
+//    paragraph text (including `===` or `| --- |`) stays a lazy continuation.
 const mdBlockProbe = new MarkdownIt({ html: true, linkify: false });
 mdBlockProbe.disable('reference');
 
-function isLazyContinuationOf(
-  bodyLines,
-  hasFenceMarker,
-  lastBlankIdx,
-  nextLineText,
-) {
-  if (bodyLines.length === 0) return false;
-  if (FOOTNOTE_DEF_HEAD_RE.test(nextLineText)) return false;
-  const slice =
-    !hasFenceMarker && lastBlankIdx >= 0
-      ? bodyLines.slice(lastBlankIdx + 1)
-      : bodyLines;
-  if (slice.length === 0) return false;
-  const beforeSrc = `${slice.join('\n')}\n`;
-  const before = mdBlockProbe.parse(beforeSrc, {});
-  if (before.length === 0) return false;
+function parseBlocksOnly(src) {
+  const tokens = [];
+  mdBlockProbe.block.parse(src, mdBlockProbe, {}, tokens);
+  return tokens;
+}
 
-  let leafIdx = before.length - 1;
+function endsInOpenParagraph(bodyLines) {
+  if (bodyLines.length === 0) return false;
+  const tokens = parseBlocksOnly(`${bodyLines.join('\n')}\n`);
+  if (tokens.length === 0) return false;
+  let leafIdx = tokens.length - 1;
   while (
     leafIdx >= 0 &&
-    (before[leafIdx].type === 'blockquote_close' ||
-      before[leafIdx].type === 'list_item_close' ||
-      before[leafIdx].type === 'bullet_list_close' ||
-      before[leafIdx].type === 'ordered_list_close')
+    (tokens[leafIdx].type === 'blockquote_close' ||
+      tokens[leafIdx].type === 'list_item_close' ||
+      tokens[leafIdx].type === 'bullet_list_close' ||
+      tokens[leafIdx].type === 'ordered_list_close')
   ) {
     leafIdx -= 1;
   }
-  if (leafIdx < 0 || before[leafIdx].type !== 'paragraph_close') {
-    return false;
-  }
+  return leafIdx >= 0 && tokens[leafIdx].type === 'paragraph_close';
+}
 
-  const after = mdBlockProbe.parse(`${beforeSrc}${nextLineText}\n`, {});
-  if (after.length !== before.length) return false;
-  for (let i = 0; i < before.length; i += 1) {
-    if (after[i].type !== before[i].type) return false;
-  }
-  return true;
+function isStandaloneParagraph(lineText) {
+  if (!lineText || FOOTNOTE_DEF_HEAD_RE.test(lineText)) return false;
+  const tokens = parseBlocksOnly(`${lineText}\n`);
+  return (
+    tokens.length === 3 &&
+    tokens[0].type === 'paragraph_open' &&
+    tokens[2].type === 'paragraph_close'
+  );
 }
 
 function registerGfmFootnotes(parser) {
@@ -86,15 +86,13 @@ function registerGfmFootnotes(parser) {
       const bodyIndent = state.blkIndent + 4;
 
       const bodyLines = hasFirstLineContent ? [firstBody] : [];
-      let hasFenceMarker =
-        hasFirstLineContent && FENCE_MARKER_RE.test(firstBody);
-      let lastBlankIdx = -1;
       let nextLine = startLine + 1;
       let sawBlank = false;
+      let inLazyPara = false;
       while (nextLine < endLine) {
         if (state.isEmpty(nextLine)) {
           sawBlank = true;
-          lastBlankIdx = bodyLines.length;
+          inLazyPara = false;
           bodyLines.push('');
           nextLine += 1;
           continue;
@@ -104,25 +102,20 @@ function registerGfmFootnotes(parser) {
         const lm = state.eMarks[nextLine];
         const lt = state.src.slice(lp, lm);
         if (lineIndent >= 4) {
-          const dedented = ' '.repeat(lineIndent - 4) + lt;
-          if (!hasFenceMarker && FENCE_MARKER_RE.test(dedented)) {
-            hasFenceMarker = true;
-          }
-          bodyLines.push(dedented);
+          bodyLines.push(' '.repeat(lineIndent - 4) + lt);
           sawBlank = false;
+          inLazyPara = false;
           nextLine += 1;
           continue;
         }
-        if (
-          sawBlank ||
-          !isLazyContinuationOf(bodyLines, hasFenceMarker, lastBlankIdx, lt)
-        ) {
-          break;
-        }
-        if (!hasFenceMarker && FENCE_MARKER_RE.test(lt)) {
-          hasFenceMarker = true;
-        }
-        bodyLines.push(lt);
+        if (sawBlank) break;
+        if (!inLazyPara && !endsInOpenParagraph(bodyLines)) break;
+        if (!isStandaloneParagraph(lt)) break;
+        inLazyPara = true;
+        // Record a neutral text placeholder so a lazy `===` or `| --- |` never
+        // turns the preceding line into a setext heading or table when a later
+        // indented line resets `inLazyPara`.
+        bodyLines.push('x');
         nextLine += 1;
       }
       while (nextLine > startLine + 1 && state.isEmpty(nextLine - 1)) {
