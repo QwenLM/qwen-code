@@ -819,26 +819,22 @@ jobs:
           # of .git/config.
           persist-credentials: false
 
-      # Materialise the publisher's validator BEFORE the agent runs and before
-      # 'Prepare agent context' chowns the workspace (including .git) to node.
-      # Stage at the CONTAINER ROOT — outside the uid-1000-writable $RUNNER_TEMP
-      # and the agent-owned .git. Threat model (forged loose object, staged-dir
-      # rename) and ordering contracts:
-      # docs/design/2026-12-02-triage-draft-guard.md. Reclaimed by 'Restore
-      # workspace ownership after agent'.
+      # Stage the validator + guard body at the CONTAINER ROOT before the agent
+      # runs (outside the uid-1000-writable $RUNNER_TEMP and agent-owned .git).
+      # Threat model + ordering: docs/design/2026-12-02-triage-draft-guard.md.
       - name: 'Stage triage validator'
         id: 'validator'
         shell: 'bash'
         run: |-
           set -euo pipefail
-          # rm -rf first: a retried job on a warm image must not adopt an
-          # earlier tree.
+          # rm -rf first: a warm-image retry must not adopt an earlier tree.
           VDIR=/triage-validator
           rm -rf -- "$VDIR"
           install -d -m 0700 -o root -g root "$VDIR"
-          git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
-          git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
-          chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs"
+          for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do
+            git show "${GITHUB_SHA}:.github/scripts/$f" > "$VDIR/$f"
+          done
+          chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs" "$VDIR/triage-draft-guard.sh"
           echo "vdir=$VDIR" >> "$GITHUB_OUTPUT"
 
       - name: 'Resolve target number'
@@ -1632,10 +1628,8 @@ jobs:
           find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
 
       # Red a green triage job whose drafts fail the publisher's contract, here
-      # instead of one job away in publish-triage (run 46774186209). Delegates to
-      # validateDrafts via the staged copy; runs after Sanitize (validates what
-      # upload carries), before Finalize (lifecycle reads "ended early").
-      # success() mirrors TRIAGE_RESULT=success; id 'drafts' exposes the verdict.
+      # not one job away in publish-triage. Runs the staged guard body after
+      # Sanitize, before Finalize; success() mirrors TRIAGE_RESULT=success.
       # Design: docs/design/2026-12-02-triage-draft-guard.md.
       - name: 'Verify triage drafts'
         id: 'drafts'
@@ -1643,45 +1637,15 @@ jobs:
         shell: 'bash'
         env:
           NUMBER: '${{ steps.resolve.outputs.number }}'
-          # Read-only GET for the dispatch kind lookup. secrets.GITHUB_TOKEN
-          # spelling (not github.token): the token-isolation sweep reserves the
-          # literal 'github.token' substring for the PAT-fallback write steps.
+          # secrets.GITHUB_TOKEN spelling (not github.token): the token-isolation
+          # sweep reserves that substring for the PAT-fallback write steps.
           GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           VALIDATOR_DIR: '${{ steps.validator.outputs.vdir }}'
           SANITIZE_DROPPED: '${{ steps.sanitize.outputs.dropped }}'
           TARGET_KIND: >-
             ${{ (github.event_name == 'pull_request_target' ||
                  (github.event_name == 'issue_comment' && github.event.issue.pull_request)) && 'pr' || 'issue' }}
-        run: |-
-          set -euo pipefail
-          DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"
-          DRAFTS="$DRAFT_DIR/actions.jsonl"
-          if [ "${SANITIZE_DROPPED:-}" = 'tainted' ]; then
-            echo "::error title=Triage drafts dropped::Sanitize deleted the draft set as possibly tainted (agent processes survived SIGKILL); nothing will be published. This is not a path typo — check the 'Sanitize triage drafts' log for surviving processes."
-            exit 1
-          fi
-          if [ -L "$DRAFTS" ] || [ ! -f "$DRAFTS" ] || ! grep -q '[^[:space:]]' "$DRAFTS"; then
-            echo "::error title=Triage drafts missing::The triage agent succeeded but $DRAFTS is missing, empty, or not a regular file — nothing will be published. Causes that fit: drafts written outside QWEN_TRIAGE_DRAFT_DIR (compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR), a documented no-op exit (the skill's Duplicate Guard skips an already-triaged target on unattended events), or Sanitize stripping a non-regular actions.jsonl. Read the agent's response summary to tell them apart."
-            exit 1
-          fi
-          KIND="${TARGET_KIND:-issue}"
-          if [ "${GITHUB_EVENT_NAME:-}" = 'workflow_dispatch' ]; then
-            # || KIND='' so a failing gh (403/transport) reaches the empty-check
-            # below instead of aborting at the assignment under set -e.
-            KIND="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}" --jq 'if .pull_request then "pr" else "issue" end')" || KIND=''
-            if [ -z "$KIND" ]; then
-              echo "::error title=Triage target unresolved::Could not resolve the target kind for ${NUMBER}; nothing will be published."
-              exit 1
-            fi
-          fi
-          # Mirror the publisher's mkdir compensation (upload carries files, not
-          # empty dirs); a non-directory bodies still fails closed in validateDrafts.
-          mkdir -p "$DRAFT_DIR/bodies" 2>/dev/null || true
-          if ! node "$VALIDATOR_DIR/triage-publish.mjs" --validate-only --drafts "$DRAFT_DIR" --target-kind "$KIND"; then
-            echo "::error title=Triage drafts invalid::The publisher's validator rejected the drafts (see the error above); nothing will be published. Compare the write_file paths in the 'Run Qwen Triage' log against $DRAFT_DIR."
-            exit 1
-          fi
-          echo "Triage drafts present: $DRAFTS"
+        run: 'bash "$VALIDATOR_DIR/triage-draft-guard.sh"'
 
       # Flip the early status comment to a terminal state so a lingering
       # "running" line doesn't outlive the run. Neutral wording — the verdict

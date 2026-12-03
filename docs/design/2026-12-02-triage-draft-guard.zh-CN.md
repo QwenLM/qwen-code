@@ -30,12 +30,13 @@ run [46774186209](https://github.com/QwenLM/qwen-code/actions/runs/46774186209)�
 VDIR=/triage-validator
 rm -rf -- "$VDIR"
 install -d -m 0700 -o root -g root "$VDIR"
-git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
-git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
-chmod 400 "$VDIR"/*.mjs
+for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do
+  git show "${GITHUB_SHA}:.github/scripts/$f" > "$VDIR/$f"
+done
+chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs" "$VDIR/triage-draft-guard.sh"
 ```
 
-容器内 `/` 是 root:root 755——agent 无法在其下创建、删除或改名条目，故该 home 由构造即处于 PR 可控范围之外，没有需要复查的 TOCTOU 窗口。先 `rm -rf`：温镜像上重试的 job 不得沿用早前的树。守卫执行该暂存副本（`node "$VALIDATOR_DIR/triage-publish.mjs"`），绝不碰 object store。
+容器内 `/` 是 root:root 755——agent 无法在其下创建、删除或改名条目，故该 home 由构造即处于 PR 可控范围之外，没有需要复查的 TOCTOU 窗口。先 `rm -rf`：温镜像上重试的 job 不得沿用早前的树。守卫步是薄调用 `bash "$VALIDATOR_DIR/triage-draft-guard.sh"`；该暂存脚本体（为守住体积闸而移出 workflow YAML）跑存在/污染/kind 检查，再 `node "$VALIDATOR_DIR/triage-publish.mjs" --validate-only`，绝不碰 object store。
 
 ### 委托而非复述
 

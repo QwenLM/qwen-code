@@ -30,12 +30,13 @@ The guard reds that shape inside the triage job. Two constraints shape the desig
 VDIR=/triage-validator
 rm -rf -- "$VDIR"
 install -d -m 0700 -o root -g root "$VDIR"
-git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs" > "$VDIR/triage-publish.mjs"
-git show "${GITHUB_SHA}:.github/scripts/assign-issue-owner.mjs" > "$VDIR/assign-issue-owner.mjs"
-chmod 400 "$VDIR"/*.mjs
+for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do
+  git show "${GITHUB_SHA}:.github/scripts/$f" > "$VDIR/$f"
+done
+chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs" "$VDIR/triage-draft-guard.sh"
 ```
 
-`/` is root:root 755 in the container — the agent can neither create, unlink, nor rename entries there, so the home is outside PR-controlled reach by construction, with no TOCTOU window to re-check. `rm -rf` first: a retried job on a warm image must not adopt an earlier tree. The guard executes this staged copy (`node "$VALIDATOR_DIR/triage-publish.mjs"`), never the object store.
+`/` is root:root 755 in the container — the agent can neither create, unlink, nor rename entries there, so the home is outside PR-controlled reach by construction, with no TOCTOU window to re-check. `rm -rf` first: a retried job on a warm image must not adopt an earlier tree. The guard step is a thin `bash "$VALIDATOR_DIR/triage-draft-guard.sh"`; that staged body (kept out of the workflow YAML to stay under the size gate) runs the presence/taint/kind checks and then `node "$VALIDATOR_DIR/triage-publish.mjs" --validate-only`, never the object store.
 
 ### Delegation, not re-statement
 

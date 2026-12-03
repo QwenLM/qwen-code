@@ -14196,6 +14196,12 @@ describe('triage draft presence guard', () => {
   const doc = () => parse(workflow);
   const guard = () =>
     doc().jobs['triage'].steps.find((s) => s.name === 'Verify triage drafts');
+  // The guard body lives in a staged script (kept out of the workflow to stay
+  // under the size gate); structural pins read it from there.
+  const guardScript = readFileSync(
+    '.github/scripts/triage-draft-guard.sh',
+    'utf8',
+  );
 
   it('runs after Sanitize and before Finalize, on success() only', () => {
     const names = doc().jobs['triage'].steps.map((s) => s.name);
@@ -14224,8 +14230,11 @@ describe('triage draft presence guard', () => {
     expect(stageAt).toBeGreaterThan(names.indexOf('Checkout repo'));
     const stage = doc().jobs['triage'].steps[stageAt];
     expect(stage.id).toBe('validator');
+    expect(stage.run).toContain('git show "${GITHUB_SHA}:.github/scripts/$f"');
+    // Pin the exact staging list: the guard body must be git-show'd, not merely
+    // mentioned in the chmod line (which would survive a dropped extraction).
     expect(stage.run).toContain(
-      'git show "${GITHUB_SHA}:.github/scripts/triage-publish.mjs"',
+      'for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do',
     );
     // R1-2: the home must be at the CONTAINER ROOT, not under $RUNNER_TEMP.
     // RUNNER_TEMP is uid-1000-writable on this pool, so a 0700 dir inside it
@@ -14235,11 +14244,12 @@ describe('triage draft presence guard', () => {
     expect(stage.run).toContain('install -d -m 0700 -o root -g root "$VDIR"');
     expect(stage.run).toContain('rm -rf -- "$VDIR"');
     expect(stage.run).not.toContain('RUNNER_TEMP');
-    // The guard executes the staged copy, never the agent-owned object store.
+    // The guard executes the staged body, never the agent-owned object store.
     expect(guard().env.VALIDATOR_DIR).toBe(
       '${{ steps.validator.outputs.vdir }}',
     );
-    expect(guard().run).toContain('node "$VALIDATOR_DIR/triage-publish.mjs"');
+    expect(guard().run).toBe('bash "$VALIDATOR_DIR/triage-draft-guard.sh"');
+    expect(guardScript).toContain('node "$VALIDATOR_DIR/triage-publish.mjs"');
     expect(guard().run).not.toContain('git show');
   });
 
@@ -14258,10 +14268,10 @@ describe('triage draft presence guard', () => {
       (s) => s.name === 'Upload triage drafts',
     );
     expect(upload.with.path).toBe('${{ runner.temp }}/triage-drafts/');
-    expect(guard().run).toContain('DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"');
-    expect(guard().run).toContain('DRAFTS="$DRAFT_DIR/actions.jsonl"');
+    expect(guardScript).toContain('DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"');
+    expect(guardScript).toContain('DRAFTS="$DRAFT_DIR/actions.jsonl"');
     // Delegates to the publisher's validator (staged copy).
-    expect(guard().run).toContain('--validate-only');
+    expect(guardScript).toContain('--validate-only');
     // R3-1: the workflow_dispatch kind lookup needs a read-only token. Use the
     // secrets.GITHUB_TOKEN spelling — the token-isolation sweep in the
     // node --test twin matches the literal 'github.token' substring and
@@ -14328,7 +14338,11 @@ describe('triage draft presence guard', () => {
     try {
       const repo = join(dir, 'repo');
       mkdirSync(join(repo, '.github', 'scripts'), { recursive: true });
-      for (const f of ['triage-publish.mjs', 'assign-issue-owner.mjs']) {
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
         cpSync(
           join('.github', 'scripts', f),
           join(repo, '.github', 'scripts', f),
@@ -14358,7 +14372,11 @@ describe('triage draft presence guard', () => {
       const vdir = join(dir, 'staged-validator');
       mkdirSync(vdir, { recursive: true });
       chmodSync(vdir, 0o700);
-      for (const f of ['triage-publish.mjs', 'assign-issue-owner.mjs']) {
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
         const shown = spawnSync(
           'git',
           ['-C', repo, 'show', `HEAD:.github/scripts/${f}`],
@@ -14665,7 +14683,7 @@ describe('triage draft presence guard', () => {
   it('fails closed when RUNNER_TEMP is unset', () => {
     const proc = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guard().run],
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guardScript],
       { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: '' } },
     );
     expect(proc.status).not.toBe(0);
@@ -14854,7 +14872,11 @@ describe('triage draft presence guard', () => {
         },
         (dir) => {
           mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
-          for (const f of ['triage-publish.mjs', 'assign-issue-owner.mjs']) {
+          for (const f of [
+            'triage-publish.mjs',
+            'assign-issue-owner.mjs',
+            'triage-draft-guard.sh',
+          ]) {
             cpSync(
               join('.github', 'scripts', f),
               join(dir, '.github', 'scripts', f),
