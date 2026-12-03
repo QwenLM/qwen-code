@@ -1580,7 +1580,7 @@ public final class JdbcRuntimeBindingRepository
             throws SQLException {
         RuntimeScope scope = request.getScope();
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? "
+                "SELECT binding_state FROM ma_runtime_binding WHERE tenant_id = ? "
                         + "AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
                         + "AND binding_state IN ('LOST', 'RECOVERY_BLOCKED', 'OPERATOR_RECOVERY', 'FAILED', 'DRAINING') "
                         + "AND (binding_state IN ('LOST', 'OPERATOR_RECOVERY', 'DRAINING') "
@@ -1611,8 +1611,11 @@ public final class JdbcRuntimeBindingRepository
             JdbcRepositorySupport.setIdentity(statement, 7, scope.getWorkspaceId());
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
+                    boolean draining = "DRAINING".equals(result.getString("binding_state"));
                     throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
-                            "An earlier runtime placement still requires physical recovery", false);
+                            draining ? "An earlier runtime placement is still draining"
+                                    : "An earlier runtime placement still requires physical recovery",
+                            draining);
                 }
             }
         }
