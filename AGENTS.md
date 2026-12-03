@@ -303,6 +303,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
+- **Defer new named third-party provider listings to a maintainer.** Treat
+  setup guides, endpoint examples, and signup links that recommend a provider
+  in official docs as endorsement decisions under the
+  [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
+  A maintainer must confirm eligibility and vetting before approval, including
+  for docs-only PRs. Generic protocol documentation can follow normal review.
 
 ## GitHub Operations
 

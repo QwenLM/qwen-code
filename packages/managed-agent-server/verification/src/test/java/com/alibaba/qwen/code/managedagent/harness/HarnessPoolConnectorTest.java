@@ -1,5 +1,9 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
@@ -14,15 +18,24 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -38,12 +51,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -59,6 +75,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -495,11 +512,12 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void takesContractFromTheFirstPollerGivesNoClaimsToADifferentOneAndBuildsClaimLoad() {
+    void takesContractFromTheFirstPollerRejectsWeakerOrUnnegotiatedPollersAndBuildsClaimLoad() {
         String bootA = UUID.randomUUID().toString();
         String bootB = UUID.randomUUID().toString();
         String bootC = UUID.randomUUID().toString();
         String bootD = UUID.randomUUID().toString();
+        String bootE = UUID.randomUUID().toString();
         var channelLeaf = leaf();
         doReturn(Map.of("passiveManagedRuntimeRecovery", true)).when(channelLeaf).passiveWakeLoad("tenant", "session");
         try (var pool = pool(placementStore(), channelLeaf)) {
@@ -513,6 +531,10 @@ class HarnessPoolConnectorTest {
             // Nor does one that names another process.
             pool.recordHolderPoller("c", bootD, capabilities("c", bootC, "event-ingest/1"));
             assertThat(pool.awaitsContract()).isTrue();
+            // Nor does one without the event ingest that a pull-held Turn requires.
+            pool.recordHolderPoller("c", bootC, capabilities("c", bootC, "model-selection/1"));
+            assertThat(pool.awaitsContract()).isTrue();
+            assertThat(pool.acceptsWorkPullClaims("c", bootC)).isFalse();
 
             pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
             assertThat(pool.awaitsContract()).isFalse();
@@ -529,12 +551,117 @@ class HarnessPoolConnectorTest {
             assertThat(built.getValue().placement().getInstanceId()).isEqualTo("a");
             assertThat(built.getValue().placement().getPlacementEpoch()).isEqualTo(4);
 
+            // A weaker poller receives no claims or reoffers and never degrades the active contract.
             pool.recordHolderPoller("b", bootB, capabilities("b", bootB, "event-ingest/1"));
             assertThat(pool.acceptsWorkPullClaims("b", bootB)).isFalse();
             assertThat(pool.acceptsWorkPullReoffers("b", bootB)).isFalse();
             assertThat(pool.supportsModelSelection()).isTrue();
+            // A matching or forward-compatible superset poller claims under the active contract.
             pool.recordHolderPoller("b", bootD, capabilities("b", bootD, "model-selection/1", "event-ingest/1"));
             assertThat(pool.acceptsWorkPullClaims("b", bootD)).isTrue();
+            pool.recordHolderPoller("e", bootE,
+                    capabilities("e", bootE, "event-ingest/1", "model-selection/1", "plan-mode/1"));
+            assertThat(pool.acceptsWorkPullClaims("e", bootE)).isTrue();
+            assertThat(pool.supportsPlanMode()).isFalse();
+        }
+    }
+
+    @Test
+    void rejectsPollersMissingLifecycleProfileOrMatchingProtocolVersion() {
+        String bootA = UUID.randomUUID().toString();
+        String bootB = UUID.randomUUID().toString();
+        String bootC = UUID.randomUUID().toString();
+        var settings = settings();
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        try (var pool = pool(settings, placementStore(), leaf())) {
+            pool.recordHolderPoller("a", bootA, contractDocument("a", bootA,
+                    "\"titleProtocolVersion\":1,\"lifecycleProtocolVersion\":1,\"lifecycleV2Profiles\":"
+                            + "[\"hosted-workspace-files/1\",\"hosted-workspace-shell/1\"]",
+                    "event-ingest/1", "hosted-workspace-external-files/1"));
+            assertThat(pool.supportsLifecycle(WorkspaceToolProfiles.SHELL)).isTrue();
+            assertThat(pool.supportsFencedTitles()).isTrue();
+            assertThat(pool.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).isTrue();
+
+            // Incompatible protocol versions and a missing profile are refused without degrading the active contract.
+            pool.recordHolderPoller("b", bootB, contractDocument("b", bootB,
+                    "\"titleProtocolVersion\":2,\"lifecycleProtocolVersion\":2,\"lifecycleV2Profiles\":"
+                            + "[\"hosted-workspace-files/1\"]",
+                    "event-ingest/1", "hosted-workspace-external-files/1"));
+            assertThat(pool.acceptsWorkPullClaims("b", bootB)).isFalse();
+            assertThat(pool.supportsLifecycle(WorkspaceToolProfiles.FILES)).isTrue();
+            assertThat(pool.supportsLifecycle(WorkspaceToolProfiles.SHELL)).isTrue();
+            assertThat(pool.supportsFencedTitles()).isTrue();
+            assertThat(pool.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_FILES)).isTrue();
+
+            // Matching protocol versions with a superset of features and profiles are admitted.
+            pool.recordHolderPoller("c", bootC, contractDocument("c", bootC,
+                    "\"titleProtocolVersion\":1,\"lifecycleProtocolVersion\":1,\"lifecycleV2Profiles\":"
+                            + "[\"hosted-workspace-files/1\",\"hosted-workspace-shell/1\"]",
+                    "event-ingest/1", "hosted-workspace-external-files/1", "plan-mode/1"));
+            assertThat(pool.acceptsWorkPullClaims("c", bootC)).isTrue();
+            assertThat(pool.supportsPlanMode()).isFalse();
+        }
+    }
+
+    @Test
+    void reachesASessionHeldByASupersetVersionAndASilentHolderDelaysNoClaim() throws Throwable {
+        var placements = placementStore();
+        var channelLeaf = leaf();
+        String oldBoot = UUID.randomUUID().toString();
+        var newClient = client("new");
+        String newBoot = newClient.capabilities().getBootId();
+        when(newClient.capabilities().getFeatures()).thenReturn(List.of("event-ingest/1", "plan-mode/1"));
+        var held = new Placement("tenant", "held", "workspace", "new", newBoot, 3, "ACTIVE");
+        doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "held");
+        var next = new Placement("tenant", "fresh", "workspace", "old", oldBoot, 1, "ACTIVE");
+        when(channelLeaf.serves("tenant", "fresh", null)).thenReturn(true);
+        var negotiating = new CountDownLatch(1);
+        var answers = new CountDownLatch(1);
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        // The upgraded holder, which polls another server, answers its negotiation only once it is allowed to.
+        when(builder.build()).thenAnswer(call -> {
+            negotiating.countDown();
+            assertThat(answers.await(10, TimeUnit.SECONDS)).isTrue();
+            return newClient;
+        });
+        try (var pool = pool(placements, channelLeaf)) {
+            pool.recordHolderPoller("old", oldBoot, capabilities("old", oldBoot, "event-ingest/1"));
+            var recovered = new AtomicReference<Throwable>();
+            var caller = new Thread(() -> {
+                try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS)) {
+                    sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+                    pool.recoverForWake("tenant", "held");
+                } catch (Throwable failure) {
+                    recovered.set(failure);
+                }
+            });
+            caller.start();
+            assertThat(negotiating.await(10, TimeUnit.SECONDS)).isTrue();
+
+            // This server knows only the older contract, and another poller's claim does not wait for the holder.
+            assertThat(pool.supportsPlanMode()).isFalse();
+            assertThat(pool.servesClaim(next, null)).isTrue();
+            answers.countDown();
+            caller.join(10_000);
+            assertThat(recovered.get()).isNull();
+            verify(channelLeaf).recoverForWake("tenant", "held");
+        }
+    }
+
+    @Test
+    void claimsOnlyWhatThePollersOwnLeafServes() {
+        var channelLeaf = leaf();
+        String boot = UUID.randomUUID().toString();
+        var next = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 2);
+        when(channelLeaf.serves("tenant", "session", null)).thenReturn(true);
+        try (var pool = pool(placementStore(), channelLeaf)) {
+            // No poll, so nothing tells what it serves.
+            assertThat(pool.servesClaim(next, null)).isFalse();
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1"));
+            assertThat(pool.servesClaim(next, null)).isTrue();
+            assertThat(pool.servesClaim(next, lifecycle)).isFalse();
+            verify(channelLeaf).serves("tenant", "session", lifecycle);
         }
     }
 
@@ -701,8 +828,12 @@ class HarnessPoolConnectorTest {
         var pool = pool(placementStore(), requests, HarnessPoolConnectorTest::leaf);
         try (pool) {
             String boot = UUID.randomUUID().toString();
-            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1",
-                    "managed-package-preparation-link/1"));
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1",
+                    "managed-package-preparation/1", "managed-package-preparation-link/1"));
+            // A weaker poller without the link feature does not degrade the active contract.
+            String olderBoot = UUID.randomUUID().toString();
+            pool.recordHolderPoller("b", olderBoot, capabilities("b", olderBoot, "event-ingest/1"));
+            assertThat(pool.acceptsPackagePreparation("b", olderBoot)).isFalse();
             // Without object storage there are no links, so nothing can prepare.
             assertThat(pool.supportsPackagePreparation()).isFalse();
             for (Runnable call : List.<Runnable>of(
@@ -736,8 +867,91 @@ class HarnessPoolConnectorTest {
         try (var pool = pool(placementStore())) {
             pool.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class), 1);
             String boot = UUID.randomUUID().toString();
-            pool.recordHolderPoller("a", boot, capabilities("a", boot, "managed-package-preparation/1"));
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1",
+                    "managed-package-preparation/1"));
+            assertThat(pool.awaitsContract()).isFalse();
             assertThat(pool.supportsPackagePreparation()).isFalse();
+        }
+    }
+
+    @Test
+    void acceptsPackagePreparationOnlyFromNegotiatedLinkPollers() {
+        String missing = UUID.randomUUID().toString();
+        String invalid = UUID.randomUUID().toString();
+        String base = UUID.randomUUID().toString();
+        String linkOnly = UUID.randomUUID().toString();
+        String noLink = UUID.randomUUID().toString();
+        String capable = UUID.randomUUID().toString();
+        try (var pool = pool(placementStore())) {
+            assertThat(pool.acceptsPackagePreparation("a", missing)).isFalse();
+            pool.recordHolderPoller("a", invalid, "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
+            pool.recordHolderPoller("a", base, capabilities("a", base, "event-ingest/1"));
+            pool.recordHolderPoller("a", linkOnly, capabilities("a", linkOnly, "event-ingest/1",
+                    "managed-package-preparation-link/1"));
+            pool.recordHolderPoller("a", noLink, capabilities("a", noLink, "event-ingest/1",
+                    "managed-package-preparation/1"));
+            pool.recordHolderPoller("a", capable, capabilities("a", capable, "event-ingest/1",
+                    "managed-package-preparation/1", "managed-package-preparation-link/1"));
+
+            assertThat(pool.acceptsWorkPullClaims("a", linkOnly)).isTrue();
+            assertThat(pool.acceptsWorkPullClaims("a", noLink)).isTrue();
+            assertThat(pool.acceptsWorkPullClaims("a", capable)).isTrue();
+            assertThat(pool.acceptsPackagePreparation("a", invalid)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", base)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", linkOnly)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", noLink)).isFalse();
+            assertThat(pool.acceptsPackagePreparation("a", capable)).isTrue();
+        }
+    }
+
+    @Test
+    void concurrentChannelCreationAfterLockEvictionClosesTheRedundantChannel() throws Exception {
+        var placements = placementStore();
+        var profileLeaf = leaf();
+        var firstLeaf = leaf();
+        var secondLeaf = leaf();
+        when(firstLeaf.serves("tenant", "session", null)).thenReturn(true);
+        when(secondLeaf.serves("tenant", "session", null)).thenReturn(true);
+        String boot = UUID.randomUUID().toString();
+        var firstEntered = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var createdLeaves = new AtomicInteger();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        var executor = Executors.newFixedThreadPool(2);
+        try (var pool = new HarnessPoolConnector(settings(), placements, mock(HarnessRequestStore.class),
+                () -> {
+                    int call = createdLeaves.getAndIncrement();
+                    if (call == 0) {
+                        return profileLeaf;
+                    }
+                    if (call == 1) {
+                        firstEntered.countDown();
+                        try {
+                            assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                        return firstLeaf;
+                    }
+                    return secondLeaf;
+                }, null, false)) {
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1"));
+
+            var first = executor.submit(() -> pool.servesClaim(placement, null));
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            ((Map<?, ?>) ReflectionTestUtils.getField(pool, "channelLocks")).clear();
+            var second = executor.submit(() -> pool.servesClaim(placement, null));
+            assertThat(second.get(5, TimeUnit.SECONDS)).isTrue();
+            releaseFirst.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS)).isTrue();
+
+            verify(firstLeaf).close();
+            verify(firstLeaf, never()).serves(any(), any(), any());
+            verify(secondLeaf, never()).close();
+            verify(secondLeaf, times(2)).serves("tenant", "session", null);
+        } finally {
+            executor.shutdownNow();
         }
     }
 
@@ -764,17 +978,509 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void peerReplicaBecomesReadyWithoutDirectPoll() {
+        var h2 = h2PlacementStore();
+        String bootA = UUID.randomUUID().toString();
+        try (var poolA = pool(h2.placements());
+                var poolB = pool(h2.placements())) {
+            assertThat(poolA.awaitsContract()).isTrue();
+            assertThat(poolB.awaitsContract()).isTrue();
+
+            poolA.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
+            assertThat(poolA.awaitsContract()).isFalse();
+            assertThat(poolA.supportsModelSelection()).isTrue();
+
+            // Peer replica learns the shared contract on maintenance sync without receiving any direct poll.
+            poolB.cleanup();
+            assertThat(poolB.awaitsContract()).isFalse();
+            assertThat(poolB.supportsEventIngest()).isTrue();
+            assertThat(poolB.supportsModelSelection()).isTrue();
+
+            // A newly started replica loads the shared contract immediately at construction time.
+            try (var poolC = pool(h2.placements())) {
+                assertThat(poolC.awaitsContract()).isFalse();
+                assertThat(poolC.supportsModelSelection()).isTrue();
+            }
+        }
+
+        // An already-booted replica that has not yet called awaitsContract() also syncs on demand.
+        var fresh = h2PlacementStore();
+        try (var pollerReplica = pool(fresh.placements());
+                var waitingReplica = pool(fresh.placements())) {
+            pollerReplica.recordHolderPoller("a", bootA,
+                    capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
+            assertThat(waitingReplica.awaitsContract()).isFalse();
+            assertThat(waitingReplica.supportsModelSelection()).isTrue();
+        }
+    }
+
+    @Test
+    void forwardRollingUpgradeAdmitsSupersetWithZeroBrownoutAndPromotesAfterLeaseExpiry() {
+        var h2 = h2PlacementStore();
+        var clock = new AtomicLong(1_000_000_000L);
+        String bootV1 = UUID.randomUUID().toString();
+        String bootV2 = UUID.randomUUID().toString();
+        String bootV0 = UUID.randomUUID().toString();
+        h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'sess-v2', 'qwen-code', 1, 1),"
+                + " ('tenant', 'sess-v0', 'qwen-code', 1, 1),"
+                + " ('tenant', 'sess-v1', 'qwen-code', 1, 1)");
+        var claimV2 = h2.placements().claim("tenant", "sess-v2",
+                new Placement("tenant", "sess-v2", null, null, null, 0, "UNASSIGNED"), "v2", bootV2);
+        var claimV0 = h2.placements().claim("tenant", "sess-v0",
+                new Placement("tenant", "sess-v0", null, null, null, 0, "UNASSIGNED"), "v0", bootV0);
+        var claimV1 = h2.placements().claim("tenant", "sess-v1",
+                new Placement("tenant", "sess-v1", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
+
+        var leafA = leaf();
+        var leafB = leaf();
+        var clientV1 = client("v1", bootV1, List.of("event-ingest/1", "model-selection/1"));
+
+        try (var poolA = pool(h2.placements(), mock(HarnessRequestStore.class), () -> leafA, clock::get);
+                var poolB = pool(h2.placements(), mock(HarnessRequestStore.class), () -> leafB, clock::get)) {
+            // Step 1: v1 establishes C1 (generation 1).
+            poolA.recordHolderPoller("v1", bootV1, capabilities("v1", bootV1, "event-ingest/1", "model-selection/1"));
+            poolB.cleanup();
+            assertThat(poolA.supportsModelSelection()).isTrue();
+            assertThat(poolA.supportsSideQueries()).isFalse();
+            assertThat(poolB.supportsSideQueries()).isFalse();
+            assertThat(h2.placements().findContract(DIGEST).generation()).isEqualTo(1);
+
+            // Step 2: v2 (C2 superset of C1) joins during rollout overlap -> admitted immediately while C1 remains active.
+            poolA.recordHolderPoller("v2", bootV2,
+                    capabilities("v2", bootV2, "event-ingest/1", "model-selection/1", "side-query/1"));
+            assertThat(poolA.acceptsWorkPullClaims("v2", bootV2)).isTrue();
+            assertThat(poolA.acceptsWorkPullReoffers("v2", bootV2)).isTrue();
+            assertThat(poolA.supportsSideQueries()).isFalse();
+            assertThat(poolB.supportsSideQueries()).isFalse();
+            poolA.recoverForWake("tenant", "sess-v2");
+            verify(leafA).recoverForWake("tenant", "sess-v2");
+
+            // Step 3: weaker poller v0 (missing model-selection/1) is rejected for claims, reoffers, and channels.
+            poolA.recordHolderPoller("v0", bootV0, capabilities("v0", bootV0, "event-ingest/1"));
+            assertThat(poolA.acceptsWorkPullClaims("v0", bootV0)).isFalse();
+            assertThat(poolA.acceptsWorkPullReoffers("v0", bootV0)).isFalse();
+            assertThat(poolA.supportsModelSelection()).isTrue();
+            assertThatThrownBy(() -> poolA.recoverForWake("tenant", "sess-v0"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(503);
+                        assertThat(failure.getCode()).isEqualTo("harness_pool_unavailable");
+                    });
+
+            // Step 4: v1 drains and C1 lease expires -> v2 promotes cluster to C2 (generation 2) across both replicas.
+            h2.jdbc().update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", DIGEST);
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(6));
+            poolA.recordHolderPoller("v2", bootV2,
+                    capabilities("v2", bootV2, "event-ingest/1", "model-selection/1", "side-query/1"));
+            assertThat(h2.placements().findContract(DIGEST).generation()).isEqualTo(2);
+            assertThat(poolA.supportsSideQueries()).isTrue();
+            assertThat(poolA.acceptsWorkPullClaims("v1", bootV1)).isFalse();
+            poolB.cleanup();
+            assertThat(poolB.supportsSideQueries()).isTrue();
+
+            // Step 5: rollback (C2 -> C1). While C2 is live, v1 is refused; once C2 expires, v1 promotes to gen 3.
+            poolA.recordHolderPoller("v1", bootV1, capabilities("v1", bootV1, "event-ingest/1", "model-selection/1"));
+            assertThat(poolA.acceptsWorkPullClaims("v1", bootV1)).isFalse();
+            h2.jdbc().update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", DIGEST);
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(6));
+            poolA.recordHolderPoller("v1", bootV1, capabilities("v1", bootV1, "event-ingest/1", "model-selection/1"));
+            assertThat(h2.placements().findContract(DIGEST).generation()).isEqualTo(3);
+            assertThat(poolA.supportsSideQueries()).isFalse();
+            assertThat(poolA.acceptsWorkPullClaims("v1", bootV1)).isTrue();
+
+            // Peer replica still caching C2 performs an unthrottled sync on channel mismatch and opens v1 channel cleanly.
+            assertThat(poolB.supportsSideQueries()).isTrue();
+            var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+            when(builder.build()).thenReturn(clientV1);
+            try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS)) {
+                sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+                poolB.recoverForWake("tenant", "sess-v1");
+            }
+            verify(leafB).recoverForWake("tenant", "sess-v1");
+            assertThat(poolB.supportsSideQueries()).isFalse();
+            assertThat(claimV2.placement().epoch()).isEqualTo(1);
+            assertThat(claimV0.placement().epoch()).isEqualTo(1);
+            assertThat(claimV1.placement().epoch()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void transientAllPollerOutageAndTransientDbErrorRetainActiveContract() {
+        var h2 = h2PlacementStore();
+        String bootA = UUID.randomUUID().toString();
+        try (var poolA = pool(h2.placements())) {
+            poolA.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
+            assertThat(poolA.awaitsContract()).isFalse();
+
+            // Even after the persisted lease expires during a transient all-poller outage, replicas stay ready.
+            h2.jdbc().update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", DIGEST);
+            assertThat(h2.placements().findContract(DIGEST).live()).isFalse();
+            poolA.cleanup();
+            assertThat(poolA.awaitsContract()).isFalse();
+            assertThat(poolA.supportsModelSelection()).isTrue();
+            try (var poolB = pool(h2.placements())) {
+                assertThat(poolB.awaitsContract()).isFalse();
+                assertThat(poolB.supportsModelSelection()).isTrue();
+            }
+        }
+
+        // A transient DB failure never clears an already-loaded in-memory contract.
+        var flaky = placementStore();
+        var clock = new AtomicLong(1_000_000_000L);
+        try (var pool = pool(flaky, mock(HarnessRequestStore.class), HarnessPoolConnectorTest::leaf, clock::get)) {
+            pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
+            assertThat(pool.awaitsContract()).isFalse();
+            when(flaky.findContract(DIGEST)).thenThrow(new IllegalStateException("db hiccup"));
+            when(flaky.observeContract(eq(DIGEST), any(), anyLong())).thenThrow(new IllegalStateException("db hiccup"));
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(20));
+            pool.cleanup();
+            pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
+            assertThat(pool.awaitsContract()).isFalse();
+            assertThat(pool.supportsModelSelection()).isTrue();
+        }
+    }
+
+    @Test
+    void contractRenewalPromotionProbeAndAwaitsSyncAreThrottledPerReplica() {
+        var placements = placementStore();
+        var clock = new AtomicLong(1_000_000_000L);
+        String bootA = UUID.randomUUID().toString();
+        String bootB = UUID.randomUUID().toString();
+        byte[] c1Bytes = capabilities("a", bootA, "event-ingest/1", "model-selection/1");
+        byte[] c2Bytes = capabilities("b", bootB, "event-ingest/1", "model-selection/1", "side-query/1");
+
+        try (var pool = pool(placements, mock(HarnessRequestStore.class), HarnessPoolConnectorTest::leaf, clock::get)) {
+            // Constructor synced once; awaitsContract() throttles follow-up syncs to once per second.
+            verify(placements, times(1)).findContract(DIGEST);
+            assertThat(pool.awaitsContract()).isTrue();
+            verify(placements, times(2)).findContract(DIGEST);
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(500));
+            assertThat(pool.awaitsContract()).isTrue();
+            verify(placements, times(2)).findContract(DIGEST);
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(600));
+            assertThat(pool.awaitsContract()).isTrue();
+            verify(placements, times(3)).findContract(DIGEST);
+
+            // Exact-match renewal throttles to once per 15 seconds even when capabilities bytes stay identical.
+            pool.recordHolderPoller("a", bootA, c1Bytes);
+            verify(placements, times(1)).observeContract(eq(DIGEST), any(), eq(75_000L));
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(10));
+            pool.recordHolderPoller("a", bootA, c1Bytes);
+            verify(placements, times(1)).observeContract(eq(DIGEST), any(), eq(75_000L));
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(6));
+            pool.recordHolderPoller("a", bootA, c1Bytes);
+            verify(placements, times(2)).observeContract(eq(DIGEST), any(), eq(75_000L));
+
+            // Mismatch promotion probe throttles to once per 5 seconds.
+            pool.recordHolderPoller("b", bootB, c2Bytes);
+            verify(placements, times(3)).observeContract(eq(DIGEST), any(), eq(75_000L));
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(3));
+            pool.recordHolderPoller("b", bootB, c2Bytes);
+            verify(placements, times(3)).observeContract(eq(DIGEST), any(), eq(75_000L));
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(3));
+            pool.recordHolderPoller("b", bootB, c2Bytes);
+            verify(placements, times(4)).observeContract(eq(DIGEST), any(), eq(75_000L));
+        }
+    }
+
+    @Test
+    void cachedChannelRevalidatesAgainstPromotedContractAndExtendsLeasePastWriterLease() {
+        var customSettings = settings();
+        customSettings.getSessionStore().setWriterLeaseDuration(Duration.ofSeconds(90));
+        var mockPlacements = placementStore();
+        String bootCustom = UUID.randomUUID().toString();
+        try (var customPool = pool(customSettings, mockPlacements, leaf())) {
+            customPool.recordHolderPoller("a", bootCustom, capabilities("a", bootCustom, "event-ingest/1"));
+            verify(mockPlacements).observeContract(eq(DIGEST), any(), eq(105_000L));
+        }
+
+        var h2 = h2PlacementStore();
+        var clock = new AtomicLong(1_000_000_000L);
+        String bootV1 = UUID.randomUUID().toString();
+        String bootV2 = UUID.randomUUID().toString();
+        h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'sess-overlap', 'qwen-code', 1, 1)");
+        h2.placements().claim("tenant", "sess-overlap",
+                new Placement("tenant", "sess-overlap", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
+
+        var leafV1 = leaf();
+        try (var pool = pool(h2.placements(), mock(HarnessRequestStore.class), () -> leafV1, clock::get)) {
+            pool.recordHolderPoller("v1", bootV1, capabilities("v1", bootV1, "event-ingest/1", "model-selection/1"));
+            // Warm and cache v1's channel while C1 is active.
+            pool.recoverForWake("tenant", "sess-overlap");
+            verify(leafV1, times(1)).recoverForWake("tenant", "sess-overlap");
+
+            // C1 expires and v2 promotes the cluster to C2 (adding side-query/1).
+            h2.jdbc().update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", DIGEST);
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(6));
+            pool.recordHolderPoller("v2", bootV2,
+                    capabilities("v2", bootV2, "event-ingest/1", "model-selection/1", "side-query/1"));
+            assertThat(pool.supportsSideQueries()).isTrue();
+
+            // Even though v1's channel is cached, reusing it after promotion fails closed.
+            assertThatThrownBy(() -> pool.recoverForWake("tenant", "sess-overlap"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(503);
+                        assertThat(failure.getCode()).isEqualTo("harness_pool_unavailable");
+                    });
+            verify(leafV1, times(1)).recoverForWake("tenant", "sess-overlap");
+        }
+    }
+
+    @Test
+    void transientNegotiationFailureRetriesOnNextIdenticalPoll() {
+        var h2 = h2PlacementStore();
+        String boot = UUID.randomUUID().toString();
+        byte[] caps = capabilities("a", boot, "event-ingest/1", "model-selection/1");
+        try (var pool = pool(h2.placements())) {
+            var failingBuilder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+            var failingClient = mock(HostedHarnessClient.class);
+            when(failingBuilder.build()).thenReturn(failingClient);
+            when(failingClient.capabilities()).thenThrow(new RuntimeException("transient negotiation error"));
+            try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS)) {
+                sdk.when(HostedHarnessClient::builder).thenReturn(failingBuilder);
+                pool.recordHolderPoller("a", boot, caps);
+            }
+            assertThat(pool.acceptsWorkPullClaims("a", boot)).isFalse();
+            assertThat(pool.awaitsContract()).isTrue();
+
+            // Identical capabilities bytes retry negotiate() because previous.contract() was null.
+            pool.recordHolderPoller("a", boot, caps);
+            assertThat(pool.awaitsContract()).isFalse();
+            assertThat(pool.acceptsWorkPullClaims("a", boot)).isTrue();
+            assertThat(pool.supportsModelSelection()).isTrue();
+        }
+    }
+
+    @Test
+    void persistentContractSyncFailuresEscalateToWarnAndResetOnRecovery() {
+        var placements = placementStore();
+        var logger = (Logger) LoggerFactory.getLogger(HarnessPoolConnector.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var pool = pool(placements)) {
+            appender.list.clear();
+            doThrow(new RuntimeException("db timeout")).when(placements).findContract(DIGEST);
+
+            pool.syncContract();
+            pool.syncContract();
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN));
+
+            // Third consecutive failure escalates to WARN.
+            pool.syncContract();
+            assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.WARN
+                    && event.getFormattedMessage().contains("consecutiveFailures=3"));
+
+            // Recovery resets the failure counter; a subsequent single blip stays below WARN.
+            appender.list.clear();
+            doReturn(null).when(placements).findContract(DIGEST);
+            pool.syncContract();
+            doThrow(new RuntimeException("transient blip")).when(placements).findContract(DIGEST);
+            pool.syncContract();
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN));
+
+            // Corrupt contract row (IllegalStateException) escalates to WARN immediately.
+            doThrow(new IllegalStateException("Harness contract is corrupt")).when(placements).findContract(DIGEST);
+            pool.syncContract();
+            assertThat(appender.list).anyMatch(event -> event.getLevel() == Level.WARN
+                    && event.getFormattedMessage().contains("Harness contract is corrupt"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void coldReplicaPushEventsFailsFastWithoutDemandWhenUnheldAndRoutesWhenHeld() {
+        var placements = placementStore();
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            // When no live pull holder exists, pushEvents fails fast and never records claim demand.
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("placement is unavailable");
+            verify(placements, never()).recordDemand(anyString(), anyString());
+
+            // When a live pull holder exists, pushEvents routes to that holder's channel.
+            var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+            doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "session");
+            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+        }
+    }
+
+    @Test
+    void cleanupEvictsStaleAttachmentsAndManagementRefsOnLiveChannelWithoutTouchingLiveOrConcurrentEntries() {
+        var h2 = h2PlacementStore();
+        String boot = UUID.randomUUID().toString();
+        String sessLive = "11111111-1111-4111-8111-111111111111";
+        String sessReleased = "22222222-2222-4222-8222-222222222222";
+        String sessClosed = "33333333-3333-4333-8333-333333333333";
+        String sessBumped = "44444444-4444-4444-8444-444444444444";
+        String sessConcurrent = "55555555-5555-4555-8555-555555555555";
+        for (String id : List.of(sessLive, sessReleased, sessClosed, sessBumped, sessConcurrent)) {
+            h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES ('tenant', ?, 'qwen-code', 1, 1)", id);
+        }
+        h2.placements().claim("tenant", sessLive,
+                new Placement("tenant", sessLive, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.placements().claim("tenant", sessReleased,
+                new Placement("tenant", sessReleased, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessReleased);
+        h2.placements().claim("tenant", sessClosed,
+                new Placement("tenant", sessClosed, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET status = 'CLOSED'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessClosed);
+        h2.placements().claim("tenant", sessBumped,
+                new Placement("tenant", sessBumped, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET harness_placement_epoch = 2"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessBumped);
+
+        var sessions = mock(com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore.class);
+        var workspaceExecution = mock(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.class);
+        var leafSettings = settings();
+        leafSettings.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
+        var realLeaf = new QwenHostedHarnessConnector(leafSettings, sessions, workspaceExecution);
+        var channelClient = client("pod-a", boot, List.of(
+                "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1", "first-placement/1"));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+
+        @SuppressWarnings("unchecked")
+        Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef> attachments =
+                (Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef>)
+                        ReflectionTestUtils.getField(realLeaf, "attachments");
+        @SuppressWarnings("unchecked")
+        Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef> management =
+                (Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef>)
+                        ReflectionTestUtils.getField(realLeaf, "mcpManagementAttachments");
+        var refLive = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refReleased = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refReleasedMgmt = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refClosedMgmt = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refBumpedOld = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refBumpedNew = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refConcurrent = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+
+        var keyLive = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessLive, 1);
+        var keyReleased = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessReleased, 1);
+        var keyClosed = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessClosed, 1);
+        var keyBumpedOld = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 1);
+        var keyBumpedNew = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 2);
+        var keyConcurrent = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessConcurrent, 1);
+
+        attachments.put(keyLive, refLive);
+        attachments.put(keyReleased, refReleased);
+        management.put(keyReleased, refReleasedMgmt);
+        management.put(keyClosed, refClosedMgmt);
+        attachments.put(keyBumpedOld, refBumpedOld);
+        attachments.put(keyBumpedNew, refBumpedNew);
+
+        var spyPlacements = org.mockito.Mockito.spy(h2.placements());
+        // Simulate a concurrent attachment published after snapshotCachedAttachments() and during the SQL check.
+        org.mockito.Mockito.doAnswer(invocation -> {
+            Map<SessionKey, Long> result = (Map<SessionKey, Long>) invocation.callRealMethod();
+            attachments.put(keyConcurrent, refConcurrent);
+            return result;
+        }).when(spyPlacements).findActivePlacementEpochs(eq("pod-a"), eq(boot), any());
+
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(spyPlacements, realLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.recordHolderPoller("pod-a", boot, capabilities("pod-a", boot, "event-ingest/1", "holder-channel/1"));
+            // Open the channel for (pod-a, boot) via an active read-only observation.
+            pool.cachedRecoveryAttachment("tenant", sessLive);
+
+            pool.cleanup();
+
+            assertThat(attachments).containsOnlyKeys(keyLive, keyBumpedNew, keyConcurrent);
+            assertThat(management).isEmpty();
+            verify(channelClient).retireAttachment(refReleased);
+            verify(channelClient).retireAttachment(refReleasedMgmt);
+            verify(channelClient).retireAttachment(refClosedMgmt);
+            verify(channelClient).retireAttachment(refBumpedOld);
+            verify(channelClient, never()).retireAttachment(refLive);
+            verify(channelClient, never()).retireAttachment(refBumpedNew);
+            verify(channelClient, never()).retireAttachment(refConcurrent);
+        }
+    }
+
+    @Test
+    void cancelSideQueryRoutesOnlyToMatchingLivePullHolder() {
+        var placements = placementStore();
+        String bootA = UUID.randomUUID().toString();
+        String bootB = UUID.randomUUID().toString();
+        var heldByA = new Placement("tenant", "ws", "sess", "a", bootA, 2, "ATTACHED");
+        var heldByB = new Placement("tenant", "ws", "sess", "b", bootB, 3, "ATTACHED");
+        var leaf = leaf();
+        var claim = Map.<String, Object>of("instanceId", "a", "bootId", bootA, "generation", 1L, "token", "tok");
+
+        try (var pool = pool(placements, leaf)) {
+            pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "side-query/1"));
+
+            // Matching live pull holder forwards the cancellation through its channel.
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByA, true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-1", "a", bootA, claim);
+            verify(leaf).cancelSideQuery("tenant", "sess", "q-1", "a", bootA, claim);
+
+            // Different holder, lapsed holder, or released placement must no-op without recording demand.
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByB, true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-2", "a", bootA, claim);
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByA, true, false));
+            pool.cancelSideQuery("tenant", "sess", "q-3", "a", bootA, claim);
+            when(placements.holder("tenant", "sess"))
+                    .thenReturn(new Holder(new Placement("tenant", "ws", "sess", "a", bootA, 2, "RELEASED"), true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-4", "a", bootA, claim);
+
+            verify(leaf, times(1)).cancelSideQuery(any(), any(), any(), any(), any(), any());
+            verify(placements, never()).recordDemand(any(), any());
+        }
+    }
+
+    private record H2Store(JdbcTemplate jdbc, JdbcHarnessPlacementStore placements) {
+    }
+
+    private static H2Store h2PlacementStore() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:pool-contract-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        return new H2Store(jdbc, new JdbcHarnessPlacementStore(jdbc));
+    }
+
     private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements) {
         return pool(placements, leaf());
     }
 
     private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements, QwenHostedHarnessConnector leaf) {
-        return pool(placements, mock(HarnessRequestStore.class), () -> leaf);
+        return pool(settings(), placements, leaf);
+    }
+
+    private static HarnessPoolConnector pool(ManagedAgentProperties settings, JdbcHarnessPlacementStore placements,
+            QwenHostedHarnessConnector leaf) {
+        return new HarnessPoolConnector(settings, placements, mock(HarnessRequestStore.class), () -> leaf, null, false);
     }
 
     private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements, HarnessRequestStore requests,
             Supplier<QwenHostedHarnessConnector> factory) {
         return new HarnessPoolConnector(settings(), placements, requests, factory, null, false);
+    }
+
+    private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements, HarnessRequestStore requests,
+            Supplier<QwenHostedHarnessConnector> factory, LongSupplier clock) {
+        return new HarnessPoolConnector(settings(), placements, requests, factory, null, false, clock);
     }
 
     private static byte[] capabilities(String instance, String boot, String... features) {
@@ -789,6 +1495,15 @@ class HarnessPoolConnectorTest {
                 + "\"supported\":[1]},\"bootId\":\"" + boot + "\",\"instanceId\":\"" + instance + "\","
                 + "\"capabilityDigest\":\"" + DIGEST + "\",\"lifecycleV2Profiles\":[" + profileJson + "],"
                 + "\"features\":[" + featureJson + "]}}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static byte[] contractDocument(String instance, String boot, String versions, String... features) {
+        return ("{\"v\":1,\"features\":[\"hosted_harness_private_v1\",\"managed_session_journal_delta_v1\"],"
+                + "\"transports\":[\"rest\"],\"hostedHarness\":{\"protocolVersions\":{\"current\":1,"
+                + "\"supported\":[1]},\"bootId\":\"" + boot + "\",\"instanceId\":\"" + instance + "\","
+                + "\"capabilityDigest\":\"" + DIGEST + "\"," + versions + ",\"features\":[\""
+                + String.join("\",\"", features)
+                + "\"]}}").getBytes(StandardCharsets.UTF_8);
     }
 
     private interface Call {
@@ -814,14 +1529,18 @@ class HarnessPoolConnectorTest {
     }
 
     private static HostedHarnessClient client(String id) {
+        return client(id, UUID.randomUUID().toString(), List.of(
+                "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1", "first-placement/1"));
+    }
+
+    private static HostedHarnessClient client(String id, String bootId, List<String> features) {
         var client = mock(HostedHarnessClient.class);
         var capabilities = mock(HostedHarnessCapabilities.class);
         when(client.capabilities()).thenReturn(capabilities);
-        when(capabilities.getBootId()).thenReturn(UUID.randomUUID().toString());
+        when(capabilities.getBootId()).thenReturn(bootId);
         when(capabilities.getInstanceId()).thenReturn(id);
-        when(capabilities.getFeatures()).thenReturn(List.of(
-                "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
-                "holder-channel/1", "event-ingest/1", "first-placement/1"));
+        when(capabilities.getFeatures()).thenReturn(features);
         when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of());
         return client;
     }
@@ -839,6 +1558,14 @@ class HarnessPoolConnectorTest {
     private static JdbcHarnessPlacementStore placementStore() {
         var placements = mock(JdbcHarnessPlacementStore.class);
         when(placements.holder(anyString(), anyString())).thenReturn(new Holder(null, false, false));
+        var stored = new AtomicReference<SharedContract>();
+        when(placements.findContract(anyString())).thenAnswer(call -> stored.get());
+        when(placements.observeContract(anyString(), any(HarnessContract.class), anyLong())).thenAnswer(call -> {
+            HarnessContract offered = call.getArgument(1);
+            return stored.updateAndGet(current -> current != null
+                    ? current
+                    : new SharedContract(offered, "h".repeat(64), 1L, true));
+        });
         return placements;
     }
 }

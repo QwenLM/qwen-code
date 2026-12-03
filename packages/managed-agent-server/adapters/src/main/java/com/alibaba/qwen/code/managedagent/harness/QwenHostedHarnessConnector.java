@@ -31,6 +31,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLos
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -56,6 +57,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -207,14 +209,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    private void removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+    private boolean removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+        boolean[] removed = {false};
         attachments.computeIfPresent(key, (ignored, held) -> {
             if (held != ref) {
                 return held;
             }
             pendingRecovery.remove(key);
+            removed[0] = true;
             return null;
         });
+        return removed[0];
     }
 
     private void completeRecovery(AttachmentKey key, HarnessSessionRef ref) {
@@ -661,6 +666,37 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         passiveManagedRuntimeRecovery, actionResponse, mcpManagementOnly));
     }
 
+    /**
+     * Whether this Harness has the features that opening the Session needs or, for the claim of a lifecycle
+     * operation, that loading the Session for it needs.
+     */
+    boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
+        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
+                || session.modelConfigDigest() != null && !supportsModelConfiguration()
+                || session.memoryStoreId() != null && !supportsPersonalMemory()
+                || sessionSkills != null
+                        && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
+                                || !supportsSessionExtensions() && initialSelection(session) != null)) {
+            return false;
+        }
+        try {
+            mcpServers(session, compiledDefinition(session));
+            if (lifecycle == null) {
+                requireApprovalSelectionSupport(session);
+                return true;
+            }
+        } catch (IllegalStateException unsupported) {
+            return false;
+        }
+        if (session.workspace() == null) {
+            return true;
+        }
+        String profile = session.toolProfile();
+        return lifecycle.protocolVersion() == 2 ? client().capabilities().getLifecycleV2Profiles().contains(profile)
+                : !WorkspaceToolProfiles.isExternal(profile) || supportsSavedLifecycle(profile);
+    }
+
     /** The body {@link #recoverForWake} would post, for a work-pull claimer to run instead. */
     Map<String, Object> passiveWakeLoad(String tenantId, String sessionId) {
         requireReadyForNewWork(tenantId, sessionId, false);
@@ -1100,6 +1136,22 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (!supportsSideQueries()) {
+            return;
+        }
+        var selected = client();
+        var capabilities = selected.capabilities();
+        String targetInstance = capabilities.getInstanceId() == null
+                ? capabilities.getBootId() : capabilities.getInstanceId();
+        if (!Objects.equals(instanceId, targetInstance) || !Objects.equals(bootId, capabilities.getBootId())) {
+            return;
+        }
+        selected.cancelSideQuery(queryId, claim);
+    }
+
+    @Override
     public boolean supportsContextCompression() {
         return feature(HarnessFeature.CONTEXT_COMPRESSION);
     }
@@ -1289,12 +1341,21 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
             String eventEpoch, long afterSequence) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
-        // Like an observed stream, a push follows the attachment that admitted the Turn and never loads one.
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
-        if (ref == null) {
+        if (ref != null) {
+            try {
+                client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+                return;
+            } catch (DaemonHttpException error) {
+                if (!evictVanished(tenantId, sessionId, ref, error)) {
+                    throw error;
+                }
+            }
+        }
+        if (placementCall(tenantId, sessionId) == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
-        client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+        client().pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -2645,11 +2706,36 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
+    Map<AttachmentKey, CachedAttachmentRefs> snapshotCachedAttachments() {
+        Map<AttachmentKey, CachedAttachmentRefs> snapshot = new LinkedHashMap<>();
+        attachments.forEach((key, ref) -> snapshot.put(key, new CachedAttachmentRefs(ref, null)));
+        mcpManagementAttachments.forEach((key, ref) -> snapshot.merge(
+                key,
+                new CachedAttachmentRefs(null, ref),
+                (existing, added) -> new CachedAttachmentRefs(existing.attachment(), added.management())));
+        return snapshot;
+    }
+
+    void evictCachedAttachment(AttachmentKey key, CachedAttachmentRefs expected) {
+        HostedHarnessClient current = this.client;
+        if (expected.attachment() != null && removeAttachment(key, expected.attachment()) && current != null) {
+            current.retireAttachment(expected.attachment());
+        }
+        if (expected.management() != null
+                && mcpManagementAttachments.remove(key, expected.management())
+                && current != null) {
+            current.retireAttachment(expected.management());
+        }
+    }
+
     private static final class AttachmentLock {
         private final ReentrantLock lock = new ReentrantLock();
         private int holders;
     }
 
-    private record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
+    record CachedAttachmentRefs(HarnessSessionRef attachment, HarnessSessionRef management) {
+    }
+
+    record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
     }
 }

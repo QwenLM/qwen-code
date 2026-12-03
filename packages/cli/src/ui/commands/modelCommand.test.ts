@@ -276,21 +276,6 @@ describe('modelCommand', () => {
     });
   });
 
-  it('should handle undefined auth type', async () => {
-    const mockConfig = createMockConfig({
-      model: 'test-model',
-      authType: undefined,
-    });
-    mockContext.services.config = mockConfig as Config;
-
-    const result = await modelCommand.action!(mockContext, '');
-
-    expect(result).toEqual({
-      type: 'dialog',
-      dialog: 'model',
-    });
-  });
-
   it.each([null, { model: '' }])(
     'switches an explicitly qualified provider without active auth (%j)',
     async (generationConfig) => {

@@ -20,6 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   createWorkspaceGenerationGuard,
@@ -361,6 +362,242 @@ describe('autofix-pr watch routes', () => {
       expect(json).not.toContain(linked);
       expect(json).not.toContain('autofix-pr-9-state.json');
     } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates generation closure across concurrent callers sharing a clone scan', async () => {
+    const linked = join(root, '..', `${root.split('/').at(-1)}-linked`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    try {
+      let calls = 0;
+      const closesAfterScan = () => {
+        calls += 1;
+        // Open before and after git, closed right after the scan settles.
+        if (calls >= 3) throw new WorkspaceGenerationClosedError();
+      };
+      const [closedResult, healthyResult] = await Promise.allSettled([
+        listAutofixPrWatches(root, closesAfterScan),
+        listAutofixPrWatches(linked),
+      ]);
+      expect(closedResult.status).toBe('rejected');
+      expect(
+        closedResult.status === 'rejected' && closedResult.reason,
+      ).toBeInstanceOf(WorkspaceGenerationClosedError);
+      expect(healthyResult.status).toBe('fulfilled');
+      if (healthyResult.status === 'fulfilled') {
+        expect(healthyResult.value.watches.map((w) => w.pr)).toEqual([7]);
+      }
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces concurrent watch scans for two worktrees of the same clone into one scan', async () => {
+    const linked = join(root, '..', `${root.split('/').at(-1)}-coalesce`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const originalVouch = autofixPrState.vouchedScanRootsAsync;
+    const originalParse = autofixPrState.parseWorktreePaths;
+    let releaseFirstScan!: () => void;
+    let firstScanStarted!: () => void;
+    let secondParseReached!: () => void;
+    let parseCalls = 0;
+    const startedPromise = new Promise<void>((resolve) => {
+      firstScanStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+    const secondParsedPromise = new Promise<void>((resolve) => {
+      secondParseReached = resolve;
+    });
+    const parseSpy = vi
+      .spyOn(autofixPrState, 'parseWorktreePaths')
+      .mockImplementation((raw) => {
+        const res = originalParse(raw);
+        parseCalls += 1;
+        if (parseCalls === 2) secondParseReached();
+        return res;
+      });
+    const vouchSpy = vi
+      .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+      .mockImplementation(async (roots) => {
+        firstScanStarted();
+        await gatePromise;
+        return originalVouch(roots);
+      });
+    const syncVouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRoots');
+    try {
+      const firstCall = listAutofixPrWatches(root);
+      await startedPromise;
+      const secondCall = listAutofixPrWatches(linked);
+      // Deterministic barrier: wait until the second caller finishes `git worktree list`
+      // and flushes microtasks into `coalesceCloneScan` before releasing the scan.
+      await secondParsedPromise;
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseFirstScan();
+      const [firstView, secondView] = await Promise.all([
+        firstCall,
+        secondCall,
+      ]);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+      // R2-4: daemon path passes preVouched: true and never re-runs sync vouching.
+      expect(syncVouchSpy).not.toHaveBeenCalled();
+      expect(firstView.watches.map((w) => w.pr)).toEqual([7]);
+      expect(secondView.watches.map((w) => w.pr)).toEqual([7]);
+
+      // Post-settlement eviction: a subsequent call after settlement starts a
+      // fresh scan and observes a newly written watch file on disk.
+      const linkedTmp = join(linked, '.qwen', 'tmp');
+      mkdirSync(linkedTmp, { recursive: true });
+      writeFileSync(
+        join(linkedTmp, 'autofix-pr-19-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 19,
+            worktreePath: linked,
+            branch: 'autofix-pr-19',
+          }),
+        ),
+      );
+      const thirdView = await listAutofixPrWatches(root);
+      expect(vouchSpy).toHaveBeenCalledTimes(2);
+      expect(syncVouchSpy).not.toHaveBeenCalled();
+      expect(thirdView.watches.map((w) => w.pr)).toEqual([7, 19]);
+    } finally {
+      parseSpy.mockRestore();
+      vouchSpy.mockRestore();
+      syncVouchSpy.mockRestore();
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('evicts a rejected shared scan for retry and enforces post-await generation closure on joiners', async () => {
+    const linked = join(root, '..', `${root.split('/').at(-1)}-reject-joiner`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const originalVouch = autofixPrState.vouchedScanRootsAsync;
+    const originalParse = autofixPrState.parseWorktreePaths;
+
+    let parseCalls = 0;
+    let notifyParseAt = 0;
+    let onParseTarget: (() => void) | null = null;
+    const waitForParseCall = (target: number) =>
+      new Promise<void>((resolve) => {
+        if (parseCalls >= target) {
+          resolve();
+          return;
+        }
+        notifyParseAt = target;
+        onParseTarget = resolve;
+      });
+    const parseSpy = vi
+      .spyOn(autofixPrState, 'parseWorktreePaths')
+      .mockImplementation((raw) => {
+        const res = originalParse(raw);
+        parseCalls += 1;
+        if (onParseTarget && parseCalls >= notifyParseAt) {
+          const cb = onParseTarget;
+          onParseTarget = null;
+          cb();
+        }
+        return res;
+      });
+
+    let vouchCall = 0;
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((r) => {
+      firstStarted = r;
+    });
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let releaseThird!: () => void;
+    let thirdStarted!: () => void;
+    const thirdStartedPromise = new Promise<void>((r) => {
+      thirdStarted = r;
+    });
+    const thirdGate = new Promise<void>((r) => {
+      releaseThird = r;
+    });
+
+    const vouchSpy = vi
+      .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+      .mockImplementation(async (roots) => {
+        vouchCall += 1;
+        if (vouchCall === 1) {
+          firstStarted();
+          await firstGate;
+          throw new Error('simulated-shared-scan-failure');
+        }
+        if (vouchCall === 3) {
+          thirdStarted();
+          await thirdGate;
+        }
+        return originalVouch(roots);
+      });
+
+    try {
+      // (1) Both coalesced callers receive the shared rejection, and `.finally`
+      // evicts the failed entry so the next poll retries fresh and succeeds.
+      const r1 = listAutofixPrWatches(root);
+      await firstStartedPromise;
+      const waitSecondParse = waitForParseCall(2);
+      const r2 = listAutofixPrWatches(linked);
+      await waitSecondParse;
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseFirst();
+      const [res1, res2] = await Promise.allSettled([r1, r2]);
+      expect(res1.status).toBe('rejected');
+      expect(res2.status).toBe('rejected');
+      expect(String(res1.status === 'rejected' && res1.reason)).toContain(
+        'simulated-shared-scan-failure',
+      );
+      expect(String(res2.status === 'rejected' && res2.reason)).toContain(
+        'simulated-shared-scan-failure',
+      );
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+
+      const retried = await listAutofixPrWatches(root);
+      expect(vouchSpy).toHaveBeenCalledTimes(2);
+      expect(retried.watches.map((w) => w.pr)).toEqual([7]);
+
+      // (2) A joiner whose workspace generation closes during the shared scan
+      // rejects via post-await `assertGenerationOpen`, while the owner succeeds.
+      const ownerCall = listAutofixPrWatches(root);
+      await thirdStartedPromise;
+      let joinerChecks = 0;
+      const joinerGuard = () => {
+        joinerChecks += 1;
+        if (joinerChecks >= 3) throw new WorkspaceGenerationClosedError();
+      };
+      const waitFifthParse = waitForParseCall(5);
+      const joinerCall = listAutofixPrWatches(linked, joinerGuard);
+      await waitFifthParse;
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseThird();
+      const [ownerRes, joinerRes] = await Promise.allSettled([
+        ownerCall,
+        joinerCall,
+      ]);
+      expect(vouchSpy).toHaveBeenCalledTimes(3);
+      expect(ownerRes.status).toBe('fulfilled');
+      if (ownerRes.status === 'fulfilled') {
+        expect(ownerRes.value.watches.map((w) => w.pr)).toEqual([7]);
+      }
+      expect(joinerRes.status).toBe('rejected');
+      expect(
+        joinerRes.status === 'rejected' && joinerRes.reason,
+      ).toBeInstanceOf(WorkspaceGenerationClosedError);
+    } finally {
+      parseSpy.mockRestore();
+      vouchSpy.mockRestore();
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
     }

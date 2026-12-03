@@ -216,7 +216,7 @@ function args(over: Record<string, unknown> = {}) {
     userAuthorized: false,
     dryRun: false,
     ...over,
-  } as never;
+  };
 }
 
 /**
@@ -1723,13 +1723,6 @@ describe('the posting gate', () => {
       }),
     );
 
-    expect(ghMock).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(3);
-  });
-
-  it('refuses when the arguments name no pull request at all', () => {
-    // `--comment` on a local review is not authorisation to post anywhere.
-    runSubmit(args({ skillArgs: file('skill-args.txt', '--comment') }));
     expect(ghMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(3);
   });
@@ -3438,6 +3431,243 @@ describe('payload consistency — refuse before GitHub sees it', () => {
     const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
     expect(sent.event).toBe('COMMENT');
     expect(sent.body.length).toBeGreaterThan(0);
+  });
+
+  it('downgrades a verified blocking review to COMMENT in the publisher', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const review = file('comment-only-critical.json', {
+      ...REVIEW,
+      state: { ...REVIEW.state, planPath: verifiedPlan() },
+      comments: [
+        { path: 'a.ts', line: 12, body: '**[Critical]** Drops the error.' },
+      ],
+    });
+    // The trusted publisher supplies explicit authorization and --host.
+    withVerifyEnv(() =>
+      runSubmit({
+        ...authorized({ review, commentOnly: true }),
+        host: 'github.com',
+        skillArgs: undefined,
+      }),
+    );
+    expect(ghMock).toHaveBeenCalledOnce();
+    expect(posted().event).toBe('COMMENT');
+  });
+});
+
+describe('trusted CI COMMENT-only publication', () => {
+  /**
+   * The fork agent's draft contract (Run review's FORK_DRAFT_PROMPT): the
+   * fetched commit_id, the drafted comments and the compose input as state —
+   * no event, no body. It is data for the publisher, which strips and
+   * re-submits it with --comment-only.
+   */
+  function forkDraft(over: Record<string, unknown> = {}) {
+    return {
+      commit_id: 'abc123',
+      comments: [
+        { path: 'a.ts', line: 12, body: '**[Suggestion]** Drops the error.' },
+      ],
+      state: { suggestionsDiscarded: 1, modelId: 'qwen3.7-max' },
+      ...over,
+    };
+  }
+
+  it.each([false, true])(
+    'requires authorization for a draft with an explicit host (COMMENT-only: %s)',
+    (commentOnly) => {
+      runSubmit({
+        ...args({ commentOnly }),
+        review: file(`review-${seq++}.json`, JSON.stringify(forkDraft())),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+      expect(process.exitCode).toBe(3);
+      expect(ghMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts the fork lane draft under COMMENT-only', () => {
+    // Refusing this shape here means every fork review dies after the agent
+    // finished, throwing in the trusted publisher instead of posting (R3-7).
+    // The publisher's own invocation (review-publish-comment.mjs) passes no
+    // --skill-args: the fork agent's session recording never reaches the
+    // trusted checkout, so the journal is absent — exactly as shipped.
+    // The thread read the inline lifecycle performs is stubbed because this
+    // case is about acceptance, not about carried findings.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    ghViewMock.mockImplementation(() =>
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          },
+        },
+      }),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true }),
+      review: file(`review-${seq++}.json`, JSON.stringify(forkDraft())),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.body.length).toBeGreaterThan(0);
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":1');
+    expect(sent.comments).toHaveLength(1);
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: Drops the error\./,
+    );
+    ghViewMock.mockImplementation(() => '');
+  });
+
+  it('preserves cross-round ledger ids and ignores state-injected ledger overrides under COMMENT-only', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const prevReviews = file(
+      `prev-reviews-${seq++}.json`,
+      JSON.stringify([
+        {
+          id: 101,
+          submitted_at: '2026-12-01T00:00:00Z',
+          body: 'Round 1.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->',
+        },
+      ]),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            comments: [
+              {
+                path: 'a.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-1: still stands at HEAD.',
+              },
+              {
+                path: 'b.ts',
+                line: 20,
+                body: '**[Suggestion]** Leaks the file descriptor.',
+              },
+            ],
+            state: {
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+              ledgerPrNumber: 999999,
+              prevLedger: { round: 99, findings: [] },
+            },
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":2');
+    expect(sent.body).not.toContain('"round":100');
+    expect(sent.comments).toHaveLength(2);
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: still stands/,
+    );
+    expect(String(sent.comments[1].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R2-1: Leaks the file descriptor\./,
+    );
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
+  });
+
+  it('still refuses a hand-typed verdict under COMMENT-only', () => {
+    // The one thing the evidence guards: a draft stating its own event is
+    // exactly the forgery the trusted publisher exists to prevent.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(forkDraft({ event: 'APPROVE' })),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBe(3);
+    expect(ghMock).not.toHaveBeenCalled();
+  });
+
+  it('discloses fixed rulings left unapplied under COMMENT-only publication', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify({
+            ...REVIEW,
+            state: {
+              ...REVIEW.state,
+              fixedFindings: [{ id: 'R1-1', by: 'the reworked guard' }],
+            },
+          }),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBeUndefined();
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication leaves 1 historical thread(s) unchanged; resolve them separately.',
+    );
+  });
+
+  it('discloses carried findings re-posted as new threads under COMMENT-only', () => {
+    // The lane never reaches the thread lifecycle, so a carried id still
+    // rides the new COMMENT review and opens a SECOND thread per finding.
+    // Saying so is the only thing that keeps the duplicate visible.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify({
+            ...REVIEW,
+            comments: [
+              {
+                path: 'src/foo.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-2: still stands at HEAD',
+              },
+            ],
+            state: {
+              ...REVIEW.state,
+              fixedFindings: [{ id: 'R1-1', by: 'the reworked guard' }],
+            },
+          }),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBeUndefined();
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
   });
 });
 

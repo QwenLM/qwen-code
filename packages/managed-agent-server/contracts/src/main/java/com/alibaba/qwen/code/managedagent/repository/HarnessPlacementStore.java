@@ -51,6 +51,30 @@ public interface HarnessPlacementStore {
     public record DemandBacklog(long count, long oldestAgeMillis) {
     }
 
+    /** Negotiated Hosted Harness feature contract shared across control-plane replicas. */
+    public record HarnessContract(Set<String> features, int titleProtocolVersion, int lifecycleProtocolVersion,
+            Set<String> lifecycleV2Profiles) {
+        public HarnessContract {
+            features = features == null ? Set.of() : Set.copyOf(features);
+            lifecycleV2Profiles = lifecycleV2Profiles == null ? Set.of() : Set.copyOf(lifecycleV2Profiles);
+        }
+
+        /** Whether this contract offers every feature, profile and protocol version required by {@code required}. */
+        public boolean satisfies(HarnessContract required) {
+            return required != null
+                    && features.containsAll(required.features())
+                    && lifecycleV2Profiles.containsAll(required.lifecycleV2Profiles())
+                    && (required.titleProtocolVersion() == 0
+                            || titleProtocolVersion == required.titleProtocolVersion())
+                    && (required.lifecycleProtocolVersion() == 0
+                            || lifecycleProtocolVersion == required.lifecycleProtocolVersion());
+        }
+    }
+
+    /** Persisted shared Harness contract row with its canonical hash, generation and lease liveness. */
+    public record SharedContract(HarnessContract contract, String hash, long generation, boolean live) {
+    }
+
     public Placement get(String tenant, String session);
 
     /** The placement with its pull-held state; a null placement when the Session has none. */
@@ -60,6 +84,13 @@ public interface HarnessPlacementStore {
     public Placement placementOf(String instance, String boot, String session);
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
+
+    /**
+     * Current placement epochs of the given Sessions that still have unreleased ownership on {@code (instance, boot)}.
+     * Sessions omitted from the returned map, or whose epoch differs, are stale on that holder channel.
+     */
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions);
 
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId);
 
@@ -107,6 +138,19 @@ public interface HarnessPlacementStore {
     public DemandMark unreservedDemand();
 
     public DemandBacklog demandBacklog();
+
+    /**
+     * Reads the persisted shared Harness contract for {@code capabilityDigest}, or {@code null} when no poller has
+     * established one yet. An expired row is still returned with {@code live == false}.
+     */
+    public SharedContract findContract(String capabilityDigest);
+
+    /**
+     * Records a poller's negotiated contract for {@code capabilityDigest}. Inserts on cold start, renews monotonically
+     * when matching the stored hash, preserves an active differing contract, and promotes atomically (incrementing
+     * {@code generation}) when the active lease has expired.
+     */
+    public SharedContract observeContract(String capabilityDigest, HarnessContract offered, long leaseMillis);
 
     public static String releaseId(long epoch) {
         return "placement:" + epoch;
