@@ -825,6 +825,8 @@ function makeSchedulerConfig(
     getUsageStatisticsEnabled: () => true,
     getDebugMode: () => false,
     getApprovalMode: () => ApprovalMode.DEFAULT,
+    getPrePlanMode: () => ApprovalMode.DEFAULT,
+    getPlanExecutionMode: () => undefined,
     getPermissionsAllow: () => [],
     getContentGeneratorConfig: () => ({
       model: 'test-model',
@@ -11208,6 +11210,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
   type PlanShellOptions = {
     tools: MockTool[];
+    executionMode?: ApprovalMode;
     mode?: () => ApprovalMode;
     revision?: () => number;
     interactive?: boolean;
@@ -11237,6 +11240,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
         {
           getSessionId: () => 'plan-shell-session',
           getApprovalMode: options.mode ?? (() => ApprovalMode.PLAN),
+          getPlanExecutionMode: () => options.executionMode,
           getApprovalModeRevision: options.revision ?? (() => 0),
           getSdkMode: () => false,
           getPermissionManager: () => options.permissionManager,
@@ -11253,6 +11257,17 @@ describe('CoreToolScheduler Plan shell routing', () => {
             options.avoidPermissionPrompts ?? false,
           getOnPersistPermissionRule: () => options.persistPermissionRule,
           getToolInvocationGuard: () => options.toolInvocationGuard,
+          getAutoModeDenialState: () => ({
+            consecutiveBlock: 0,
+            consecutiveUnavailable: 0,
+            totalBlock: 0,
+            totalUnavailable: 0,
+          }),
+          setAutoModeDenialState: vi.fn(),
+          getAutoModeSettings: () => ({}),
+          getCwd: () => '/tmp',
+          getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
+          getModel: () => 'test-model',
         },
       ),
     );
@@ -11386,6 +11401,103 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
     expect(execute).toHaveBeenCalledOnce();
     expect(getConfirmationDetails).not.toHaveBeenCalled();
+  });
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'inherits YOLO for an unknown %s call without changing Plan',
+    async (name) => {
+      const execute = vi.fn().mockResolvedValue(textResult('ok'));
+      const confirmation = vi.fn();
+      const mode = vi.fn(() => ApprovalMode.PLAN);
+      const { completed } = await runPlanShell(
+        {
+          tools: [
+            shellTool({ name, permission: 'ask', execute, confirmation }),
+          ],
+          mode,
+          executionMode: ApprovalMode.YOLO,
+        },
+        request('plan-yolo', PYTHON, name),
+      );
+      expect(execute).toHaveBeenCalledOnce();
+      expect(confirmation).not.toHaveBeenCalled();
+      expect(completed[0].status).toBe('success');
+      expect(mode()).toBe(ApprovalMode.PLAN);
+    },
+  );
+
+  it.each([ApprovalMode.YOLO, ApprovalMode.AUTO])(
+    'still blocks known writes under Plan with %s selected',
+    async (executionMode) => {
+      const execute = vi.fn();
+      const { completed } = await runPlanShell(
+        { tools: [shellTool({ execute })], executionMode },
+        request('plan-write', 'touch changed.txt'),
+      );
+      expect(execute).not.toHaveBeenCalled();
+      expect(completed[0].status).toBe('error');
+    },
+  );
+
+  it.each([false, true])(
+    'uses the AUTO classifier in Plan (block=%s)',
+    async (block) => {
+      runSideQueryMock.mockResolvedValueOnce({ shouldBlock: block });
+      if (block)
+        runSideQueryMock.mockResolvedValueOnce({
+          shouldBlock: true,
+          reason: 'not authorized',
+        });
+      const execute = vi.fn().mockResolvedValue(textResult('ok'));
+      const { completed } = await runPlanShell(
+        {
+          tools: [shellTool({ permission: 'ask', execute })],
+          executionMode: ApprovalMode.AUTO,
+        },
+        request('plan-auto', PYTHON),
+      );
+      expect(runSideQueryMock).toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(block ? 0 : 1);
+      expect(completed[0].status).toBe(block ? 'error' : 'success');
+    },
+  );
+
+  it('keeps one-time confirmation when the inherited AUTO classifier is unavailable', async () => {
+    runSideQueryMock.mockRejectedValueOnce(new Error('classifier unavailable'));
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const { waiting, onAllToolCallsComplete } = await awaitPlanShellApproval(
+      {
+        tools: [shellTool({ permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+      },
+      request('plan-auto-fallback', PYTHON),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    await waiting.confirmationDetails.onConfirm(ProceedOnce);
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an AUTO decision when Plan changes during classification', async () => {
+    let mode = ApprovalMode.PLAN;
+    let revision = 1;
+    runSideQueryMock.mockImplementationOnce(async () => {
+      mode = ApprovalMode.DEFAULT;
+      revision++;
+      return { shouldBlock: false };
+    });
+    const execute = vi.fn();
+    const { completed } = await runPlanShell(
+      {
+        tools: [shellTool({ permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        mode: () => mode,
+        revision: () => revision,
+      },
+      request('plan-auto-stale', PYTHON),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(completed[0].status).toBe('error');
   });
 
   it('runs the host guard with final params and denies before execution', async () => {

@@ -9,6 +9,7 @@ import {
   getHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import type { Mock } from 'vitest';
 import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
@@ -12874,6 +12875,89 @@ describe('setApprovalMode with folder trust', () => {
   });
 
   describe('DAC plan workflow', () => {
+    it('copies the currently selected policy into a derived Plan config', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.YOLO);
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.PLAN);
+      expect(child.config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(child.config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
+      expect(child.config.getPlanExecutionMode()).toBe(ApprovalMode.AUTO);
+      child.cleanup();
+    });
+
+    it('keeps a derived AUTO lease through Plan until cleanup', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.config.setApprovalMode(ApprovalMode.PLAN);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
+    it('keeps dangerous rules stripped through Plan AUTO and child cleanup', async () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const hasBroadRule = () =>
+        manager.getAllowRawStrings().includes('Bash(*)');
+
+      expect(hasBroadRule()).toBe(true);
+
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(hasBroadRule()).toBe(false);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      child.cleanup();
+      expect(hasBroadRule()).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+      const revision = config.getApprovalModeRevision();
+      config.setAutoModeDenialState({
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 0,
+        totalBlock: 1,
+        totalUnavailable: 0,
+      });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      expect(config.getApprovalModeRevision()).toBeGreaterThan(revision);
+      expect(config.getAutoModeDenialState().totalBlock).toBe(0);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+    });
+
+    it('strips dangerous rules when initialized in Plan with AUTO selected', async () => {
+      const config = makeConfig({ permissions: { allow: ['Bash(*)'] } });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      await config.initialize();
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(true);
+    });
+
     it('notifies after a Plan execution mode is selected or changed', () => {
       const config = new Config(baseParams);
       vi.spyOn(config, 'isTrustedFolder').mockReturnValue(true);
@@ -12925,7 +13009,9 @@ describe('setApprovalMode with folder trust', () => {
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
       expect(config.getPlanExecutionMode()).toBe(mode);
       expect(config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
-      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getApprovalModeRevision()).toBe(
+        revision + (mode === ApprovalMode.YOLO ? 0 : 1),
+      );
       expect(config.consumePendingManualPlanExitNotice()).toBe(false);
       config.setPlanMode(false, mode);
       expect(config.getApprovalMode()).toBe(mode);
@@ -13196,7 +13282,7 @@ describe('setApprovalMode with folder trust', () => {
 
     it('does not partially apply plan exit bookkeeping when transition work fails', () => {
       const config = trustedConfig();
-      setModes(config, ApprovalMode.AUTO, ApprovalMode.PLAN);
+      setModes(config, ApprovalMode.DEFAULT, ApprovalMode.PLAN);
       const revision = config.getApprovalModeRevision();
       internals(config).permissionManager = {
         stripDangerousRulesForAutoMode: () => {
@@ -13209,7 +13295,7 @@ describe('setApprovalMode with folder trust', () => {
         'strip failed',
       );
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
-      expect(config.getPrePlanMode()).toBe(ApprovalMode.AUTO);
+      expect(config.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
       expect(config.getApprovalModeRevision()).toBe(revision);
     });
   });

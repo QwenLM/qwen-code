@@ -22,6 +22,8 @@ import {
   type DerivedApprovalModeConfigHooks,
 } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
+import { getToolApprovalMode } from '../../core/permissionFlow.js';
+import { ToolNames } from '../../tools/tool-names.js';
 import { type ContentGenerator } from '../../core/contentGenerator.js';
 import type { RuntimeContentGeneratorView } from '../runtime/agent-context.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
@@ -526,7 +528,10 @@ export class InProcessBackend implements Backend {
   }
 
   private acquireAutoApprovalOverride(): boolean {
-    if (this.runtimeContext.getApprovalMode() === ApprovalMode.AUTO) {
+    if (
+      getToolApprovalMode(this.runtimeContext, ToolNames.SHELL) ===
+      ApprovalMode.AUTO
+    ) {
       return false;
     }
     if (this.autoApprovalOverrideCount === 0) {
@@ -545,7 +550,8 @@ export class InProcessBackend implements Backend {
     this.autoApprovalOverrideCount--;
     if (
       this.autoApprovalOverrideCount === 0 &&
-      this.runtimeContext.getApprovalMode() !== ApprovalMode.AUTO
+      getToolApprovalMode(this.runtimeContext, ToolNames.SHELL) !==
+        ApprovalMode.AUTO
     ) {
       this.runtimeContext.getPermissionManager?.()?.restoreDangerousRules();
     }

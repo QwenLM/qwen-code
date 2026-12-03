@@ -46715,6 +46715,91 @@ describe('Session', () => {
       );
     });
 
+    it.each([
+      { policy: ApprovalMode.YOLO, block: false },
+      { policy: ApprovalMode.AUTO, block: false },
+      { policy: ApprovalMode.AUTO, block: true },
+    ])(
+      'inherits $policy in Plan for ACP Shell (block=$block)',
+      async ({ policy, block }) => {
+        const command = "python3 -c 'print(19035)'";
+        const execute = vi
+          .fn()
+          .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
+        const confirmation = vi.fn();
+        const invocation = {
+          params: { command },
+          getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+          getConfirmationDetails: confirmation,
+          getDescription: () => command,
+          toolLocations: () => [],
+          execute,
+        };
+        const generateJson = vi
+          .fn()
+          .mockResolvedValueOnce({ shouldBlock: block });
+        if (block)
+          generateJson.mockResolvedValueOnce({
+            shouldBlock: true,
+            reason: 'not authorized',
+          });
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: () => invocation,
+        });
+        mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => 1);
+        mockConfig.getPermissionManager = vi.fn(() => null);
+        mockConfig.getAutoModeDenialState = vi.fn(() => ({
+          consecutiveBlock: 0,
+          consecutiveUnavailable: 0,
+          totalBlock: 0,
+          totalUnavailable: 0,
+        }));
+        mockConfig.setAutoModeDenialState = vi.fn();
+        mockConfig.getBaseLlmClient = vi.fn().mockReturnValue({ generateJson });
+        mockConfig.getLlmClient = vi.fn().mockReturnValue({
+          ...mockLlmClient,
+          getHistoryTail: () => [],
+        });
+        mockConfig.getModel = vi.fn(() => 'test-model');
+        mockConfig.getCwd = vi.fn(() => process.cwd());
+        mockConfig.getAutoModeSettings = vi.fn(() => ({}));
+        mockConfig.getDisableAllHooks = vi.fn(() => true);
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'plan-selected-policy',
+                    name: core.ToolNames.SHELL,
+                    args: { command },
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'investigate in Plan' }],
+        });
+
+        expect(execute).toHaveBeenCalledTimes(block ? 0 : 1);
+        if (!block) expect(confirmation).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(mockConfig.getApprovalMode()).toBe(ApprovalMode.PLAN);
+        expect(generateJson).toHaveBeenCalledTimes(
+          policy === ApprovalMode.YOLO ? 0 : block ? 2 : 1,
+        );
+      },
+    );
+
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);

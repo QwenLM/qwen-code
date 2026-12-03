@@ -20,6 +20,7 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { getToolApprovalMode } from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -2723,7 +2724,10 @@ export function deriveApprovalModeConfig(
   const initialMode = getTrustedDerivedApprovalMode(base, mode);
   let autoOverrideAcquired = false;
   const acquireAutoOverride = () => {
-    if (autoOverrideAcquired || base.getApprovalMode() === ApprovalMode.AUTO) {
+    if (
+      autoOverrideAcquired ||
+      getToolApprovalMode(base, ToolNames.SHELL) === ApprovalMode.AUTO
+    ) {
       return;
     }
     if (options.hooks) {
@@ -2737,7 +2741,9 @@ export function deriveApprovalModeConfig(
     if (!autoOverrideAcquired) return;
     if (options.hooks) {
       options.hooks.releaseAutoApprovalOverride();
-    } else if (base.getApprovalMode() !== ApprovalMode.AUTO) {
+    } else if (
+      getToolApprovalMode(base, ToolNames.SHELL) !== ApprovalMode.AUTO
+    ) {
       base.getPermissionManager?.()?.restoreDangerousRules();
     }
     autoOverrideAcquired = false;
@@ -2749,12 +2755,17 @@ export function deriveApprovalModeConfig(
   const state = derived as unknown as {
     approvalMode: ApprovalMode;
     prePlanMode?: ApprovalMode;
+    planExecutionMode?: ApprovalMode;
     approvalModeRevision: number;
     manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
     autoModeDenialState: AutoModeDenialState;
     permissionManager: PermissionManager | null;
   };
   state.approvalMode = initialMode;
+  state.planExecutionMode =
+    initialMode === ApprovalMode.PLAN
+      ? getToolApprovalMode(base, ToolNames.SHELL)
+      : undefined;
   state.prePlanMode =
     initialMode === ApprovalMode.PLAN
       ? baseApprovalMode === ApprovalMode.PLAN
@@ -2776,7 +2787,7 @@ export function deriveApprovalModeConfig(
       nextMode: ApprovalMode,
       setOptions?: Parameters<Config['setApprovalMode']>[1],
     ): void => {
-      const beforeMode = derived.getApprovalMode();
+      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
       const hadOwnPermissionManager = Object.hasOwn(
         derived,
         'permissionManager',
@@ -2793,12 +2804,15 @@ export function deriveApprovalModeConfig(
         }
       }
 
-      const afterMode = derived.getApprovalMode();
-      if (beforeMode !== ApprovalMode.AUTO && afterMode === ApprovalMode.AUTO) {
+      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      if (
+        beforePolicy !== ApprovalMode.AUTO &&
+        afterPolicy === ApprovalMode.AUTO
+      ) {
         acquireAutoOverride();
       } else if (
-        beforeMode === ApprovalMode.AUTO &&
-        afterMode !== ApprovalMode.AUTO
+        beforePolicy === ApprovalMode.AUTO &&
+        afterPolicy !== ApprovalMode.AUTO
       ) {
         releaseAutoOverride();
       }
@@ -2809,8 +2823,8 @@ export function deriveApprovalModeConfig(
   });
 
   if (
-    initialMode === ApprovalMode.AUTO &&
-    base.getApprovalMode() !== ApprovalMode.AUTO
+    getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO &&
+    getToolApprovalMode(base, ToolNames.SHELL) !== ApprovalMode.AUTO
   ) {
     acquireAutoOverride();
   }
@@ -4968,6 +4982,9 @@ export class Config {
 
     this.permissionManager = new PermissionManager(this);
     this.permissionManager.initialize();
+    if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
+      this.permissionManager.stripDangerousRulesForAutoMode();
+    }
     this.debugLogger.debug('Permission manager initialized');
 
     // Load session subagents if they were provided before initialization
@@ -10648,6 +10665,19 @@ export class Config {
     if (enabled) this.planExecutionMode = executionMode;
     try {
       this.setApprovalMode(enabled ? ApprovalMode.PLAN : executionMode);
+      if (
+        enabled &&
+        previousMode === ApprovalMode.PLAN &&
+        previousExecutionMode !== executionMode
+      ) {
+        Config.prototype.updateAutoModePermissionRules.call(
+          this,
+          previousExecutionMode ?? this.getPrePlanMode(),
+          executionMode,
+        );
+        this.autoModeDenialState = resetDenialState();
+        this.approvalModeRevision++;
+      }
     } catch (error) {
       this.planExecutionMode = previousExecutionMode;
       throw error;
@@ -10663,6 +10693,17 @@ export class Config {
 
   getApprovalModeRevision(): number {
     return this.approvalModeRevision;
+  }
+
+  private updateAutoModePermissionRules(
+    previous: ApprovalMode,
+    next: ApprovalMode,
+  ): void {
+    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
+      this.permissionManager?.stripDangerousRulesForAutoMode();
+    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
+      this.permissionManager?.restoreDangerousRules();
+    }
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
@@ -10745,13 +10786,19 @@ export class Config {
     // mode changes (the strip will happen via initialize for AUTO-default
     // sessions).
     const fromMode = this.approvalMode;
-    if (this.permissionManager) {
-      if (mode === ApprovalMode.AUTO && fromMode !== ApprovalMode.AUTO) {
-        this.permissionManager.stripDangerousRulesForAutoMode();
-      } else if (fromMode === ApprovalMode.AUTO && mode !== ApprovalMode.AUTO) {
-        this.permissionManager.restoreDangerousRules();
-      }
-    }
+    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
+    const nextPolicy =
+      mode === ApprovalMode.PLAN
+        ? (this.getPlanExecutionMode?.() ??
+          (fromMode === ApprovalMode.PLAN
+            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
+            : fromMode))
+        : mode;
+    Config.prototype.updateAutoModePermissionRules.call(
+      this,
+      previousPolicy,
+      nextPolicy,
+    );
     // Update all mode bookkeeping only after fallible transition work has
     // succeeded, so callers never observe a partially applied mode change.
     let noticeEvent =
