@@ -279,6 +279,7 @@ describe('toRpcError', () => {
   // gets the reason and a status it can branch on.
   it.each([
     'workflow_journal_unavailable',
+    'workflow_resume_source_conflict',
     'workflow_args_unavailable',
     'workflow_run_live_elsewhere',
   ])('answers %s as a conflict that keeps its message', (errorKind) => {

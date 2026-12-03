@@ -5,6 +5,7 @@
  */
 
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { WorkflowResumeSourceError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-resume-source-error.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   SUBSCRIPTION_MODELS_CACHED,
@@ -690,6 +691,12 @@ async function startSessionOwnedWorkflow(
   try {
     result = await invocation.execute(new AbortController().signal);
   } catch (error) {
+    if (error instanceof WorkflowResumeSourceError) {
+      throw RequestError.invalidParams(
+        { errorKind: 'workflow_resume_source_conflict' },
+        error.message,
+      );
+    }
     // A retry resumes its run's journal, and the runner refuses one with no
     // journal to replay. That is the run's state, not a fault here, and a
     // rerun is what answers it.

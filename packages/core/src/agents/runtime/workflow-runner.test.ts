@@ -1913,9 +1913,10 @@ describe('WorkflowRunner', () => {
 
       await expect(
         resumeRun(config, 'wf_1234abcd', { dispatch }),
-      ).rejects.toThrow(
-        'Workflow source metadata is missing from its journal.',
-      );
+      ).rejects.toMatchObject({
+        name: 'WorkflowResumeSourceError',
+        message: 'Workflow source metadata is missing from its journal.',
+      });
 
       expect(readWorkflowSnapshotMock).toHaveBeenCalledWith(
         config,

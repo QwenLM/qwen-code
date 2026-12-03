@@ -3162,20 +3162,21 @@ unknown `action`, a `run-script` with no `script`, a `sourceRef` that is not
 because of invalid syntax or a determinism violation. Workflow start input
 errors carry `workflow_invalid_params` and retain the rejection message.
 
-Four refusals come from the run's stored state rather than the request. Each
+The following refusals come from the run's stored state. Each
 is `-32602` over ACP, carrying its `errorKind` and its `data.httpStatus`.
-Three are a `409`; the fourth, `workflow_not_recorded`, is a `503`, because
+They return `409` except for `workflow_not_recorded`, which returns `503` because
 nothing was started and the same call may simply be made again: a `retry`
 records that the run is running again before it starts — that record is what
 keeps another process from starting it a second time — and the record could
 not be written.
 
-| `code` / `errorKind`           | HTTP  | When                                                                                                                                                          | What to do                                                     |
-| ------------------------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `workflow_journal_unavailable` | `409` | a `retry` whose run has no journal on disk, or one that cannot be read                                                                                        | `rerun` it, which starts it from the beginning                 |
-| `workflow_args_unavailable`    | `409` | a `retry` or `rerun` of a history entry marked `argsUnavailable`: its `args` were too large to keep, or its snapshot predates keeping them                    | start it again with `run-saved` or `run-script` and its `args` |
-| `workflow_run_live_elsewhere`  | `409` | a `retry` of a run whose checkpoint records a process that has not been seen to exit — one still running, one on another machine, or one whose pid was reused | `rerun` it, which takes a new run id                           |
-| `workflow_not_recorded`        | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
+| `code` / `errorKind`              | HTTP  | When                                                                                                                                                          | What to do                                                     |
+| --------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `workflow_journal_unavailable`    | `409` | a `retry` whose run has no journal on disk, or one that cannot be read                                                                                        | `rerun` it, which starts it from the beginning                 |
+| `workflow_resume_source_conflict` | `409` | a retry's requested source differs from the journal, or the journal's required source metadata is missing or invalid                                          | start a new run with the intended source                       |
+| `workflow_args_unavailable`       | `409` | a `retry` or `rerun` of a history entry marked `argsUnavailable`: its `args` were too large to keep, or its snapshot predates keeping them                    | start it again with `run-saved` or `run-script` and its `args` |
+| `workflow_run_live_elsewhere`     | `409` | a `retry` of a run whose checkpoint records a process that has not been seen to exit — one still running, one on another machine, or one whose pid was reused | `rerun` it, which takes a new run id                           |
+| `workflow_not_recorded`           | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
 `runSavedArgs` and `runScript`; a daemon without them accepts neither the start
