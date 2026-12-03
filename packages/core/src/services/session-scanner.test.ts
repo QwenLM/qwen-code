@@ -972,7 +972,12 @@ describe.skipIf(!hasLocalScanner)(
         '{"version":2,"version":1,"displayName":"dup ok","source":"manual","updatedAt":"2026-12-03T00:00:00.000Z"}',
       );
 
-      // Rust helper directly refuses FIFO and symlinked .title.json via open_regular_nofollow.
+      // Both Rust fast path, Rust->JS fallback path (managed_session_header_v1),
+      // and pure JS path must refuse FIFO and symlinked .title.json sidecars via
+      // public `listSessions({ forCatalog: true })` without blocking or disclosing
+      // outside titles.
+      const managedFifoId = '31111111-1111-4111-8111-11111111110a';
+      const managedSymId = '31111111-1111-4111-8111-11111111110b';
       if (process.platform !== 'win32') {
         const outsideTitle = path.join(root, 'outside.title.json');
         fs.writeFileSync(
@@ -989,53 +994,69 @@ describe.skipIf(!hasLocalScanner)(
           `${makeLine(ids.fifoSidecar, 'assistant')}\n`,
           base + 8_000,
         );
-        const fifoSidecarPath = sessionTitleSidecarPath(
-          chatsDir,
-          ids.fifoSidecar,
-        );
-        execFileSync('mkfifo', [fifoSidecarPath]);
+        execFileSync('mkfifo', [
+          sessionTitleSidecarPath(chatsDir, ids.fifoSidecar),
+        ]);
 
         writeSession(
           ids.symlinkSidecar,
           `${makeLine(ids.symlinkSidecar, 'assistant')}\n`,
           base + 9_000,
         );
-        const symSidecarPath = sessionTitleSidecarPath(
-          chatsDir,
-          ids.symlinkSidecar,
+        fs.symlinkSync(
+          outsideTitle,
+          sessionTitleSidecarPath(chatsDir, ids.symlinkSidecar),
         );
-        fs.symlinkSync(outsideTitle, symSidecarPath);
 
-        const rawRust = await scanCatalogWithRust(chatsDir);
-        expect(rawRust).toBeDefined();
-        const fifoEntry = rawRust!.entries.find(
-          (e) => e.name === `${ids.fifoSidecar}.jsonl`,
+        // Managed headers escalate through the per-entry fallback path in
+        // listSessionsWithRustCatalog -> readSessionTitleSidecarForSession.
+        writeSession(
+          managedFifoId,
+          `${makeLine(managedFifoId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(managedFifoId, 'assistant')}\n`,
+          base + 10_000,
         );
-        const symEntry = rawRust!.entries.find(
-          (e) => e.name === `${ids.symlinkSidecar}.jsonl`,
-        );
-        expect(fifoEntry).toMatchObject({ status: 'ok' });
-        expect(
-          fifoEntry?.status === 'ok' ? fifoEntry.titleSidecar : undefined,
-        ).toBeUndefined();
-        expect(symEntry).toMatchObject({ status: 'ok' });
-        expect(
-          symEntry?.status === 'ok' ? symEntry.titleSidecar : undefined,
-        ).toBeUndefined();
+        execFileSync('mkfifo', [
+          sessionTitleSidecarPath(chatsDir, managedFifoId),
+        ]);
 
-        // Remove the FIFO and symlink sidecars before JS parity check (the legacy TS
-        // sidecar reader uses fs.readFileSync and would block on a FIFO).
-        fs.unlinkSync(fifoSidecarPath);
-        fs.unlinkSync(symSidecarPath);
+        writeSession(
+          managedSymId,
+          `${makeLine(managedSymId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(managedSymId, 'assistant')}\n`,
+          base + 11_000,
+        );
+        fs.symlinkSync(
+          outsideTitle,
+          sessionTitleSidecarPath(chatsDir, managedSymId),
+        );
       }
 
       const jsRes = await listWithMode(false, { size: 100 });
       const rustRes = await listWithMode(true, { size: 100 });
       expect(rustRes.items).toEqual(jsRes.items);
-      // Zero-byte files must contribute 0 fallbacks on BOTH tracks (only the 5
-      // intentionally escalated shapes fall back on Rust).
-      expect(jsRes.catalogReadFallbacks).toBe(0);
-      expect(rustRes.catalogReadFallbacks).toBe(5);
+      // Zero-byte files contribute 0 fallbacks on both tracks. On Unix, the two
+      // managed_session_header_v1 sessions fall back on BOTH tracks (2 on JS,
+      // 5 + 2 = 7 on Rust).
+      expect(jsRes.catalogReadFallbacks).toBe(
+        process.platform === 'win32' ? 0 : 2,
+      );
+      expect(rustRes.catalogReadFallbacks).toBe(
+        process.platform === 'win32' ? 5 : 7,
+      );
+      if (process.platform !== 'win32') {
+        for (const sid of [
+          ids.fifoSidecar,
+          ids.symlinkSidecar,
+          managedFifoId,
+          managedSymId,
+        ]) {
+          expect(
+            rustRes.items.find((i) => i.sessionId === sid)?.customTitle,
+          ).toBeUndefined();
+          expect(
+            jsRes.items.find((i) => i.sessionId === sid)?.customTitle,
+          ).toBeUndefined();
+        }
+      }
       expect(
         rustRes.items.find((i) => i.sessionId === ids.noTimestamp)?.startTime,
       ).toBeUndefined();

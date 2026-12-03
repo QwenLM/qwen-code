@@ -86,7 +86,7 @@
   - `sessionBelongsToCurrentProject(sessionId, cwd, signal)`（项目哈希、`worktreeRoot`、`.qwen/worktrees` 推导与 runtime status 回退）
   - `excludeSourceTypes` 过滤
   - `truncateTitleForList`（按 Unicode 码点安全截断）
-  - title sidecar 合法性校验（`version === 1`、`MAX_DISPLAY_NAME_CHARS`、合法 `source` 枚举）
+  - title sidecar 安全读取与合法性校验（`readSessionTitleSidecar` 同样采用 `openSyncNoFollow(..., { nonBlocking: true })` + `fstatSync(fd).isFile()`，确保 fallback 与纯 JS 路径均拒绝软链与 FIFO；校验 `version === 1`、`MAX_DISPLAY_NAME_CHARS` 与合法 `source` 枚举）
   - 游标编码（`formatSessionCursor`）与分页边界——`listSessionsWithRustCatalog` 向 Rust 请求 `MAX_FILES_TO_PROCESS + 1`（`10,001`）条以窥视截断边界：若第 `10,000` 条与第 `10,001` 条 `mtimeMs` 相同（Rust 字节序 `'B' < 'a'` 可能切开同修改时间分组并与 JS `localeCompare` `'a' < 'B'` 分叉），TypeScript 将该页直接交回权威 JS 路径排序分页，避免漏项；若严格递减，则前 `10,000` 条集合在两种序下完全一致，继续走 Rust 快路径。
   - 对每条 `"fallback"` 记录执行原 `readCatalogTranscriptFallback` / `jsonl.readLines`
 - **小目录直通阈值：** 当目录内会话文件数低于 `RUST_SCAN_MIN_FILES`（`32`）时留在进程内 JS 快路径，避免小工作区承担子进程 spawn 延迟（测试可通过 `QWEN_SESSION_SCAN_MIN_FILES` 覆盖）。
@@ -101,8 +101,8 @@
 - 新增可选构造参数 `watchedTtlMs`（`session-list.ts` 中设为 `30_000 ms`）与 `lookup(scope, loader, { signal, watchDir })` 的 `watchDir` 参数。
 - 在启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })`，并搭配基于 `stat` 的目录指纹校验，防范 macOS FSEvents 或网络文件系统下 `fs.watch` 返回有效句柄却静默无回调的情形：
   - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；忽略 `.ledger.jsonl`、`.prompt-time.json` 等高频噪声写入，避免活跃回合抖动。
-  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名对称差，并在粗粒度时钟窗口内校验 inode），即使 `fs.watch` 完全静默也能即时捕获外部创建、删除、改名、原子覆盖与目录自改名。
-  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（比对 `ino`、`size`、`mtimeMs`、`ctimeMs`，上限 `5,000` 个相关文件，超限 fail-closed 退回 `2_000 ms`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
+  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名集合核对；当目录时钟推进或处于 50 ms 粗粒度时钟窗口内时，直接逐项核对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
+  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
   - 扫描前后的目录指纹比对与 `slot.generation` 递增双重拦截 `inFlight` 期间的外部写入，避免将潜在陈旧快照装入缓存。
   - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
   - 若 `fs.watch` 抛错或触发 `error` 事件，立即关闭 watcher 并 fail-closed 退回 `2_000 ms` `ttlMs`；在条目过期、淘汰或 `cache.clear()` 时可靠关闭全部 watcher，杜绝 fd 泄漏。

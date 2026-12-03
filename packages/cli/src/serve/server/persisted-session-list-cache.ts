@@ -53,7 +53,6 @@ interface CatalogDirFingerprint {
   dirIno: number;
   dirMtimeMs: number;
   dirCtimeMs: number;
-  allNames: ReadonlySet<string>;
   relevantFiles: ReadonlyMap<string, CatalogDirFileStamp>;
 }
 
@@ -71,13 +70,20 @@ function captureCatalogDirFingerprint(
     return undefined;
   }
 
-  const allNames = new Set(names);
-  const relevantFiles = new Map<string, CatalogDirFileStamp>();
+  // Count relevant filenames in memory before calling lstatSync so oversized
+  // directories (> 5,000 relevant files) fail closed to the short TTL with
+  // zero wasted lstat syscalls.
+  const relevantNames: string[] = [];
   for (const name of names) {
     if (!shouldInvalidateFilename(name)) continue;
-    if (relevantFiles.size >= MAX_FINGERPRINT_RELEVANT_FILES) {
+    relevantNames.push(name);
+    if (relevantNames.length > MAX_FINGERPRINT_RELEVANT_FILES) {
       return undefined;
     }
+  }
+
+  const relevantFiles = new Map<string, CatalogDirFileStamp>();
+  for (const name of relevantNames) {
     try {
       const st = fs.lstatSync(path.join(dir, name));
       relevantFiles.set(name, {
@@ -96,7 +102,6 @@ function captureCatalogDirFingerprint(
     dirIno: dirStat.ino,
     dirMtimeMs: dirStat.mtimeMs,
     dirCtimeMs: dirStat.ctimeMs,
-    allNames,
     relevantFiles,
   };
 }
@@ -126,7 +131,8 @@ function fingerprintsMatch(
  * Fast directory-entry freshness check that catches external file creates,
  * deletes, renames, atomic replaces, and directory self-renames even when
  * `fs.watch(dir)` is silent or two writes land within the same coarse kernel
- * filesystem clock tick (~4ms on Linux), while ignoring noisy non-catalog files.
+ * filesystem clock tick (~4ms on Linux), while ignoring non-catalog sidecar
+ * updates (such as atomic `.artifacts.json` writes or new `.ledger.jsonl` files).
  */
 function checkCatalogDirEntriesFresh(
   dir: string,
@@ -147,38 +153,22 @@ function checkCatalogDirEntriesFresh(
     return false;
   }
 
-  const nextNames = new Set(names);
-  let sawNonRelevantChange = false;
-  for (const name of nextNames) {
-    if (!fp.allNames.has(name)) {
-      if (shouldInvalidateFilename(name)) return false;
-      sawNonRelevantChange = true;
-    }
+  let relevantCount = 0;
+  for (const name of names) {
+    if (!shouldInvalidateFilename(name)) continue;
+    if (!fp.relevantFiles.has(name)) return false;
+    relevantCount += 1;
   }
-  for (const name of fp.allNames) {
-    if (!nextNames.has(name)) {
-      if (shouldInvalidateFilename(name)) return false;
-      sawNonRelevantChange = true;
-    }
-  }
+  if (relevantCount !== fp.relevantFiles.size) return false;
 
   const dirClockChanged =
     dirStat.mtimeMs !== fp.dirMtimeMs || dirStat.ctimeMs !== fp.dirCtimeMs;
-  if (dirClockChanged) {
-    // Directory clock changed with zero net filename diff (e.g. atomic temp-file
-    // rename overwriting an existing `.title.json` or `.jsonl`): fail closed.
-    if (!sawNonRelevantChange) return false;
-    fp.dirMtimeMs = dirStat.mtimeMs;
-    fp.dirCtimeMs = dirStat.ctimeMs;
-    fp.allNames = nextNames;
-    return true;
-  }
-
-  // While still within a coarse kernel timestamp tick (~50ms) of the cached
-  // directory mtime, an atomic temp->target rename or in-place write can modify
-  // an existing relevant file without advancing `dirStat.mtimeMs`. Verify
-  // relevant file stamps directly inside that short window.
-  if (Math.abs(now - fp.dirMtimeMs) < 50) {
+  // When the directory clock advances (e.g. atomic temp->target rename of
+  // either `.artifacts.json` or `.title.json`, or concurrent non-catalog file
+  // creation) or we are still within a coarse kernel timestamp tick (~50ms),
+  // verify relevant file stamps directly instead of guessing from unrelated
+  // filenames.
+  if (dirClockChanged || Math.abs(now - fp.dirMtimeMs) < 50) {
     for (const [name, prev] of fp.relevantFiles) {
       try {
         const st = fs.lstatSync(path.join(dir, name));
@@ -193,6 +183,10 @@ function checkCatalogDirEntriesFresh(
       } catch {
         return false;
       }
+    }
+    if (dirClockChanged) {
+      fp.dirMtimeMs = dirStat.mtimeMs;
+      fp.dirCtimeMs = dirStat.ctimeMs;
     }
   }
   return true;

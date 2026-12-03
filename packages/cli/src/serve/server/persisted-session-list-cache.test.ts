@@ -9,6 +9,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  sessionArtifactSummarySidecarPath,
+  writeSessionArtifactSummarySidecar,
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
+import {
   PersistedSessionListCache,
   isSessionCatalogRelevantFilename,
   type PersistedSessionListScope,
@@ -870,6 +878,100 @@ describe('PersistedSessionListCache', () => {
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps cache_hit on atomic .artifacts.json updates yet invalidates when .title.json is atomically replaced alongside a new .ledger.jsonl', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-sidecar-atomic-'),
+      );
+      const sessionId = '550e8400-e29b-41d4-a716-446655440099';
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        fs.writeFileSync(
+          path.join(tempDir, `${sessionId}.jsonl`),
+          '{"line":1}\n',
+        );
+        const artifactPath = sessionArtifactSummarySidecarPath(
+          tempDir,
+          sessionId,
+        );
+        const titlePath = sessionTitleSidecarPath(tempDir, sessionId);
+        expect(writeSessionArtifactSummarySidecar(artifactPath, 2)).toBe(true);
+        expect(writeSessionTitleSidecar(titlePath, 'old-title', 'manual')).toBe(
+          true,
+        );
+
+        const loader = vi.fn(async () => snapshot());
+        await cache.lookup(SCOPE, loader, { watchDir: tempDir }).promise;
+
+        // Wait ~170ms past coarse tick, then atomically overwrite `.artifacts.json`
+        // via the production writer (changes dir mtime with zero net filename diff).
+        // Must remain a cache_hit and NOT rescan transcripts.
+        await new Promise((resolve) => setTimeout(resolve, 170));
+        expect(writeSessionArtifactSummarySidecar(artifactPath, 7)).toBe(true);
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'cache_hit',
+        );
+
+        // Simultaneously replace `.title.json` atomically via the production writer
+        // AND create a new `.ledger.jsonl` under a silent watcher: must invalidate
+        // immediately so the new title is never hidden behind the ledger change.
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(writeSessionTitleSidecar(titlePath, 'new-title', 'manual')).toBe(
+          true,
+        );
+        fs.writeFileSync(
+          path.join(tempDir, `${sessionId}.ledger.jsonl`),
+          '{"seq":1}\n',
+        );
+        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
+          'scan',
+        );
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('bails out before calling lstatSync when relevant files exceed the 5,000-file fingerprint cap', async () => {
+      const fakeDir = '/fake/oversized-chats';
+      const oversizedNames = Array.from(
+        { length: 5_001 },
+        (_, i) =>
+          `00000000-0000-4000-8000-${String(i).padStart(12, '0')}.jsonl`,
+      );
+      const statSpy = vi.spyOn(fs, 'statSync').mockReturnValue({
+        isDirectory: () => true,
+        dev: 1,
+        ino: 2,
+        mtimeMs: 1_000,
+        ctimeMs: 1_000,
+      } as fs.Stats);
+      const readdirSpy = vi
+        .spyOn(fs, 'readdirSync')
+        .mockReturnValue(
+          oversizedNames as unknown as ReturnType<typeof fs.readdirSync>,
+        );
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        await cache.lookup(SCOPE, async () => snapshot(), { watchDir: fakeDir })
+          .promise;
+        expect(lstatSpy).not.toHaveBeenCalled();
+      } finally {
+        cache.clear();
+        statSpy.mockRestore();
+        readdirSpy.mockRestore();
+        lstatSpy.mockRestore();
       }
     });
   });

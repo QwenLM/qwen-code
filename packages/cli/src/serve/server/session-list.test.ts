@@ -19,6 +19,10 @@ import {
   setSessionTranscriptCooperativeReadBudgetForTest,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  sessionArtifactSummarySidecarPath,
+  writeSessionArtifactSummarySidecar,
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
 import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -2048,9 +2052,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
     } finally {
       listSpy.mockRestore();
     }
-  });
+  }, 15_000);
 
-  it('refreshes row sidecar metadata (.artifacts.json) after 2s without rescanning cached transcripts', async () => {
+  it('refreshes row sidecar metadata (.artifacts.json) after 2s without rescanning cached transcripts even on atomic writes', async () => {
     const sessionId = '00000000-0000-4000-8000-000000000201';
     const chats = path.join(
       new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
@@ -2069,11 +2073,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         cwd: workspaceCwd,
       })}\n`,
     );
-    const artifactSidecar = path.join(chats, `${sessionId}.artifacts.json`);
-    await fs.writeFile(
-      artifactSidecar,
-      JSON.stringify({ version: 1, artifactCount: 2 }),
-    );
+    const artifactSidecar = sessionArtifactSummarySidecarPath(chats, sessionId);
+    expect(writeSessionArtifactSummarySidecar(artifactSidecar, 2)).toBe(true);
 
     const bridge = {
       listWorkspaceSessions: vi.fn(() => []),
@@ -2090,25 +2091,31 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(first.sessions[0]?.artifactCount).toBe(2);
       expect(listSpy).toHaveBeenCalledTimes(1);
 
-      // Update .artifacts.json externally and wait past the 2s sidecar TTL
-      // (still well inside the 30s catalog snapshot watched TTL).
-      await fs.writeFile(
-        artifactSidecar,
-        JSON.stringify({ version: 1, artifactCount: 7 }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 2_200));
-
-      const second = await listWorkspaceSessionsForResponse(
+      // Atomically overwrite .artifacts.json via the production writer 170ms
+      // later: must NOT trigger a transcript rescan.
+      await new Promise((resolve) => setTimeout(resolve, 170));
+      expect(writeSessionArtifactSummarySidecar(artifactSidecar, 7)).toBe(true);
+      await listWorkspaceSessionsForResponse(
         bridge,
         workspaceCwd,
         { view: 'organized' },
         { runtimeBaseDir },
       );
-      expect(second.sessions[0]?.artifactCount).toBe(7);
-      // Catalog transcripts were NOT rescanned; only the page's row sidecars refreshed.
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Wait past the 2s sidecar TTL (still inside the 30s catalog watched TTL):
+      // row sidecars refresh to 7 while catalog transcripts are STILL not rescanned.
+      await new Promise((resolve) => setTimeout(resolve, 2_050));
+      const refreshed = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(refreshed.sessions[0]?.artifactCount).toBe(7);
       expect(listSpy).toHaveBeenCalledTimes(1);
     } finally {
       listSpy.mockRestore();
     }
-  });
+  }, 15_000);
 });
