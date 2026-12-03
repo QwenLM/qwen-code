@@ -68,7 +68,7 @@ describe('isolated Managed model attempt', () => {
         model: 'gemini',
         authType: AuthType.USE_GEMINI,
         apiKey: 'explicit-key',
-        baseUrl: 'https://gemini.example',
+        baseUrl: 'https://gemini.example/v1beta/',
       },
       { model: 'gemini', contents: [] },
       new AbortController().signal,
@@ -78,7 +78,10 @@ describe('isolated Managed model attempt', () => {
       expect.objectContaining({
         apiKey: 'explicit-key',
         vertexai: false,
-        httpOptions: expect.objectContaining({ retryOptions: { attempts: 1 } }),
+        httpOptions: expect.objectContaining({
+          baseUrl: 'https://gemini.example',
+          retryOptions: { attempts: 1 },
+        }),
       }),
     );
     expect(mocks.gemini).toHaveBeenCalledTimes(1);
