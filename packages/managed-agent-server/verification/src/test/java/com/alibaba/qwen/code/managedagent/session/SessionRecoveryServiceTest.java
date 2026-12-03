@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
@@ -451,6 +452,21 @@ class SessionRecoveryServiceTest {
         var pool = new ManagedAgentException(503, "harness_pool_unavailable", "No owner");
         doThrow(pool).when(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
         assertThatThrownBy(() -> service.recheck("tenant", "actor", "session", "turn")).isSameAs(pool);
+    }
+
+    @Test
+    void aColdRecheckAwaitsClaimAndMapsUnclaimedWaitToUnavailable() {
+        turn("FAILED", "failure");
+        when(harness.recheckRecoveryCleanup("tenant", "session", "private-prompt"))
+                .thenAnswer(call -> {
+                    assertThat(HarnessClaimWait.isAwaiting()).isTrue();
+                    throw new HarnessClaimWait(2_000);
+                });
+        assertThatThrownBy(() -> service.recheck("tenant", "actor", "session", "turn"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("recovery_runtime_unavailable");
+                });
     }
 
     @Test

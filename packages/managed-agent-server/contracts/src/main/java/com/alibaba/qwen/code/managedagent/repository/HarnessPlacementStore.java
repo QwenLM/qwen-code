@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
-import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 
 import java.util.Collection;
@@ -62,20 +61,7 @@ public interface HarnessPlacementStore {
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
 
-    /** Finds expired clean suspensions whose owners are not protected from background reclamation. */
-    public List<Placement> findExpiredSuspensions(Set<String> excludedInstanceIds, int limit);
-
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId);
-
-    public Placement assign(String tenant, String session, String instance, String boot);
-
-    public Placement assignForLifecycle(OperationRecord operation, String instance, String boot);
-
-    public boolean quiesce(String tenant, String session, Placement expected);
-
-    public Placement takeover(String tenant, String session, Placement expected, String instance, String boot);
-
-    public Placement takeoverForLifecycle(OperationRecord operation, Placement expected, String instance, String boot);
 
     /** Records claim demand once and returns its age in database milliseconds. */
     public long recordDemand(String tenant, String session);
@@ -87,11 +73,10 @@ public interface HarnessPlacementStore {
     public Long unclaimedDemandAgeMillis(String tenant, String session);
 
     /**
-     * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
-     * that poller alone; a pull-held claim is then reached only through the poller's own poll.
+     * Takes over the placement, or places a Session never placed, for a poller and reserves the new pull-held
+     * placement for that poller alone.
      */
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
-            boolean pullHeld);
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
 
     /**
      * Lapses a claim its poller refused before acquiring a writer, while this instance and boot still hold that
@@ -100,21 +85,16 @@ public interface HarnessPlacementStore {
      */
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch);
 
-    /** Whether this instance and boot hold a pull-held placement that has not been released. */
-    public boolean holdsPullHeld(String instance, String boot);
-
-    /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
-    public List<Placement> findClaimCandidates(int limit);
-
     /**
-     * The candidates of a poller that can take a placement-only claim: also Sessions never placed and, with
-     * {@code lifecycle}, Sessions pending close, archive or delete while their operation's claim lasts.
+     * Sessions with claim demand, no live reservation and no live writer, oldest demand first: placed Sessions
+     * ready for takeover, Sessions never placed, and Sessions pending close, archive or delete while their
+     * operation's claim lasts.
      */
-    public List<Candidate> findFirstPlacementCandidates(int limit, boolean lifecycle);
+    public List<Candidate> findClaimCandidates(int limit);
 
     /**
-     * Claims a Session pending close, archive or delete for a pull holder, placement-only, with the checks of
-     * {@link #takeoverForLifecycle} against the operation's claim.
+     * Claims a Session pending close, archive or delete for a pull holder, placement-only, fenced against the
+     * operation's claim.
      */
     public Claim claimForLifecycle(Placement expected, LifecycleClaim lifecycle, String instance, String boot);
 
