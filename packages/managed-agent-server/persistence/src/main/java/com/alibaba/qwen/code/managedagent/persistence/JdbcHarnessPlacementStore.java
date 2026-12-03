@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +58,13 @@ public class JdbcHarnessPlacementStore
     private static final String CLAIMABLE_DEMAND = UNRESERVED_DEMAND
             + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL"
             + " AND (session_kind = 'PUBLIC' OR workspace_id IS NOT NULL)";
+    private static final String UNRELEASED_OWNERSHIP = "m.harness_instance_id = ?"
+            + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
+            + " AND m.harness_placement_state <> 'RELEASED'"
+            + " AND (m.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED') OR EXISTS ("
+            + " SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.session_id = m.session_id"
+            + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND h.writer_lease_until > "
+            + ManagedSchemaTime.SQL_NOW + "))";
     private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
 
@@ -88,14 +96,37 @@ public class JdbcHarnessPlacementStore
     }
 
     public boolean hasUnreleasedOwnership(String instance, String boot) {
-        return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE m.harness_instance_id = ?"
-                + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
-                + " AND m.harness_placement_state <> 'RELEASED'"
-                + " AND (m.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED') OR EXISTS ("
-                + " SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.session_id = m.session_id"
-                + " AND h.head_kind = 'MANAGED_SESSION' AND h.state = 'ACTIVE' AND h.writer_lease_until > "
-                + ManagedSchemaTime.SQL_NOW + ")) LIMIT 1",
+        return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE " + UNRELEASED_OWNERSHIP + " LIMIT 1",
                 (row, index) -> row.getString(1), instance, boot).isEmpty();
+    }
+
+    @Override
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions) {
+        if (sessions == null || sessions.isEmpty()) {
+            return Map.of();
+        }
+        List<SessionKey> all = List.copyOf(sessions);
+        Map<SessionKey, Long> active = new HashMap<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(2 + batch.size() * 2);
+            arguments.add(instance);
+            arguments.add(boot);
+            batch.forEach(session -> {
+                arguments.add(session.tenantId());
+                arguments.add(session.sessionId());
+            });
+            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            jdbc.query("SELECT m.tenant_id, m.session_id, m.harness_placement_epoch FROM ma_session m"
+                            + " WHERE " + UNRELEASED_OWNERSHIP + " AND ("
+                            + String.join(" OR ", Collections.nCopies(batch.size(),
+                                    "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
+                    (RowCallbackHandler) row -> active.put(
+                            new SessionKey(row.getString(1), row.getString(2)), row.getLong(3)),
+                    arguments.toArray());
+        }
+        return active;
     }
 
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId) {
@@ -259,16 +290,19 @@ public class JdbcHarnessPlacementStore
                         row.getLong(1) == 0 ? 0 : Math.max(0, row.getLong(3) - row.getLong(2))));
     }
 
+    private enum ContractLock {
+        NONE,
+        SHARE,
+        UPDATE
+    }
+
+    private volatile Boolean supportsForShare;
+
     @Override
     public SharedContract findContract(String capabilityDigest) {
         requireCapabilityDigest(capabilityDigest);
-        var rows = jdbc.query("SELECT contract_hash, contract_json, generation,"
-                + " CASE WHEN lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
-                + " FROM ma_harness_contract WHERE capability_digest = ?",
-                (row, index) -> new SharedContract(parseContract(row.getString(2)), row.getString(1),
-                        row.getLong(3), row.getInt(4) == 1),
-                capabilityDigest);
-        return rows.isEmpty() ? null : rows.getFirst();
+        StoredContract existing = readContract(capabilityDigest, ContractLock.NONE);
+        return existing == null ? null : toSharedContract(existing);
     }
 
     @Override
@@ -281,7 +315,7 @@ public class JdbcHarnessPlacementStore
         }
         String json = contractJson(offered);
         String hash = DigestUtils.sha256Hex(json);
-        StoredContract existing = readContract(capabilityDigest, false);
+        StoredContract existing = readContract(capabilityDigest, ContractLock.NONE);
         if (existing == null) {
             long insertNow = now(jdbc);
             int inserted = jdbc.update("INSERT IGNORE INTO ma_harness_contract (capability_digest, contract_hash,"
@@ -293,14 +327,13 @@ public class JdbcHarnessPlacementStore
             }
             // Reading the cold-start winner with FOR SHARE avoids upgrading INSERT IGNORE's
             // secondary-unique-index S-lock to an X-lock across concurrent cold-start losers.
-            StoredContract raced = readColdStartWinner(capabilityDigest);
-            return new SharedContract(parseContract(raced.json()), raced.hash(), raced.generation(),
-                    raced.leaseUntil() > raced.now());
+            StoredContract raced = readContract(capabilityDigest, ContractLock.SHARE);
+            return toSharedContract(Objects.requireNonNull(raced, "Cold-start contract row disappeared"));
         }
         if (existing.leaseUntil() > existing.now() && !existing.hash().equals(hash)) {
             return new SharedContract(parseContract(existing.json()), existing.hash(), existing.generation(), true);
         }
-        StoredContract row = readContract(capabilityDigest, true);
+        StoredContract row = readContract(capabilityDigest, ContractLock.UPDATE);
         boolean live = row.leaseUntil() > row.now();
         if (row.hash().equals(hash)) {
             long targetLease = row.now() + leaseMillis;
@@ -322,26 +355,35 @@ public class JdbcHarnessPlacementStore
         return new SharedContract(offered, hash, nextGeneration, true);
     }
 
-    private StoredContract readContract(String capabilityDigest, boolean forUpdate) {
+    private SharedContract toSharedContract(StoredContract stored) {
+        return new SharedContract(parseContract(stored.json()), stored.hash(), stored.generation(),
+                stored.leaseUntil() > stored.now());
+    }
+
+    private StoredContract readContract(String capabilityDigest, ContractLock lock) {
+        String suffix = switch (lock) {
+            case NONE -> "";
+            case UPDATE -> " FOR UPDATE";
+            case SHARE -> supportsForShare() ? " FOR SHARE" : "";
+        };
         var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
-                + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?"
-                + (forUpdate ? " FOR UPDATE" : ""),
+                + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + suffix,
                 (rs, index) -> new StoredContract(rs.getString(1), rs.getString(2), rs.getLong(3),
                         rs.getLong(4), rs.getLong(5)),
                 capabilityDigest);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    private StoredContract readColdStartWinner(String capabilityDigest) {
+    private boolean supportsForShare() {
+        Boolean cached = supportsForShare;
+        if (cached != null) {
+            return cached;
+        }
         String product = jdbc.execute((ConnectionCallback<String>) connection ->
                 connection.getMetaData().getDatabaseProductName());
-        String lock = "H2".equals(product) ? "" : " FOR SHARE";
-        var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
-                + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + lock,
-                (rs, index) -> new StoredContract(rs.getString(1), rs.getString(2), rs.getLong(3),
-                        rs.getLong(4), rs.getLong(5)),
-                capabilityDigest);
-        return rows.getFirst();
+        boolean supported = !"H2".equals(product);
+        supportsForShare = supported;
+        return supported;
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */

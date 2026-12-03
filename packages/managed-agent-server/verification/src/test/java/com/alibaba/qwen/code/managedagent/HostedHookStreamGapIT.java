@@ -85,7 +85,6 @@ class HostedHookStreamGapIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -161,7 +160,6 @@ class HostedHookStreamGapIT {
                 + "; await import("
                 + json.writeValueAsString(cli.toUri().toString()) + ");\n");
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -453,23 +451,26 @@ class HostedHookStreamGapIT {
                         "modelProviders", Map.of("openai", List.of(Map.of(
                                 "id", "extension-fixture", "envKey",
                                 "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime")
+                .resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log")
-                        .toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
         env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME",
                 config.toString(), "QWEN_RUNTIME_DIR",
-                home.resolve("runtime").toString(), "OPENAI_API_KEY",
+                home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY",
                 "fixture-only", "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
@@ -482,17 +483,7 @@ class HostedHookStreamGapIT {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s",
-                    temporary.resolve("harness-" + boots + ".log")).isTrue();
-            HttpResponse<String> capabilities = http.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                            + harnessPort + "/capabilities"))
-                            .timeout(Duration.ofSeconds(2))
-                            .header("Authorization", "Bearer " + TOKEN)
-                            .build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(capabilities.statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
         HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
