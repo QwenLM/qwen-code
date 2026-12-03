@@ -3477,8 +3477,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
       command: this.params.command,
       rootCommand: rootCommands.join(', '),
       permissionRules,
-      // Nothing to persist, so "Always allow" would save no rule.
-      ...(permissionRules.length === 0 ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,

@@ -861,6 +861,8 @@ describe('extractCommandRules', () => {
       ['skips pwsh reading stdin', 'cat setup.ps1 | pwsh', ['cat *']],
       ['skips an interpreter with only flags', 'cat x | bash -s', ['cat *']],
       ['skips the stdin dash form', 'cat setup.py | python3 -', ['cat *']],
+      ['keeps a build tool with only flags', 'make -j8', ['make *']],
+      ['keeps a package runner with only flags', 'npm -v', ['npm *']],
       [
         'keeps an interpreter that has arguments',
         'bash install.sh',

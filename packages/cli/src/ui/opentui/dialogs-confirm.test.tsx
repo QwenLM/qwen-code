@@ -220,6 +220,17 @@ describe('buildConfirmationPrompt', () => {
     ]);
   });
 
+  it('drops the always-allow rows when the exec has no rule to save', () => {
+    const values = buildConfirmationPrompt(
+      { ...execDetails(), permissionRules: [] },
+      true,
+    ).options.map((o) => o.value);
+    expect(values).toEqual([
+      ToolConfirmationOutcome.ProceedOnce,
+      ToolConfirmationOutcome.Cancel,
+    ]);
+  });
+
   it('offers edit a session-wide allow-always, not a persisted rule', () => {
     const prompt = buildConfirmationPrompt(
       {

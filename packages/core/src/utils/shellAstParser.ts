@@ -20,7 +20,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getLocalGitConfigRisk } from './git-config-safety.js';
-import { isInterpreterToken } from './interpreter-token.js';
+import { readsScriptFromStdin } from './interpreter-token.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
 import {
   classifyAwkCommandSafety,
@@ -1275,7 +1275,7 @@ function extractRuleFromCommand(commandNode: SyntaxNode): string | null {
   // An interpreter with only flags (`| sh`, `bash -s`, `python3 -`) runs
   // whatever stdin holds, so there is no stable scope to save. A rule without
   // `*` would also prefix-match every later `sh <script>`.
-  if (idx === argTexts.length && isInterpreterToken(rootName)) return null;
+  if (idx === argTexts.length && readsScriptFromStdin(rootName)) return null;
 
   const knownSubs = KNOWN_SUBCOMMANDS[rootName];
   let rule = rootName;

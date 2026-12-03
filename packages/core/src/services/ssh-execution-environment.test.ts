@@ -654,10 +654,9 @@ describe('SshExecutionEnvironment', () => {
     const stdinOnly = await prepare(ToolNames.SHELL, {
       command: 'python3 -',
     });
-    expect(await environment.confirmation(stdinOnly.id, signal)).toMatchObject({
-      permissionRules: [],
-      hideAlwaysAllow: true,
-    });
+    const stdinDetails = await environment.confirmation(stdinOnly.id, signal);
+    expect(stdinDetails).toMatchObject({ permissionRules: [] });
+    expect(stdinDetails).not.toHaveProperty('hideAlwaysAllow');
     const substitution = await prepare(ToolNames.SHELL, {
       command: 'echo $(whoami)',
     });

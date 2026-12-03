@@ -6364,11 +6364,13 @@ describe('ShellTool', () => {
       expect(details.permissionRules).toEqual(['Bash(npm run *)']);
     });
 
-    it('should hide always-allow when no rule can be saved', async () => {
+    it('should offer no rule for an interpreter reading stdin', async () => {
       const details = await detailsOf(build('cat setup.py | python3'));
 
       expect(details.permissionRules).toEqual([]);
-      expect(details.hideAlwaysAllow).toBe(true);
+      // An empty list is not an explicit-interaction request: YOLO and the
+      // sibling sweep must still auto-approve it.
+      expect(details).not.toHaveProperty('hideAlwaysAllow');
     });
 
     it('should exclude already-allowed sub-commands from confirmation details in compound commands', async () => {

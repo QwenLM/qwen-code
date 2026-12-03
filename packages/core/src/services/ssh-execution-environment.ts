@@ -399,17 +399,14 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
           }
         }),
       );
-      const permissionRules = [...new Set(rules.flat())].map(
-        (rule) => `Bash(${rule})`,
-      );
       return {
         type: 'exec',
         title: `Run on ${this.workspace.host}: ${String(params['directory'])}`,
         command,
         rootCommand: [...new Set(getCommandRoots(command))].join(', '),
-        permissionRules,
-        // Nothing to persist, so "Always allow" would save no rule.
-        ...(permissionRules.length === 0 ? { hideAlwaysAllow: true } : {}),
+        permissionRules: [...new Set(rules.flat())].map(
+          (rule) => `Bash(${rule})`,
+        ),
         warnings: [
           ...(buildShellExecWarnings(command, command) ?? []),
           'This command runs on the SSH host. If the connection is interrupted, the remote command may continue running.',

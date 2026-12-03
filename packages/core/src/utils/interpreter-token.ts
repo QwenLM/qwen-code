@@ -89,6 +89,40 @@ export function matcherColonIndex(content: string): number {
   return firstColon;
 }
 
+// Interpreters listed above that do not read a program from stdin when given only flags.
+const NON_STDIN_RUNNERS: ReadonlySet<string> = new Set([
+  'cargo',
+  'npm',
+  'pnpm',
+  'yarn',
+  'make',
+  'gmake',
+  'gradle',
+  'mvn',
+  'rake',
+  'task',
+  'just',
+  'go',
+  'npx',
+  'bunx',
+  'pnpx',
+  'uvx',
+  'pipx',
+  'dlx',
+  'ssh',
+  'eval',
+  'exec',
+  'source',
+]);
+
+/** A shell or scripting interpreter, which runs a script piped into it. */
+export function readsScriptFromStdin(rawToken: string): boolean {
+  const name = stripWindowsExecutableSuffix(
+    rawToken.split(/[\\/]/).pop() ?? '',
+  );
+  return isInterpreterToken(rawToken) && !NON_STDIN_RUNNERS.has(name);
+}
+
 /**
  * Returns true when `token` looks like a dangerous interpreter, considering
  *   - bare names (`python`, `bun`)

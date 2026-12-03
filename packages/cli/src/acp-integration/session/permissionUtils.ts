@@ -297,7 +297,8 @@ export function toPermissionOptions(
           ],
           persistencePolicy,
         ),
-        forceHideAlwaysAllow,
+        // An empty rule list has nothing an always-allow could save.
+        forceHideAlwaysAllow || confirmation.permissionRules?.length === 0,
       );
     }
     case 'mcp':
