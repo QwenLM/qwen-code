@@ -375,8 +375,8 @@ export async function fetchRemoteSessionTranscript(
       | undefined;
     throw new DaemonHttpError(
       response.status,
+      body,
       body?.error ?? `Transcript request failed (${response.status}).`,
-      body?.code ?? 'http_error',
     );
   }
   return (await response.json()) as RemoteTranscriptPage;

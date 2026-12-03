@@ -4278,11 +4278,6 @@ export interface DaemonSessionSubSessionTaskStatus {
    * that predate it.
    */
   waitingForInput?: boolean;
-  /**
-   * Present when this sub-session runs on another daemon. Clients must resolve
-   * it through the remote-session access flow rather than opening locally.
-   */
-  remoteTarget?: RemoteSessionTarget;
 }
 
 export type RemoteSessionAccessMode = 'interactive' | 'read-only';

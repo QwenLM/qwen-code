@@ -21957,13 +21957,6 @@ export function App({
       }
       switch (task.kind) {
         case 'session':
-          if (task.remoteTarget) {
-            openRemoteSessionPanel(
-              task.remoteTarget,
-              task.label || task.sessionId.slice(0, 8),
-            );
-            return;
-          }
           openSessionPanel(task);
           return;
         case 'shell':
@@ -21997,7 +21990,6 @@ export function App({
       isComposerTaskOpen,
       locateWorkflowTask,
       messages,
-      openRemoteSessionPanel,
       openSessionPanel,
       openSubagentPanelForSession,
       selectArtifactPanelTab,

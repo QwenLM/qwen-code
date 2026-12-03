@@ -6,7 +6,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
+import {
+  DaemonHttpError,
+  type RemoteSessionTarget,
+} from '@qwen-code/sdk/daemon';
 
 const mockGetHostClient = vi.fn();
 const mockReadRemoteConnections = vi.fn<() => string[]>(() => []);
@@ -39,6 +42,7 @@ vi.mock('../config/daemon', () => ({
 }));
 
 import {
+  fetchRemoteSessionTranscript,
   resolveRemoteSessionTarget,
   setPreferredRemoteOrigin,
 } from './remote-session-resolver';
@@ -170,5 +174,38 @@ describe('resolveRemoteSessionTarget', () => {
         }),
       }),
     );
+  });
+});
+
+describe('fetchRemoteSessionTranscript', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('surfaces the daemon error sentence as the error message', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        error: 'Session is not currently live.',
+        code: 'session_not_live',
+      }),
+    }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    let caught: unknown;
+    try {
+      await fetchRemoteSessionTranscript('http://127.0.0.1:8080', TARGET);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(DaemonHttpError);
+    const err = caught as DaemonHttpError;
+    expect(err.status).toBe(409);
+    expect(err.message).toBe('Session is not currently live.');
+    expect((err.body as { code?: string }).code).toBe('session_not_live');
   });
 });
