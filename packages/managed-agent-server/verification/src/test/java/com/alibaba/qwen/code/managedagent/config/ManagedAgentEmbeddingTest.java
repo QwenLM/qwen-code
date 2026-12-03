@@ -42,7 +42,6 @@ class ManagedAgentEmbeddingTest {
                 "qwen.managed-agent.datasource.url=" + url(),
                 "qwen.managed-agent.harness.enabled=true",
                 "qwen.managed-agent.harness.workspace-files-enabled=true",
-                "qwen.managed-agent.harness.base-url=http://127.0.0.1:9",
                 "qwen.managed-agent.harness.token=test-harness-token",
                 "qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                 "qwen.managed-agent.session-store.enabled=true",
@@ -69,7 +68,7 @@ class ManagedAgentEmbeddingTest {
     }
 
     @Test
-    void coreRejectsRemotePlaintextHarnessBeforeCreatingTheConnector() {
+    void coreRejectsHarnessWithoutSessionStoreBindingKeyBeforeCreatingTheConnector() {
         var connectorsCreated = new java.util.concurrent.atomic.AtomicInteger();
         runner().withInitializer(context -> context.getBeanFactory().addBeanPostProcessor(
                 new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -82,16 +81,14 @@ class ManagedAgentEmbeddingTest {
                     }
                 })).withPropertyValues("qwen.managed-agent.datasource.url=" + url(),
                         "qwen.managed-agent.harness.enabled=true",
-                        "qwen.managed-agent.harness.base-url=http://192.0.2.1:9",
                         "qwen.managed-agent.harness.token=test-harness-token",
                         "qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                         "qwen.managed-agent.session-store.enabled=true",
-                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid",
-                        "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32))
+                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid")
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                            "qwen.managed-agent.harness.base-url uses plaintext http on a non-loopback host");
+                            "Hosted Harness requires an enabled Session Store and binding key");
                     assertThat(connectorsCreated).hasValue(0);
                 });
     }

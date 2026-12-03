@@ -303,6 +303,12 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             description: 'The shell to use for command execution.',
             enum: ['bash', 'powershell'],
           },
+          onFailure: {
+            type: 'string',
+            description:
+              'For synchronous command and HTTP hooks, "block" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default "continue" behavior.',
+            enum: ['continue', 'block'],
+          },
         },
       },
     },
@@ -4588,7 +4594,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: true,
         description:
-          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. Restart the owning session to apply changes.',
+          'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off from Web Shell settings applies to running sessions at once. To turn it back on, recreate any eligible session that did not activate the built-in feature at startup. Changes made outside Web Shell settings may require restarting the owning session.',
         showInDialog: true,
       },
       mods: {

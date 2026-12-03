@@ -2,10 +2,10 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
-import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageBatchRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageOutcome;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
@@ -189,7 +190,7 @@ final class RuntimeObservationCoordinator {
         return bindingRegistry.persistedSession(harnessId, runtimeId)
                 .thenCompose(saved -> {
                     RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
-                    if (!observation && !isExternalWorkspaceBinding(binding)) {
+                    if (!observation && !isExternalRequestBinding(binding)) {
                         throw notFound("runtime_session_not_found",
                                 "Runtime Session is not active in this Broker process");
                     }
@@ -206,16 +207,20 @@ final class RuntimeObservationCoordinator {
                 .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
     }
 
-    static boolean isExternalWorkspaceBinding(RuntimeBindingRecord binding) {
-        if (binding == null || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+    static boolean isExternalRequestBinding(RuntimeBindingRecord binding) {
+        if (binding == null) {
             return false;
         }
-        String digest = binding.getRequest().getScope().getCapabilityDigest();
-        return WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(digest)
-                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
+        RuntimeProvisionRequest request = binding.getRequest();
+        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
+            return true;
+        }
+        return RuntimeProviderKinds.EXTERNAL_SCRATCH.equals(request.getProvisionerKind())
+                && !request.isManagedContext()
+                && "session".equals(request.getScope().getIsolationClass());
     }
 
-    CompletionStage<SessionContext> adoptExternalWorkspaceRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+    CompletionStage<SessionContext> adoptExternalRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
         // The binding must be locally attested before the release path can use it.
         return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
     }
@@ -229,7 +234,7 @@ final class RuntimeObservationCoordinator {
         Map<String, Object> descriptor = immutableMap(publisher, "publisher");
         CompletionStage<SessionContext> sessionStage = writerGeneration != null
                 ? requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
-                : bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId);
+                : requireRequestSession(harnessSessionId, runtimeSessionId);
         return sessionStage.thenCompose(context -> {
             context.lock();
             try {

@@ -199,8 +199,6 @@ class BrokerSecurityTest {
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getAuth().setAllowInsecureBind(true);
             properties.getSessionStore().setEnabled(true);
-            properties.getHarness().setEnabled(true);
-            properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
             properties.getToolPublication().setEnabled(true);
             properties.getToolPublication()
                     .setServiceBaseUrl("http://10.0.0.10:4184");
@@ -211,7 +209,6 @@ class BrokerSecurityTest {
                     .contains("skipped=")
                     .contains("public-bind")
                     .contains("internal-binding-key")
-                    .contains("harness-transport")
                     .contains("publication-transport"));
         } finally {
             logger.detachAppender(appender);
@@ -363,58 +360,77 @@ class BrokerSecurityTest {
     }
 
     @Test
-    void poolStartupRequiresTheHarnessOptInForRemoteHttp() throws Exception {
-        var properties = new ManagedAgentProperties();
-        var harness = properties.getHarness();
-        harness.setEnabled(true);
-        harness.getPool().setEnabled(true);
-        properties.getSessionStore().setEnabled(true);
-        properties.getSessionStore().setBindingKey("k".repeat(32));
-        var member = new ManagedAgentProperties.HarnessInstance();
-        member.setInstanceId("member");
-        member.setBaseUrl("http://harness.internal:4170");
-        harness.getPool().setInstances(java.util.List.of(member));
-        properties.getAuth().setAllowInsecureBind(true);
-        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
-                .hasMessageContaining("mTLS");
-        properties.getAuth().setAllowInsecureBind(false);
-        harness.setRequireRemoteTls(false);
-        assertThatCode(() -> security(properties, "127.0.0.1"))
+    void validatesInternalServerTlsAndSessionStoreSchemeAlignment()
+            throws Exception {
+        ManagedAgentProperties noPort = new ManagedAgentProperties();
+        noPort.getInternalServer().getSsl().setBundle("internal");
+        assertThatThrownBy(() -> security(noPort, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("internal-server.port");
+
+        for (String mode : new String[] {"want", "need"}) {
+            ManagedAgentProperties clientAuthWithoutBundle =
+                    new ManagedAgentProperties();
+            clientAuthWithoutBundle.getInternalServer().setPort(4183);
+            clientAuthWithoutBundle.getInternalServer().getSsl()
+                    .setClientAuth(mode);
+            assertThatThrownBy(() -> security(clientAuthWithoutBundle,
+                    "127.0.0.1"))
+                    .as(mode)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("internal-server.ssl.bundle");
+        }
+
+        ManagedAgentProperties invalidClientAuth = new ManagedAgentProperties();
+        invalidClientAuth.getInternalServer().setPort(4183);
+        invalidClientAuth.getInternalServer().getSsl().setBundle("internal");
+        invalidClientAuth.getInternalServer().getSsl()
+                .setClientAuth("required");
+        assertThatThrownBy(() -> security(invalidClientAuth, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("none, want or need");
+
+        ManagedAgentProperties loopbackHttpOnTls = new ManagedAgentProperties();
+        loopbackHttpOnTls.getInternalServer().setPort(4183);
+        loopbackHttpOnTls.getInternalServer().getSsl().setBundle("internal");
+        loopbackHttpOnTls.getSessionStore().setEnabled(true);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("http://127.0.0.1:4183");
+        assertThatThrownBy(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("plaintext http")
+                .hasMessageContaining("TLS internal listener");
+
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://127.0.0.1:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
                 .doesNotThrowAnyException();
-        harness.getPool().setKeyStoreFile("client.p12");
-        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
-                .hasMessageContaining("both PKCS12 key and trust stores");
-        harness.getPool().setKeyStoreFile("");
-        member.setBaseUrl("https://harness.internal:4170");
-        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
-                .hasMessageContaining("mTLS");
+
+        loopbackHttpOnTls.getInternalServer().setAddress("0.0.0.0");
+        loopbackHttpOnTls.getSessionStore().setBindingKey(KEY);
+        loopbackHttpOnTls.getSessionStore()
+                .setBaseUrl("https://managed-agent-internal:4183");
+        assertThatCode(() -> security(loopbackHttpOnTls, "127.0.0.1"))
+                .doesNotThrowAnyException();
     }
 
     @Test
-    void refusesAPlaintextNonLoopbackHarnessUrl() throws Exception {
+    void harnessRequiresEnabledSessionStoreAndBindingKey() throws Exception {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getHarness().setEnabled(true);
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
         assertThatThrownBy(() -> security(properties, "127.0.0.1"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("harness.base-url");
-        properties.getHarness().setBaseUrl("https://harness.internal:4170");
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        properties.getHarness().setBaseUrl("http://10.0.0.9:4170");
-        properties.getHarness().setRequireRemoteTls(false);
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        assertThatThrownBy(() -> security(properties, "0.0.0.0"))
-                .hasMessageContaining("auth.mode");
-        properties.getHarness().setRequireRemoteTls(true);
+                .hasMessageContaining("Session Store and binding key");
+        properties.getSessionStore().setEnabled(true);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(true);
-        assertThatCode(() -> security(properties, "127.0.0.1"))
-                .doesNotThrowAnyException();
-        // Abbreviated loopback spellings the client accepts (URI.getHost is
-        // null for them, so the authority fallback must classify them).
+        assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("binding key");
         properties.getAuth().setAllowInsecureBind(false);
-        properties.getHarness().setBaseUrl("http://127.1:4170");
+        properties.getSessionStore().setBindingKey("a".repeat(32));
         assertThatCode(() -> security(properties, "127.0.0.1"))
                 .doesNotThrowAnyException();
     }

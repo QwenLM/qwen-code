@@ -890,8 +890,12 @@ describe('Hosted Harness work poll', () => {
 
   it('allows remote HTTP only with an explicit true opt-in', () => {
     const origin = 'http://managed-agent.internal:19099';
-    vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'false');
-    expect(() => resolveHostedHarnessWorkUrl(origin)).toThrow('must use HTTPS');
+    for (const value of ['false', 'TRUE', '1']) {
+      vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', value);
+      expect(() => resolveHostedHarnessWorkUrl(origin)).toThrow(
+        'must use HTTPS',
+      );
+    }
 
     vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP', 'true');
     expect(resolveHostedHarnessWorkUrl(origin).origin).toBe(origin);

@@ -30,8 +30,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.convert.DurationStyle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -116,9 +114,7 @@ public class HarnessCoordinator {
     private final Duration batchInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    @Value("${qwen.managed-agent.event-ingest.enabled:false}")
-    private boolean eventIngestEnabled;
-    private Duration claimDeadline = Duration.ofSeconds(120);
+    private final Duration claimDeadline;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
     private final String owner = runner.owner();
@@ -131,11 +127,6 @@ public class HarnessCoordinator {
     // A pull holder keeps a cancelling Turn, so its cancel is re-sent at this
     // pace until the holder's pusher ingests the terminal.
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
-
-    @Value("${qwen.managed-agent.harness-pull.claim-deadline:120s}")
-    private void setClaimDeadline(String value) {
-        claimDeadline = DurationStyle.detectAndParse(value);
-    }
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness, HarnessEventProjector projector,
@@ -154,6 +145,11 @@ public class HarnessCoordinator {
                 .getRetryInitialDelay();
         this.retryMaxDelay = properties.getDispatch().getRetryMaxDelay();
         this.preparationTimeout = properties.getHarness().getLoadTimeout();
+        Duration configuredClaimDeadline = properties.getHarness().getClaimDeadline();
+        this.claimDeadline = configuredClaimDeadline == null ? Duration.ofSeconds(120) : configuredClaimDeadline;
+        if (claimDeadline.isNegative() || claimDeadline.isZero()) {
+            throw new IllegalStateException("Hosted Harness claim deadline must be positive");
+        }
         this.maxPreAdmissionRetries = properties.getDispatch()
                 .getMaxPreAdmissionRetries();
         this.maxPostAdmissionRetries = properties.getDispatch()
@@ -871,7 +867,7 @@ public class HarnessCoordinator {
                 store.markSubmissionAttempted(current.tenantId(),
                         current.sessionId(), current.turnId(), owner);
                 submissionAttempted.set(true);
-                boolean ingest = eventIngestEnabled && harness.supportsEventIngest();
+                boolean ingest = harness.supportsEventIngest();
                 Admission admission = null;
                 try {
                     admission = ingest
@@ -989,6 +985,10 @@ public class HarnessCoordinator {
         if (holder != null) {
             return handOffToHolder(current, holder, leaseLost);
         }
+        if (harness.supportsEventIngest()) {
+            throw new ManagedAgentException(409, "harness_placement_released",
+                    "The Session waits for a Harness poller to claim it.");
+        }
         long lastEventId = current.harnessLastEventId() == null ? 0
                 : current.harnessLastEventId();
         try (SourceStream stream = harness.stream(
@@ -999,17 +999,17 @@ public class HarnessCoordinator {
         }
     }
 
-    private boolean observeBlockedHarness(TurnRecord turn, String bootId,
-            AtomicBoolean leaseLost) {
+    private boolean observeBlockedHarness(TurnRecord turn, String bootId, AtomicBoolean leaseLost) {
         requireLease(leaseLost);
         long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
         try {
             String holder = harness.pullHolderBoot(turn.tenantId(), turn.sessionId());
             if (holder != null) {
+                // The holder's pusher reports a block that persists with its own end marker.
                 if (!bootId.equals(holder)) {
-                    throw new IllegalStateException("Hosted Harness boot changed during recovery observation");
+                    throw new IllegalStateException(
+                            "Hosted Harness boot changed during recovery observation");
                 }
-                // The holder's pusher reports a persistent block with its own end marker.
                 return handOffToHolder(turn, holder, leaseLost);
             }
             try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
@@ -1026,8 +1026,8 @@ public class HarnessCoordinator {
             LOG.warn("Managed Harness recovery observation deferred tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId(), error);
         }
-        // A same-boot attachment may be reloaded, but this lane never takes over
-        // or sends a submit or continuation. Unavailable evidence keeps the park.
+        // No execution takeover, submit or continuation belongs to this
+        // lane. Unavailable evidence retains the original unsettled park.
         if (leaseLost.get()) {
             return false;
         }
@@ -1561,6 +1561,10 @@ public class HarnessCoordinator {
             String holder = harness.pullHolderBoot(current.tenantId(), current.sessionId());
             if (holder != null) {
                 return handOffToHolder(current, holder, new AtomicBoolean());
+            }
+            if (harness.supportsEventIngest()) {
+                throw new ManagedAgentException(409, "harness_placement_released",
+                        "The Session waits for a Harness poller to claim it.");
             }
             try (SourceStream stream = harness.stream(current.tenantId(), current.sessionId(),
                     current.harnessLastEventId() == null ? 0 : current.harnessLastEventId(),

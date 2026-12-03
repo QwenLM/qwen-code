@@ -31,10 +31,6 @@ public interface HarnessConnector extends AutoCloseable {
         runChildOperation(operation.tenantId(), operation.sessionId(), body);
     }
 
-    public default Map<String, Object> drainInstance(String instanceId, String operationId) {
-        throw new UnsupportedOperationException("Harness drain is unavailable");
-    }
-
     public default Map<String, Object> releaseOwnership(String tenantId, String sessionId,
             String operationId, long expectedPlacementEpoch) {
         throw new UnsupportedOperationException("Harness ownership release is unavailable");
@@ -66,28 +62,24 @@ public interface HarnessConnector extends AutoCloseable {
     public default boolean supportsEventIngest() { return false; }
 
     /**
-     * Whether a work-pull poller with this instance and boot may claim: a negotiated pool member, or a holder-channel
-     * poller recorded with {@link #recordHolderPoller}.
+     * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
+     * {@link #recordHolderPoller} whose capabilities match this server's feature contract.
      */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
 
     /**
      * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
      * negotiation of its channel client, so a claim can be built for it before it holds any Session.
-     * {@code placesNew}: whether this poll advertised first-placement/1 with a free slot.
      */
-    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
     }
 
-    /** Whether pull-only mode still waits for the first poller's feature contract; readiness stays down until then. */
+    /** Whether the connector still waits for the first poller's feature contract; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
 
-    /** Whether the pool serves with no static member, so Sessions pending close, archive or delete are claimed too. */
-    public default boolean pullOnly() { return false; }
-
     /**
-     * In pull-only mode, database-time age of this Session's recorded claim demand when no live pull holder covers it,
-     * or null when not pull-only, no demand is recorded, or a live pull holder holds the Session.
+     * Database-time age of this Session's recorded claim demand when no live pull holder covers it,
+     * or null when no demand is recorded or a live pull holder holds the Session.
      */
     public default Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
         return null;

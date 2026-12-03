@@ -138,7 +138,11 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession, HostedSuspensionStats } from './session-state.js';
+import {
+  rememberHostedAdmission,
+  type HostedSession,
+  type HostedSuspensionStats,
+} from './session-state.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -1822,7 +1826,7 @@ export function registerHostedPromptRoute({
         );
         admitted = true;
         const lastEventId = authority.committedSequence;
-        session.admissions.set(promptId, { digest, lastEventId });
+        rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
         pushEvents(lastEventId);
         turnResult = await executeHostedTurn(

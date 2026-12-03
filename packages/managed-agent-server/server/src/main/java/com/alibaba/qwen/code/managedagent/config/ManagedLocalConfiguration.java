@@ -39,7 +39,6 @@ public class ManagedLocalConfiguration {
                 || !BrokerSecurity.isLoopback(properties.getInternalServer().getAddress())) {
             throw new IllegalStateException("Managed local listeners must use loopback addresses");
         }
-        requireLoopbackHarness(properties.getHarness());
         requireLoopbackUrl(properties.getSessionStore().getBaseUrl());
         var broker = properties.getRuntimeBroker();
         if (!"signed".equals(properties.getAuth().getMode())
@@ -91,15 +90,6 @@ public class ManagedLocalConfiguration {
                 || !Files.getPosixFilePermissions(directory).equals(
                         PosixFilePermissions.fromString("rwx------"))) {
             throw new IllegalStateException("Managed local data directories must be canonical owner-only directories");
-        }
-    }
-
-    public static void requireLoopbackHarness(ManagedAgentProperties.Harness harness) {
-        requireLoopbackUrl(harness.getBaseUrl());
-        if (harness.getPool().isEnabled()) {
-            for (var instance : harness.getPool().getInstances()) {
-                requireLoopbackUrl(instance.getBaseUrl());
-            }
         }
     }
 

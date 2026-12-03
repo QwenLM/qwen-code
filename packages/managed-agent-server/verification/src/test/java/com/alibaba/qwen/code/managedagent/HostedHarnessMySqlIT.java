@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.daemon.ManagedSessionStoreConnection;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.StreamHarnessEvents;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionInvocation;
@@ -125,7 +126,6 @@ class HostedHarnessMySqlIT {
     void externalFilesTurnExecutesAHostActionThroughTheCliAndPersistsTheMySqlReceipt() throws Exception {
         Path cli = Path.of(required("qwen.cli.entry")).toAbsolutePath();
         assertThat(cli).isRegularFile();
-        int requestedHarnessPort = reservePort();
         springPort = reservePort();
         List<HostTurnActionInvocation> invocations = new CopyOnWriteArrayList<>();
         HostTurnActionExecutor executor = invocation -> {
@@ -147,7 +147,6 @@ class HostedHarnessMySqlIT {
                         "--qwen.managed-agent.session-store.binding-key=" + "k".repeat(32),
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + requestedHarnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -174,7 +173,7 @@ class HostedHarnessMySqlIT {
         spring.getBean(ExternalWorkspaceMaterializationStore.class)
                 .materialize(tenant, workspaceId, "External Files", actorId, "materialize-external");
         startModel();
-        startHarness(cli, requestedHarnessPort, URI.create("http://127.0.0.1:" + springPort));
+        startHarness(cli, "http://127.0.0.1:" + springPort);
 
         HostTurnActionSpec action = new HostTurnActionSpec(HOST_ACTION_NAME, "Post a host comment",
                 Map.of("type", "object", "properties", Map.of("score", Map.of("type", "number")),
@@ -377,11 +376,12 @@ class HostedHarnessMySqlIT {
         jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(new DriverManagerDataSource(required("mysql.url"),
                 required("mysql.user"), System.getProperty("mysql.password", "")));
         startModel();
-        startHarness(cli);
-        // The Harness writes to the Store through Spring, so Spring's address
+        // The Harness writes to the Store and polls work through Spring, so Spring's address
         // must be known before it starts.
         springPort = reservePort();
         spring = startHostedControlPlane(springPort, "100ms");
+        startHarness(cli, "http://127.0.0.1:" + springPort);
+        HostedGateTestSupport.awaitHarnessContract(spring);
         try {
             String id = api("POST", "/v1/agents/sessions", "create", """
                     {"agent_id":"qwen-code",
@@ -426,9 +426,10 @@ class HostedHarnessMySqlIT {
                 new DriverManagerDataSource(required("mysql.url"), required("mysql.user"),
                         System.getProperty("mysql.password", "")));
         startModel();
-        startHarness(cli);
         springPort = reservePort();
         spring = startHostedControlPlane(springPort, "120s");
+        startHarness(cli, "http://127.0.0.1:" + springPort);
+        HostedGateTestSupport.awaitHarnessContract(spring);
         try (var replica = startHostedControlPlane(0, "100ms")) {
             HarnessConnector original = spring.getBean(HarnessConnector.class);
             HarnessConnector cold = replica.getBean(HarnessConnector.class);
@@ -437,10 +438,10 @@ class HostedHarnessMySqlIT {
             String id = api("POST", sessions, "empty-session", """
                     {"agent_id":"qwen-code"}
                     """, 202).path("id").asText();
-            var resident = original.createOrLoad(tenant, id, false);
+            var resident = HarnessClaimWait.awaiting(() -> original.createOrLoad(tenant, id, false));
             assertThat(resident.bootId()).isNotBlank();
             assertThat(jdbc.queryForObject("SELECT harness_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
-                    String.class, tenant, id)).isNull();
+                    String.class, tenant, id)).isEqualTo(resident.bootId());
             assertThat(cold.attachedSessions()).isEmpty();
 
             api(replicaPort, "POST", sessions + "/" + id + "/events", "first-turn", """
@@ -484,9 +485,10 @@ class HostedHarnessMySqlIT {
                 System.getProperty("mysql.password", ""));
         jdbc = new ManagedSchemaJdbcTemplate(source);
         startModel();
-        startHarness(cli);
         springPort = reservePort();
         spring = startHostedControlPlane(springPort, "120s");
+        startHarness(cli, "http://127.0.0.1:" + springPort);
+        HostedGateTestSupport.awaitHarnessContract(spring);
         try (var replica = startHostedControlPlane(0, "120s")) {
             HarnessConnector warm = spring.getBean(HarnessConnector.class);
             HarnessConnector cold = replica.getBean(HarnessConnector.class);
@@ -575,9 +577,9 @@ class HostedHarnessMySqlIT {
                 "--spring.datasource.druid.max-active=3",
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + springPort,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=hosted-lifecycle-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
@@ -734,10 +736,10 @@ class HostedHarnessMySqlIT {
     }
 
     private void startHarness(Path cli) throws Exception {
-        startHarness(cli, 0, null);
+        startHarness(cli, null);
     }
 
-    private void startHarness(Path cli, int port, URI brokerUri) throws Exception {
+    private void startHarness(Path cli, String workUrl) throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home"));
         Path config = Files.createDirectory(home.resolve(".qwen"));
         Path workspace = Files.createDirectory(temporary.resolve("workspace"));
@@ -749,7 +751,7 @@ class HostedHarnessMySqlIT {
                         "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         ProcessBuilder builder = new ProcessBuilder(System.getProperty("qwen.node", "node"),
                 cli.toString(), "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", Integer.toString(port), "--hostname", "127.0.0.1", "--require-auth", "--no-web",
+                "--port", "0", "--hostname", "127.0.0.1", "--require-auth", "--no-web",
                 "--workspace", workspace.toString()).directory(workspace.toFile())
                 .redirectErrorStream(true);
         Map<String, String> environment = builder.environment();
@@ -764,16 +766,16 @@ class HostedHarnessMySqlIT {
                 "OPENAI_API_KEY", "fake-local-key", "OPENAI_BASE_URL", modelUrl,
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN, "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        if (workUrl != null) {
+            environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+            environment.put("QWEN_MANAGED_HARNESS_WORK_URL", workUrl);
+        }
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
         environment.put("QWEN_CODE_SYSTEM_SETTINGS_PATH", temporary.resolve("system-settings.json").toString());
         environment.put("QWEN_CODE_SYSTEM_DEFAULTS_PATH", temporary.resolve("system-defaults.json").toString());
         environment.put("QWEN_CODE_TRUSTED_FOLDERS_PATH", temporary.resolve("trusted-folders.json").toString());
-        if (brokerUri != null) {
-            environment.put("QWEN_MANAGED_RUNTIME_BROKER_URL", brokerUri.toString());
-            environment.put("QWEN_MANAGED_RUNTIME_BROKER_TOKEN", TOKEN);
-        }
         child = builder.start();
         watchdog.schedule(this::killChild, 300, TimeUnit.SECONDS);
         outputReader = Thread.ofPlatform().daemon().start(() -> {

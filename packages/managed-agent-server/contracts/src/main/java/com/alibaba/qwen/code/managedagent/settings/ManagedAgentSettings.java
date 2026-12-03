@@ -65,7 +65,6 @@ public interface ManagedAgentSettings {
         public String getLabel();
     }
     public interface Harness {
-        public HarnessPool getPool();
         public Duration getApprovalTimeout();
         public boolean isEnabled();
         public default boolean isRequireRemoteTls() {
@@ -81,7 +80,6 @@ public interface ManagedAgentSettings {
         public default boolean isExternalWorkspaceShellEnabled() {
             return false;
         }
-        public String getBaseUrl();
         public String getToken();
         public String getCapabilityDigest();
         public String getCredentialsFile();
@@ -91,19 +89,9 @@ public interface ManagedAgentSettings {
         public Duration getRequestTimeout();
         public Duration getHeartbeatInterval();
         public Duration getTurnDeadline();
-    }
-    public interface HarnessPool {
-        public boolean isEnabled();
-        public String getDiscovery();
-        public List<? extends HarnessInstance> getInstances();
-        public String getKeyStoreFile();
-        public String getKeyStorePasswordFile();
-        public String getTrustStoreFile();
-        public String getTrustStorePasswordFile();
-    }
-    public interface HarnessInstance {
-        public String getInstanceId();
-        public String getBaseUrl();
+        public default Duration getClaimDeadline() {
+            return Duration.ofSeconds(120);
+        }
     }
     public interface SessionStore {
         public boolean isEnabled();
