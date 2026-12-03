@@ -38,6 +38,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -1088,6 +1089,11 @@ public final class JdbcRuntimeBindingRepository
             }
             return record;
         });
+    }
+
+    @Override
+    public Map<String, String> findActiveProvisionRequests(Collection<String> bindingIds) {
+        return JdbcRepositorySupport.findActiveProvisionRequests(dataSource, bindingIds);
     }
 
     @Override

@@ -627,6 +627,7 @@ async function app(
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
     maxSessions?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
   lifecycleV2Profiles = ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
