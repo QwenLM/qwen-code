@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { TaskListTool } from './task-list.js';
 import { createTask, updateTask } from '../agents/team/tasks.js';
+import type { TeamManager } from '../agents/team/TeamManager.js';
 
 vi.mock('../config/storage.js', () => {
   let mockDir = '/tmp/test';
@@ -61,6 +62,29 @@ describe('TaskListTool', () => {
     const result = await invocation.execute(new AbortController().signal);
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toContain('No tasks found');
+  });
+
+  it('reads a leader report even if no tasks match the filter', async () => {
+    const report = {
+      from: 'researcher',
+      text: 'The dependency is ready.',
+      timestamp: new Date().toISOString(),
+    };
+    const getLeaderMessages = vi.fn().mockResolvedValue([report]);
+    const formatLeaderEnvelope = vi.fn().mockReturnValue([report.text]);
+    const config = makeConfig();
+    config.getTeamManager = () =>
+      ({
+        getLeaderMessages,
+        formatLeaderEnvelope,
+        hasActiveTeammates: () => false,
+      }) as unknown as TeamManager;
+
+    const invocation = new TaskListTool(config).build({ status: 'completed' });
+    const result = await invocation.execute(new AbortController().signal);
+    expect(result.llmContent).toContain('No tasks found.');
+    expect(result.llmContent).toContain('The dependency is ready.');
+    expect(getLeaderMessages).toHaveBeenCalledOnce();
   });
 
   it('lists created tasks', async () => {

@@ -1646,7 +1646,7 @@ describe('TeamCoordinationHarness', () => {
       );
     });
 
-    it('keeps messages unread for both readers while the host pauses delivery', async () => {
+    it('keeps reports readable by task_list when automatic delivery is paused', async () => {
       const h = await createHarness();
       await h.spawnTeammate('worker');
       let paused = true;
@@ -1654,20 +1654,25 @@ describe('TeamCoordinationHarness', () => {
       h.teamManager.setLeaderMessageCallback(callback, () => !paused);
       await h.teamManager.sendMessage(
         'leader',
-        'wait for the leader',
+        'read this on demand',
         'worker',
       );
 
       await h.teamManager.drainLeaderInbox();
-      expect(await h.teamManager.getLeaderMessages()).toEqual([]);
       expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
       expect(callback).not.toHaveBeenCalled();
+      expect(await h.teamManager.getLeaderMessages()).toEqual([
+        {
+          from: 'worker',
+          text: 'read this on demand',
+          timestamp: expect.any(String),
+        },
+      ]);
 
       paused = false;
       await h.teamManager.drainLeaderInbox();
-      expect(callback).toHaveBeenCalledOnce();
+      expect(callback).not.toHaveBeenCalled();
       expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
-      expect(await h.teamManager.getLeaderMessages()).toEqual([]);
     });
 
     it('leaves a report unread if polling pauses during the snapshot read', async () => {
@@ -1675,11 +1680,7 @@ describe('TeamCoordinationHarness', () => {
       await h.spawnTeammate('worker');
       await h.teamManager.sendMessage('leader', 'hold this report', 'worker');
       const callback = vi.fn();
-      const canPoll = vi
-        .fn()
-        .mockReturnValueOnce(true)
-        .mockReturnValueOnce(true)
-        .mockReturnValue(false);
+      const canPoll = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
       h.teamManager.setLeaderMessageCallback(callback, canPoll);
 
       await h.teamManager.drainLeaderInbox();
@@ -1690,6 +1691,36 @@ describe('TeamCoordinationHarness', () => {
       await h.teamManager.drainLeaderInbox();
       expect(callback).toHaveBeenCalledOnce();
       expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
+    it('keeps polling for a terminal teammate if acknowledging its report fails', async () => {
+      const h = await createHarness();
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await mailbox.writeMessage(h.teamName, 'leader', {
+        from: 'worker',
+        text: 'Final report',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      const stopPolling = vi.spyOn(h.teamManager, 'stopLeaderInboxPolling');
+      const consume = vi
+        .spyOn(mailbox, 'consumeUnread')
+        .mockRejectedValueOnce(new Error('could not write the read marker'));
+      try {
+        await h.teamManager.drainLeaderInbox();
+
+        expect(stopPolling).not.toHaveBeenCalled();
+        expect(callback).not.toHaveBeenCalled();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledOnce();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+      } finally {
+        consume.mockRestore();
+        stopPolling.mockRestore();
+      }
     });
 
     it('leaves a second report unread when concurrent drains have one slot', async () => {

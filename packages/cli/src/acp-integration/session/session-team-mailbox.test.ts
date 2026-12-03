@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,6 +13,7 @@ import { InProcessBackend } from '@qwen-code/qwen-code-core/agents/backends/InPr
 import { MAX_BACKGROUND_NOTIFICATION_QUEUE } from '@qwen-code/qwen-code-core/agents/background-notification-queue.js';
 import { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
 import {
+  getInboxPath,
   readInbox,
   writeMessage,
 } from '@qwen-code/qwen-code-core/agents/team/mailbox.js';
@@ -27,6 +29,8 @@ import {
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
+
+vi.mock('node:fs/promises', { spy: true });
 
 describe('Session', () => {
   setupSessionTests();
@@ -227,6 +231,92 @@ describe('Session', () => {
       },
     );
 
+    it.each(['read', 'acknowledgment'] as const)(
+      'delivers a report once after Stop interrupts mailbox %s',
+      async (phase) => {
+        let markStreaming!: () => void;
+        const streaming = new Promise<void>((resolve) => {
+          markStreaming = resolve;
+        });
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockImplementationOnce(
+            async (
+              _model: string,
+              request: { config: { abortSignal: AbortSignal } },
+            ) =>
+              createOpenStream(
+                [],
+                request.config.abortSignal,
+                new Promise<void>(() => {}),
+                markStreaming,
+              ),
+          )
+          .mockImplementation(async () => createEmptyStream());
+
+        await report('Start a background turn.');
+        await streaming;
+
+        const message = 'Deliver this report after the leader resumes.';
+        await writeMessage('admission-team', 'leader', {
+          from: 'researcher',
+          text: message,
+          timestamp: new Date().toISOString(),
+          read: false,
+        });
+        const inbox = getInboxPath('admission-team', 'leader');
+        let stopped = false;
+        const stop = async () => {
+          await session.cancelPendingPrompt(undefined, true);
+          stopped = true;
+        };
+        const pendingIo =
+          phase === 'read'
+            ? vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
+                const raw = await fsSync.promises.readFile(...args);
+                if (args[0] === inbox && fsSync.existsSync(inbox + '.lock')) {
+                  await stop();
+                }
+                return raw;
+              })
+            : vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+                await fsSync.promises.rename(...args);
+                if (args[1] === inbox) await stop();
+              });
+        try {
+          await manager.drainLeaderInbox();
+        } finally {
+          pendingIo.mockRestore();
+        }
+
+        expect(stopped).toBe(true);
+        expect((await readInbox('admission-team', 'leader')).at(-1)?.read).toBe(
+          phase === 'acknowledgment',
+        );
+        expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'Resume the investigation.' }],
+        });
+        await manager.drainLeaderInbox();
+        await vi.waitFor(() =>
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3),
+        );
+        await manager.drainLeaderInbox();
+        expect((await readInbox('admission-team', 'leader')).at(-1)?.read).toBe(
+          true,
+        );
+        expect(
+          vi
+            .mocked(mockChat.sendMessageStream)
+            .mock.calls.filter(([, request]) =>
+              JSON.stringify(request).includes(message),
+            ),
+        ).toHaveLength(1);
+      },
+    );
+
     it('keeps a full team inbox unread without taking the peer allowance', async () => {
       const internals = session as unknown as {
         notificationProcessing: boolean;
@@ -246,11 +336,163 @@ describe('Session', () => {
       expect((await readInbox('admission-team', 'leader')).at(-1)?.read).toBe(
         false,
       );
-      expect(await manager.getLeaderMessages()).toEqual([]);
       expect(session.takeQueuedPeerDeliveries()).toHaveLength(
         MAX_BACKGROUND_NOTIFICATION_QUEUE,
       );
       internals.notificationProcessing = false;
+    });
+
+    it('reserves the last slot while acknowledging an inbox report', async () => {
+      const internals = session as unknown as {
+        notificationProcessing: boolean;
+        notificationQueue: Array<{ modelText: string; kind: string }>;
+      };
+      internals.notificationProcessing = true;
+      const registration = vi.spyOn(manager, 'setLeaderMessageCallback');
+      const changeTeam = vi.mocked(mockConfig.onTeamManagerChange).mock
+        .calls[0]![0]!;
+      changeTeam(null);
+      changeTeam(manager);
+      const deliver = registration.mock.calls.at(-1)![0]!;
+      for (let i = 1; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+        deliver('earlier report', 'earlier report');
+      }
+
+      const expired = vi.fn();
+      const inbox = getInboxPath('admission-team', 'leader');
+      await writeMessage('admission-team', 'leader', {
+        from: 'researcher',
+        text: 'Mail reserves the last slot.',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      const rename = vi
+        .spyOn(fs, 'rename')
+        .mockImplementation(async (...args) => {
+          if (args[1] === inbox) {
+            deliver('direct notice', 'direct notice', expired);
+          }
+          await fsSync.promises.rename(...args);
+        });
+      try {
+        await manager.drainLeaderInbox();
+      } finally {
+        rename.mockRestore();
+      }
+
+      expect(expired).toHaveBeenCalledOnce();
+      const teammates = internals.notificationQueue.filter(
+        ({ kind }) => kind === 'teammate',
+      );
+      expect(teammates).toHaveLength(MAX_BACKGROUND_NOTIFICATION_QUEUE);
+      expect(teammates.at(-1)?.modelText).toContain(
+        'Mail reserves the last slot.',
+      );
+    });
+
+    it('keeps space for an active admission to return to the queue', async () => {
+      let admit!: (result: { accepted: boolean }) => void;
+      const admission = new Promise<{ accepted: boolean }>((resolve) => {
+        admit = resolve;
+      });
+      mockClient.extMethod = vi
+        .fn()
+        .mockImplementation((method: string) =>
+          method === '_qwencode/start_turn' ? admission : Promise.resolve({}),
+        );
+      await report('Waiting for ACP acknowledgment.');
+      try {
+        await vi.waitFor(() =>
+          expect(mockClient.extMethod).toHaveBeenCalledWith(
+            '_qwencode/start_turn',
+            expect.any(Object),
+          ),
+        );
+        for (let i = 1; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+          await report('Already accepted.');
+        }
+        await report('Leave this report unread.');
+        expect((await readInbox('admission-team', 'leader')).at(-1)?.read).toBe(
+          false,
+        );
+
+        await session.cancelPendingPrompt(undefined, true);
+        admit({ accepted: true });
+        const internals = session as unknown as {
+          notificationQueue: Array<{ kind: string }>;
+        };
+        await vi.waitFor(() =>
+          expect(internals.notificationQueue).toHaveLength(
+            MAX_BACKGROUND_NOTIFICATION_QUEUE,
+          ),
+        );
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+      } finally {
+        admit({ accepted: true });
+      }
+    });
+
+    it('accepts a direct report once interrupted admission returns its slot', async () => {
+      const registration = vi.spyOn(manager, 'setLeaderMessageCallback');
+      const changeTeam = vi.mocked(mockConfig.onTeamManagerChange).mock
+        .calls[0]![0]!;
+      changeTeam(null);
+      changeTeam(manager);
+      const deliver = registration.mock.calls.at(-1)![0]!;
+
+      let admit!: (result: { accepted: boolean }) => void;
+      const admission = new Promise<{ accepted: boolean }>((resolve) => {
+        admit = resolve;
+      });
+      mockClient.extMethod = vi
+        .fn()
+        .mockImplementation((method: string) =>
+          method === '_qwencode/start_turn' ? admission : Promise.resolve({}),
+        );
+      const expired = vi.fn();
+      const returned = vi.fn(() =>
+        deliver('direct report', 'direct report', expired),
+      );
+      mockClient.extNotification = vi
+        .fn()
+        .mockImplementation(
+          async (method: string, params: { reason?: string }) => {
+            if (
+              method === '_qwencode/end_turn' &&
+              params.reason === 'cancelled'
+            ) {
+              returned();
+            }
+          },
+        );
+      await report('Wait for ACP acknowledgment.');
+      try {
+        await vi.waitFor(() =>
+          expect(mockClient.extMethod).toHaveBeenCalledWith(
+            '_qwencode/start_turn',
+            expect.any(Object),
+          ),
+        );
+        for (let i = 2; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+          deliver('queued report', 'queued report');
+        }
+        const active = (
+          session as unknown as {
+            notificationAbortController: AbortController;
+          }
+        ).notificationAbortController.signal;
+        const foreground = session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'Run in the foreground.' }],
+        });
+        await vi.waitFor(() => expect(active.aborted).toBe(true));
+        admit({ accepted: true });
+        await foreground;
+        expect(returned).toHaveBeenCalledOnce();
+        expect(expired).not.toHaveBeenCalled();
+      } finally {
+        admit({ accepted: true });
+      }
     });
 
     it('keeps a queued teammate report when background results overflow', async () => {

@@ -203,6 +203,13 @@ const LEADER_ENVELOPE_TAG_RE = new RegExp(
 
 // ─── TeamManager ────────────────────────────────────────────
 
+type LeaderMessageCallback = (
+  message: string,
+  display: string,
+  onExpired?: () => void,
+  acceptedFromInbox?: true,
+) => void;
+
 export class TeamManager {
   private readonly backend: Backend;
   private teamFile: TeamFile;
@@ -287,10 +294,9 @@ export class TeamManager {
    * two-text split that lets the on-screen line stay short while the
    * model still gets the whole report.
    */
-  private leaderMessageCallback:
-    | ((message: string, display: string, onExpired?: () => void) => void)
-    | null = null;
+  private leaderMessageCallback: LeaderMessageCallback | null = null;
   private leaderInboxCanPoll?: () => boolean;
+  private leaderInboxSlotReserved = false;
 
   /**
    * Shutdown state is isolated per teammate, so one teammate's writes or
@@ -992,13 +998,13 @@ export class TeamManager {
    * file compacts (`writeMessage` drops read entries past the retention
    * window) — the `read` flag is the high-water mark, so there is no
    * array index for compaction to shift a message out from under.
-   * task_list and pollLeaderInbox both drain through here, and
-   * `consumeUnread` is atomic per inbox, so they can't double-deliver.
+   * This is an explicit task_list read. It shares the atomic inbox read
+   * with polling, so the two paths can't deliver the same report.
    */
   async getLeaderMessages(): Promise<
     Array<{ from: string; text: string; timestamp: string }>
   > {
-    const consumed = await this.consumeLeaderInbox();
+    const consumed = (await this.consumeLeaderInbox()) ?? [];
     return consumed.map((m) => ({
       from: m.from,
       text: m.text,
@@ -1018,8 +1024,9 @@ export class TeamManager {
    * reader can't clobber or double-deliver). On a corrupt / unreadable
    * inbox the file is quarantined and an empty batch returned.
    */
-  private async consumeLeaderInbox(): Promise<MailboxMessage[]> {
-    if (this.leaderInboxCanPoll?.() === false) return [];
+  private async consumeLeaderInbox(
+    canConsume?: () => boolean,
+  ): Promise<MailboxMessage[] | undefined> {
     let snapshot: MailboxMessage[];
     try {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
@@ -1029,9 +1036,13 @@ export class TeamManager {
     if (!snapshot.some((m) => !m.read)) {
       return [];
     }
-    if (this.leaderInboxCanPoll?.() === false) return [];
     try {
-      return await consumeUnread(this.teamFile.name, LEADER_NAME);
+      return await consumeUnread(
+        this.teamFile.name,
+        LEADER_NAME,
+        undefined,
+        canConsume,
+      );
     } catch (err) {
       // The lockless snapshot above parsed cleanly, and writers commit
       // via atomic tmp+rename — so a failure here is lock contention or
@@ -1041,7 +1052,7 @@ export class TeamManager {
       debug.warn(
         `Leader inbox consume failed (transient), will retry: ${getErrorMessage(err)}`,
       );
-      return [];
+      return undefined;
     }
   }
 
@@ -1073,19 +1084,21 @@ export class TeamManager {
    * to the leader's conversation. Called by the CLI layer.
    * Pass `null` to detach a previously-installed callback. Hosts that pause
    * delivery can leave messages unread by supplying a polling predicate.
+   * A mailbox delivery reserves its slot before acknowledging the report.
    * A host that discards an accepted message must call its `onExpired` hook.
    */
   setLeaderMessageCallback(
-    cb:
-      | ((message: string, display: string, onExpired?: () => void) => void)
-      | null,
+    cb: LeaderMessageCallback | null,
     canPoll?: () => boolean,
   ): void {
     this.leaderMessageCallback = cb
-      ? (message, display, onExpired) =>
-          runOutsideAgentContext(() => cb(message, display, onExpired))
+      ? (...args) => runOutsideAgentContext(() => cb(...args))
       : null;
     this.leaderInboxCanPoll = cb ? canPoll : undefined;
+  }
+
+  hasReservedLeaderInboxSlot(): boolean {
+    return this.leaderInboxSlotReserved;
   }
 
   requestPlanApproval(
@@ -1234,15 +1247,26 @@ export class TeamManager {
    * Check for new leader inbox messages and deliver them.
    */
   private async pollLeaderInbox(): Promise<void> {
-    // Capture the callback before consuming: consumeLeaderInbox marks
-    // messages read, so consuming without a sink would silently drop
-    // them. If its host changes during the read or before the queued turn
-    // starts, the captured callback reports expiry instead of dropping text.
     const callback = this.leaderMessageCallback;
-    if (!callback || this.leaderInboxCanPoll?.() === false) {
-      return;
+    const canPoll = () =>
+      this.leaderMessageCallback === callback &&
+      this.leaderInboxCanPoll?.() !== false;
+    if (!callback || !canPoll()) return;
+
+    let deferred = false;
+    let newMessages: MailboxMessage[] | undefined;
+    try {
+      newMessages = await this.consumeLeaderInbox(() => {
+        // Reserve after the locked read. Direct deliveries can still arrive
+        // while the read marker is being written.
+        this.leaderInboxSlotReserved = canPoll();
+        deferred = !this.leaderInboxSlotReserved;
+        return !deferred;
+      });
+    } finally {
+      this.leaderInboxSlotReserved = false;
     }
-    const newMessages = await this.consumeLeaderInbox();
+    if (deferred || !newMessages) return;
 
     if (newMessages.length === 0) {
       // No new messages — check if all teammates are done.
@@ -1276,6 +1300,7 @@ export class TeamManager {
           );
         }
       },
+      true,
     );
   }
 
@@ -1465,11 +1490,7 @@ export class TeamManager {
 
         // Resolve when a message is delivered.
         const origCb = this.leaderMessageCallback;
-        const wrappedCallback = (
-          msg: string,
-          display: string,
-          onExpired?: () => void,
-        ) => {
+        const wrappedCallback: LeaderMessageCallback = (...args) => {
           // Restore early so a second message doesn't re-enter the
           // wrapper after we've already finished. Same identity-
           // check as in finish() — don't stomp on an externally-set
@@ -1477,7 +1498,7 @@ export class TeamManager {
           if (this.leaderMessageCallback === wrappedCallback) {
             this.leaderMessageCallback = origCb;
           }
-          origCb?.(msg, display, onExpired);
+          origCb?.(...args);
           finish('message');
         };
         this.leaderMessageCallback = wrappedCallback;

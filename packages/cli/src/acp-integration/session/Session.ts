@@ -2565,6 +2565,7 @@ export class Session implements SessionContext {
   // hook, so the session serializes registry callbacks through this queue.
   private notificationQueue: QueuedBackgroundNotification[] = [];
   #teamInbox?: TeamInboxBinding;
+  #teammateAdmissionPending = false;
   /**
    * Notifications lost to queue overflow since the last drain. Reported as one
    * summary on the next notification turn rather than per loss, so an overflow
@@ -14070,9 +14071,17 @@ export class Session implements SessionContext {
 
     const isCurrent = () => this.#ownsTeamMessage(team);
     team.manager.setLeaderMessageCallback(
-      (modelText, displayText, onExpired) => {
-        // The poll may have started before a team replacement or /clear.
-        if (!isCurrent() || !this.#canAcceptMessage('teammate')) {
+      (modelText, displayText, onExpired, acceptedFromInbox) => {
+        // Acknowledged mail survives a transient pause. Only a lost binding
+        // can invalidate it; direct deliveries still need their own slot.
+        if (
+          !isCurrent() ||
+          (!acceptedFromInbox &&
+            !this.#canAcceptMessage(
+              'teammate',
+              Number(team.manager.hasReservedLeaderInboxSlot()),
+            ))
+        ) {
           onExpired?.();
           return;
         }
@@ -14107,12 +14116,16 @@ export class Session implements SessionContext {
     );
   }
 
-  #canAcceptMessage(kind: 'peer' | 'teammate'): boolean {
+  #canAcceptMessage(kind: 'peer' | 'teammate', reservedSlots = 0): boolean {
+    // Until remote admission settles, an attempted delivery can reenter the queue.
+    const returningTurn = kind === 'teammate' && this.#teammateAdmissionPending;
     return (
       !this.disposed &&
       !this.closing &&
       !this.notificationsPaused &&
-      this.notificationQueue.filter((item) => item.kind === kind).length <
+      this.notificationQueue.filter((item) => item.kind === kind).length +
+        reservedSlots +
+        Number(returningTurn) <
         MAX_BACKGROUND_NOTIFICATION_QUEUE
     );
   }
@@ -14841,6 +14854,7 @@ export class Session implements SessionContext {
   }
 
   #deferBackgroundAdmission(item: QueuedBackgroundNotification): void {
+    this.#teammateAdmissionPending = false;
     if (this.disposed || (item.team && !this.#ownsTeamMessage(item.team))) {
       item.onExpired?.();
       return;
@@ -14967,6 +14981,7 @@ export class Session implements SessionContext {
         this.currentWorkflowNotificationTaskId =
           item.kind === 'workflow' ? item.taskId : null;
         this.currentShellNotificationActive = item.kind === 'shell';
+        this.#teammateAdmissionPending = item.kind === 'teammate';
         this.currentNotificationWorkChainId = item.todoWorkChainId;
         this.#activeWorkChanged();
         try {
@@ -15033,6 +15048,7 @@ export class Session implements SessionContext {
           this.currentAgentNotificationTaskId = null;
           this.currentWorkflowNotificationTaskId = null;
           this.currentShellNotificationActive = false;
+          this.#teammateAdmissionPending = false;
           this.currentNotificationWorkChainId = undefined;
           this.#activeWorkChanged();
         }
@@ -15141,6 +15157,7 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
+            this.#teammateAdmissionPending = false;
             if (item.team && !this.#ownsTeamMessage(item.team))
               item.onExpired?.();
             else this.notificationQueue.unshift(item);
@@ -15190,6 +15207,7 @@ export class Session implements SessionContext {
             }
           }
           admitted = true;
+          this.#teammateAdmissionPending = false;
           if (!channelTask) this.backgroundTurn = turn;
           if (item.team && !this.#ownsTeamMessage(item.team)) {
             item.onExpired?.();
