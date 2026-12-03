@@ -83,35 +83,42 @@ final class JournalResourceWrites {
             String kind, byte[] bytes, String resourceId) {
         String digest = JournalStoreRows.sha256(bytes);
         Timestamp now = storeRows.databaseNow();
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, false);
         if (existing == null) {
-            jdbc.update(
-                    "INSERT INTO ma_resource (tenant_id,"
-                        + " workspace_id, session_id, resource_id, kind, schema_version,"
-                        + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id,"
-                        + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?,"
-                        + " ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', ?, ?)",
-                    tenantId,
-                    workspaceId,
-                    sessionId,
-                    resourceId,
-                    kind,
-                    bytes.length,
-                    digest,
-                    bytes,
-                    resourceId,
-                    now.getTime(),
-                    now.getTime());
-        } else {
-            JournalStoreRows.requireResourceScope(existing, tenantId, workspaceId, sessionId, resourceId);
-            storeRows.verifyStoredResource(existing);
-            if (!kind.equals(existing.kind())
-                    || existing.schemaVersion() != 1
-                    || existing.byteLength() != bytes.length
-                    || !digest.equals(existing.digest())) {
-                throw JournalStoreRows.conflict("managed_session_resource_conflict",
-                        "Agent configuration resource does not match.");
+            try {
+                jdbc.update(
+                        "INSERT INTO ma_resource (tenant_id,"
+                            + " workspace_id, session_id, resource_id, kind, schema_version,"
+                            + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id,"
+                            + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?,"
+                            + " ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', ?, ?)",
+                        tenantId,
+                        workspaceId,
+                        sessionId,
+                        resourceId,
+                        kind,
+                        bytes.length,
+                        digest,
+                        bytes,
+                        resourceId,
+                        now.getTime(),
+                        now.getTime());
+                return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
+            } catch (DuplicateKeyException duplicate) {
+                existing = storeRows.findResource(tenantId, sessionId, resourceId, true);
+                if (existing == null) {
+                    throw duplicate;
+                }
             }
+        }
+        JournalStoreRows.requireResourceScope(existing, tenantId, workspaceId, sessionId, resourceId);
+        storeRows.verifyStoredResource(existing);
+        if (!kind.equals(existing.kind())
+                || existing.schemaVersion() != 1
+                || existing.byteLength() != bytes.length
+                || !digest.equals(existing.digest())) {
+            throw JournalStoreRows.conflict("managed_session_resource_conflict",
+                    "Agent configuration resource does not match.");
         }
         return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
     }

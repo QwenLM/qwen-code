@@ -53,6 +53,11 @@ const SPAWNED_VENDORED_BINARIES = [
     leaf: 'qwen-landlock-run',
     skip: (platform) => platform === 'src',
   },
+  {
+    root: ['vendor', 'session-scan'],
+    leaf: 'qwen-session-scan',
+    skip: (platform) => platform === 'src' || platform.endsWith('-win32'),
+  },
 ];
 
 // read/write/exec bit values for owner, group and other, in tar order.

@@ -26,6 +26,7 @@ import {
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
+import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
   SessionTranscriptReader,
@@ -9321,73 +9322,108 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
-      // Pin the bridge's first live-state exposure BEFORE the caches fill,
-      // so the invalidation asserted below can only come from the
-      // version-comparison arm — never the first-exposure arm.
-      await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
+      const invalidateSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'invalidate',
+      );
 
-      // Populate both cache scopes inside the two-second TTL.
-      expect(ids((await organized('')).body)).toEqual([activeOne]);
-      expect(ids((await organized('&archiveState=archived')).body)).toEqual([
-        archivedOne,
-      ]);
+      try {
+        // Pin the bridge's first live-state exposure BEFORE the caches fill,
+        // so the invalidation asserted below can only come from the
+        // version-comparison arm — never the first-exposure arm.
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        invalidateSpy.mockClear();
 
-      // A daemon-observed mutation lands and advances the catalog clock.
-      const activeTwo = '550e8400-e29b-41d4-a716-446655440203';
-      const archivedTwo = '550e8400-e29b-41d4-a716-446655440204';
-      await writeStoredSession({
-        sessionId: activeTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:02:00.000Z',
-        prompt: 'active two',
-        mtime: new Date('2026-07-08T00:02:00.000Z'),
-      });
-      await writeStoredSession({
-        sessionId: archivedTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:03:00.000Z',
-        prompt: 'archived two',
-        mtime: new Date('2026-07-08T01:03:00.000Z'),
-      });
-      await archiveStoredSession(SECONDARY_CWD, archivedTwo);
-      secondaryBridge.markSessionCatalogChanged();
+        // Populate both cache scopes.
+        expect(ids((await organized('')).body)).toEqual([activeOne]);
+        expect(ids((await organized('&archiveState=archived')).body)).toEqual([
+          archivedOne,
+        ]);
 
-      // The live-state exposure invalidates both scopes before answering.
-      const live = await request(app)
-        .post('/sessions/live-state')
-        .set('Host', host())
-        .send({ workspaces: ['secondary-id'] })
-        .expect(200);
-      expect(live.body.workspaces[0].catalogVersion.revision).toBe(1);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
-      expect(
-        ids((await organized('&archiveState=archived')).body).sort(),
-      ).toEqual([archivedOne, archivedTwo]);
+        // A daemon-observed mutation lands and advances the catalog clock.
+        const activeTwo = '550e8400-e29b-41d4-a716-446655440203';
+        const archivedTwo = '550e8400-e29b-41d4-a716-446655440204';
+        await writeStoredSession({
+          sessionId: activeTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:02:00.000Z',
+          prompt: 'active two',
+          mtime: new Date('2026-07-08T00:02:00.000Z'),
+        });
+        await writeStoredSession({
+          sessionId: archivedTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:03:00.000Z',
+          prompt: 'archived two',
+          mtime: new Date('2026-07-08T01:03:00.000Z'),
+        });
+        await archiveStoredSession(SECONDARY_CWD, archivedTwo);
+        secondaryBridge.markSessionCatalogChanged();
 
-      // An unchanged high-frequency poll must not invalidate again: a third
-      // direct write stays hidden behind the still-fresh cache generation.
-      const activeThree = '550e8400-e29b-41d4-a716-446655440205';
-      await writeStoredSession({
-        sessionId: activeThree,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:04:00.000Z',
-        prompt: 'active three',
-        mtime: new Date('2026-07-08T00:04:00.000Z'),
-      });
-      await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
+        // The live-state exposure invalidates both scopes before answering.
+        const live = await request(app)
+          .post('/sessions/live-state')
+          .set('Host', host())
+          .send({ workspaces: ['secondary-id'] })
+          .expect(200);
+        expect(live.body.workspaces[0].catalogVersion.revision).toBe(1);
+        expect(invalidateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+        );
+        expect(invalidateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'archived',
+          }),
+        );
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+
+        // An unchanged high-frequency poll must NOT trigger any route-layer
+        // cache invalidation, and both session lists remain accurate.
+        invalidateSpy.mockClear();
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(invalidateSpy).not.toHaveBeenCalled();
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+
+        // Direct external writes still surface immediately via the watched
+        // directory cache without waiting for the TTL to expire.
+        const activeThree = '550e8400-e29b-41d4-a716-446655440205';
+        await writeStoredSession({
+          sessionId: activeThree,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:04:00.000Z',
+          prompt: 'active three',
+          mtime: new Date('2026-07-08T00:04:00.000Z'),
+        });
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+          activeThree,
+        ]);
+      } finally {
+        invalidateSpy.mockRestore();
+      }
     });
   });
 
@@ -9422,48 +9458,69 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
-      // Deliberately fill both organized scopes BEFORE any live-state request:
-      // the invalidation asserted below can only come from the first-exposure
-      // arm (no lastExposed entry for this bridge yet), not version comparison.
-      expect(ids((await organized('')).body)).toEqual([activeOne]);
-      expect(ids((await organized('&archiveState=archived')).body)).toEqual([
-        archivedOne,
-      ]);
+      const invalidateSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'invalidate',
+      );
+      try {
+        // Deliberately fill both organized scopes BEFORE any live-state request:
+        // the invalidation asserted below can only come from the first-exposure
+        // arm (no lastExposed entry for this bridge yet), not version comparison.
+        expect(ids((await organized('')).body)).toEqual([activeOne]);
+        expect(ids((await organized('&archiveState=archived')).body)).toEqual([
+          archivedOne,
+        ]);
 
-      // A direct write lands WITHOUT advancing the catalog clock.
-      const activeTwo = '550e8400-e29b-41d4-a716-446655440213';
-      const archivedTwo = '550e8400-e29b-41d4-a716-446655440214';
-      await writeStoredSession({
-        sessionId: activeTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:02:00.000Z',
-        prompt: 'active two',
-        mtime: new Date('2026-07-08T00:02:00.000Z'),
-      });
-      await writeStoredSession({
-        sessionId: archivedTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:03:00.000Z',
-        prompt: 'archived two',
-        mtime: new Date('2026-07-08T01:03:00.000Z'),
-      });
-      await archiveStoredSession(SECONDARY_CWD, archivedTwo);
+        // A direct write lands WITHOUT advancing the catalog clock.
+        const activeTwo = '550e8400-e29b-41d4-a716-446655440213';
+        const archivedTwo = '550e8400-e29b-41d4-a716-446655440214';
+        await writeStoredSession({
+          sessionId: activeTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:02:00.000Z',
+          prompt: 'active two',
+          mtime: new Date('2026-07-08T00:02:00.000Z'),
+        });
+        await writeStoredSession({
+          sessionId: archivedTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:03:00.000Z',
+          prompt: 'archived two',
+          mtime: new Date('2026-07-08T01:03:00.000Z'),
+        });
+        await archiveStoredSession(SECONDARY_CWD, archivedTwo);
 
-      // The revision is unchanged, yet the first exposure must still
-      // invalidate both scopes before answering.
-      const live = await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
-      expect(live.body.catalogVersion.revision).toBe(0);
-      expect(secondaryBridge.getSessionCatalogVersion().revision).toBe(0);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
-      expect(
-        ids((await organized('&archiveState=archived')).body).sort(),
-      ).toEqual([archivedOne, archivedTwo]);
+        // The revision is unchanged, yet the first exposure must still
+        // invalidate both scopes before answering.
+        invalidateSpy.mockClear();
+        const live = await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(live.body.catalogVersion.revision).toBe(0);
+        expect(secondaryBridge.getSessionCatalogVersion().revision).toBe(0);
+        expect(invalidateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+        );
+        expect(invalidateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'archived',
+          }),
+        );
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+      } finally {
+        invalidateSpy.mockRestore();
+      }
     });
   });
 

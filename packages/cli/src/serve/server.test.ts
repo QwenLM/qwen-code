@@ -26091,20 +26091,10 @@ describe('createServeApp', () => {
           displayName: 'before concurrent write',
           worktree: { slug: 'before-sidecar-write' },
         });
-        expect(
-          (
-            await listWorkspaceSessionsForResponse(
-              fakeBridge(),
-              WS_BOUND,
-              options,
-              readOptions,
-            )
-          ).sessions[0],
-        ).toMatchObject({
-          displayName: 'before concurrent write',
-          worktree: { slug: 'before-sidecar-write' },
-        });
 
+        // Watched directory invalidation may reflect the external transcript
+        // overwrite immediately; when directory watching is silent, the short
+        // revalidation window guarantees refresh by 2,050ms.
         await new Promise((resolve) => setTimeout(resolve, 2_050));
         expect(
           (

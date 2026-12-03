@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -226,6 +227,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", isolation = Isolation.READ_COMMITTED)
     public int sweep(int limit) {
         requireLimit(limit);
         long cutoff = JdbcHarnessPlacementStore.now(jdbc) - RETENTION_MILLIS;
@@ -238,8 +240,10 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
             if (deleted >= limit) {
                 break;
             }
-            jdbc.query("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                    rs -> {}, session[0], session[1]);
+            if (jdbc.query("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE SKIP LOCKED",
+                    (row, index) -> row.getString(1), session[0], session[1]).isEmpty()) {
+                continue;
+            }
             deleted += jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
                     + " AND deadline <= ? LIMIT ?", session[0], session[1], cutoff, limit - deleted);
         }
