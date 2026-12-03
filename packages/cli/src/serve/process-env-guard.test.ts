@@ -72,6 +72,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-harness-work-poll.ts',
+    {
+      reason:
+        'Whether work polling can send the process-level Harness token over remote HTTP is part of the deployment configuration.',
+      accesses: { 'key:QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP': 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-loop-session.ts',
     {
       reason:
