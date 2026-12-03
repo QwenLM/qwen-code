@@ -12,6 +12,10 @@ import {
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
+import {
+  codeModeResultText,
+  runWithToolCallSource,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
@@ -821,6 +825,7 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  projectCodeModeShell?: ToolResult['projectCodeModeShell'];
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -20241,7 +20246,8 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    if (nestedError !== undefined) {
+                    const projectShell = nested.projectCodeModeShell;
+                    if (nestedError !== undefined && !projectShell) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -20249,16 +20255,35 @@ export class Session implements SessionContext {
                       );
                     }
                     const nestedOutput =
-                      response?.['output'] ?? response?.['content'] ?? '';
+                      nestedError ??
+                      response?.['output'] ??
+                      response?.['content'] ??
+                      '';
+                    const output =
+                      typeof nestedOutput === 'string'
+                        ? nestedOutput
+                        : JSON.stringify(nestedOutput);
+                    const settledText = projectShell
+                      ? [
+                          output,
+                          ...nestedParts.flatMap((part) =>
+                            part.text ? [part.text] : [],
+                          ),
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
+                      : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
                       name: nestedName,
                       status: 'success' as const,
-                      output:
-                        typeof nestedOutput === 'string'
-                          ? nestedOutput
-                          : JSON.stringify(nestedOutput),
+                      ...codeModeResultText(
+                        nestedName,
+                        settledText,
+                        nestedParts,
+                        projectShell,
+                      ),
                       ...(content ? { content } : {}),
                     };
                   };
@@ -20285,7 +20310,13 @@ export class Session implements SessionContext {
                     } else if (executing.size >= maxConcurrency) {
                       await Promise.race(executing);
                     }
-                    result = runNested();
+                    result =
+                      nestedName === ToolNames.SHELL
+                        ? runWithToolCallSource(
+                            { kind: 'code_mode', signal: nestedSignal },
+                            runNested,
+                          )
+                        : runNested();
                     const settled = result
                       .then(
                         () => undefined,
@@ -20858,6 +20889,13 @@ export class Session implements SessionContext {
           }
           return {
             parts: modelResponseParts,
+            ...(toolResult.projectCodeModeShell &&
+              (succeeded ||
+                (status === 'error' &&
+                  executionErrorType ===
+                    ToolErrorType.SHELL_EXECUTE_ERROR)) && {
+                projectCodeModeShell: toolResult.projectCodeModeShell,
+              }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }

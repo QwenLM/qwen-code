@@ -266,6 +266,7 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  projectCodeModeShell?: ToolResult['projectCodeModeShell'];
   callId: string;
   responseParts: Part[];
   resultDisplay: ToolResultDisplay | undefined;
