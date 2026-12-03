@@ -43,6 +43,10 @@ on:
       # rather than the whole tree.
       # The capture pipeline itself, so a workflow-only change is exercised.
       - '.github/workflows/web-shell-visuals.yml'
+      # The staging helper and its regression contract.
+      - '.github/scripts/stage-web-shell-visuals.sh'
+      - '.github/scripts/stage-web-shell-layout.awk'
+      - '.github/scripts/ci-runner-routing.test.mjs'
       # The before/after compositor, so a compose-only change is exercised.
       - '.github/scripts/web-shell-visuals-compose.mjs'
 
@@ -70,16 +74,19 @@ jobs:
     # reach them; the fork-path escape is changing this selector on main.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && ((github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
     # Cold-store pool runs measured 22m+ installs before any render, so both
-    # self-hosted arms get 90 and the hosted fallback keeps 45. Unlike the
+    # self-hosted arms get 120 and the hosted fallback keeps 45. Unlike the
     # managed-host ceiling this one deliberately does NOT split on trust: only
     # the pool image bakes Chromium and sets PLAYWRIGHT_BROWSERS_PATH, so a fleet
     # render can pay a browser download the pool skips on top of the same two
     # render passes. The first fleet run (job 141358577155) took 61m31s end to
     # end, so the hosted 45 would have cancelled it.
+    # Both attempts of run 46587695887 later finished their head capture and
+    # base install before being cancelled during base capture at 90 minutes.
+    # Keep enough headroom for the two passes instead of repeating that rerun.
     # runner.environment is not available here; key off the same kill-switch
     # term runs-on reads.
     # Rationale and measurements: docs/design/2026-11-07-ephemeral-container-runners.md.
-    timeout-minutes: "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}"
+    timeout-minutes: "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 120 || 45 }}"
     steps:
       # The trusted arm lands on runners whose workspaces survive between jobs,
       # so root-owned leftovers and leftover sparse indexes must be healed
@@ -299,20 +306,18 @@ jobs:
       # screenshot spec, append it here too. The video-flow specs
       # (flows.spec.ts) and the animation-harness test (harness.spec.ts) stay
       # out — the base arm discards recordings, so rendering them is waste.
-      # New visual specs do not exist in the merge-base. Inject only those
-      # missing cases, which must keep explicit before/after assertions for the
-      # two UI contracts, and never overwrite a scenario the base already owns.
+      # New visual specs may be injected when missing. Existing compatible
+      # fixture updates may also be backported, preserving coupled helpers and
+      # the scenario's before/after assertions.
+      # Report base layout and touch-menu capabilities separately. The injected
+      # spec can then retain modern layout with a legacy menu where appropriate.
+      # Every base-side step is best-effort.
       - name: 'Stage new before-render visual scenarios'
+        id: 'stage_visuals'
+        continue-on-error: true
         if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
         working-directory: 'base'
-        run: |-
-          for scenario in \
-            'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts' \
-            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts'; do
-            if [ -f "../${scenario}" ] && [ ! -f "${scenario}" ]; then
-              cp "../${scenario}" "${scenario}"
-            fi
-          done
+        run: 'bash --noprofile --norc -eo pipefail "${GITHUB_WORKSPACE}/.github/scripts/stage-web-shell-visuals.sh"'
 
       - name: 'Capture before (base) screenshots'
         if: "${{ steps.base_checkout.outcome == 'success' && steps.base_install.outcome == 'success' }}"
@@ -321,7 +326,18 @@ jobs:
         env:
           WEB_SHELL_VISUALS_OUTPUT_DIR: '${{ runner.temp }}/web-shell-before'
           WEB_SHELL_VISUALS_ARM: 'before'
-        run: 'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts mobile-session-list.spec.ts exec-tool-code-view.spec.ts'
+          WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST: '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}'
+          WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: '${{ steps.stage_visuals.outputs.baseTouchActions }}'
+          WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT: '${{ steps.stage_visuals.outputs.baseCurrentLayout }}'
+        run: |-
+          before_specs="screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts"
+          if [ "${WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST:-0}" = '1' ]; then
+            before_specs="${before_specs} mobile-session-list.spec.ts"
+          else
+            echo '::warning::cannot safely identify a compatible base scenario; skipping only mobile-session-list before capture.'
+          fi
+          before_specs="${before_specs} exec-tool-code-view.spec.ts"
+          npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 ${before_specs}
 
       - name: 'Compose before/after and keep only changed views'
         env:

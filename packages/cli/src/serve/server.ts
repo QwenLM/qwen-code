@@ -3610,6 +3610,12 @@ export function createServeApp(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
           { enabled },
         ),
+      // SSH workspaces never run Generated UI.
+      generatedUiRuntimes: (userScope) =>
+        (userScope
+          ? workspaceRegistry.listAll()
+          : [workspaceRegistry.primary]
+        ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;

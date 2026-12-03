@@ -121,11 +121,11 @@ class HostedWorkflowFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                         + storeProxyPort,
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                        + harnessPort,
                 "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
