@@ -1178,6 +1178,38 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void cancelSideQueryRoutesOnlyToMatchingLivePullHolder() {
+        var placements = placementStore();
+        String bootA = UUID.randomUUID().toString();
+        String bootB = UUID.randomUUID().toString();
+        var heldByA = new Placement("tenant", "ws", "sess", "a", bootA, 2, "ATTACHED");
+        var heldByB = new Placement("tenant", "ws", "sess", "b", bootB, 3, "ATTACHED");
+        var leaf = leaf();
+        var claim = Map.<String, Object>of("instanceId", "a", "bootId", bootA, "generation", 1L, "token", "tok");
+
+        try (var pool = pool(placements, leaf)) {
+            pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "side-query/1"));
+
+            // Matching live pull holder forwards the cancellation through its channel.
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByA, true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-1", "a", bootA, claim);
+            verify(leaf).cancelSideQuery("tenant", "sess", "q-1", "a", bootA, claim);
+
+            // Different holder, lapsed holder, or released placement must no-op without recording demand.
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByB, true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-2", "a", bootA, claim);
+            when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByA, true, false));
+            pool.cancelSideQuery("tenant", "sess", "q-3", "a", bootA, claim);
+            when(placements.holder("tenant", "sess"))
+                    .thenReturn(new Holder(new Placement("tenant", "ws", "sess", "a", bootA, 2, "RELEASED"), true, true));
+            pool.cancelSideQuery("tenant", "sess", "q-4", "a", bootA, claim);
+
+            verify(leaf, times(1)).cancelSideQuery(any(), any(), any(), any(), any(), any());
+            verify(placements, never()).recordDemand(any(), any());
+        }
+    }
+
     private record H2Store(JdbcTemplate jdbc, JdbcHarnessPlacementStore placements) {
     }
 
