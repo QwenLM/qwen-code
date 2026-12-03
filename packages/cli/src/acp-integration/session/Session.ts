@@ -1845,7 +1845,7 @@ export interface BackgroundNotificationQueueItem {
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   continuesTodoStopGuardWorkChain: boolean;
-  persisted?: true;
+  recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
@@ -1867,7 +1867,7 @@ function toAdmissibleNotification(
     kind: item.kind,
     taskId: item.taskId,
     interim: item.kind === 'monitor' && item.status === 'running',
-    persisted: item.persisted,
+    persisted: item.recordedBy !== undefined,
   };
 }
 
@@ -7609,6 +7609,7 @@ export class Session implements SessionContext {
               // interruption branches assign a concrete part list.
               parts = continuationParts!;
             } else if (isSlashInput) {
+              const outgoingSessionId = this.config.getSessionId();
               // Handle slash command in ACP mode using capability-based filtering
               const slashCommandResult = await handleSlashCommand(
                 inputText,
@@ -7642,6 +7643,18 @@ export class Session implements SessionContext {
                 },
                 this.slashCommandPolicy,
               );
+              const resolvedCommandInfo = slashCommandResult.resolvedCommand;
+              if (
+                slashCommandResult.type === 'message' &&
+                slashCommandResult.messageType === 'info' &&
+                resolvedCommandInfo?.kind === CommandKind.BUILT_IN &&
+                resolvedCommandInfo.name === 'clear' &&
+                this.config.getSessionId() !== outgoingSessionId
+              ) {
+                // Link the input in the old transcript before its Mod hooks
+                // run. The visible result is still recorded in the new one.
+                responseCapture.recordingService?.recordSessionClear(promptId);
+              }
               // `/clear` gave the Config a new session id.
               await this.mods?.syncSession();
 
@@ -7663,7 +7676,6 @@ export class Session implements SessionContext {
 
               // A custom command shadowing a private built-in keeps its
               // transcript records.
-              const resolvedCommandInfo = slashCommandResult.resolvedCommand;
               const shouldRecordSlashCommand = !(
                 resolvedCommandInfo?.kind === CommandKind.BUILT_IN &&
                 isPrivateBuiltinSlashCommand(
@@ -7707,6 +7719,7 @@ export class Session implements SessionContext {
                   pendingSend.signal,
                   onFullTurnModel,
                   shouldRecordSlashCommand,
+                  promptId,
                 );
               } catch (error) {
                 logConversationFinishedEvent(
@@ -12750,6 +12763,7 @@ export class Session implements SessionContext {
               .join(' ');
       const displayText =
         message.kind === 'text' ? message.message : message.displayText;
+      let hasReferencedFileExpansion = false;
       let rawParts: Part[];
       try {
         if (message.kind === 'text') {
@@ -12761,6 +12775,9 @@ export class Session implements SessionContext {
             (signal) =>
               this.#resolvePrompt(message.content, signal, {
                 deferBridgeConversions: true,
+                onReferencedFileExpansion: () => {
+                  hasReferencedFileExpansion = true;
+                },
               }),
           );
           // Keep local resolution bounded, then let media bridges own their
@@ -12863,27 +12880,51 @@ export class Session implements SessionContext {
         }
       }
       const recorder = this.config.getChatRecordingService();
-      if (message.kind === 'structured' && message.attachmentReferences) {
-        const everyAttachmentBlockHasAReference =
-          message.attachmentReferences.length ===
+      const attachmentReferences =
+        message.kind === 'structured' &&
+        message.attachmentReferences?.length ===
           message.content.filter(
             (block) => block.type === 'image' || block.type === 'resource',
-          ).length;
-        if (everyAttachmentBlockHasAReference) {
-          recorder?.recordMidTurnUserMessage(
-            [
+          ).length
+          ? message.attachmentReferences
+          : undefined;
+      const recordedParts =
+        recorder && attachmentReferences && message.kind === 'structured'
+          ? [
               ...storedTextAttachmentReferences(message.content),
               ...stripReferencedAttachmentDataParts(built, message.content),
-            ],
-            displayText,
-            undefined,
-            message.attachmentReferences,
-          );
-        } else {
-          recorder?.recordMidTurnUserMessage(built, displayText);
-        }
+            ]
+          : built;
+      const hasInlineTextAttachment =
+        message.kind === 'structured' &&
+        message.content.some(
+          (block) =>
+            block.type === 'resource' &&
+            'text' in block.resource &&
+            block.resource.text,
+        );
+      if (
+        message.kind === 'structured' &&
+        (message.content.filter((block) => block.type === 'text').length > 1 ||
+          (hasInlineTextAttachment && !attachmentReferences))
+      ) {
+        // A later text block can look like an expanded attachment.
+        recorder?.recordMidTurnUserMessage(
+          recordedParts,
+          displayText,
+          undefined,
+          attachmentReferences,
+          { hasInlineTextAttachment, hasReferencedFileExpansion },
+        );
+      } else if (attachmentReferences) {
+        recorder?.recordMidTurnUserMessage(
+          recordedParts,
+          displayText,
+          undefined,
+          attachmentReferences,
+        );
       } else {
-        recorder?.recordMidTurnUserMessage(built, displayText);
+        recorder?.recordMidTurnUserMessage(recordedParts, displayText);
       }
       parts.push(...built);
     }
@@ -14645,7 +14686,7 @@ export class Session implements SessionContext {
         ...item,
         continuesTodoStopGuardWorkChain:
           this.#agentContinuesTodoStopGuardWorkChain(item.taskId),
-        persisted: true,
+        recordedBy: recording,
       });
     }
     return true;
@@ -14686,17 +14727,22 @@ export class Session implements SessionContext {
           );
         }
       }
-      if (!item.persisted) {
-        this.config
-          .getChatRecordingService()
-          ?.recordNotification([{ text: item.modelText }], item.displayText, {
+      const recorder = this.config.getChatRecordingService();
+      if (recorder && item.recordedBy === recorder) {
+        recorder.recordBackgroundNotificationDelivery(item.taskId);
+      } else {
+        recorder?.recordNotification(
+          [{ text: item.modelText }],
+          item.displayText,
+          {
             taskId: item.taskId,
             status: item.status,
             kind: item.kind,
             toolUseId: item.toolUseId,
             sourceTurnId: item.sourceTurnId,
             ...item.structured,
-          });
+          },
+        );
       }
       parts.push({ text: item.modelText });
       try {
@@ -15107,7 +15153,9 @@ export class Session implements SessionContext {
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }
-          if (!item.persisted) {
+          const recorder = this.config.getChatRecordingService();
+          const recordedHere = recorder && item.recordedBy === recorder;
+          if (!recordedHere) {
             if (droppedSummary) {
               recordUserTurn(this.config, {
                 kind: 'notification',
@@ -15150,6 +15198,10 @@ export class Session implements SessionContext {
               ...notificationParts,
             ],
           };
+          // Both loops keep this message in history if cancelled after admission.
+          if (recordedHere) {
+            recorder.recordBackgroundNotificationDelivery(item.taskId);
+          }
           // `experimental.unifiedAgentLoop`: the turn's rounds go through
           // `LlmClient` as a Notification send. The session keeps the
           // notification's record and reminders, and shows each response
@@ -21019,6 +21071,7 @@ export class Session implements SessionContext {
     abortSignal: AbortSignal,
     onFullTurnModel: (model: string) => boolean,
     shouldRecordResult: boolean,
+    promptId: string,
   ): Promise<Part[] | null> {
     this.refreshContextFilesOnWrite =
       result.type === 'submit_prompt' &&
@@ -21204,6 +21257,17 @@ export class Session implements SessionContext {
           );
           this.lastGoalSnapshot = result.response.snapshot;
         }
+        recorder?.recordSlashCommand(
+          {
+            phase: 'result',
+            rawCommand: originalPrompt
+              .filter((block) => block.type === 'text')
+              .map((block) => block.text)
+              .join(' '),
+            sentToModel: false,
+          },
+          promptId,
+        );
         return null;
 
       case 'no_command':
@@ -21236,6 +21300,7 @@ export class Session implements SessionContext {
       promptLast?: boolean;
       onFullTurnModel?: (model: string) => boolean;
       deferBridgeConversions?: boolean;
+      onReferencedFileExpansion?: () => void;
     } = {},
   ): Promise<Part[]> {
     const FILE_URI_SCHEME = 'file://';
@@ -21480,6 +21545,7 @@ export class Session implements SessionContext {
 
     // Read files using readManyFiles utility
     if (pathSpecsToRead.length > 0) {
+      options.onReferencedFileExpansion?.();
       const readResult = await readManyFiles(this.config, {
         paths: pathSpecsToRead,
         signal: abortSignal,
