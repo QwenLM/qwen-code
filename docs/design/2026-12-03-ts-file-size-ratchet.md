@@ -7,7 +7,7 @@
 - Status: implemented; verification runs in `npm run test:scripts`.
 - Date: 2026-12-03
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
-- Baseline: `origin/main` `de6c85f85dd`.
+- Baseline: `origin/main` `d4c162f9e1a`.
 
 ## Problem
 
@@ -52,13 +52,13 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 
 ## Constraints and risks
 
-- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (35 files out of 3,929 measured production files, <1%) so ordinary modules remain unaffected.
+- **Merge-queue contention on high-churn files**: pinning active god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`) at zero headroom means PRs that add net lines to those files must extract helper logic into sibling modules or explicitly justify a ceiling change in review. This friction is intentional; the threshold is set at `5,000` lines (35 files out of 3,925 measured production files, <1%) so ordinary modules remain unaffected.
 - **No auto-tightening**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
 
 ## Verification and acceptance criteria
 
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` passes all unit tests (all four rules + filter boundaries + manifest invariants) and the live repository gate.
-- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,929`) and pinned count (`35`).
+- `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,925`) and pinned count (`35`).
 - `npm run lint:ci` and Prettier checks pass with zero warnings.
 
 ## Follow-up
