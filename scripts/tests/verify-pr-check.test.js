@@ -16016,6 +16016,11 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `The external nightly suite confirmed setup but did not run ${A}.`,
       `QA never checked ${A}.`,
       `Nobody has verified ${A}.`,
+      `None of the core reviewers verified ${A}.`,
+      `None of our reviewers verified ${A}.`,
+      `Nobody in the core maintainers group verified ${A}.`,
+      `None of the team members verified ${A}.`,
+      `No evidence supports ${A}.`,
       `Nobody is able to verify ${A}.`,
       `Nobody was able to verify ${A}.`,
       `Nobody has had time to verify ${A}.`,
@@ -16059,6 +16064,14 @@ describe('review 6111651489 (round 5) witnesses', () => {
       `We confirmed nobody found any bug in ${A}.`,
       `No bug found in ${A}; verified clean.`,
       `No regression observed in ${A}; confirmed.`,
+      // Verify-15 Finding 2 (M10): plain-verb affirmatives after excluded
+      // defect-nouns are protected ONLY by the exclusion lookahead.
+      `No diff touches ${A}; verified clean.`,
+      `No code covers ${A}; verified clean.`,
+      `No file matches ${A}; verified clean.`,
+      `No item concerns ${A}; verified clean.`,
+      `No comment mentions ${A}; verified clean.`,
+      `No thread references ${A}; verified clean.`,
       `None of the tests failed for ${A}; verified clean.`,
       `None of the tests failed on ${A}; verified clean.`,
       // Verify-13 F2a: affirmative "all findings closed" sentence stays cited.
