@@ -315,6 +315,22 @@ describe('SessionCommandManager', () => {
     h.manager.dispose();
   });
 
+  it('keeps a dequeued notification alive until its follow-up turn finishes', async () => {
+    const h = makeHarness({}, { blockTurn: true });
+    h.manager.attach();
+    enqueuePendingNotification({
+      prompt: 'finished', commandMode: 'task-notification', sessionId: SESSION,
+    });
+    await flush();
+    expect(h.manager.hasOwnContinuation()).toBe(false);
+    expect(h.manager.hasPendingCommands()).toBe(true);
+    h.gate!.resolve('completed');
+    await flush();
+    expect(h.manager.hasPendingCommands()).toBe(false);
+    expect(h.aborts).toBe(0);
+    h.manager.dispose();
+  });
+
   it('submit 入队即返回，不等 turn 跑完', async () => {
     const h = makeHarness({}, { blockTurn: true });
     h.manager.attach();

@@ -154,9 +154,7 @@ test('older daemons do not expose update controls @smoke', async ({
   });
   await page.goto(`/session/${scenario.sessionId}?language=en`);
   await page.getByRole('button', { name: 'More', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Settings', exact: true }),
-  ).toBeVisible();
+  await expect(page.locator('[data-web-shell-sidebar-more]')).toBeVisible();
   await expect(page.locator('[data-web-shell-update]')).toHaveCount(0);
   expect(requests).toBe(0);
 });

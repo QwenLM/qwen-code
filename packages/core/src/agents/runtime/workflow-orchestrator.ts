@@ -75,6 +75,7 @@ import {
 import { AgentEventEmitter, AgentEventType } from './agent-events.js';
 import type {
   AgentToolCallEvent,
+  AgentToolOutputUpdateEvent,
   AgentToolResultEvent,
 } from './agent-events.js';
 import { resolveBuiltinToolName, ToolNames } from '../../tools/tool-names.js';
@@ -102,7 +103,13 @@ import {
   backgroundFixHolding,
   settleBackgroundFix,
 } from '../../tools/autofix-pr-grants.js';
-import { getCurrentAgentId, runWithAgentContext } from './agent-context.js';
+import {
+  getAgentLaunchPromptId,
+  getCurrentAgentId,
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from './agent-context.js';
+import { getToolApiOwnerPromptId } from '../../telemetry/tool-duration.js';
 import { WorkflowDispatchScheduler } from './workflow-dispatch-scheduler.js';
 import {
   canonicalAgentToolName,
@@ -473,6 +480,7 @@ export type WorkflowAgentDispatch = (
   prompt: string,
   opts: WorkflowAgentOpts,
   dispatchId?: string,
+  reportPendingToolTimeout?: (line: string) => void,
 ) => Promise<WorkflowAgentResult>;
 
 /**
@@ -587,7 +595,12 @@ export function createProductionDispatch(
    */
   parentToolCallId?: string,
 ): WorkflowAgentDispatch {
-  return async (prompt, opts, dispatchId) => {
+  const launchSessionId = config.getSessionId?.();
+  const rootPromptId = launchSessionId
+    ? (getAgentLaunchPromptId(launchSessionId) ??
+      (parentToolCallId ? getToolApiOwnerPromptId(launchSessionId) : undefined))
+    : undefined;
+  return async (prompt, opts, dispatchId, reportPendingToolTimeout) => {
     // An empty or non-string prompt seeds no `user` record, so the
     // transcript would carry no evidence of what the agent was asked —
     // and a stall retry on top would open the file with an orphaned
@@ -668,22 +681,39 @@ export function createProductionDispatch(
             agentIdentity.name,
             emitter,
             attempt,
+            parentToolCallId,
+            rootPromptId,
           );
           finishTranscript = cleanupTranscript;
-          try {
-            return await runSingleDispatch(
-              config,
-              prompt,
-              opts,
-              attemptSignal,
-              emitter,
-              workflowAgentId,
-              agentIdentity,
-              onTokens,
-              subagentBounds,
-              refuseSubagentTools,
+          const onToolOutput = (event: AgentToolOutputUpdateEvent) => {
+            if (!event.pendingTimeout || attemptSignal.aborted) return;
+            const label = sanitizeForErrorMessage(agentIdentity.name);
+            reportPendingToolTimeout?.(
+              `[${label}] ${event.pendingTimeout.message}`,
             );
+          };
+          try {
+            if (reportPendingToolTimeout) {
+              emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
+            }
+            const run = () =>
+              runSingleDispatch(
+                config,
+                prompt,
+                opts,
+                attemptSignal,
+                emitter,
+                workflowAgentId,
+                agentIdentity,
+                onTokens,
+                subagentBounds,
+                refuseSubagentTools,
+              );
+            return await (launchSessionId && rootPromptId
+              ? runWithAgentLaunchPromptId(launchSessionId, rootPromptId, run)
+              : run());
           } finally {
+            emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onToolOutput);
             cleanupTranscript('running');
             cleanupApprovalBridge?.();
           }
@@ -783,6 +813,8 @@ function attachDispatchTranscript(
   emitter: AgentEventEmitter,
   /** 1-based attempt; retries append to the transcript attempt 1 opened. */
   attempt: number,
+  toolUseId: string | undefined,
+  rootPromptId: string | undefined,
 ): (status: AgentMeta['status']) => void {
   const append = attempt > 1;
   try {
@@ -811,6 +843,8 @@ function attachDispatchTranscript(
       description: stripAnsiAndControl(prompt).slice(0, 4_096),
       parentSessionId: options.sessionId,
       parentAgentId: getCurrentAgentId() ?? null,
+      toolUseId,
+      rootPromptId,
       createdAt:
         (append ? readAgentMeta(metaPath)?.createdAt : undefined) ?? now,
       lastUpdatedAt: now,
@@ -2581,7 +2615,16 @@ export class WorkflowOrchestrator {
             if (schemaError !== undefined) {
               throw new Error(schemaError);
             }
-            const result = await this.dispatch(prompt, opts, dispatchId);
+            const result = await this.dispatch(
+              prompt,
+              opts,
+              dispatchId,
+              (line) => {
+                if (executionClosed || signal?.aborted) return;
+                parentSandboxRef.current?.appendLog(line);
+                emitter?.logAppended?.(line, true);
+              },
+            );
             emitCompletion();
             // P6: append the live result to the journal so a later resume
             // serves it from cache. Only JSON-serializable results are

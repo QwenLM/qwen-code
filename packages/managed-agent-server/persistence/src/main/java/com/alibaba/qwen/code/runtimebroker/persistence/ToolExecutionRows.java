@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import java.sql.Connection;
@@ -35,6 +36,30 @@ final class ToolExecutionRows {
                     throw new IllegalStateException("Tool idempotency hash collision");
                 }
                 return mapExecution(result);
+            }
+        }
+    }
+
+    record LockedExecution(ToolExecutionRecord record, String sharedDispatchClass) {
+    }
+
+    static LockedExecution selectByExecutionIdWithClassForUpdate(
+            Connection connection, String executionCallId) throws SQLException {
+        String sql = "SELECT " + EXECUTION_COLUMNS + ", shared_dispatch_class"
+                + " FROM ma_tool_execution WHERE execution_call_id = ? FOR UPDATE";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(10);
+            JdbcRepositorySupport.setIdentity(statement, 1, executionCallId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                if (!executionCallId.equals(result.getString("execution_call_id"))) {
+                    throw new IllegalStateException("Tool execution-call hash collision");
+                }
+                return new LockedExecution(
+                        mapExecution(result),
+                        result.getString("shared_dispatch_class"));
             }
         }
     }
@@ -190,6 +215,7 @@ final class ToolExecutionRows {
             throw new IllegalArgumentException(
                     "candidate must be a new prepared execution");
         }
+        BrokerValues.requireExecutionIdempotencyKey(candidate.getIdempotencyKey());
     }
 
     static void requireReplacement(ToolExecutionRecord expected,

@@ -3,9 +3,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ModelsConfig } from '@qwen-code/qwen-code-core';
-import { loadSettings } from '../config/settings.js';
+import {
+  getQwenOAuthConfig,
+  QWEN_SUBSCRIPTION_BASE_URL,
+} from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { loadSettings, SettingScope } from '../config/settings.js';
 import {
   getModelConfigurationKey,
+  isImageModelConfiguration,
+  listImageModelConfigurations,
+  buildImageModelSettingsWrites,
   findModelConfiguration,
   findModelConfigurationForDeletion,
   listModelConfigurations,
@@ -489,5 +496,174 @@ describe('persisted model configuration', () => {
       }),
     ).toThrow('closed');
     expect(read()).toEqual(before);
+  });
+});
+
+describe('subscription image configuration', () => {
+  const image = {
+    id: 'qwen-image-3.0',
+    baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    subscriptionScenes: ['image'] as const,
+    imageOnly: true,
+    supportsImageGeneration: true,
+  };
+  function catalog(ids = ['qwen-image-3.0']) {
+    fs.writeFileSync(
+      path.join(temp, 'subscription_credentials.json'),
+      JSON.stringify({
+        ...getQwenOAuthConfig(),
+        revision: 'test-account',
+        tokens: {
+          access_token: 'test-token',
+          refresh_token: 'test-refresh',
+          token_type: 'Bearer',
+          scope: 'model:invoke',
+          expires_in: 3600,
+          expiresAt: Date.now() + 3600000,
+        },
+        scenes: {
+          image: ids.map((id) => ({
+            id,
+            display_name: 'Qwen Image',
+            input_modalities: ['text'],
+          })),
+        },
+      }),
+    );
+  }
+  it('requires an explicit account route for keyless image models', () => {
+    const model = { ...image, subscriptionScenes: ['image' as const] };
+    expect(isImageModelConfiguration(model, 'qwen-subscription')).toBe(true);
+    expect(isImageModelConfiguration(model, 'openai')).toBe(false);
+    expect(
+      isImageModelConfiguration(
+        { ...model, baseUrl: 'https://third-party.example/v1' },
+        'qwen-subscription',
+      ),
+    ).toBe(false);
+  });
+  it('saves a user subscription image independently of the primary workspace provider', () => {
+    catalog();
+    fs.mkdirSync(path.join(temp, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(temp, '.qwen/settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          'qwen-subscription': [
+            { id: 'primary-chat', baseUrl: QWEN_SUBSCRIPTION_BASE_URL },
+          ],
+        },
+      }),
+    );
+    const loaded = load();
+    const writes = buildImageModelSettingsWrites(
+      loaded,
+      SettingScope.User,
+      'qwen-subscription:qwen-image-3.0',
+    );
+    loaded.setValues(writes);
+    expect(read().modelProviders['qwen-subscription']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-image-3.0' }),
+      ]),
+    );
+    expect(
+      loaded.workspace.settings.modelProviders?.['qwen-subscription']?.[0]?.id,
+    ).toBe('primary-chat');
+  });
+  it('discovers a subscription image without saving the catalog as configured models', () => {
+    catalog();
+    expect(
+      listImageModelConfigurations(load()).map((m) => m.imageModel),
+    ).toEqual([
+      'qwen-subscription:qwen-image-3.0',
+      'openai:image-01\0https://images.example/v1',
+    ]);
+    expect(read().modelProviders['qwen-subscription']).toBeUndefined();
+  });
+  it('persists the selected definition and selector together and restores them after cache removal', () => {
+    catalog();
+    const loaded = load();
+    const writes = buildImageModelSettingsWrites(
+      loaded,
+      SettingScope.User,
+      'qwen-subscription:qwen-image-3.0',
+    );
+    loaded.setValues(writes);
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
+    expect(read().modelProviders['qwen-subscription'][0]).toMatchObject({
+      id: 'qwen-image-3.0',
+      subscriptionScenes: ['image'],
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    });
+    const credentials = JSON.parse(
+      fs.readFileSync(path.join(temp, 'subscription_credentials.json'), 'utf8'),
+    );
+    delete credentials.scenes;
+    fs.writeFileSync(
+      path.join(temp, 'subscription_credentials.json'),
+      JSON.stringify(credentials),
+    );
+    expect(listImageModelConfigurations(load())[0].imageModel).toBe(
+      'qwen-subscription:qwen-image-3.0',
+    );
+    expect(read().modelProviders.openai).toEqual(
+      expect.arrayContaining([expect.objectContaining({ envKey: 'ONE' })]),
+    );
+  });
+  it('honors an empty refreshed catalog and preserves the saved selection', () => {
+    catalog();
+    load().setValues(
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    );
+    catalog([]);
+    expect(
+      listImageModelConfigurations(load()).every(
+        (m) => m.authType !== 'qwen-subscription',
+      ),
+    ).toBe(true);
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
+    expect(() =>
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    ).toThrow();
+  });
+  it('keeps API-key selection and disable writes unchanged', () => {
+    for (const value of ['', 'openai:image-01\0https://images.example/v1']) {
+      expect(
+        buildImageModelSettingsWrites(load(), SettingScope.User, value),
+      ).toEqual([{ scope: SettingScope.User, key: 'imageModel', value }]);
+    }
+  });
+  it('does not offer or reselect a logged-out account route', () => {
+    catalog();
+    load().setValues(
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    );
+    fs.unlinkSync(path.join(temp, 'subscription_credentials.json'));
+    expect(
+      listImageModelConfigurations(load()).every(
+        (m) => m.authType !== 'qwen-subscription',
+      ),
+    ).toBe(true);
+    expect(() =>
+      buildImageModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        'qwen-subscription:qwen-image-3.0',
+      ),
+    ).toThrow('/auth');
+    expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
   });
 });

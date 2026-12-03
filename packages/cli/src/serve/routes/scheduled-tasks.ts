@@ -63,6 +63,12 @@ import {
   type CronTaskRun,
 } from '@qwen-code/qwen-code-core';
 import {
+  cronTaskDeliveryFields,
+  getCronTaskDeliveries,
+  isValidCronTaskDeliveries,
+  MAX_SCHEDULED_TASK_DELIVERIES,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
   SessionNotFoundError,
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -72,11 +78,6 @@ import type {
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
-import {
-  parseChannelDelivery,
-  type PublicChannelDelivery,
-} from '../../runtime/channel-delivery.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
   WorkspaceRegistry,
@@ -220,6 +221,7 @@ export interface ExistingSessionScheduledTaskCreateInput {
   groupId?: string;
   name?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
   /** Shell command run at each fire outside the model (a scheduled-task gate). */
   gate?: string;
 }
@@ -455,7 +457,7 @@ export async function createScheduledTaskWithExistingSession(
       ...(input.sessionMode === 'per_run' && input.groupId !== undefined
         ? { groupId: input.groupId }
         : {}),
-      ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+      ...cronTaskDeliveryFields(getCronTaskDeliveries(input)),
       ...(input.name !== undefined ? { name: input.name } : {}),
     },
     gate,
@@ -835,6 +837,7 @@ interface ScheduledTaskView {
   groupId: string | null;
   runs: CronTaskRun[];
   delivery?: CronTaskDelivery;
+  deliveries: CronTaskDelivery[];
   /** The gate command, or null for an ungated task. */
   gate: string | null;
   /** Summary of the gate's recent runs; null until the gate first ran. */
@@ -887,11 +890,55 @@ function toView(task: DurableCronTask): ScheduledTaskView {
     // Absent runs (tool-created / never-fired) normalizes to [] so the client
     // never special-cases undefined.
     runs: Array.isArray(task.runs) ? task.runs : [],
+    deliveries: getCronTaskDeliveries(task),
     ...(task.delivery !== undefined ? { delivery: task.delivery } : {}),
     gate:
       typeof task.gate === 'string' && task.gate.length > 0 ? task.gate : null,
     gateStatus: task.gateStatus ?? null,
   };
+}
+
+function parseScheduledTaskDeliveries(
+  body: Record<string, unknown>,
+  mode: 'create' | 'update',
+):
+  | { value?: CronTaskDelivery[]; error?: never }
+  | { error: string; value?: never } {
+  if ('deliveries' in body) {
+    if ('delivery' in body) {
+      return { error: 'Specify either delivery or deliveries.' };
+    }
+    if (!isValidCronTaskDeliveries(body['deliveries'])) {
+      return {
+        error: `deliveries must be an array of at most ${MAX_SCHEDULED_TASK_DELIVERIES} valid Channel destinations, with one per Channel instance.`,
+      };
+    }
+    return { value: body['deliveries'] };
+  }
+  if (!('delivery' in body)) return {};
+  if (body['delivery'] === null && mode === 'update') return { value: [] };
+  const single = [body['delivery']];
+  if (!isValidCronTaskDeliveries(single)) {
+    return { error: 'Invalid channel delivery.' };
+  }
+  return { value: single };
+}
+
+export function registerScheduledTaskDelivery(
+  store: ChannelDeliveryAuthorizationStore | undefined,
+  workspaceCwd: string,
+  task: DurableCronTask,
+): void {
+  if (!store || !task.sessionId) return;
+  const deliveries = getCronTaskDeliveries(task);
+  if (deliveries.length === 0) return;
+  store.registerScheduledTask(workspaceCwd, {
+    sessionId: task.sessionId,
+    taskId: task.id,
+    targets: deliveries.map((delivery) => delivery.target),
+    recurring: task.recurring,
+    lastFiredAt: task.lastFiredAt ?? undefined,
+  });
 }
 
 // Same validation cron_create runs: parseCron rejects malformed syntax,
@@ -1229,17 +1276,16 @@ function registerScheduledTaskCrudRoutes(
         parsedSessionId.kind === 'valid'
           ? parsedSessionId.sessionId
           : undefined;
-      let delivery: PublicChannelDelivery | undefined;
-      if (body['delivery'] !== undefined) {
-        try {
-          delivery = parseChannelDelivery(body['delivery']);
-        } catch (err) {
-          if (!isChannelDeliveryError(err)) throw err;
-          res.status(400).json({ error: err.message, code: err.code });
-          return;
-        }
+      const parsedDeliveries = parseScheduledTaskDeliveries(body, 'create');
+      if (parsedDeliveries.error) {
+        res.status(400).json({
+          error: parsedDeliveries.error,
+          code: 'channel_delivery_invalid',
+        });
+        return;
       }
-      if (sessionMode === 'per_run' && delivery !== undefined) {
+      const deliveries = parsedDeliveries.value ?? [];
+      if (sessionMode === 'per_run' && deliveries.length > 0) {
         res.status(400).json({
           error: 'Per-run sessions do not support channel delivery',
           code: 'session_mode_delivery_unsupported',
@@ -1294,7 +1340,7 @@ function registerScheduledTaskCrudRoutes(
               sessionMode,
               ...(typeof modelServiceId === 'string' ? { modelServiceId } : {}),
               ...(typeof groupId === 'string' ? { groupId } : {}),
-              ...(delivery !== undefined ? { delivery } : {}),
+              deliveries,
               ...(nameResult.value !== undefined
                 ? { name: nameResult.value }
                 : {}),
@@ -1302,15 +1348,11 @@ function registerScheduledTaskCrudRoutes(
             },
             { source: 'rest' },
           );
-          if (task.delivery && task.sessionId) {
-            channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-              sessionId: task.sessionId,
-              taskId: task.id,
-              target: task.delivery.target,
-              recurring: task.recurring,
-              lastFiredAt: task.lastFiredAt ?? undefined,
-            });
-          }
+          registerScheduledTaskDelivery(
+            channelDeliveryAuthorizations,
+            workspaceCwd,
+            task,
+          );
           res.status(201).json(toView(task));
         } catch (error) {
           if (error instanceof ExistingSessionScheduledTaskCreateError) {
@@ -1415,7 +1457,7 @@ function registerScheduledTaskCrudRoutes(
           sessionMode,
           ...(typeof modelServiceId === 'string' ? { modelServiceId } : {}),
           ...(typeof groupId === 'string' ? { groupId } : {}),
-          ...(delivery !== undefined ? { delivery } : {}),
+          ...cronTaskDeliveryFields(deliveries),
           ...(boundSessionId !== undefined
             ? {
                 sessionId: boundSessionId,
@@ -1510,15 +1552,11 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
-      if (task.delivery && task.sessionId) {
-        channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-          sessionId: task.sessionId,
-          taskId: task.id,
-          target: task.delivery.target,
-          recurring: task.recurring,
-          lastFiredAt: task.lastFiredAt ?? undefined,
-        });
-      }
+      registerScheduledTaskDelivery(
+        channelDeliveryAuthorizations,
+        workspaceCwd,
+        task,
+      );
       res.status(201).json(toView(task));
     }),
   );
@@ -1545,7 +1583,6 @@ function registerScheduledTaskCrudRoutes(
       // would mean holding the lock to reject a bad request.
       const patch: Partial<DurableCronTask> = {};
       let clearName = false;
-      let clearDelivery = false;
       let clearModelServiceId = false;
       let clearGroupId = false;
       let clearGate = false;
@@ -1673,19 +1710,15 @@ function registerScheduledTaskCrudRoutes(
           patch.groupId = value;
         }
       }
-      if ('delivery' in body) {
-        if (body['delivery'] === null) {
-          clearDelivery = true;
-        } else {
-          try {
-            patch.delivery = parseChannelDelivery(body['delivery']);
-          } catch (err) {
-            if (!isChannelDeliveryError(err)) throw err;
-            res.status(400).json({ error: err.message, code: err.code });
-            return;
-          }
-        }
+      const parsedDeliveries = parseScheduledTaskDeliveries(body, 'update');
+      if (parsedDeliveries.error) {
+        res.status(400).json({
+          error: parsedDeliveries.error,
+          code: 'channel_delivery_invalid',
+        });
+        return;
       }
+      const deliveries = parsedDeliveries.value;
       if ('gate' in body) {
         if (body['gate'] === null || body['gate'] === '') {
           clearGate = true;
@@ -1704,7 +1737,7 @@ function registerScheduledTaskCrudRoutes(
       if (
         Object.keys(patch).length === 0 &&
         !clearName &&
-        !clearDelivery &&
+        deliveries === undefined &&
         !clearModelServiceId &&
         !clearGroupId &&
         !clearGate
@@ -1723,6 +1756,7 @@ function registerScheduledTaskCrudRoutes(
       let blockedLegacy = false;
       let blockedGateOneShot = false;
       let blockedSessionModeDelivery = false;
+      let blockedLegacyDeliveryWrite = false;
       let blockedSessionModeUnavailable = false;
       let blockedSessionModeUnbound = false;
       let blockedGroupNotFound = false;
@@ -1806,14 +1840,25 @@ function registerScheduledTaskCrudRoutes(
               // `name: null/""` clears the field rather than storing an empty name,
               // so toView reports it as unnamed and isValidTask never sees a "".
               if (clearName) delete next.name;
-              if (clearDelivery) delete next.delivery;
+              if (deliveries !== undefined) {
+                if ('delivery' in body && current.deliveries) {
+                  blockedLegacyDeliveryWrite = true;
+                  return tasks;
+                }
+                delete next.delivery;
+                delete next.deliveries;
+                Object.assign(next, cronTaskDeliveryFields(deliveries));
+              }
               if (clearModelServiceId) delete next.modelServiceId;
               if (clearGroupId) delete next.groupId;
               if (next.sessionMode !== 'per_run') {
                 delete next.modelServiceId;
                 delete next.groupId;
               }
-              if (next.sessionMode === 'per_run' && next.delivery) {
+              if (
+                next.sessionMode === 'per_run' &&
+                getCronTaskDeliveries(next).length > 0
+              ) {
                 blockedSessionModeDelivery = true;
                 return tasks;
               }
@@ -1982,6 +2027,14 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (blockedLegacyDeliveryWrite) {
+        res.status(409).json({
+          error:
+            'This task has multiple Channel destinations. Use deliveries to update them.',
+          code: 'scheduled_task_multi_delivery_required',
+        });
+        return;
+      }
       if (blockedSessionModeDelivery) {
         res.status(409).json({
           error: 'Per-run sessions do not support channel delivery',
@@ -2029,16 +2082,12 @@ function registerScheduledTaskCrudRoutes(
           // non-critical — the schedule change already persisted
         }
       }
-      if (updated.delivery && updated.sessionId) {
-        channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-          sessionId: updated.sessionId,
-          taskId: updated.id,
-          target: updated.delivery.target,
-          recurring: updated.recurring,
-          lastFiredAt: updated.lastFiredAt ?? undefined,
-        });
-      }
-      if (clearDelivery && updated.sessionId) {
+      registerScheduledTaskDelivery(
+        channelDeliveryAuthorizations,
+        workspaceCwd,
+        updated,
+      );
+      if (deliveries?.length === 0 && updated.sessionId) {
         channelDeliveryAuthorizations?.revokeScheduledTask(
           workspaceCwd,
           updated.sessionId,

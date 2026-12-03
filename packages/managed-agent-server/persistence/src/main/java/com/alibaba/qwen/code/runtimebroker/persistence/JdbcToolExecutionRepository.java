@@ -30,6 +30,7 @@ import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.requireCandidate;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.requireReplacement;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByExecutionId;
+import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByExecutionIdWithClassForUpdate;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByIdempotencyKey;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.updateExecution;
 
@@ -135,8 +136,6 @@ public final class JdbcToolExecutionRepository
     @Override
     public ToolExecutionRecord findOrCreate(ToolExecutionRecord candidate) {
         requireCandidate(candidate);
-        BrokerValues.requireIdempotencyKey(candidate.getIdempotencyKey(),
-                "idempotencyKey");
         ToolExecutionRecord existing = findByIdempotencyKey(
                 candidate.getIdempotencyKey());
         if (existing != null) {
@@ -196,13 +195,10 @@ public final class JdbcToolExecutionRepository
     public ToolExecutionRecord findByIdempotencyKey(String idempotencyKey) {
         String key;
         try {
-            key = BrokerValues.requireIdempotencyKey(idempotencyKey,
-                    "idempotencyKey");
+            key = BrokerValues.requireExecutionIdempotencyKey(idempotencyKey);
         } catch (IllegalArgumentException malformed) {
             // A malformed key can never equal a stored well-formed key; treat
-            // the read-only lookup as a miss. The write path (findOrCreate)
-            // re-validates the key at entry, so a forbidden key is refused
-            // there rather than written unvalidated.
+            // the read-only lookup as a miss. Both admission paths check the candidate before insertion.
             return null;
         }
         return JdbcRepositorySupport.read(dataSource,
@@ -333,33 +329,31 @@ public final class JdbcToolExecutionRepository
                             return null;
                         }
                     }
-                    ToolExecutionRecord current = selectByExecutionId(connection, id, true);
-                    if (current == null
-                            || current.isTerminal()
-                            || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
-                        return null;
-                    }
+                    ToolExecutionRecord current;
                     String storedClass = null;
                     if (payload != null) {
-                        try (var classification = connection.prepareStatement(
-                                "SELECT shared_dispatch_class"
-                                        + " FROM ma_tool_execution"
-                                        + " WHERE execution_call_id = ? FOR UPDATE")) {
-                            JdbcRepositorySupport.setIdentity(
-                                    classification, 1, id);
-                            try (var row = classification.executeQuery()) {
-                                if (!row.next()) {
-                                    throw new IllegalStateException(
-                                            "Tool execution disappeared");
-                                }
-                                storedClass = row.getString(1);
-                                if (storedClass != null
-                                        && (!"READ".equals(storedClass)
-                                                || !payload.readOnly())) {
-                                    throw new IllegalStateException(
-                                            "Tool execution classification changed");
-                                }
-                            }
+                        var locked = selectByExecutionIdWithClassForUpdate(connection, id);
+                        if (locked == null) {
+                            return null;
+                        }
+                        current = locked.record();
+                        if (current.isTerminal()
+                                || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            return null;
+                        }
+                        storedClass = locked.sharedDispatchClass();
+                        if (storedClass != null
+                                && (!"READ".equals(storedClass)
+                                        || !payload.readOnly())) {
+                            throw new IllegalStateException(
+                                    "Tool execution classification changed");
+                        }
+                    } else {
+                        current = selectByExecutionId(connection, id, true);
+                        if (current == null
+                                || current.isTerminal()
+                                || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            return null;
                         }
                     }
                     Instant now = JdbcRepositorySupport.databaseNowPrecise(connection);

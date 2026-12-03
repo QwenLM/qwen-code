@@ -362,9 +362,9 @@ export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'
 export SPRING_DATASOURCE_USERNAME='qwen'
 export SPRING_DATASOURCE_PASSWORD='replace-me'
 export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4170'
 export QWEN_MANAGED_AGENT_HARNESS_TOKEN='replace-me'
 export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='sha256:replace-with-64-hex-characters'
+export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='replace-with-a-private-random-key'
 export QWEN_MANAGED_AGENT_WORKSPACE_ID='local-dev-workspace'
 
 mvn -pl server -am -DskipTests install
@@ -747,6 +747,58 @@ stops new such suspensions; heads already stamped are still delivered when due.
 See the [English design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.md)
 and [Chinese design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.zh-CN.md).
 
+### Pull-only Harness scheduling
+
+When `qwen.managed-agent.harness.enabled=true`, Java configures no Push
+members or direct Harness URL: every Hosted Harness reaches the control plane
+over `/internal/managed-harness-work/v1/poll`. Startup requires the Session
+Store, its `binding-key`, and the shared Harness token and `sha256:`
+capability digest. Each Harness sets `QWEN_HOSTED_HARNESS_INSTANCE_ID` and
+`QWEN_MANAGED_HARNESS_WORK_URL` to the server's internal origin.
+
+The feature contract comes from the first poller whose capabilities
+negotiate; a later poller with a different contract receives no claims. Until
+a poller has reached an instance, its `harnessContract` health contributor
+reports down, so include it in the readiness group, for example
+`management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
+
+Every Session without a live pull holder records claim demand and waits for a
+claim. A Turn that has not been submitted fails with
+`hosted_harness_capacity_unavailable` once its wait exceeds
+`qwen.managed-agent.harness.claim-deadline` (120 seconds by default), counted
+from the later of its acceptance and the Session's demand. Lifecycle
+operations, side queries, client-files registration, MCP management,
+extensions, automations, and channels all route over claims and the holder
+channel.
+
+Package preparation, inspection and preview need object storage
+(`qwen.managed-agent.object-storage.enabled`); without it they are reported
+unsupported. Java stages the input in the tool publication bucket under
+`extension-preparation/`, and any Harness that advertises
+`managed-package-preparation-link/1` with a free preparation slot takes the
+job through its poll, reading the input and writing the archive through
+signed links, so a custom `ToolPublicationObjectStore` must implement
+`presign`. Each Harness needs direct egress to that bucket's endpoint, without
+an HTTP proxy. Java deletes both objects when the call ends; add an expiry
+lifecycle rule on `extension-preparation/`, for example one day, for what a
+crash leaves. A job that no such poller receives within the claim deadline
+fails with `package_preparation_unavailable`. See the
+[English design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.md)
+and [Chinese design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.zh-CN.md).
+
+Two Micrometer gauges report the demand waiting for a claim, so a deployment
+can scale on it: `managed.harness.claim.demand` counts active Sessions with
+recorded demand and no live claim reservation, and
+`managed.harness.claim.oldest_age` is the age of the oldest such demand in
+database time, 0 when there is none. One database-wide query serves both and is
+cached for 5 seconds, so every Java instance reports the same values; aggregate
+them across instances with `max`, not `sum` (`sum` multiplies the signal by the
+replica count). They need Micrometer, which the actuator brings. The default web
+exposure (`health,info`) does not publish them; expose them through a management
+endpoint that is not public. See the
+[English design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md)
+and [Chinese design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
+
 ## Managed automation (H6)
 
 The control plane runs the H6 automation runtime for `persistent`
@@ -818,38 +870,28 @@ Harness `401` means a launcher restarted without restarting Spring —
 re-source the new `spring.env` and restart Spring.
 
 To wire the pieces by hand instead, keep the ordinary daemon on 4170 (the
-vite proxy's default) and start the private Hosted Harness on a distinct
-port. The profile refuses to start without credentials, so the launch
-reuses the same credential pair the Prerequisites section exports for
-Spring — CLI-side the token travels as `QWEN_SERVER_TOKEN` and the
-capability digest as `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus
-`--no-web`, which the profile requires and no environment variable supplies:
+vite proxy's default) and start the listener-less pull-mode Hosted Harness. The
+profile refuses to start without credentials, so the launch reuses the same
+credential pair the Prerequisites section exports for Spring — CLI-side the
+token travels as `QWEN_SERVER_TOKEN` and the capability digest as
+`QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus `--no-web`, which the profile
+requires and no environment variable supplies:
 
 ```bash
 QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
-qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web
+QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \
+QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
+qwen serve --profile hosted-harness --no-web
 ```
 
-— and Spring must point at it with the matching base URL. The Hosted
-Harness rejects every attach without a store descriptor; the HTTP Session
-Store follows the Harness, defaults to this server's loopback listener and is
-scoped by the workspace ID exported in Prerequisites, so only the Harness URL
-changes:
-
-```bash
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4171'
-```
-
-It is read once at JVM startup, so if `mvn spring-boot:run` is already up
-on the 4170 value exported in Prerequisites, restart it with the override in
-place.
-
-The ordinary daemon treats `--port` as a request and moves to the next free
-port on a collision, and 4171 is exactly where a daemon displaced from 4170
-lands. The Hosted Harness profile never moves: it fails to start when its
-port is taken, naming the port. Start the Harness first, or confirm the
-daemon's bound port in its startup line.
+The Harness polls Spring's internal work route on `http://127.0.0.1:8080`
+without binding any local HTTP port (`--port` and `--hostname` are rejected when
+`QWEN_MANAGED_HARNESS_WORK_URL` is set), so Spring needs no Harness base URL
+and the Harness cannot collide with the ordinary daemon's port. The Hosted
+Harness rejects every attach without a store descriptor; the HTTP Session Store
+follows the Harness, defaults to this server's loopback listener, uses the
+binding key, and is scoped by the workspace ID exported in Prerequisites.
 
 With both up, run from the repository root:
 
@@ -2193,17 +2235,21 @@ Broker and Workspace ownership. Cross-host takeover, physical-ownership
 handoff between hosts, real providers, and mixed-version clusters also need
 their own acceptance.
 
-The `--big-output` long-answer mode is also Workspace-bound:
+The Linux Hosted failover job runs the Workspace-bound `--big-output`
+long-answer scenario:
 
 ```bash
 npm run test:e2e:managed-big-output
 ```
 
 It streams a long answer, verifies the complete public text and stored record,
-deletes the original Harness and Runtime homes, and checks the complete answer
-in a cold replacement's model context. A short answer remains inline. This
-mode executes no tools and does not test Runtime takeover, so it keeps
-`durable-local-process` disabled and does not require Linux.
+deletes the original Harness home, and checks the complete answer in a cold
+replacement's model context. A short answer remains inline, and the scenario
+executes no tools. The worker survives the Broker crash with its Runtime home
+intact, so the replacement Broker can adopt it through its durable registration
+before admitting the second text-only Turn; durable local-process is supported
+on Linux and macOS, and the Hosted job runs the arm on Linux. Teardown stops the
+original process group.
 
 A zero-delay run checks the real-model path as shown above; a controlled
 cold-start delay additionally tests serial preparation before model output:
@@ -2225,10 +2271,13 @@ The real-model check extracts only the selected model provider, its referenced
 environment credential, the selected model, and the authentication policy
 from the supplied settings file into a private temporary Qwen home. It does
 not copy hooks, MCP servers, extensions, tools, permissions, or other provider
-credentials. The runner removes that file, the MySQL data directory,
-workspaces, and child processes on exit. Override the source with
-`--settings /path/to/settings.json`; credentials are never printed by the
-runner.
+credentials. The runner never prints credentials. Override the source with
+`--settings /path/to/settings.json`.
+The runner stops its child processes and removes its temporary directory by
+default. Set `QWEN_MANAGED_E2E_KEEP_TMP=1` to keep the directory on setup
+failure, run failure, or interruption. The runner removes the Harness settings
+copy before printing the retained path to stderr. Successful runs always remove
+the directory.
 
 ### W1c offline Workspace migration
 

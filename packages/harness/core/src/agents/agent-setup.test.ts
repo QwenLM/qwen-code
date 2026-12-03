@@ -79,7 +79,7 @@ function createRegistryTestContext(excludeTools: string[]) {
     excludeTools,
   });
   vi.spyOn(config, 'isAutoMemoryEnabled').mockReturnValue(false);
-  vi.spyOn(config, 'getMcpClientManager').mockReturnValue(undefined);
+  vi.spyOn(config, 'getSessionMcpManager').mockReturnValue(undefined);
 
   const parentToolRegistry = new ToolRegistry(config, true);
   vi.spyOn(config, 'getToolRegistry').mockReturnValue(parentToolRegistry);

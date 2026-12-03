@@ -7,7 +7,6 @@
 import type { SessionContextReason } from '../attachments/models/session-context-attachment.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import type { Config } from '../config/config.js';
-import type { TaskRunStatsAccumulator } from '../core/task-run-stats.js';
 import type { AgentLifecycleState } from '../core/agent-lifecycle-state.js';
 import type { CacheSafeQuerySnapshot } from '../core/cache-safe-query-snapshot.js';
 import type { CompressionRequestModel } from '../core/compact-request-resolver.js';
@@ -37,7 +36,10 @@ import type { Model } from '../provider/model/model.js';
 import type { ModelSelection } from '../provider/model/modelSelection.js';
 import type { ModelStreamTool } from '../provider/modelStreamRequest.js';
 import type { BusinessInfo } from '../qoder/business-info.js';
-import type { TaskTrigger } from '../core/task-trigger.js';
+import type { TaskTrigger } from '../input/prompt-event.js';
+import type { createCompressionTelemetryContext } from '../compression-v2/compaction-observation.js';
+import type { TaskTelemetryAccumulator } from '../core/task-telemetry-accumulator.js';
+import type { QueryStatistics } from '../core/query-statistics.js';
 import type { ToolExecutionSummary } from '../tool-executor/index.js';
 import type { QueryLifecycle, ToolUseContext } from '../tools/tool-types.js';
 import type { LlmFailureKind, LlmOutcome, RequestReason } from './events.js';
@@ -61,12 +63,17 @@ export interface QueryInput {
   readonly promptText: string;
   readonly startTime: number;
   readonly turn: QueryTurn;
-  readonly taskRunStats: TaskRunStatsAccumulator;
+  readonly taskTelemetry: TaskTelemetryAccumulator;
+  readonly queryStatistics: QueryStatistics;
   readonly queryEndState: QueryEndNotificationState;
+  readonly compressionTelemetry: ReturnType<
+    typeof createCompressionTelemetryContext
+  >;
+
   readonly toolAgentContext: AgentLoopContext;
   readonly selectInput: ModelPolicySelectContext;
   readonly startupMemoryPrefix: readonly Message[];
-  /** Binds session, request set, business and request context for handler work. */
+  /** Binds session, request set, business and trace context for handler work. */
   readonly runInContext: <T>(fn: () => T) => T;
 }
 
@@ -225,6 +232,8 @@ export interface ConversationFlow {
   failure?: { error: unknown };
   finishing: boolean;
   businessFinishStarted: boolean;
+  loopIterationReported: boolean;
+
   settled?: SettledRound;
   afterTools?: ToolContinuation;
 }

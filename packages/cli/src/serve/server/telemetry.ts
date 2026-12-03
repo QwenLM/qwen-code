@@ -111,6 +111,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/move',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/move',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/branch',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/branch',
@@ -846,6 +852,13 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
   }
+  if (
+    req.method === 'GET' &&
+    (path === '/autofix-pr/watches' ||
+      /^\/workspaces\/[^/]+\/autofix-pr\/watches$/.test(path))
+  ) {
+    return { route: 'GET /workspaces/:workspace/autofix-pr/watches' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
@@ -1063,7 +1076,11 @@ export function daemonTelemetryMiddleware(
   // routes (those `resolveDaemonTelemetryRoute` matches) are counted, matching
   // the OTel counter's scope, so the "requests" line reflects daemon API
   // traffic rather than static-asset or unrouted noise.
-  recordRequest?: (durationMs: number, statusCode: number) => void,
+  recordRequest?: (
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+  ) => void,
 ): (req: Request, res: Response, next: NextFunction) => void {
   const workspaceHashByCwd = new Map<string, string>();
   // The rejected-traceparent breadcrumb is rate-limited per middleware
@@ -1218,11 +1235,16 @@ export function daemonTelemetryMiddleware(
             }
             recordDaemonHttpResponse(span, res.statusCode);
             const durationMs = Date.now() - startMs;
-            const successfulSse =
+            // Exclude only genuinely long-lived subscription SSE streams by
+            // normalized route label (NOT by `text/event-stream` content-type,
+            // which would silently drop bounded request-scoped GET SSE routes
+            // such as `GET /workspaces/:workspace/artifact-library` from the
+            // request chart and slow-route hotspots).
+            const successfulLongLivedSse =
               route.route === 'GET /session/:id/events' &&
               res.statusCode === 200 &&
               res.headersSent;
-            if (!successfulSse) {
+            if (!successfulLongLivedSse) {
               recordDaemonHttpRequest(
                 durationMs,
                 route.route,
@@ -1230,16 +1252,14 @@ export function daemonTelemetryMiddleware(
                 deferredRuntime?.path,
               );
             }
-            // Exclude the dashboard's own status poll from the metrics-ring
-            // request rate/latency, or the Requests chart shows a baseline of
-            // ≥1/window with no external traffic (the dashboard counting itself)
-            // — misleading an operator investigating load. OTel still counts it.
+            // Exclude the dashboard's own status poll and long-lived session
+            // event subscriptions from the metrics-ring request rate/latency.
             if (
-              !successfulSse &&
+              !successfulLongLivedSse &&
               route.route !== 'GET /daemon/status' &&
               route.route !== 'POST /session/:id/heartbeat'
             ) {
-              recordRequest?.(durationMs, res.statusCode);
+              recordRequest?.(durationMs, res.statusCode, route.route);
             }
             resolve();
           };

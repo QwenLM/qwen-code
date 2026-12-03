@@ -60,7 +60,7 @@ function normalizeResponsesOrigin(baseUrl: string): string {
 }
 
 /**
- * Custom Provider 的长期运行配置，包含凭证，不得写入日志。
+ * Custom Provider 的长期运行配置，包含凭证，不得写入日志或遥测。
  * 端点是静态配置：resolve 仅按协议补默认版本，无解析链。
  */
 export class CustomProviderConfig

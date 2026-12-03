@@ -10,10 +10,8 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,19 +31,16 @@ public class HarnessEventIngest {
     private final AgentStateStore store;
     private final ManagedSessionStore sessionStore;
     private final HarnessEventProjector projector;
-    private final Clock clock;
     private final Duration leaseDuration;
     private final Duration renewInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
 
     public HarnessEventIngest(AgentStateStore store, ManagedSessionStore sessionStore,
-            HarnessEventProjector projector, @Qualifier("managedAgentClock") Clock clock,
-            ManagedAgentSettings properties) {
+            HarnessEventProjector projector, ManagedAgentSettings properties) {
         this.store = store;
         this.sessionStore = sessionStore;
         this.projector = projector;
-        this.clock = clock;
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
@@ -140,7 +135,7 @@ public class HarnessEventIngest {
                     "The Turn's admission at this event epoch is not recorded.", null);
         }
         if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < clock.millis()) {
+                || turn.dispatchLeaseUntil() < store.databaseNow()) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }

@@ -7,12 +7,13 @@
  */
 
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../i18n';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
@@ -21,25 +22,54 @@ import { SessionPrBadge, openableSessionPrs } from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
 
+const openerState = vi.hoisted(() => ({
+  // Default mirrors a non-desktop shell: the hook declines and the browser
+  // handles the anchor natively.
+  handle: false,
+  callOnOpened: false,
+}));
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const mountedRoots: Root[] = [];
+
+function mountRoot(): { container: HTMLElement; root: Root } {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  return { container, root };
+}
 
 function renderBadge(
   prs: DaemonSessionPrInfo[],
   compact = false,
   autofixCtx?: AutofixPrContextValue,
+  sessionId?: string,
 ): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { container, root } = mountRoot();
   act(() => {
     root.render(
       <I18nProvider language="en">
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} />
+            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} />
+          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
         )}
       </I18nProvider>,
     );
@@ -84,6 +114,7 @@ function makeAutofixCtx(
     reload: vi.fn().mockResolvedValue(undefined),
     canStartInWorkspace: () => true,
     startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
     openWatch: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -98,7 +129,13 @@ const pr = (
 });
 
 afterEach(() => {
+  act(() => {
+    while (mountedRoots.length > 0) {
+      mountedRoots.pop()?.unmount();
+    }
+  });
   document.body.replaceChildren();
+  resetPrAttentionAckForTests();
 });
 
 describe('SessionPrBadge', () => {
@@ -271,9 +308,328 @@ describe('SessionPrBadge', () => {
       mixedBadge.querySelector('a')?.getAttribute('aria-label'),
     ).not.toContain('Watching');
   });
-});
 
-describe('openableSessionPrs', () => {
+  it('shows conflict, CI failure, review decision, new comment, and remote update signals and acknowledges on click', () => {
+    const { container, root } = mountRoot();
+    const renderWith = (entry: DaemonSessionPrInfo) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId="session-1" />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    const baseline: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'review_required',
+      },
+    };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    try {
+      renderWith(baseline);
+      expect(
+        container.querySelector('[data-web-shell-pr-attention]'),
+      ).toBeNull();
+      expect(container.querySelector('a')?.getAttribute('title')).toContain(
+        'Review required',
+      );
+
+      const active: DaemonSessionPrInfo = {
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'conflicting',
+          checks: 'failing',
+          failingChecks: ['CI / unit', 'CI / lint'],
+          reviewDecision: 'changes_requested',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-12-01T10:02:00Z',
+            author: 'octocat',
+          },
+        },
+      };
+      renderWith(active);
+      const anchor = container.querySelector('a')!;
+      expect(
+        container.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toBe('2');
+      expect(
+        container.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="remote"]'),
+      ).not.toBeNull();
+      expect(anchor.getAttribute('aria-label')).toContain('Merge conflict');
+      expect(anchor.getAttribute('aria-label')).toContain('CI failing (2)');
+      expect(anchor.getAttribute('aria-label')).toContain('Changes requested');
+      expect(anchor.getAttribute('aria-label')).toContain(
+        'New comment by @octocat · 5 min ago',
+      );
+      expect(anchor.getAttribute('aria-label')).toContain(
+        'Remote head bbbbbbb',
+      );
+      expect(anchor.getAttribute('title')).toContain('CI / unit, CI / lint');
+      expect(anchor.getAttribute('title')).toContain(
+        'New comment by @octocat · 5 min ago',
+      );
+      expect(anchor.getAttribute('title')).toContain('Synced 2 min ago');
+      expect(anchor.getAttribute('title')).not.toContain(
+        '2026-12-01T10:05:00Z',
+      );
+
+      act(() => {
+        anchor.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+      expect(container.querySelector('[data-pr-signal="remote"]')).toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:10:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      });
+      expect(
+        container.querySelector('[data-pr-signal="approved"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="conflict"]')).toBeNull();
+
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:07:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'failing',
+          failingChecks: ['c1', 'c2', 'c3', 'c4', 'c5'],
+          failingChecksTotal: 8,
+        },
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toBe('8');
+      expect(container.querySelector('a')?.getAttribute('title')).toContain(
+        '+3 more',
+      );
+      expect(container.querySelector('a')?.getAttribute('title')).toContain(
+        'Comments unavailable',
+      );
+
+      // When commentsObservedAt is older than observedAt, show its last-synced timestamp.
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:15:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      expect(container.querySelector('a')?.getAttribute('title')).toContain(
+        'Comments synced',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['merged', 'closed'] as const)(
+    'suppresses attention signals for %s PRs (R1-10)',
+    (terminalState) => {
+      const badge = renderBadge(
+        [
+          {
+            ...pr(17417, terminalState),
+            activity: {
+              observedAt: '2026-12-01T10:00:00Z',
+              commentsObservedAt: '2026-12-01T10:00:00Z',
+              mergeable: 'conflicting',
+              checks: 'failing',
+              reviewDecision: 'approved',
+            },
+          },
+        ],
+        false,
+        undefined,
+        'session-1',
+      );
+      expect(badge.querySelector('[data-web-shell-pr-attention]')).toBeNull();
+    },
+  );
+  it('acknowledges on middle-click but not on a right-button auxclick', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const withComment = (id: string): DaemonSessionPrInfo => ({
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id,
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    });
+    const render = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    const aux = (button: number) =>
+      act(() => {
+        container.querySelector('a')!.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button,
+          }),
+        );
+      });
+    try {
+      // Middle-click ("open link in new tab") never fires a click event, so it
+      // must acknowledge on its own.
+      render('session-mid', base);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(1);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+
+      // Contrastive arm: a right-button auxclick acknowledges nothing.
+      render('session-right', base);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(2);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('clears the signal only after the desktop opener actually opened the PR', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const active: DaemonSessionPrInfo = {
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id: 'PRRC_open',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const renderEntry = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    // Baseline first: a comment already present at first sight is absorbed.
+    const render = (sessionId: string) => renderEntry(sessionId, active);
+    const baseline = (sessionId: string) => renderEntry(sessionId, base);
+    const click = () =>
+      act(() => {
+        container
+          .querySelector('a')!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+    try {
+      // Desktop opener takes over but the open FAILS (no onOpened callback):
+      // the attention signal must survive so the user can retry.
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      baseline('session-open-fail');
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      click();
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      baseline('session-open-ok');
+      render('session-open-ok');
+      click();
+      render('session-open-ok');
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+    }
+  });
+
   it('keeps only openable bindings, in binding order', () => {
     // Bound later but numbered lower, so a sort by number cannot pass.
     const first = pr(9517, 'merged');

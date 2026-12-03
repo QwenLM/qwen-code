@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -50,7 +51,10 @@ public class JdbcManagedUserMessageStore
         this.agents = agents;
     }
 
-    @Transactional
+    // Each queue transaction locks its Session row first, which orders it against the Session's other queue
+    // transactions. REPEATABLE READ would also take gap locks on key ranges shared with the tenant's other
+    // Sessions, where their concurrent inserts deadlock (#18793).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot queryMessages(String tenant, String actor, String session) {
         agents.authorizeUserMessages(tenant, actor, session);
         if (!agents.supportsUserMessageQueue()) {
@@ -61,7 +65,7 @@ public class JdbcManagedUserMessageStore
         return snapshot(tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot command(String tenant, String actor, String session, String key, Command command) {
         agents.authorizeUserMessageActor(tenant, actor, session);
         if (key == null || key.isBlank()) {
@@ -72,7 +76,7 @@ public class JdbcManagedUserMessageStore
         } catch (IllegalArgumentException invalid) {
             throw refusal("invalid_request", "A bounded Idempotency-Key is required.");
         }
-        lockSession(tenant, session);
+        String status = lockSession(tenant, session);
         if (command == null || command.action() == null) {
             throw refusal("invalid_request", "A queue action is required.");
         }
@@ -89,7 +93,7 @@ public class JdbcManagedUserMessageStore
             return decode(replay.getFirst().getValue(), Snapshot.class);
         }
         agents.authorizeUserMessages(tenant, actor, session);
-        lock(tenant, session);
+        requireActiveAndEnsureQueue(tenant, session, status);
         if (!agents.supportsUserMessageQueue()) {
             throw conflict("unsupported_feature");
         }
@@ -162,7 +166,7 @@ public class JdbcManagedUserMessageStore
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
         lock(tenant, session);
         reconcile(tenant, session);
@@ -216,7 +220,7 @@ public class JdbcManagedUserMessageStore
                 + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void startNext(String tenant, String session, QueuedTurnSubmitter submitter) {
         if (!agents.supportsUserMessageQueue()) {
             return;
@@ -264,8 +268,8 @@ public class JdbcManagedUserMessageStore
         bumpQueueRevision(tenant, session);
     }
 
-    @Transactional
-    public synchronized void retireClosed() {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void retireClosed() {
         if (retirementCursor == 0) {
             Long roundEnd = jdbc.queryForObject("SELECT MAX(id) FROM ma_user_message_queue", Long.class);
             retirementRoundEnd = roundEnd == null ? 0 : roundEnd;
@@ -333,7 +337,11 @@ public class JdbcManagedUserMessageStore
     }
 
     private void lock(String tenant, String session) {
-        if (!"ACTIVE".equals(lockSession(tenant, session))) {
+        requireActiveAndEnsureQueue(tenant, session, lockSession(tenant, session));
+    }
+
+    private void requireActiveAndEnsureQueue(String tenant, String session, String status) {
+        if (!"ACTIVE".equals(status)) {
             throw conflict("session_not_active");
         }
         if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",

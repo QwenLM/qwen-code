@@ -123,8 +123,25 @@ public final class JdbcExternalWorkspaceOwnership {
                 || !registration.mountRoot().equals(binding.getRequest().getScope().getCanonicalCwd())) {
             throw unavailable();
         }
-        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed).toWire());
+        Map<String, Object> extensions = null;
+        if (com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(binding.getRequest().getScope().getCapabilityDigest())) {
+            if (!(handle.getValue().get("managedExtensions") instanceof Map<?, ?> config)
+                    || !(config.get("cacheDirectory") instanceof String directory)) {
+                throw unavailable();
+            }
+            extensions = com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.configuration(
+                    binding.getRequest().getScope().getCapabilityDigest(), directory, null);
+            if (!extensions.equals(config)) {
+                throw unavailable();
+            }
+        }
+        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed, extensions).toWire());
         boot.remove("token");
+        // Match the provisioner's canonical ordering for the nested execution contract.
+        if (extensions != null) {
+            boot.put("managedExtensions", new TreeMap<>(extensions));
+        }
         boot.put("storage", new TreeMap<>(registration.bootStorage(seed)));
         Map<String, Object> identityFields = new TreeMap<>();
         identityFields.put("version", 1);
@@ -134,9 +151,13 @@ public final class JdbcExternalWorkspaceOwnership {
         identityFields.put("boot", boot);
         String identity = DigestUtils.sha256Hex(
                 JsonCodec.encode(identityFields));
-        if (!handle.getValue().equals(Map.of("providerId", registration.providerId(),
+        Map<String, Object> expected = new TreeMap<>(Map.of("providerId", registration.providerId(),
                 "provisionRequestId", seed.getProvisionRequestId(), "identity", identity,
-                "provider", Map.of("requestId", seed.getProvisionRequestId())))) {
+                "provider", Map.of("requestId", seed.getProvisionRequestId())));
+        if (extensions != null) {
+            expected.put("managedExtensions", extensions);
+        }
+        if (!handle.getValue().equals(expected)) {
             throw unavailable();
         }
     }
@@ -199,8 +220,12 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !harness.equals(row.getString("session_id")) || row.getObject("deleted_at") != null
                         || !"qwen-code".equals(row.getString("agent_id")) || row.getObject("agent_definition_digest") != null
                         || row.getObject("parent_session_id") != null
-                        || !com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                        || !(com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
                                 .isExternal(row.getString("tool_profile"))
+                                || com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                                        .isPublicShell(row.getString("tool_profile"))
+                                        && com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                                .equals(scope.getCapabilityDigest()))
                         || !WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("workspace_config_ref"))
                         || !WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("workspace_policy_ref"))
                         || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(row.getString("context_config_ref"))
@@ -284,12 +309,25 @@ public final class JdbcExternalWorkspaceOwnership {
         if (!owner.empty() && !owner.matches(binding, session)) {
             throw busy();
         }
-        requireSoleMember(connection, owner, binding, session);
+        requireSoleMember(connection, owner, binding, session.getRuntimeSessionId());
         return owner.matches(binding, session) && member;
     }
 
-    private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
+    public static void assertOriginalAcknowledgement(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        boolean isMember = member(connection, binding, session, owner.registration().ownerKey(), false);
+        if (!hasHolder(connection, owner, binding)) {
+            throw unavailable();
+        }
+        if (isMember && !owner.matches(binding, session)) {
+            throw busy();
+        }
+        // Earlier turns can acknowledge results on the same worker after the holder has moved to a later turn.
+        requireSoleMember(connection, owner, binding, owner.sessionId());
+    }
+
+    private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
+            String runtimeSessionId) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
@@ -299,8 +337,7 @@ public final class JdbcExternalWorkspaceOwnership {
                             || binding.getGeneration() != row.getLong("runtime_generation")
                             || !HarnessOwnership.sharesRuntimeSessions(
                                             binding.getRequest())
-                                    && !session.getRuntimeSessionId().equals(
-                                            row.getString("runtime_session_id"))) {
+                                    && !Objects.equals(runtimeSessionId, row.getString("runtime_session_id"))) {
                         throw busy();
                     }
                 }
@@ -310,8 +347,21 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void claim(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        held(connection, owner, binding, session, true);
-        if (owner.empty()) {
+        boolean transfer = !owner.empty()
+                && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                && binding.getBindingId().equals(owner.bindingId())
+                && Long.valueOf(binding.getGeneration()).equals(owner.generation())
+                && !owner.matches(binding, session)
+                && !hasMembers(connection, owner);
+        if (transfer) {
+            if (!hasHolder(connection, owner, binding)) {
+                throw unavailable();
+            }
+            member(connection, binding, session, owner.registration().ownerKey(), true);
+        } else {
+            held(connection, owner, binding, session, true);
+        }
+        if (owner.empty() || transfer) {
             try (var statement = connection.prepareStatement("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?,"
                     + " runtime_generation = ?, runtime_session_id = ? WHERE physical_id = ?")) {
                 JdbcRepositorySupport.setIdentity(statement, 1, holderKey(binding, session));

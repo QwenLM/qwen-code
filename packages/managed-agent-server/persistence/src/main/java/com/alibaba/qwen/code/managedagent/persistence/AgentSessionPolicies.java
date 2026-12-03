@@ -640,7 +640,7 @@ final class AgentSessionPolicies {
             throw new ManagedAgentException(400, "unsupported_approval_mode",
                     "The approval mode is unavailable for this tool profile");
         }
-        var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
+        var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenantId, sessionId);
         Map<String, List<String>> rules = requestedRules == null ? storeRows.readPermissionRules((String) currentPolicy.get("permission_rules_json"))
                 : harnessRules.nonEmptyPermissionRules(harnessRules.permissionRules(requestedRules));
@@ -698,6 +698,9 @@ final class AgentSessionPolicies {
 
     void requireExternalTurnAllowed(String tenantId, String actorId, String sessionId,
             SessionRecord session, List<Map<String, Object>> input) {
+        if (ExternalWorkspaceSessionPolicies.admitsExtensionTurn(workspaces, sessionQueries, actorId, session)) {
+            return;
+        }
         if (!WorkspaceToolProfiles.isExternal(session.toolProfile())
                 || !ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(workspaces,
                         session.workspace(), session.toolProfile())
