@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
@@ -19,6 +20,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -70,6 +72,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +82,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -182,6 +186,16 @@ class HostedPublicWorkspaceIT {
     private final CountDownLatch acquireReleased = new CountDownLatch(1);
     // P5.6: the first request for heldAcquireOf that B's poll received.
     private final AtomicReference<JsonNode> deliveredDuringLoad = new AtomicReference<>();
+    // A rolling upgrade: three Harnesses claim, and an upgraded one advertises one more lifecycle profile.
+    private boolean rolling;
+    // While set, old Harnesses poll only the primary and upgraded ones only the replica.
+    private volatile boolean rollingSplit;
+    private volatile Set<String> rollingFull = Set.of();
+    private final Set<String> rollingUpgraded = ConcurrentHashMap.newKeySet();
+    private final Map<String, RollingHarness> rollingHarnesses = new ConcurrentHashMap<>();
+    // Per instance, its polls so far and those the relay has not yet answered that may take a claim.
+    private final Map<String, AtomicInteger> rollingPolls = new ConcurrentHashMap<>();
+    private final Map<String, AtomicInteger> rollingOpen = new ConcurrentHashMap<>();
     private final AtomicInteger successorPolls = new AtomicInteger();
     // B's polls the relay has received and not yet answered, counted before the block is read.
     private final AtomicInteger successorPollsInFlight = new AtomicInteger();
@@ -924,15 +938,8 @@ class HostedPublicWorkspaceIT {
 
     /** Boots both replicas in pull-only mode: B alternates polls across both replicas. */
     private void bootPullOnly() throws Exception {
-        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
-        poolSuccessorPort = reservePort();
-        pullQuestion = true;
         alternateSuccessorPolls = true;
-        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
-        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
-        durableClose = true;
-        boot();
-        register("workspace-0", "storage-0");
+        bootPollers();
         int replicaPort = pullReplica.getWebServer().getPort();
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
             assertThat(modelFailure.get()).isNull();
@@ -945,10 +952,131 @@ class HostedPublicWorkspaceIT {
         });
     }
 
+    private void bootPollers() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
+        boot();
+        register("workspace-0", "storage-0");
+    }
+
     private List<String> terminalEvents(String session, String turn) {
         return jdbc.queryForList("SELECT event_type FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
                 + " AND turn_id = ? AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')",
                 String.class, tenant, session, turn);
+    }
+
+    /**
+     * #18982: three Harnesses roll one by one to a version with one more capability while both Java replicas keep
+     * running. The primary establishes the older contract in SQL, and the replica loads it from SQL before admitting
+     * the first upgraded poller. First Turns complete before, during and after the mixed window, and the Session of a
+     * draining old Harness moves to an upgraded one. -Dqwen.cli.previous-entry runs the old Harnesses from an earlier
+     * build of the CLI.
+     */
+    @Test
+    @Timeout(300)
+    void aRollingHarnessUpgradeKeepsClaimsAvailableOnBothReplicasOnMySql() throws Exception {
+        rolling = true;
+        rollingSplit = true;
+        // Each Harness that the rollout stops breaks off the exchanges it has open.
+        successorStopped = true;
+        bootPollers();
+        startHarness(cliEntry(), reservePort(), port, "pool-c");
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var primary = spring.getBean(HarnessConnector.class);
+        var replica = pullReplica.getBean(HarnessConnector.class);
+        Set<String> all = Set.of("pool-a", "pool-b", "pool-c");
+        awaitClaimers(primary, all);
+
+        String held = rollingTurn("before", Set.of("pool-a"));
+        var old = placements.get(tenant, held);
+
+        upgradeHarness("pool-b");
+        awaitClaimers(replica, Set.of("pool-b"));
+        assertThat(primary.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
+        assertThat(replica.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
+        rollingTurn("split", Set.of("pool-b"));
+
+        // Every Harness now polls both replicas: both share the active SQL contract and admit both versions.
+        rollingSplit = false;
+        for (var connector : List.of(primary, replica)) {
+            awaitClaimers(connector, all);
+            assertThat(connector.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
+        }
+
+        rollingFull = Set.of("pool-c");
+        upgradeHarness("pool-a");
+        assertThat(placements.get(tenant, held).state()).isEqualTo("RELEASED");
+        String next = latencyTurn(held, "G0_ROLLING_NEXT");
+        awaitCompleted(held, next);
+        assertThat(terminalEvents(held, next)).containsExactly("turn.completed");
+        var successor = placements.get(tenant, held);
+        assertThat(successor.epoch()).isGreaterThan(old.epoch());
+        assertThat(successor.bootId()).isIn(rollingHarnesses.get("pool-a").bootId(),
+                rollingHarnesses.get("pool-b").bootId());
+        var late = http.send(latestCommits.get(old.bootId()), HttpResponse.BodyHandlers.ofString());
+        assertThat(late.statusCode()).as(late.body()).isEqualTo(403);
+        assertThat(json.readTree(late.body()).at("/error/code").asText()).isEqualTo("writer_credential_invalid");
+
+        rollingTurn("last-old", Set.of("pool-c"));
+        upgradeHarness("pool-c");
+        for (var connector : List.of(primary, replica)) {
+            awaitClaimers(connector, all);
+        }
+        rollingTurn("after", all);
+        assertOnlyPolled();
+    }
+
+    /** A new Session's first Turn, which only these Harnesses have a slot for. */
+    private String rollingTurn(String key, Set<String> claimers) throws Exception {
+        Set<String> full = new HashSet<>(rollingHarnesses.keySet());
+        full.removeAll(claimers);
+        rollingFull = Set.copyOf(full);
+        // A poll already waiting in Java could still take the claim, so it ends first.
+        await().atMost(Duration.ofSeconds(30)).until(() -> full.stream().allMatch(this::noOpenPoll));
+        String session = latencySession("rolling-" + key);
+        String turn = latencyTurn(session, "G0_ROLLING_" + key);
+        awaitCompleted(session, turn);
+        assertThat(terminalEvents(session, turn)).containsExactly("turn.completed");
+        var placement = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(placement.instanceId()).isIn(claimers);
+        assertThat(placement.bootId()).isEqualTo(rollingHarnesses.get(placement.instanceId()).bootId());
+        return session;
+    }
+
+    /** Drains one Harness until it holds nothing, stops it, and starts its upgraded replacement. */
+    private void upgradeHarness(String instance) throws Exception {
+        var previous = rollingHarnesses.get(instance);
+        try (var client = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + previous.port()))
+                .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+            client.drainInstance(UUID.randomUUID().toString());
+        }
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        await().atMost(Duration.ofSeconds(60)).until(() -> noOpenPoll(instance)
+                && !placements.hasUnreleasedOwnership(instance, previous.bootId()));
+        previous.process().destroy();
+        assertThat(previous.process().waitFor(30, TimeUnit.SECONDS)).isTrue();
+        rollingUpgraded.add(instance);
+        startHarness(cliEntry(), reservePort(), port, instance);
+    }
+
+    private boolean noOpenPoll(String instance) {
+        var open = rollingOpen.get(instance);
+        return open == null || open.get() == 0;
+    }
+
+    private void awaitClaimers(HarnessConnector connector, Set<String> instances) {
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(instances).allMatch(instance -> connector.acceptsWorkPullClaims(instance,
+                    rollingHarnesses.get(instance).bootId()));
+        });
+    }
+
+    private record RollingHarness(Process process, int port, String bootId) {
     }
 
     /**
@@ -3622,7 +3750,7 @@ class HostedPublicWorkspaceIT {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @EnabledOnOs(OS.LINUX)
-    @Timeout(150)
+    @Timeout(300)
     void durableCloseStopsOriginalWorkersAndRetainsHistoryAndFiles(boolean crash) throws Exception {
         filesLifecycleV2 = true;
         runDurableClose(crash);
@@ -3661,13 +3789,28 @@ class HostedPublicWorkspaceIT {
                 worker.destroyForcibly();
                 worker.onExit().get(5, TimeUnit.SECONDS);
                 if (index == 1) {
-                    jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                            + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
+                    // Re-attesting the killed worker is the deterministic fence that
+                    // leaves this binding LOST before the close; bound the refusal so a
+                    // stalled provisioning chain fails the case instead of hanging it.
+                    var broker = spring.getBean(EmbeddedRuntimeBroker.class);
+                    assertThatThrownBy(() -> broker.warm(session).toCompletableFuture().get(30, TimeUnit.SECONDS))
+                            .isInstanceOf(ExecutionException.class)
+                            .hasCauseInstanceOf(RuntimeBrokerException.class)
+                            .satisfies(error -> assertThat(((RuntimeBrokerException) error.getCause()).getCode())
+                                    .isEqualTo("runtime_provision_failed"));
+                    // The lost generation must still settle a Turn posted to it FAILED on
+                    // the bounded pre-admission retry budget, never leave it non-terminal
+                    // (docs/design/2026-11-20-managed-lost-runtime-turn-settlement.md §4).
                     String failedTurn = request("POST", "/v1/agents/sessions/" + session + "/events",
                             Map.of("type", "agent.session.input.message", "input",
                                     List.of(Map.of("type", "input_text", "text", "G0_AGAIN"))),
                             "after-crash", "actor", 202).path("turn_id").asText();
-                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    // The lost generation settles this Turn on the ordinary bounded
+                    // pre-admission retry budget (5 retries, 1s doubling backoff capped
+                    // at 1m = 31s of backoff plus the attempts and scan ticks), not on
+                    // the Harness load timeout; 180s leaves room over that budget
+                    // (docs/design/2026-11-20-managed-lost-runtime-turn-settlement.md §4).
+                    await().atMost(Duration.ofSeconds(180)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                             "SELECT status FROM ma_turn WHERE session_id = ? AND turn_id = ?",
                             String.class, session, failedTurn)).isEqualTo("FAILED"));
                 }
@@ -3706,8 +3849,6 @@ class HostedPublicWorkspaceIT {
             assertThat(request("POST", route, body, "close", "actor", 202)
                     .path(webShell ? "operationId" : "id").asText()).isEqualTo(operation);
             if (crash) {
-                jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                        + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
                 String nextSession = request("POST", "/v1/agents/sessions",
                         Map.of("agent_id", "qwen-code", "input", List.of(Map.of("type", "input_text", "text", "G0_FILES")),
                                 "workspace", Map.of("workspace_id", "workspace-" + index, "cwd_relative", "child")),
@@ -3813,8 +3954,12 @@ class HostedPublicWorkspaceIT {
                 + " WHERE session_id = ? AND turn_id = ?", String.class,
                 session, turnId);
     }
+    private static Path cliEntry() {
+        return Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
+    }
+
     private List<Path> boot() throws Exception {
-        Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
+        Path cli = cliEntry();
         assertThat(cli).as("Build and bundle the CLI first").isRegularFile();
         node = System.getProperty("node.executable");
         assertThat(node).as("Pass -Dnode.executable with an absolute Node.js 22+ path").isNotBlank();
@@ -4222,6 +4367,11 @@ class HostedPublicWorkspaceIT {
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR' WHERE tenant_id = ?", tenant);
         jdbc.update("UPDATE ma_workspace SET config_ref = 'unsupported' WHERE tenant_id = ?", tenant);
         assertUnavailable(request("POST", "/v1/agents/sessions", denied, "unsupported", "actor", 409));
+        // Restore what the registration left behind: the negative control above
+        // deliberately breaks config_ref, and a later admission in the same fixture
+        // must see the Workspace as `register()` installed it.
+        jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?",
+                WorkspaceExecutionProfile.CONFIG_REF, tenant);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?",
                 Integer.class, tenant)).isEqualTo(2);
         assertThat(modelRequests).hasSize(approvals ? 16 : 30);
@@ -4492,7 +4642,11 @@ class HostedPublicWorkspaceIT {
 
     private void startHarness(Path cli, int harnessPort, int brokerPort, String instanceId) throws Exception {
         boolean successor = "pool-b".equals(instanceId);
-        Path home = Files.createDirectories(temporary.resolve(successor ? "pool-b-home" : "home"));
+        boolean upgraded = rollingUpgraded.contains(String.valueOf(instanceId));
+        String place = rolling ? instanceId + (upgraded ? "-upgraded" : "") : successor ? "pool-b" : null;
+        Path entry = rolling && !upgraded
+                ? Path.of(System.getProperty("qwen.cli.previous-entry", cli.toString())).toAbsolutePath() : cli;
+        Path home = Files.createDirectories(temporary.resolve(place == null ? "home" : place + "-home"));
         Path config = Files.createDirectories(home.resolve(".qwen"));
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         List<Map<String, Object>> models = new ArrayList<>(List.of(Map.of(
@@ -4514,8 +4668,8 @@ class HostedPublicWorkspaceIT {
             models.add(Map.of("id", "g0-selected", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl));
         }
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(settings));
-        Path log = temporary.resolve(successor ? "pool-b.log" : "harness.log");
-        ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
+        Path log = temporary.resolve(place == null ? "harness.log" : place + ".log");
+        ProcessBuilder builder = new ProcessBuilder(node, entry.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
                 Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
@@ -4529,7 +4683,7 @@ class HostedPublicWorkspaceIT {
             }
         }
         environment.putAll(Map.of("HOME", home.toString(), "USERPROFILE", home.toString(), "QWEN_HOME", config.toString(),
-                "QWEN_RUNTIME_DIR", temporary.resolve(successor ? "pool-b-runtime" : "runtime").toString(),
+                "QWEN_RUNTIME_DIR", temporary.resolve(place == null ? "runtime" : place + "-runtime").toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN, "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
         environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", instanceId != null ? instanceId : "harness-1");
@@ -4538,12 +4692,13 @@ class HostedPublicWorkspaceIT {
                 : parkingStore != null ? parkingStore.uri().toString()
                 : "http://127.0.0.1:" + port);
         if (parkedShellOutcome != null || pullQuestion) {
-            environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor ? "60000" : "3000");
+            environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor || rolling ? "60000" : "3000");
         }
         if (shellLifecycleV2) {
             environment.remove("QWEN_HOSTED_LIFECYCLE_V2_PROFILES");
         } else {
-            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", filesLifecycleV2 ? "hosted-workspace-files/1" : "");
+            environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES",
+                    filesLifecycleV2 || upgraded ? "hosted-workspace-files/1" : "");
         }
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
@@ -4555,8 +4710,11 @@ class HostedPublicWorkspaceIT {
         Process process = builder.start();
         if (successor) {
             poolSuccessor = process;
-        } else {
+        } else if (!"pool-c".equals(instanceId)) {
             harness = process;
+        }
+        if (rolling) {
+            rollingHarnesses.put(instanceId, new RollingHarness(process, harnessPort, null));
         }
         await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> {
             if (!process.isAlive()) {
@@ -4566,6 +4724,13 @@ class HostedPublicWorkspaceIT {
                     .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
                     HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
         });
+        if (rolling) {
+            try (var client = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + harnessPort))
+                    .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
+                rollingHarnesses.put(instanceId,
+                        new RollingHarness(process, harnessPort, client.capabilities().getBootId()));
+            }
+        }
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
@@ -4998,7 +5163,54 @@ class HostedPublicWorkspaceIT {
         }
     }
 
+    /** Forwards a poll to the replicas in turn, or while split to the one that this version polls. */
+    private void relayRollingPoll(HttpExchange exchange) {
+        AtomicInteger open = null;
+        try (exchange) {
+            var poll = (ObjectNode) json.readTree(exchange.getRequestBody());
+            String instance = poll.path("instanceId").asText();
+            // Counted before the full set is read, so a poll this set does not restrict is always seen open.
+            open = rollingOpen.computeIfAbsent(instance, key -> new AtomicInteger());
+            open.incrementAndGet();
+            if (rollingFull.contains(instance)) {
+                poll.put("freeSlots", 0);
+            }
+            if (poll.path("freeSlots").asInt() == 0) {
+                open.decrementAndGet();
+                open = null;
+            }
+            // Short enough that an open poll soon ends when the test changes who may claim.
+            poll.put("waitMillis", 2_000);
+            int replicaPort = pullReplica.getWebServer().getPort();
+            int turn = rollingPolls.computeIfAbsent(instance, key -> new AtomicInteger()).getAndIncrement();
+            boolean toReplica = rollingSplit ? rollingUpgraded.contains(instance) : turn % 2 == 0;
+            var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                            + (toReplica ? replicaPort : port) + WORK_POLL))
+                    .timeout(Duration.ofSeconds(25))
+                    .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(poll))).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(reply.statusCode()).as(new String(reply.body(), StandardCharsets.UTF_8)).isEqualTo(200);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, reply.body().length);
+            exchange.getResponseBody().write(reply.body());
+        } catch (IOException stopped) {
+            // A Harness that the rollout stops breaks off its poll.
+        } catch (Exception | AssertionError failure) {
+            modelFailure.compareAndSet(null, failure);
+        } finally {
+            if (open != null) {
+                open.decrementAndGet();
+            }
+        }
+    }
+
     private void relayWorkPoll(HttpExchange exchange) {
+        if (rolling) {
+            relayRollingPoll(exchange);
+            return;
+        }
         boolean counted = false;
         try (exchange) {
             var poll = (ObjectNode) json.readTree(exchange.getRequestBody());
@@ -5345,6 +5557,13 @@ class HostedPublicWorkspaceIT {
                         poolSuccessor.descendants().forEach(ProcessHandle::destroyForcibly);
                         poolSuccessor.destroyForcibly();
                         assertThat(poolSuccessor.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                    }
+                },
+                () -> {
+                    for (var each : rollingHarnesses.values()) {
+                        each.process().descendants().forEach(ProcessHandle::destroyForcibly);
+                        each.process().destroyForcibly();
+                        assertThat(each.process().waitFor(10, TimeUnit.SECONDS)).isTrue();
                     }
                 },
                 () -> { if (shellProbe != null) {
