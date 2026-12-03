@@ -934,13 +934,31 @@ describe('TUI product evidence', () => {
     expect(workflow.jobs.noflicker.name).toBe('OpenTUI no-flicker gate');
   });
 
-  it('watches shared build inputs and retains all package dependencies', () => {
+  it('watches shared build inputs, retains CLI package dependencies, and excludes unrelated packages and unit tests', () => {
     // Exact set, not arrayContaining: a floor still passes when a later PR
     // drops a trigger, and the three entries it hides are load-bearing —
     // esbuild.config.js drives the bundle step, package.json drives the
     // --cli-only filter, tui-parity.yml is this workflow's own self-trigger.
     expect([...workflow.on.pull_request.paths].sort()).toEqual(
       [
+        '!**/*.md',
+        '!integration-tests/managed-loop/**',
+        '!packages/**/__snapshots__/**',
+        '!packages/**/__tests__/**',
+        '!packages/**/src/**/*.spec.*',
+        '!packages/**/src/**/*.test.*',
+        '!packages/chrome-extension/**',
+        '!packages/cua-driver/**',
+        '!packages/desktop/**',
+        '!packages/live-host/**',
+        '!packages/managed-agent-server/**',
+        '!packages/mobile-mcp/**',
+        '!packages/mobile-shell/**',
+        '!packages/sdk-java/**',
+        '!packages/sdk-python/**',
+        '!packages/vscode-ide-companion/**',
+        '!packages/web-shell/**',
+        '!scripts/tests/**',
         '.github/actions/**',
         '.github/scripts/**',
         '.github/workflows/tui-parity.yml',
@@ -958,9 +976,6 @@ describe('TUI product evidence', () => {
         'tsconfig.json',
       ].sort(),
     );
-    expect(
-      workflow.on.pull_request.paths.some((path) => path.startsWith('!')),
-    ).toBe(false);
   });
 
   it('budgets cold setup and all three serial product acceptance legs', () => {
