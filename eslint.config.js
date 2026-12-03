@@ -10,6 +10,7 @@ import reactPlugin from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import importPlugin from 'eslint-plugin-import';
+import oxlint from 'eslint-plugin-oxlint';
 import vitest from '@vitest/eslint-plugin';
 import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
@@ -52,6 +53,36 @@ const extraneousDependencyOptions = {
   peerDependencies: true,
 };
 
+const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
+  `${import.meta.dirname}/.oxlintrc.json`,
+);
+const oxlintDelegatedRules = new Set(
+  oxlintConfigs.flatMap((config) =>
+    Object.entries(config.rules ?? {})
+      .filter(([, value]) => value === 'off' || value === 0)
+      .map(([rule]) => rule),
+  ),
+);
+const UNUSED_DISABLE_DIRECTIVE_RE =
+  /^Unused eslint-disable directive \(no problems were reported from (.+)\)\.$/;
+
+function isDelegatedUnusedDisableDirective(message) {
+  if (message.ruleId !== null) return false;
+  const match = UNUSED_DISABLE_DIRECTIVE_RE.exec(message.message);
+  if (!match) return false;
+  const rules = [...match[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return (
+    rules.length > 0 && rules.every((rule) => oxlintDelegatedRules.has(rule))
+  );
+}
+
+const filterDelegatedUnusedDisablesProcessor = {
+  preprocess: (text) => [text],
+  postprocess: ([messages]) =>
+    messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
+  supportsAutofix: true,
+};
+
 export default tseslint.config(
   {
     // Global ignores
@@ -81,9 +112,12 @@ export default tseslint.config(
       'packages/core/src/skills/bundled/browser-use/runtime/**',
       'packages/desktop/src-tauri/target/**',
       'packages/managed-agent-server/**/target/**',
+      'packages/sdk-java/**/target/**',
       'packages/live-host/**', // standalone Electron app with its own Node test conventions
       'packages/cua-driver/**', // vendored trycua/cua driver (Rust + scripts); not qwen-code TS
       'packages/mobile-mcp/**', // vendored mobile-next/mobile-mcp; has own eslint config
+      'packages/harness/**', // synced from the Harness repository by its scripts/sync-to-qwen-code.mjs
+      'scripts/lib/vendor/**', // vendored single-file CommonMark parser for dependency-free CI scripts
     ],
   },
   eslint.configs.recommended,
@@ -98,6 +132,12 @@ export default tseslint.config(
         version: 'detect',
       },
     },
+  },
+  {
+    // Keep unused eslint-disable directive enforcement active for every rule
+    // still owned by ESLint; filter out only unused-directive warnings whose
+    // rules are delegated to Oxlint via `oxlintConfigs`.
+    processor: filterDelegatedUnusedDisablesProcessor,
   },
   {
     // Import specific config
@@ -510,6 +550,11 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The same CSI fixtures cold-archived under sdk-java keep the node globals.
+      'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
+      // Cold-archived Kubernetes deployment scripts and their tests (#17427).
+      'packages/sdk-java/managed-kubernetes-archive/scripts/**/*.js',
+      'packages/sdk-java/managed-kubernetes-archive/scripts/**/*.mjs',
       // web-templates' export-html template build scripts also run with `node`.
       'packages/*/src/export-html/*.mjs',
       // Verification reproducer scripts under docs/ also run with `node`.
@@ -698,4 +743,7 @@ export default tseslint.config(
       'react/react-in-jsx-scope': 'off',
     },
   },
+  // Disable rules already enforced by Oxlint (must stay last so every block
+  // above yields its delegated rules while keeping plugin definitions loaded).
+  ...oxlintConfigs,
 );

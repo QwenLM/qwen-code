@@ -36,12 +36,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantLock;
 
 /** Private local-disk authority; its records never contain worker credentials. */
 final class LocalRuntimeStore {
     private static final int RECORD_LIMIT = 64 * 1024;
-    private static final Map<Path, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    private static final Set<Path> IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private final Path directory;
     private final UserPrincipal owner;
     private final HostIdentity identity;
@@ -228,8 +227,7 @@ final class LocalRuntimeStore {
             RuntimeResourceHandle known, boolean create, Operation<T> operation) {
         String key = digest(seed.getProvisionRequestId().getBytes(StandardCharsets.UTF_8));
         Path lockPath = directory.resolve(key + ".lock");
-        ReentrantLock local = LOCKS.computeIfAbsent(lockPath, ignored -> new ReentrantLock());
-        if (!local.tryLock()) {
+        if (!IN_FLIGHT.add(lockPath)) {
             throw busy();
         }
         try {
@@ -280,13 +278,13 @@ final class LocalRuntimeStore {
             throw new RuntimeBrokerException(409, "runtime_broker_recovery_blocked",
                     "Local Runtime identity cannot be verified.", false, error);
         } finally {
-            local.unlock();
+            IN_FLIGHT.remove(lockPath);
         }
     }
 
     boolean rebooted(Registration registration) {
-        return !"macos".equals(identity.pidNamespace())
-                && !"macos".equals(registration.handle().getValue().get("pidNamespace"))
+        return "macos".equals(identity.pidNamespace())
+                        == "macos".equals(registration.handle().getValue().get("pidNamespace"))
                 && identity.hostId().equals(registration.handle().getValue().get("hostId"))
                 && !identity.bootId().equals(registration.handle().getValue().get("bootId"));
     }

@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
+import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import jakarta.annotation.PostConstruct;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -28,7 +31,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,7 +43,7 @@ import java.util.regex.Pattern;
 @Setter
 public class ManagedAgentProperties
         implements EnvironmentAware,
-                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings {
+                ManagedAgentSettings {
     private static final Logger LOG = LoggerFactory.getLogger(
             ManagedAgentProperties.class);
 
@@ -52,7 +54,8 @@ public class ManagedAgentProperties
     @Getter(AccessLevel.NONE)
     private static final Set<String> STRICT_HARNESS_KEYS = Set.of("QWEN_SERVER_TOKEN",
             "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", "QWEN_MANAGED_RUNTIME_BROKER_URL",
-            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN");
+            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN", "QWEN_HOSTED_HARNESS_INSTANCE_ID",
+            "QWEN_MANAGED_HARNESS_WORK_URL");
     // `-` stays last, where it is literal inside the character class.
     private static final String CREDENTIAL_PUNCTUATION = "._:/+=-";
     private static final Pattern PLAIN_CREDENTIAL =
@@ -60,6 +63,8 @@ public class ManagedAgentProperties
     // A URL may also bracket an IPv6 literal; both readers take `[` and `]`
     // literally in a value.
     private static final String BROKER_URL_KEY = "QWEN_MANAGED_RUNTIME_BROKER_URL";
+    @Getter(AccessLevel.NONE)
+    private static final Set<String> URL_HARNESS_KEYS = Set.of(BROKER_URL_KEY, "QWEN_MANAGED_HARNESS_WORK_URL");
     private static final Pattern PLAIN_URL =
             Pattern.compile("[A-Za-z0-9\\[\\]" + CREDENTIAL_PUNCTUATION + "]*");
 
@@ -69,6 +74,7 @@ public class ManagedAgentProperties
     private final Memory memory = new Memory();
     private final ToolPublication toolPublication = new ToolPublication();
     private final SessionResources sessionResources = new SessionResources();
+    private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
     private final Extensions extensions = new Extensions();
@@ -118,10 +124,19 @@ public class ManagedAgentProperties
     }
 
     public boolean admitsPublicChildAgents() {
+        // D5′: public children ride the parent's Workspace on a session-scoped
+        // worker, so the durable local-process arm and the SSH arm (the same
+        // capability expression sshFiles uses) both admit them. CSI resident
+        // stays excluded structurally: these provisioner arms never match a
+        // resident Workspace, and isPublicShell refuses its files-only
+        // profile — there is no resident admission gate.
         return harness.isWorkspaceChildAgentsEnabled() && harness.isWorkspaceShellEnabled()
-                && runtimeBroker.isDurableLocalProcess()
-                && com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
-                && "session".equals(runtimeBroker.getBoundSessionIsolationClass());
+                && "session".equals(runtimeBroker.getBoundSessionIsolationClass())
+                && (runtimeBroker.isDurableLocalProcess()
+                        && RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
+                || RuntimeProviderKinds.SSH_PROCESS.equals(runtimeBroker.getProvisioner())
+                        && !runtimeBroker.getSsh().getNodes().isEmpty()
+                        && "session".equals(runtimeBroker.getIsolationClass()));
     }
 
     public void setModelCatalog(List<ModelOption> modelCatalog) {
@@ -131,7 +146,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class ModelOption
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .ModelOption {
         private String modelId;
         private String label;
@@ -266,7 +281,7 @@ public class ManagedAgentProperties
             }
             // Both readers take these characters literally anywhere in a
             // value; a shell gives others, such as `;`, `&` or `~`, meaning.
-            boolean url = BROKER_URL_KEY.equals(key);
+            boolean url = URL_HARNESS_KEYS.contains(key);
             if (strict && !(url ? PLAIN_URL : PLAIN_CREDENTIAL).matcher(value).matches()) {
                 throw unsupportedCredentialLine(file, index, "a character other than letters, digits"
                         + (url ? ", `[`, `]`" : "") + " and `" + CREDENTIAL_PUNCTUATION + "` in " + key);
@@ -308,8 +323,7 @@ public class ManagedAgentProperties
         if (StringUtils.isNotBlank(runtimeBroker.getWorkspaceId())) {
             sessionStore.setWorkspaceId(runtimeBroker.getWorkspaceId());
         } else if (StringUtils.isNotBlank(runtimeBroker.getWorkspaceCwd())
-                && (com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(provisioner)
-                        || "kubernetes".equals(provisioner))) {
+                && RuntimeProviderKinds.LOCAL_PROCESS.equals(provisioner)) {
             sessionStore.setWorkspaceId(EmbeddedRuntimeBroker.workspaceId(runtimeBroker));
         }
     }
@@ -354,10 +368,12 @@ public class ManagedAgentProperties
                 : environment.getProperty("server.port", Integer.class, 8080);
         String address = internal ? internalServer.getAddress()
                 : environment.getProperty("server.address", "");
-        // The internal listener is always plaintext; a TLS public listener
-        // needs a URL whose certificate the Harness accepts.
-        if (port <= 0 || !internal
-                && Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null))) {
+        // A TLS listener refuses plaintext; its URL must name a host the
+        // certificate covers.
+        boolean tls = internal
+                ? internalServer.isTlsEnabled()
+                : Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null));
+        if (port <= 0 || tls) {
             return "";
         }
         return switch (address) {
@@ -372,6 +388,12 @@ public class ManagedAgentProperties
         applySessionStoreDefaults();
         applyClientFilesDefaults();
         applyHarnessCredentialsFile();
+        if (environment != null
+                && environment.getProperty("qwen.managed-agent.action-parking.enabled", Boolean.class, false)
+                && !environment.getProperty("qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false)) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.action-parking.enabled requires qwen.managed-agent.wake-dispatch.enabled");
+        }
         // The sweep runs first, so a bare milliseconds-style override
         // warns with the unit hint before the range check below fails the
         // boot, and the refusal message itself names the convention.
@@ -381,31 +403,18 @@ public class ManagedAgentProperties
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
         runtimeBroker.getRetention().validate();
+        runtimeBroker.getMcpParking().validate();
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
                     + " a suffix-less number binds as seconds, so write 300s rather than 300000");
         }
         String mode = harness.getApprovalMode();
-        boolean sshFiles = com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.SSH_PROCESS
+        boolean sshFiles = RuntimeProviderKinds.SSH_PROCESS
                 .equals(runtimeBroker.getProvisioner())
                 && !runtimeBroker.getSsh().getNodes().isEmpty()
                 && "session".equals(runtimeBroker.getIsolationClass())
                 && "session".equals(runtimeBroker.getBoundSessionIsolationClass());
-        boolean residentFiles = "kubernetes-workspace".equals(runtimeBroker.getProvisioner())
-                && "workspace".equals(runtimeBroker.getIsolationClass())
-                && !runtimeBroker.getResidentWorkspaces().isEmpty() && runtimeBroker.getWorkspaceMounts().isEmpty()
-                && runtimeBroker.getSsh().getNodes().isEmpty()
-                && !runtimeBroker.isTrustedLocalRebootRecovery() && !runtimeBroker.isVerifiedWorkspaceRecoveryEnabled()
-                && !runtimeBroker.isChildWorkspacesEnabled() && !harness.isWorkspaceShellEnabled()
-                && !runtimeBroker.getResidentKubernetesApiUrl().isBlank()
-                && !runtimeBroker.getResidentKubernetesTokenFile().isBlank() && !runtimeBroker.getResidentKubernetesCaFile().isBlank();
-        if (!runtimeBroker.getResidentWorkspaces().isEmpty()) {
-            new com.alibaba.qwen.code.managedagent.persistence.ResidentWorkspaces(runtimeBroker.getResidentWorkspaces());
-            if (!residentFiles || !harness.isWorkspaceFilesEnabled()) {
-                throw new IllegalStateException("Resident Workspaces require exclusive CSI/files configuration");
-            }
-        }
         if (harness.isWorkspaceShellEnabled()
                 && (!harness.isWorkspaceFilesEnabled()
                         || mode == null
@@ -413,12 +422,24 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Hosted Workspace Shell requires Workspace files"
                     + " and default or auto-edit approval mode");
         }
+        // External foreground Shell (#15512 slice C) is its own switch on top
+        // of external files: it never enables the local Shell surface, and it
+        // cannot run under yolo because every command must reach approval.
+        if (harness.isExternalWorkspaceShellEnabled()
+                && (!isExternalWorkspaceFilesConfigured()
+                        || !toolPublication.isEnabled()
+                        || mode == null
+                        || !Set.of("default", "auto-edit").contains(mode.toLowerCase(Locale.ROOT)))) {
+            throw new IllegalStateException("External Workspace Shell requires configured"
+                    + " external-workspace files, tool publication, and default or auto-edit"
+                    + " approval mode");
+        }
         if (harness.isWorkspaceFilesEnabled()
                 && (!harness.isEnabled()
                         || !sessionStore.isEnabled()
                         || !runtimeBroker.isEnabled()
-                        || !residentFiles && !sshFiles && !isExternalWorkspaceFilesConfigured()
-                        && (!com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
+                        || !sshFiles && !isExternalWorkspaceFilesConfigured()
+                        && (!RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                         || !WorkspaceExecutionProfile.admitsIsolationClass(runtimeBroker.getIsolationClass())
                         || (runtimeBroker.getWorkspaceMounts().isEmpty()
                                 && runtimeBroker.getWorkspaceCreationRoot().isBlank()
@@ -438,19 +459,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Bound-Session isolation must be session or workspace");
         }
         if ("workspace".equals(boundSessionIsolation)
-                && (!com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
+                && !ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
+                && (!RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                         || !runtimeBroker.isDurableLocalProcess()
                         || runtimeBroker.isChildWorkspacesEnabled())) {
-            throw new IllegalStateException("Workspace-isolated bound Sessions require a durable"
-                    + " local-process Broker and cannot combine with child Workspaces");
-        }
-        // Under Session isolation, which SSH-bound Sessions always use, a
-        // create warm would start one worker per unused Session and
-        // disqualify its never-initialized close receipt.
-        if (runtimeBroker.isSessionCreateWarm() && (!"workspace".equals(boundSessionIsolation)
-                || !runtimeBroker.getSsh().getNodes().isEmpty())) {
-            throw new IllegalStateException("Session-create warm requires Workspace-isolated"
-                    + " bound Sessions and no SSH nodes");
+            throw new IllegalStateException("Workspace-isolated bound Sessions require a"
+                    + " durable local-process or external-workspace Broker and cannot"
+                    + " combine with child Workspaces");
         }
         if ((!runtimeBroker.getWorkspaceCreationRoot().isBlank() || runtimeBroker.isLocalDirectoryImportEnabled())
                 && (!harness.isWorkspaceFilesEnabled()
@@ -503,7 +518,7 @@ public class ManagedAgentProperties
             // A merge runs once the child Session is closed (#13753 I2), and
             // only a durable local-process Broker can close one.
             if (!runtimeBroker.isEnabled()
-                    || !com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
+                    || !RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                     || !"session".equals(runtimeBroker.getIsolationClass())
                     || !runtimeBroker.isDurableLocalProcess()
                     || (runtimeBroker.getWorkspaceMounts().isEmpty()
@@ -539,7 +554,7 @@ public class ManagedAgentProperties
             return false;
         }
         try {
-            new com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry()
+            new RuntimeProviderRegistry()
                     .require(runtimeBroker.getProvisioner())
                     .validate(this);
             return harness.getApprovalMode() != null
@@ -549,9 +564,26 @@ public class ManagedAgentProperties
         }
     }
 
+    /**
+     * Static configuration eligibility for the external foreground-Shell
+     * profile (#15512 slice C): its own switch, external files already
+     * eligible, durable tool publication, and an approval mode that can
+     * actually ask. Never a readiness or worker-proof verdict.
+     */
+    public boolean isExternalWorkspaceShellConfigured() {
+        if (!harness.isExternalWorkspaceShellEnabled()
+                || !toolPublication.isEnabled()
+                || !isExternalWorkspaceFilesConfigured()) {
+            return false;
+        }
+        return harness.getApprovalMode() != null
+                && Set.of("default", "auto-edit")
+                        .contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
+    }
+
     public void validateRuntimeProvider() {
         if (runtimeBroker.isEnabled()) {
-            new com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry()
+            new RuntimeProviderRegistry()
                     .validateSelected(this);
         }
     }
@@ -682,14 +714,12 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Harness
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Harness {
-        private final HarnessPool pool = new HarnessPool();
-
+            implements ManagedAgentSettings.Harness {
         private boolean enabled;
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
+        private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
-        private String baseUrl = "http://127.0.0.1:4170";
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -715,42 +745,18 @@ public class ManagedAgentProperties
          */
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration turnDeadline = Duration.ofMinutes(30);
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessPool
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
-                    .HarnessPool {
-        private boolean enabled;
-        private String discovery = "static";
-        private List<HarnessInstance> instances = new ArrayList<>();
-        private String keyStoreFile = "";
-        private String keyStorePasswordFile = "";
-        private String trustStoreFile = "";
-        private String trustStorePasswordFile = "";
-        private String kubernetesApiUrl = "https://kubernetes.default.svc";
-        private String kubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token";
-        private String kubernetesCaFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
-        private String namespace = "";
-        private String serviceName = "";
-        private String serviceUid = "";
-        private String portName = "https";
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessInstance
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
-                    .HarnessInstance {
-        private String instanceId = "";
-        private String baseUrl = "";
+        /**
+         * Maximum time an accepted Turn waits for a Hosted Harness poller to
+         * claim its Session before failing closed.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration claimDeadline = Duration.ofSeconds(120);
     }
 
     @Getter
     @Setter
     public static class SessionStore
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .SessionStore {
         private boolean enabled;
         private String baseUrl = "";
@@ -764,7 +770,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class ClientFiles
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .ClientFiles {
         private boolean enabled;
         private int queueDepth = 32;
@@ -799,6 +805,7 @@ public class ManagedAgentProperties
     public static class InternalServer {
         private int port;
         private String address = "127.0.0.1";
+        private final InternalSsl ssl = new InternalSsl();
 
         // A blank value comes from an unset template variable; both the
         // startup guard and the connector must read it as the default.
@@ -806,12 +813,23 @@ public class ManagedAgentProperties
             return StringUtils.isBlank(address) ? "127.0.0.1"
                     : address;
         }
+
+        public boolean isTlsEnabled() {
+            return StringUtils.isNotBlank(ssl.getBundle());
+        }
+
+        @Getter
+        @Setter
+        public static class InternalSsl {
+            private String bundle = "";
+            private String clientAuth = "none";
+        }
     }
 
     @Getter
     @Setter
     public static class ToolPublication
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .ToolPublication {
         private boolean enabled;
         private String ossEndpoint = "";
@@ -839,7 +857,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class SessionResources
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .SessionResources {
         private boolean enabled;
         private String ossKeyPrefix = "session-resources/";
@@ -853,6 +871,16 @@ public class ManagedAgentProperties
 
     @Getter
     @Setter
+    public static class SessionResourceGc {
+        private boolean enabled;
+        private boolean workerEnabled = true;
+        private String endpoints = "";
+        private String topic = "";
+        private String consumerGroup = "";
+    }
+
+    @Getter
+    @Setter
     public static class ObjectStorage {
         private boolean enabled;
     }
@@ -860,7 +888,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class ManagedExtensions
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .ManagedExtensions {
         private boolean enabled;
         private String mode = "linux-cgroup";
@@ -871,7 +899,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Extensions
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Extensions {
+            implements ManagedAgentSettings.Extensions {
         private boolean enabled;
         private boolean selfServiceEnabled;
         private boolean runtimeSkillImportEnabled;
@@ -884,7 +912,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Artifacts
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Artifacts {
+            implements ManagedAgentSettings.Artifacts {
         private boolean enabled;
         private boolean publishOriginal;
         private boolean publishPreview;
@@ -899,7 +927,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Dispatch
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Dispatch {
+            implements ManagedAgentSettings.Dispatch {
         // No typed scan-delay field. The deployed default comes from
         // application.yml (`dispatch.scan-delay: '1s'`); the same
         // "${...scan-delay:1s}" fallback is repeated by four @Scheduled
@@ -924,7 +952,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Events
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Events {
+            implements ManagedAgentSettings.Events {
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration pollInterval = Duration.ofSeconds(5);
         @DurationUnit(ChronoUnit.SECONDS)
@@ -954,7 +982,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class RuntimeBroker
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .RuntimeBroker {
         // A class of its own, which the configuration metadata, and so the
         // configuration reference, leaves out unless marked nested.
@@ -963,29 +991,22 @@ public class ManagedAgentProperties
 
         private boolean enabled;
         private final Retention retention = new Retention();
-        private String host = "127.0.0.1";
-        private int port = 4182;
-        private boolean allowNonLoopback;
+        private final McpParking mcpParking = new McpParking();
         private String token = "";
         private Map<String, String> providerOptions = Map.of();
-        private String provisioner = com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS;
+        private String provisioner = RuntimeProviderKinds.LOCAL_PROCESS;
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration v3ResultWindow = Duration.ofMinutes(30);
         private String workspaceId = "";
         private String workspaceGeneration = "1";
         private String workspaceCwd = "";
         private List<WorkspaceMount> workspaceMounts = List.of();
-        private List<ResidentWorkspace> residentWorkspaces = List.of();
-        private String residentKubernetesApiUrl = "";
-        private String residentKubernetesTokenFile = "";
-        private String residentKubernetesCaFile = "";
         private String workspaceCreationRoot = "";
         private boolean localDirectoryImportEnabled;
         private String isolationClass = "session";
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
-        private boolean sessionCreateWarm;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;
@@ -1026,7 +1047,7 @@ public class ManagedAgentProperties
         @Getter
         @Setter
         public static class Retention
-                implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+                implements ManagedAgentSettings
                         .RuntimeBroker.Retention {
             private boolean enabled;
             @DurationUnit(ChronoUnit.DAYS)
@@ -1046,49 +1067,38 @@ public class ManagedAgentProperties
             }
         }
 
-        public record WorkspaceMount(String tenantId, String storageId, String root)
-                implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
-                        .RuntimeBroker.WorkspaceMount {}
+        /** Keeps idle Sessions' MCP connections across suspension until this idle period ends. */
+        @Getter
+        @Setter
+        public static class McpParking
+                implements ManagedAgentSettings
+                        .RuntimeBroker.McpParking {
+            private boolean enabled;
+            @DurationUnit(ChronoUnit.MILLIS)
+            private Duration idleDuration = Duration.ofMinutes(30);
+            private int batchSize = 100;
+            @DurationUnit(ChronoUnit.MILLIS)
+            private Duration scanDelay = Duration.ofMinutes(1);
 
-        public record ResidentWorkspace(
-                String workspaceId,
-                long workspaceGeneration,
-                com.alibaba.qwen.code.managedagent.contracts.persistence.WorkspaceCsiRegistration
-                        registration,
-                com.alibaba.qwen.code.managedagent.contracts.runtime.ProtectionIdentity protection,
-                String image,
-                List<String> command,
-                List<com.alibaba.qwen.code.managedagent.contracts.runtime.WorkerArtifact> artifacts)
-                implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
-                        .RuntimeBroker.ResidentWorkspace {
-            public ResidentWorkspace {
-                if (registration == null || protection == null || workspaceId == null || workspaceId.isBlank()
-                        || workspaceGeneration < 1 || image == null || !image.matches("[^\\s]+@sha256:[0-9a-f]{64}")
-                        || command == null || command.isEmpty() || command.size() > 32
-                        || command.stream().anyMatch(value -> value == null || value.isBlank()
-                                || value.length() > 8192 || value.indexOf('\0') >= 0)
-                        || artifacts == null || artifacts.size() > 48
-                        || artifacts.stream().anyMatch(java.util.Objects::isNull)
-                        || artifacts.stream().map(com.alibaba.qwen.code.managedagent.contracts.runtime.WorkerArtifact::configMapName)
-                                .distinct().count() != artifacts.size()) {
-                    throw new IllegalArgumentException("Invalid resident Workspace configuration");
+            void validate() {
+                if (idleDuration == null || idleDuration.toMillis() < 1
+                        || scanDelay == null || scanDelay.toMillis() < 1 || batchSize < 1 || batchSize > 1000) {
+                    throw new IllegalStateException("Runtime Broker MCP parking requires positive idle-duration and"
+                            + " scan-delay (at least 1ms), and batch-size between 1 and 1000");
                 }
-                new com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding(registration.tenantId(),
-                        workspaceId, workspaceGeneration, registration.storageId(), ".",
-                        com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
-                command = List.copyOf(command);
-                artifacts = List.copyOf(artifacts);
             }
         }
 
-        public void setResidentWorkspaces(List<ResidentWorkspace> value) { residentWorkspaces = List.copyOf(value); }
+        public record WorkspaceMount(String tenantId, String storageId, String root)
+                implements ManagedAgentSettings
+                        .RuntimeBroker.WorkspaceMount {}
     }
 
     /** H6b/H6c: the automation scanner, its lease and the slot window. */
     @Getter
     @Setter
     public static class Automation
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Automation {
+            implements ManagedAgentSettings.Automation {
         private boolean enabled = true;
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration scanDelay = Duration.ofSeconds(10);
@@ -1107,7 +1117,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class Channels
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.Channels {
+            implements ManagedAgentSettings.Channels {
         // No typed scan-delay field. The deployed default comes from
         // application.yml (`channels.scan-delay: '30s'`); the same
         // "${...channels.scan-delay:30s}" fallback drives
@@ -1129,7 +1139,7 @@ public class ManagedAgentProperties
     @Getter
     @Setter
     public static class EventTransport
-            implements com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings
+            implements ManagedAgentSettings
                     .EventTransport {
         private boolean enabled;
         // The RocketMQ proxy gRPC endpoint (e.g. "host:8081").

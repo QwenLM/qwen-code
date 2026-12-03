@@ -32,6 +32,7 @@ import type {
 } from '../state/extensions.js';
 import type { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
 import type { PeerMessaging } from '../../peerMessaging/peer-messaging.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 
 export interface NonInteractiveSlashCommandPolicy {
   readonly allowSessionReset: boolean;
@@ -132,11 +133,13 @@ export interface CommandContext {
     sessionShellAllowlist: Set<string>;
     /** Reset session metrics and prompt counters for a fresh session. */
     startNewSession?: (sessionId: string) => void;
+    setReasoningEffort?: (effort: ReasoningEffort) => Promise<void>;
   };
   // Flag to indicate if an overwrite has been confirmed
   overwriteConfirmed?: boolean;
   /** Abort signal for cancelling long-running slash command operations via ESC. */
   abortSignal?: AbortSignal;
+  confirmAction?: (title: string, content: string) => Promise<boolean>;
   /**
    * Protects a state change until dispatch settles. Returns false if the
    * command can no longer commit.

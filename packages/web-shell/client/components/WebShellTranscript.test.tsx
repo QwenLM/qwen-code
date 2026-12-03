@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { Message } from '../adapters/types';
 import { getTranslator } from '../i18n';
+import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
+import type { DaemonStatusCardRenderers } from './messages/daemon-status-cards-context';
 
 interface Observation {
   props: Record<string, unknown> & { messages: Message[] };
@@ -13,6 +15,7 @@ interface Observation {
   renderMode: string;
   documentExpanded: boolean;
   compactMode: boolean;
+  daemonStatusCards: DaemonStatusCardRenderers;
   customization: Record<string, unknown>;
 }
 
@@ -56,6 +59,9 @@ vi.mock('./MessageList', async () => {
   const { useTranscriptDocumentExpanded } = await import(
     '../transcriptRenderMode'
   );
+  const { useDaemonStatusCards } = await import(
+    './messages/daemon-status-cards-context'
+  );
   return {
     MessageList: (props: Record<string, unknown> & { messages: Message[] }) => {
       if (observed.shouldThrow) throw new Error('message-list boom');
@@ -67,6 +73,7 @@ vi.mock('./MessageList', async () => {
         renderMode: useTranscriptRenderMode(),
         documentExpanded: useTranscriptDocumentExpanded(),
         compactMode: React.useContext(CompactModeContext),
+        daemonStatusCards: useDaemonStatusCards(),
         customization: customization as Record<string, unknown>,
       });
       return React.createElement('div', { 'data-testid': 'message-list' });
@@ -139,10 +146,13 @@ describe('WebShellTranscript contract', () => {
         language="zh-CN"
         workspaceCwd="/workspace"
         virtualScrollThreshold={25}
+        overscan={0}
       />,
     );
 
-    const { props } = latestObservation();
+    const { props, customization, daemonStatusCards } = latestObservation();
+    expect(daemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
+    expect(customization.overscan).toBe(0);
     expect(props.messages).toMatchObject([
       { id: 'user', role: 'user', content: 'hello' },
       {
@@ -213,6 +223,29 @@ describe('WebShellTranscript contract', () => {
     expect(
       root?.style.getPropertyValue('--chat-responsive-content-width'),
     ).toBe('min(720px, clamp(440px, 85cqw, calc(100cqw - 128px)))');
+  });
+
+  it('shallow-memoizes the artifact customization object across parent rerenders', () => {
+    const renderImage = vi.fn();
+    const renderActions = vi.fn();
+    const { render } = mount(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const firstCustomization = latestObservation().customization;
+    const firstArtifact = firstCustomization.artifact;
+
+    render(
+      <WebShellTranscript
+        blocks={[]}
+        artifact={{ renderImage, renderActions }}
+      />,
+    );
+    const secondCustomization = latestObservation().customization;
+    expect(secondCustomization.artifact).toBe(firstArtifact);
+    expect(secondCustomization).toBe(firstCustomization);
   });
 
   it('uses the non-virtualized, expanded document boundary', () => {
@@ -324,8 +357,20 @@ describe('WebShellTranscript contract', () => {
       content: getTranslator('zh-CN')('request.cancelled'),
     });
 
+    view.render(<WebShellTranscript blocks={blocks} language="ar" />);
+    expect(latestObservation().props.messages[0]).toMatchObject({
+      content: getTranslator('ar')('request.cancelled'),
+    });
+
     view.render(<WebShellTranscript blocks={[]} language="zh-CN" />);
     expect(latestObservation().props.messages).toEqual([]);
+  });
+
+  it('sets dir="rtl" and lang="ar" when language is ar', () => {
+    mount(<WebShellTranscript blocks={[]} language="ar" />);
+    const root = document.querySelector<HTMLElement>('[data-web-shell-root]');
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
   });
 
   it('contains failures from the message tree in the public root boundary', () => {
