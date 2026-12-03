@@ -117,6 +117,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
   upsertSessionPr,
@@ -873,6 +874,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_branch_worktree',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'workspace_channel_observed_contacts',
   'workspace_display_name',
   'workspace_qualified_rest_core',
@@ -1006,6 +1008,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_branch_worktree' &&
       f !== 'workspace_model_reload' &&
       f !== 'channel_delivery' &&
+      f !== 'scheduled_task_multi_delivery' &&
       f !== 'workspace_channel_observed_contacts' &&
       f !== 'workspace_display_name' &&
       f !== 'workspace_qualified_rest_core' &&
@@ -1079,6 +1082,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_reload',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'channel_reload',
   'channel_control',
   'channel_management',
@@ -3500,6 +3504,62 @@ describe('detectFromLoopback (#4335 / 3272581557)', () => {
 });
 
 describe('createServeApp', () => {
+  it('restores multi-channel scheduled delivery authorization on server boot', async () => {
+    const workspace = await fsp.realpath(
+      await fsp.mkdtemp(path.join(serverTestEnvironmentRoot, 'scheduled-')),
+    );
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+    const taskId = 'report';
+    const targets = [
+      { channelName: 'team-a', type: 'chat', id: 'default' },
+      { channelName: 'team-b', type: 'chat', id: 'default' },
+    ] as const;
+    const firedAt = Date.now();
+    await updateCronTasks(workspace, () => [
+      {
+        id: taskId,
+        sessionId,
+        cron: '0 9 * * *',
+        prompt: 'Send the report',
+        recurring: true,
+        createdAt: firedAt - 60_000,
+        lastFiredAt: null,
+        deliveries: targets.map((target) => ({ kind: 'channel', target })),
+      },
+    ]);
+
+    const bridge = fakeBridge();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    const app = createServeApp({ ...baseOpts, workspace }, undefined, {
+      bridge,
+      manageScheduledTaskSessions: true,
+      primaryWorkspaceTrusted: true,
+      channelDeliveryAuthorizations: authorizations,
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(bridge.resumeCalls).toContainEqual(
+          expect.objectContaining({ sessionId }),
+        ),
+      );
+      const fire = {
+        source: 'scheduled' as const,
+        sessionId,
+        taskId,
+        deliveryId: `${taskId}:${firedAt}`,
+        firedAt,
+        targets,
+      };
+      expect(
+        authorizations.consume(workspace, { ...fire, targets: [targets[0]] }),
+      ).toBe(false);
+      expect(authorizations.consume(workspace, fire)).toBe(true);
+      expect(authorizations.consume(workspace, fire)).toBe(false);
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+
   it.each([
     'managed',
     'unowned',

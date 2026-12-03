@@ -1092,6 +1092,7 @@ export interface EditorHandle extends WebShellComposerApi {
   getText(): string;
   hasAttachments(): boolean;
   hasInput(): boolean;
+  isShellMode(): boolean;
   retryLast(): void;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
@@ -7238,6 +7239,7 @@ export function useComposerCore(
       getText,
       hasAttachments,
       hasInput,
+      isShellMode: () => shellModeRef.current,
       setText,
       saveCurrentDraftToHistory,
       addTags,
