@@ -1650,8 +1650,9 @@ public final class ToolPublicationDataStore {
         return grants.lockPublicationPlacement(key, publicationId, requirePlacement);
     }
 
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        return grants.lockOriginalSettledResult(key, publicationId, finished);
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        return grants.lockPublicationPlacementMatchingBinding(key, publicationId, expectedBinding, requirePlacement);
     }
 
     private JsonNode exactSucceededReplay(String scope, String publicationId, String operationId, String slot, String requestDigest) {
@@ -1727,8 +1728,8 @@ public final class ToolPublicationDataStore {
         return jdbc.query("SELECT request_digest, slot_key, state, claim_generation, claim_until,"
                         + " is_verification_ready,"
                         + " COALESCE(recovery_deadline, deadline) AS deadline"
-                        + " FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
-                        + " AND operation_id = ?" + (locked ? " FOR UPDATE" : ""),
+                        + " FROM ma_operation WHERE scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
+                        + " AND publication_command_id = ?" + (locked ? " FOR UPDATE" : ""),
                 (r, n) -> new Operation(r.getString("request_digest"), r.getString("slot_key"),
                         r.getString("state"), r.getLong("claim_generation"), ManagedSchemaTime.timestamp(r, "claim_until"),
                         ManagedSchemaTime.timestamp(r, "deadline"), r.getBoolean("is_verification_ready")),

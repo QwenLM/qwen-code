@@ -1659,6 +1659,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'هيّئ النماذج في settings.modelProviders وتأكّد من ضبط متغيرات البيئة المطلوبة. في الوضع التفاعلي، شغّل /auth لتهيئة المزوّدين أو تبديلهم، أو شغّل /model --compaction دون نموذج للاختيار من النماذج المهيّأة.',
   'Voice Model': 'نموذج الصوت',
+  'No voice detected. Please start speaking':
+    'لم يتم رصد أي صوت. يرجى البدء بالتحدث.',
   'Selected compaction model is unavailable.': 'نموذج الضغط المحدد غير متاح.',
   'Selected voice model is unavailable.': 'نموذج الصوت المحدد غير متاح.',
   'Selected image model is unavailable.': 'نموذج الصور المحدد غير متاح.',
@@ -1916,10 +1918,6 @@ export default {
   'Press any key to return to authentication type selection.':
     'اضغط أي مفتاح للعودة إلى اختيار نوع المصادقة.',
   'Waiting for Qwen OAuth authentication...': 'في انتظار مصادقة Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'انتهت مهلة المصادقة. يرجى المحاولة مرة أخرى.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'في انتظار المصادقة... (اضغط ESC أو CTRL+C للإلغاء)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'مفتاح API لمصادقة OpenAI-compatible مفقود. اضبط settings.security.auth.apiKey، أو عيّن متغير البيئة {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':

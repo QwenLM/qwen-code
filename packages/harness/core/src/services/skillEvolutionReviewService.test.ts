@@ -41,7 +41,10 @@ function createConfig() {
   const toolExecutor = new StreamingToolExecutor();
   return {
     getToolExecutor: () => toolExecutor,
-    getToolRegistry: () => ({ getAllTools: () => [] }),
+    getToolRegistry: () => ({
+      getAllTools: () => [],
+      getTool: () => undefined,
+    }),
     toolCallSnapshots: { publishToolCallSnapshot: vi.fn() },
     getConversationMessages: () => [],
     getModel: () => 'test-model',
@@ -332,14 +335,16 @@ describe('SkillEvolutionReviewService', () => {
     );
   });
 
-  it('advertises the completed parent request tool schemas to the review model', async () => {
+  it('inherits parent tool schemas and denies tools outside the review allowlist', async () => {
     const results: SkillEvolutionReviewResult[] = [];
     const parentToolSchemas: CacheSafeQuerySnapshot['toolSchemas'] = [
       {
-        name: 'parent_read',
+        name: 'mcp__qoder_context__SearchKnowledge',
         description: 'Parent tool schema',
         parameters: { type: 'object', properties: {} },
       },
+      { name: 'Read' },
+      { name: 'Bash' },
     ];
     const service = new SkillEvolutionReviewService(createConfig() as never, {
       onResult: (result) => {
@@ -348,9 +353,13 @@ describe('SkillEvolutionReviewService', () => {
     });
     service.configure({});
     let advertisedToolSchemas: unknown;
+    let deniedToolMessages: ReadonlyMap<string, string> | undefined;
+    let directive: string | undefined;
     const runner = createRunner({
       beforeRun: (job) => {
         advertisedToolSchemas = job.toolRegistry?.getSchema();
+        deniedToolMessages = job.agentContext?.deniedToolMessages;
+        directive = job.prompt;
       },
     });
 
@@ -370,6 +379,16 @@ describe('SkillEvolutionReviewService', () => {
     );
 
     expect(advertisedToolSchemas).toEqual(parentToolSchemas);
+    expect(deniedToolMessages).toEqual(
+      new Map([
+        [
+          'mcp__qoder_context__SearchKnowledge',
+          'MCP tools are not available to the skill review agent',
+        ],
+        ['Bash', 'only Read, Glob, Grep are allowed for skill review'],
+      ]),
+    );
+    expect(directive).toContain('Available tools: Read, Glob, Grep.');
     expect(results.at(-1)?.status).toBe('no_change');
   });
 
@@ -963,6 +982,7 @@ describe('SkillEvolutionReviewService', () => {
       'no_change',
     ]);
     expect(results[0]?.sourceRequestIds).toEqual(['request-1']);
+
     expect(results.at(-1)?.reviewScore).toBe(2);
   });
 

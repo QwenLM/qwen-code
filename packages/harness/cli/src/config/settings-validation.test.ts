@@ -498,6 +498,24 @@ describe('settings-validation', () => {
       ).toEqual({ mcpServers: { ordinary: { url } } });
     });
 
+    it.each([true, false])(
+      'accepts the explicit PDF WASM boolean %s',
+      (enabled) => {
+        expect(
+          getSettingsZodSchema().parse({ tools: { pdfWasmEnabled: enabled } }),
+        ).toEqual({ tools: { pdfWasmEnabled: enabled } });
+      },
+    );
+
+    it.each(['true', 1, null])(
+      'rejects invalid PDF WASM settings %s',
+      (enabled) => {
+        expect(
+          validateSettings({ tools: { pdfWasmEnabled: enabled } }).success,
+        ).toBe(false);
+      },
+    );
+
     it('accepts the retired numeric CodeMode MCP threshold in existing settings', () => {
       const result = validateSettings({
         codeMode: { mode: 'on', mcpDeferThreshold: 100 },

@@ -172,21 +172,15 @@ final class SharedDispatchWait {
                         queued.complete(null);
                         return;
                     }
-                    ToolExecutionRecord next;
-                    context.lock();
-                    try {
-                        bindingRegistry.requireReadySessionRecord(context);
-                        bindingRepository.requireHarnessAdmission(
-                                context.binding().getRequest(),
-                                context.session().getScope(),
-                                context.session().getHarnessSessionId(),
-                                null);
-                        next = executionRepository.claimValidatedDispatch(
-                                prepared.getExecutionCallId(), brokerOwnerId,
-                                dispatchLeaseDuration, verifiedPayload);
-                    } finally {
-                        context.unlock();
-                    }
+                    bindingRegistry.requireReadySessionRecord(context);
+                    bindingRepository.requireHarnessAdmission(
+                            context.binding().getRequest(),
+                            context.session().getScope(),
+                            context.session().getHarnessSessionId(),
+                            null);
+                    ToolExecutionRecord next = executionRepository.claimValidatedDispatch(
+                            prepared.getExecutionCallId(), brokerOwnerId,
+                            dispatchLeaseDuration, verifiedPayload);
                     if (next == null) {
                         scheduler.schedule(this,
                                 RuntimeExecutionDispatcher.v3PollDelayMillis(

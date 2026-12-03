@@ -171,9 +171,9 @@ class HarnessSdkValuesTest {
         verify(delegate).runMessageOperation("tenant", "session", body);
 
         var http = sdk(DaemonHttpException.class, new Class<?>[] {String.class, int.class, String.class},
-                "drain", 503, "{\"code\":\"unavailable\"}");
-        when(delegate.drainInstance("instance", "operation")).thenThrow(http);
-        assertThatThrownBy(() -> boundary.drainInstance("instance", "operation"))
+                "close", 503, "{\"code\":\"unavailable\"}");
+        when(delegate.closeSession("tenant", "session")).thenThrow(http);
+        assertThatThrownBy(() -> boundary.closeSession("tenant", "session"))
                 .isInstanceOfSatisfying(HarnessHttpFailure.class, failure -> {
                     assertThat(failure.getStatusCode()).isEqualTo(503);
                     assertThat(failure.getErrorCode()).isEqualTo("unavailable");
@@ -239,6 +239,14 @@ class HarnessSdkValuesTest {
         when(delegate.isAvailable()).thenThrow(invalid).thenThrow(fatal);
         assertThatThrownBy(boundary::isAvailable).isSameAs(invalid);
         assertThatThrownBy(boundary::isAvailable).isSameAs(fatal);
+    }
+
+    @Test
+    void boundaryForwardsUnclaimedDemandAge() {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(15_000L);
+        assertThat(new SdkHarnessBoundary(delegate).unclaimedDemandAgeMillis("tenant", "session"))
+                .isEqualTo(15_000L);
     }
 
     private static <T extends Throwable> T sdk(Class<T> type, Class<?>[] parameters, Object... arguments) throws Exception {

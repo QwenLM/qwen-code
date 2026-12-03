@@ -15,6 +15,7 @@ import {
   CircleAlertIcon,
   CircleHelpIcon,
   CirclePauseIcon,
+  ClockIcon,
   LoaderCircleIcon,
   SquareActivityIcon,
   SquareTerminalIcon,
@@ -65,6 +66,12 @@ const LABEL_KEYS: Record<ComposerTaskChipKind, [string, string]> = {
   monitor: ['tasks.pill.monitor', 'tasks.pill.monitors'],
 };
 
+const REMOTE_STATUS_KEYS = {
+  queued: 'collab.runtime.queued',
+  running: 'collab.runtime.running',
+  awaiting_approval: 'managed.tasks.awaitingApproval',
+} as const;
+
 function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   switch (kind) {
     case 'workflow':
@@ -88,31 +95,44 @@ function taskLabel(task: ComposerChipTask): string {
       return task.description;
     case 'agent':
     case 'session':
+    case 'remote-run':
     case 'workflow':
       return task.label;
   }
 }
 
-/**
- * The session's own background task, which the model can explain; a message
- * sent to another session is not one of them.
- */
+/** Only the session's own background tasks can be explained. */
 function isChildTask(
   task: ComposerChipTask,
 ): task is DaemonSessionTaskWithWorkflowStatus {
-  return task.kind !== 'session';
+  return task.kind !== 'session' && task.kind !== 'remote-run';
 }
 
-/** A session the message went to is waiting on a permission or a question. */
 function isWaiting(task: ComposerChipTask): boolean {
-  return task.kind === 'session' && task.waitingForInput === true;
+  return (
+    (task.kind === 'session' && task.waitingForInput === true) ||
+    task.status === 'awaiting_approval'
+  );
 }
 
 function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
 }
 
-function TaskElapsed({ task, now }: { task: ComposerChipTask; now: number }) {
+function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
+  const { t } = useI18n();
+  if (task.kind === 'remote-run') {
+    return (
+      <span className={isWaiting(task) ? styles.waitingTag : styles.elapsed}>
+        {t(REMOTE_STATUS_KEYS[task.status])}
+      </span>
+    );
+  }
+  if (isWaiting(task)) {
+    return (
+      <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
+    );
+  }
   // A paused task's clock stopped; the snapshot's runtime is the honest number.
   const ms = isMoving(task)
     ? Math.max(task.runtimeMs, now - task.startTime)
@@ -161,7 +181,12 @@ export const ComposerTaskChips = forwardRef<
     null,
   );
   const pointerDownInsideRef = useRef(false);
-  const now = useSharedNow(Boolean(openGroup));
+  const now = useSharedNow(
+    openGroup?.tasks.some(
+      (task) =>
+        task.kind !== 'remote-run' && isMoving(task) && !isWaiting(task),
+    ) ?? false,
+  );
 
   useImperativeHandle(
     ref,
@@ -258,8 +283,12 @@ export const ComposerTaskChips = forwardRef<
 
   if (groups.length === 0 && !showScheduledChip) return null;
 
-  const selectTask = (task: ComposerChipTask, toggle = false) => {
-    chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
+  const selectTask = (
+    task: ComposerChipTask,
+    kind: ComposerTaskChipKind,
+    toggle = false,
+  ) => {
+    chipRefs.current.get(kind)?.focus({ preventScroll: true });
     setOpenKind(null);
     if (toggle) {
       onSelectTask(task, true);
@@ -302,7 +331,7 @@ export const ComposerTaskChips = forwardRef<
 
   const activateChip = (group: ComposerTaskChipGroup) => {
     if (group.tasks.length === 1) {
-      selectTask(group.tasks[0], true);
+      selectTask(group.tasks[0], group.kind, true);
       return;
     }
     if (openKind === group.kind) {
@@ -429,7 +458,7 @@ export const ComposerTaskChips = forwardRef<
           <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
           {openGroup.tasks.map((task) => (
             <div
-              key={task.id}
+              key={`${task.kind}:${task.id}`}
               className={styles.listRow}
               data-testid="composer-task-row"
             >
@@ -437,7 +466,7 @@ export const ComposerTaskChips = forwardRef<
                 type="button"
                 className={styles.listRowMain}
                 data-testid="composer-task-open"
-                onClick={() => selectTask(task)}
+                onClick={() => selectTask(task, openGroup.kind)}
                 onKeyDown={handleListKeyDown}
               >
                 {kindIcon(openGroup.kind) && (
@@ -448,13 +477,7 @@ export const ComposerTaskChips = forwardRef<
                 <span className={styles.rowLabel} title={taskLabel(task)}>
                   {taskLabel(task)}
                 </span>
-                {isWaiting(task) ? (
-                  <span className={styles.waitingTag}>
-                    {t('tasks.waitingForInput')}
-                  </span>
-                ) : (
-                  <TaskElapsed task={task} now={now} />
-                )}
+                <TaskStatus task={task} now={now} />
               </button>
               {onExplainTask &&
                 isChildTask(task) &&
@@ -476,6 +499,7 @@ export const ComposerTaskChips = forwardRef<
           const moving = group.tasks.some(isMoving);
           const waiting = group.tasks.some(isWaiting);
           const multiple = group.tasks.length > 1;
+          const single = multiple ? undefined : group.tasks[0];
           const chip = (
             <button
               ref={(node) => {
@@ -489,13 +513,15 @@ export const ComposerTaskChips = forwardRef<
               aria-expanded={
                 multiple
                   ? openGroup === group
-                  : isTaskOpen
-                    ? isTaskOpen(group.tasks[0])
+                  : single && single.kind !== 'remote-run'
+                    ? isTaskOpen?.(single)
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
               title={
-                multiple ? undefined : taskLabel(group.tasks[0]) || undefined
+                single?.kind === 'remote-run'
+                  ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
+                  : single && (taskLabel(single) || undefined)
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
@@ -508,6 +534,8 @@ export const ComposerTaskChips = forwardRef<
                   <CircleAlertIcon />
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
+                ) : group.tasks[0].status === 'queued' ? (
+                  <ClockIcon />
                 ) : (
                   <CirclePauseIcon />
                 )}

@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { renderWithProviders, cleanup } from '../../test-utils/render.js';
 import { HooksBrowser } from './HooksBrowser.js';
 import {
@@ -52,8 +53,8 @@ function makeMockConfig(hooks: HookRegistryEntry[]): Config {
 
 describe('HooksBrowser', () => {
   let mockSettings: ReturnType<typeof createMockSettings>;
-  let onOpenConfig: ReturnType<typeof vi.fn>;
-  let onExit: ReturnType<typeof vi.fn>;
+  let onOpenConfig: ReturnType<typeof vi.fn<Procedure>>;
+  let onExit: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     mockSettings = createMockSettings();
