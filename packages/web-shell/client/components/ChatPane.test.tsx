@@ -24,6 +24,12 @@ import {
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
+import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
+import {
+  clearSidechannelFollowupSuggestion,
+  publishSidechannelFollowupSuggestion,
+} from '../daemon/followupSidechannel.js';
 import {
   WebShellCustomizationProvider,
   type WebShellComposerToolbarRenderInfo,
@@ -71,6 +77,12 @@ let renderRealChatEditor: boolean;
 let renderRealAskUserQuestion: boolean;
 const transcriptScrollToBottom = vi.fn();
 let latestFollowupAccept: ((suggestion: string) => void) | undefined;
+let renderRealFollowup: boolean;
+let settleFollowup: ((event: DaemonPromptSettledEvent) => void) | undefined;
+const followupStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({}),
+};
 let latestMonitorDetailsOnOpen:
   | ((tool: {
       callId: string;
@@ -172,6 +184,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => daemonActions,
   useConnection: () => connectionState,
   useDaemonFollowupSuggestion: (options: any) => {
+    // `renderRealFollowup` is set before render() and reset in beforeEach, so a
+    // mounted tree never switches between the real hook and the stub.
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    if (renderRealFollowup) return useRealFollowup(options);
     latestFollowupAccept = options?.onAccept;
     return {
       followupState: { suggestion: 'next idea', isVisible: true },
@@ -208,6 +224,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceEventSignals: () => ({ artifactsVersion: 0 }),
   useDaemonSessionOwnerGuard: () => ownerGuard,
 }));
+
+vi.mock(
+  '../daemon/session/DaemonSessionProvider.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/session/DaemonSessionProvider.js')
+    >()),
+    useDaemonConnection: () => connectionState,
+    useDaemonTranscriptStore: () => followupStore,
+    useDaemonPromptSettled: (listener: typeof settleFollowup) => {
+      settleFollowup = listener;
+    },
+  }),
+);
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
@@ -398,6 +428,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         {
           containerRef: { current: null },
           viewRef: { current: null },
+          selectFollowupChip: (text: string, commitAccepted: () => void) =>
+            args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
+            false,
           handle: new Proxy({ hasAttachments: () => false }, fallback),
           searchState: new Proxy(
             {
@@ -420,6 +453,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           currentMode: 'default',
           showShortcutHints: false,
           disabled: false,
+          submitBlocked: false,
           followupState: { isVisible: false, suggestion: '' },
           slashMenu: null,
           atMenu: null,
@@ -614,6 +648,8 @@ beforeEach(() => {
   latestToolApprovalProps = undefined;
   latestAskUserQuestionProps = undefined;
   renderRealChatEditor = false;
+  renderRealFollowup = false;
+  settleFollowup = undefined;
   renderRealAskUserQuestion = false;
   transcriptScrollToBottom.mockClear();
   sessionHasActivePromptValue = false;
@@ -675,6 +711,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
   container = null;
@@ -3562,6 +3599,78 @@ describe('ChatPane', () => {
     expect(latestFollowupAccept).toBeTypeOf('function');
     act(() => latestFollowupAccept!('test suggestion'));
     expect(insertText).toHaveBeenCalledWith('test suggestion');
+  });
+
+  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+    renderRealFollowup = true;
+    renderRealChatEditor = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'admitted-turn';
+    messagesState = [
+      {
+        id: 'answer',
+        role: 'assistant',
+        content: 'Ready',
+        promptId,
+      },
+    ];
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    const settlement: DaemonPromptSettledEvent = {
+      sessionId,
+      promptId,
+      outcome: 'completed',
+      stopReason: 'end_turn',
+    };
+    render();
+    act(() => settleFollowup?.({ ...settlement, replay: true }));
+    expect(chips()).toHaveLength(0);
+    act(() => settleFollowup?.(settlement));
+    expect(chips()).toHaveLength(0);
+
+    const pushRanked = () =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        promptId: 'history-turn',
+        daemonPromptId: promptId,
+        suggestion: 'Ghost text',
+        suggestions: [
+          'Show totals',
+          'Cafe\u0301   details',
+          'Café details',
+          'Compare costs',
+          'Extra ignored',
+        ],
+      });
+    act(pushRanked);
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      'Show totals',
+      'Cafe\u0301   details',
+      'Compare costs',
+    ]);
+    sendPrompt.mockImplementationOnce(async (_text, options) => {
+      options?.onAdmitted?.();
+      return {};
+    });
+    await act(async () => {
+      const chosen = chips()[2];
+      chosen.click();
+      chosen.click();
+    });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'Compare costs',
+      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
+    );
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
+    expect(insertText).not.toHaveBeenCalled();
+    act(pushRanked);
+    expect(chips()).toHaveLength(0);
   });
 
   it('surfaces a connection-loss banner when the pane connection drops', () => {

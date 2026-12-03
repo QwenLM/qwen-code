@@ -449,6 +449,36 @@ describe('BundledSkillLoader', () => {
     });
   });
 
+  it('preserves literal template markers in the loaded user settings path', async () => {
+    const settingsPath = join(
+      tmpdir(),
+      '{{cliVersion}} {{model}} YOUR_MODEL_ID',
+      'settings.json',
+    );
+    const skill = makeSkill({
+      name: 'qc-helper',
+      body: 'User settings {{userSettingsPath}}',
+    });
+    mockConfig.getUserSettingsPath = vi.fn().mockReturnValue(settingsPath);
+    mockSkillManager.listSkills.mockResolvedValue([skill]);
+
+    const [command] = await new BundledSkillLoader(mockConfig).loadCommands(
+      signal,
+    );
+    const result = await command.action!({} as CommandContext, '');
+
+    expect(result).toEqual({
+      type: 'submit_prompt',
+      content: [
+        {
+          text: makeSkillPrompt(
+            `User settings ${JSON.stringify(settingsPath)}`,
+          ),
+        },
+      ],
+    });
+  });
+
   it('should use empty string for {{model}} when getModel returns undefined', async () => {
     const skill = makeSkill({
       body: 'Review by {{model}}',

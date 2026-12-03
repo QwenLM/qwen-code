@@ -20,6 +20,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1507,6 +1508,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'chat.promptNotConfirmed': 'Prompt not confirmed',
   'chat.promptNotAdmitted': 'Prompt not accepted',
   'chat.failedToSend': 'Failed to send message',
+  'chat.followupSuggestions': 'You might also ask',
   'chat.approvalNotAccepted': 'Approval was not accepted',
   'chat.acknowledgeUnknown': 'I have checked the session',
   'chat.stopNotConfirmed': 'Stop request not confirmed',
@@ -5665,6 +5667,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_FILTER_MESSAGES_EN,
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
+  ...PR_ATTENTION_MESSAGES_EN,
 };
 
 /**

@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -35,7 +36,18 @@ import {
   sessionIssueStateLabel,
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
-import { openableSessionPrs } from '../SessionPrBadge';
+import {
+  acknowledgePrAttention,
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  getPrAttentionAckVersion,
+  subscribePrAttentionAck,
+} from '../../utils/prAttention';
+import {
+  PrAttentionSignals,
+  describePrAttention,
+  openableSessionPrs,
+} from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
@@ -99,6 +111,16 @@ export function SessionDetailsContent({
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
   const prs = openableSessionPrs([...(session.prs ?? [])].reverse());
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
+  useEffect(() => {
+    for (const pr of openableSessionPrs(session.prs ?? [])) {
+      ensurePrAttentionBaseline(session.sessionId, pr);
+    }
+  }, [session.sessionId, session.prs]);
   // Stacked PRs can close the same issue; list it once, under its newest PR.
   const seenIssueUrls = new Set<string>();
   const issues = prs
@@ -189,6 +211,12 @@ export function SessionDetailsContent({
       )}
       {prs.map((pr, index) => {
         const stateLabel = sessionPrStateLabel(t, pr.state);
+        const attention = derivePrAttention(session.sessionId, pr);
+        const described = describePrAttention(attention, t);
+        const detailTitle = [pr.url, ...described.detailLines].join('\n');
+        const srSuffix = [stateLabel, ...described.ariaLabels]
+          .filter(Boolean)
+          .join(' · ');
         return (
           // Index composite: a hand-edited sidecar can carry duplicate
           // numbers (the reader validates shape, not uniqueness), and a
@@ -200,19 +228,32 @@ export function SessionDetailsContent({
           >
             <SessionPrStateIcon state={pr.state} />
             <a
+              className="inline-flex items-center gap-1"
               href={pr.url}
               target="_blank"
               rel="noreferrer"
-              title={pr.url}
+              title={detailTitle}
               onClick={(event) => {
                 event.stopPropagation();
-                openExternalLink(event, pr.url);
+                // Same rule as the badge: acknowledge only once the PR really
+                // opened, so a failed desktop open keeps the signal.
+                const openedByShell = openExternalLink(event, pr.url, {
+                  onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+                });
+                if (!openedByShell)
+                  acknowledgePrAttention(session.sessionId, pr);
+              }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.stopPropagation();
+                acknowledgePrAttention(session.sessionId, pr);
               }}
             >
               {t('sidebar.sessionPr', { number: pr.number })}
-              {stateLabel ? (
-                <span className="sr-only">{` · ${stateLabel}`}</span>
+              {srSuffix ? (
+                <span className="sr-only">{` · ${srSuffix}`}</span>
               ) : null}
+              <PrAttentionSignals attention={attention} />
             </a>
             {!readOnly && (
               <AutofixPrActionButton

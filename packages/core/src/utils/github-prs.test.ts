@@ -52,12 +52,14 @@ import {
   fetchGitHubPullRequests,
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
   normalizeRemoteToWebUrl,
   parseGhPrList,
   parseGhPrView,
   parseGhPrFiles,
+  parseGhPrCommentActivity,
   pullRequestViewUrl,
   repoKeyFromWebUrl,
   resolveGhBinary,
@@ -725,7 +727,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,state,statusCheckRollup',
+        'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -764,7 +766,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,state,statusCheckRollup',
+      'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
     ]);
   });
 
@@ -2021,5 +2023,323 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('GitHub PR comment activity', () => {
+  const tmp = useTmpDir('qwen-gh-comment-');
+  const comment = (id: string, createdAt: string, login = 'octocat') => ({
+    id,
+    createdAt,
+    author: { login },
+  });
+  const envelope = (
+    comments: unknown[],
+    reviews: unknown[],
+  ): Record<string, unknown> => ({
+    data: {
+      repository: {
+        pullRequest: {
+          comments: { nodes: comments },
+          reviews: { nodes: reviews },
+        },
+      },
+    },
+  });
+
+  it('selects the latest conversation, review-body, or inline comment', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body', '2026-12-01T09:00:00Z'),
+              submittedAt: '2026-12-01T09:30:00Z',
+              body: 'Please change this',
+              state: 'COMMENTED',
+              comments: {
+                nodes: [comment('inline', '2026-12-01T10:00:00Z', 'reviewer')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result.latestComment).toEqual({
+      id: 'inline',
+      createdAt: '2026-12-01T10:00:00Z',
+      author: 'reviewer',
+    });
+
+    // Review body wins when its submittedAt is newer than conversation and
+    // inline comments, while an empty-body review still surfaces its inline comments.
+    const reviewBodyWins = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body-latest', '2026-12-01T09:00:00Z', 'lead'),
+              submittedAt: '2026-12-01T11:00:00Z',
+              body: 'Needs another pass',
+              state: 'CHANGES_REQUESTED',
+              comments: {
+                nodes: [comment('older-inline', '2026-12-01T09:30:00Z', 'bot')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(reviewBodyWins.latestComment).toEqual({
+      id: 'review-body-latest',
+      createdAt: '2026-12-01T11:00:00Z',
+      author: 'lead',
+    });
+
+    const emptyReviewWithInline = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [],
+          [
+            {
+              id: 'empty-review',
+              state: 'COMMENTED',
+              body: '   ',
+              submittedAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('inline-only', '2026-12-01T11:45:00Z', 'dev')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(emptyReviewWithInline.latestComment).toEqual({
+      id: 'inline-only',
+      createdAt: '2026-12-01T11:45:00Z',
+      author: 'dev',
+    });
+  });
+
+  it('ignores pending reviews, empty approvals, and malformed nodes', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [null, { id: 'missing-time' }],
+          [
+            {
+              id: 'pending',
+              state: 'PENDING',
+              body: 'not public',
+              createdAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('draft-inline', '2026-12-01T12:00:00Z')],
+              },
+            },
+            {
+              id: 'approval',
+              state: 'APPROVED',
+              body: '',
+              submittedAt: '2026-12-01T11:00:00Z',
+              comments: { nodes: [] },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result).toEqual({});
+  });
+
+  it('uses node id as the deterministic tie-breaker and parses empty pages', () => {
+    const at = '2026-12-01T10:00:00Z';
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(envelope([comment('b', at), comment('a', at)], [])),
+      ).latestComment?.id,
+    ).toBe('b');
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
+  });
+
+  it('rejects GraphQL errors and missing pull request data', () => {
+    expect(() =>
+      parseGhPrCommentActivity(JSON.stringify({ errors: [{ message: 'x' }] })),
+    ).toThrow('returned errors');
+    expect(() => parseGhPrCommentActivity('{}')).toThrow(
+      'no pull request data',
+    );
+  });
+
+  it('maps mergeable and reviewDecision on gh pr view', () => {
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'CHANGES_REQUESTED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(view.mergeable).toBe('conflicting');
+    expect(view.reviewDecision).toBe('changes_requested');
+    const approved = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        reviewDecision: 'APPROVED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(approved.reviewDecision).toBe('approved');
+  });
+
+  it('forwards the enterprise host and works from a non-git directory', async () => {
+    mockGhSuccess(
+      envelope([comment('conversation', '2026-12-01T08:00:00Z')], []),
+    );
+    const result = await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com:8443/Owner/Repo/pull/42/files',
+      tmp.dir,
+    );
+    expect(result).toEqual({
+      kind: 'ok',
+      latestComment: {
+        id: 'conversation',
+        createdAt: '2026-12-01T08:00:00Z',
+        author: 'octocat',
+      },
+    });
+    const args = mockExecFile.mock.calls[0]?.[1] as string[];
+    const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
+      | { env?: Record<string, string | undefined> }
+      | undefined;
+    // Port-bearing enterprise hosts use GH_HOST rather than `--hostname`
+    // because `gh api --hostname` rejects `host:port` (R3-2).
+    expect(args.slice(0, 2)).toEqual(['api', 'graphql']);
+    expect(args).not.toContain('--hostname');
+    expect(spawnOpts?.env?.['GH_HOST']).toBe('ghe.example.com:8443');
+    // Inherited process.env (e.g. PATH) must survive when `env` was omitted.
+    expect(spawnOpts?.env?.['PATH']).toBe(process.env['PATH']);
+    // owner/repo must use raw `-f` (not typed `-F`), so numeric or boolean-like
+    // repository names like `12345/true` are never coerced to Int/Boolean.
+    const ownerIdx = args.indexOf('owner=Owner');
+    const repoIdx = args.indexOf('repo=Repo');
+    const numberIdx = args.indexOf('number=42');
+    expect(ownerIdx).toBeGreaterThan(0);
+    expect(args[ownerIdx - 1]).toBe('-f');
+    expect(repoIdx).toBeGreaterThan(0);
+    expect(args[repoIdx - 1]).toBe('-f');
+    expect(numberIdx).toBeGreaterThan(0);
+    expect(args[numberIdx - 1]).toBe('-F');
+
+    // Bare enterprise host (no port) continues using `--hostname`.
+    mockGhSuccess(envelope([], []));
+    await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com/Owner/Repo/pull/42',
+      tmp.dir,
+    );
+    const bareArgs = mockExecFile.mock.calls[1]?.[1] as string[];
+    expect(bareArgs.slice(0, 4)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'ghe.example.com',
+    ]);
+    // Pin bounded GraphQL page sizes so the query cannot regress to 100x100.
+    const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
+    expect(queryArg).toContain('comments(last: 1)');
+    expect(queryArg).toContain('reviews(last: 20)');
+    expect(queryArg).toContain('comments(last: 10)');
+    expect(queryArg).not.toContain('last: 100');
+    const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(
+          envelope(
+            [
+              comment('bad\u0007id', '2026-12-01T12:00:00Z'),
+              comment('overlong-ts', overlongParseableTs, 'alice'),
+              comment('x'.repeat(257), '2026-12-01T12:00:00Z', 'bob'),
+              comment('good', '2026-12-01T09:00:00Z', 'bad\nuser'),
+            ],
+            [],
+          ),
+        ),
+      ),
+    ).toEqual({
+      latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+    });
+  });
+
+  it('classifies missing gh, non-zero exit, timeout, and invalid JSON on fetchGitHubPullRequestCommentActivity', async () => {
+    // Missing gh binary -> cli_unavailable
+    mockExecError('spawn gh ENOENT', { code: 'ENOENT' });
+    const unavailable = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(unavailable.kind).toBe('cli_unavailable');
+
+    // Non-zero exit with stderr -> failed carrying stderr message
+    mockExecError('Command failed', {
+      code: 1,
+      stderr: 'HTTP 502: Bad Gateway',
+    });
+    const nonZero = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(nonZero).toEqual({
+      kind: 'failed',
+      message: 'HTTP 502: Bad Gateway',
+    });
+
+    // Killed timeout -> failed naming the timeout
+    mockExecError('killed', { killed: true, signal: 'SIGTERM', code: null });
+    const timedOut = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(timedOut.kind).toBe('failed');
+    if (timedOut.kind === 'failed') {
+      expect(timedOut.message).toContain('timed out');
+    }
+
+    // Invalid JSON -> failed
+    mockStdout('not-json');
+    const badJson = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(badJson.kind).toBe('failed');
+  });
+
+  it('tracks failingChecksTotal beyond the 20-name display cap', () => {
+    const rollup = Array.from({ length: 25 }, (_, index) => ({
+      __typename: 'CheckRun',
+      name: `check-${index + 1}`,
+      conclusion: 'FAILURE',
+    }));
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'MERGEABLE',
+        statusCheckRollup: rollup,
+      }),
+    );
+    expect(view.failingChecks).toHaveLength(20);
+    expect(view.failingChecksTotal).toBe(25);
   });
 });

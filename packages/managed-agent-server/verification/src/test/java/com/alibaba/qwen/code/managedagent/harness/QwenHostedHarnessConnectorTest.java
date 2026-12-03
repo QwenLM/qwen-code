@@ -34,6 +34,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinition
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -311,6 +312,81 @@ class QwenHostedHarnessConnectorTest {
         var connector = new QwenHostedHarnessConnector(settings, sessions, execution, actions);
         ReflectionTestUtils.setField(connector, "client", client);
         return connector;
+    }
+
+    @Test
+    void servesOnlyASessionWhoseFeaturesThisHarnessHas() {
+        var sessions = mock(AgentStateStore.class);
+        var skills = mock(ManagedSessionSkills.class);
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        var connector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
+        connector.configureSessionSkills(skills);
+        ReflectionTestUtils.setField(connector, "client", client);
+        when(skills.snapshot("tenant-a", SESSION_ID)).thenReturn(null);
+        when(skills.initialSelection("tenant-a", SESSION_ID)).thenReturn(null);
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, null));
+        when(capabilities.getFeatures()).thenReturn(List.of());
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, "digest", null));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-model-config/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, "memory"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-memory/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.SHELL, 1, null, null));
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of(WorkspaceToolProfiles.SHELL));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("public-child-agents/1", "approval-selection/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, null));
+        when(skills.snapshot("tenant-a", SESSION_ID)).thenReturn(List.of(Map.of("name", "skill")));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+        when(skills.initialSelection("tenant-a", SESSION_ID)).thenReturn(Map.of("expectedRevision", 0));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2", "session-extension-packages/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.findApprovalSelections("tenant-a", List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID,
+                new WebShellApprovalSelection("default", 1)));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        // A lifecycle load applies no approval selection.
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of());
+        var v1 = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+        var v2 = new LifecycleClaim("close", "CLOSE", 7, "worker", 2);
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isTrue();
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isFalse();
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of(WorkspaceToolProfiles.FILES));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID))
+                .thenReturn(served(WorkspaceToolProfiles.EXTERNAL_FILES, 0, null, null));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isFalse();
+        when(capabilities.getLifecycleProtocolVersion()).thenReturn(1);
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2", "session-extension-packages/1",
+                WorkspaceToolProfiles.EXTERNAL_FILES));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isTrue();
+        // Nothing of an unbound Session is settled through the Harness.
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(new SessionRecord("tenant-a", SESSION_ID,
+                "qwen-code", null, "CLOSING", null, null, 0, 0, 1, 1, null, 1));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isTrue();
+    }
+
+    private static SessionRecord served(String profile, int publicChildAgents, String modelConfig, String memory) {
+        return new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null, 0, 0, 0, 1, 1,
+                null, 1, new ContextBinding("tenant-a", "selected-workspace", 1, "storage", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", profile, null, publicChildAgents,
+                modelConfig, memory, false, null, null);
     }
 
     @Test
@@ -4584,6 +4660,31 @@ class QwenHostedHarnessConnectorTest {
         verify(resources, times(1)).publishAgentInstructions("tenant-a", "workspace-a", SESSION_ID, "Review carefully.");
         verify(resources, times(1)).publishAgentSkills("tenant-a", "workspace-a", SESSION_ID, skills);
         verify(definitions, times(2)).pinnedContent(session);
+    }
+
+    @Test
+    void cancelSideQueryChecksIdentityAndForwardsThroughBoundary() {
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getFeatures()).thenReturn(List.of("side-query/1"));
+        when(capabilities.getInstanceId()).thenReturn("instance-a");
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+
+        QwenHostedHarnessConnector connector = new QwenHostedHarnessConnector(
+                properties(), sessions(), mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(connector, "client", client);
+        SdkHarnessBoundary boundary = new SdkHarnessBoundary(connector);
+        Map<String, Object> claim = Map.of("instanceId", "instance-a", "bootId", BOOT_ID,
+                "generation", 1L, "token", "claim-token");
+
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-1", "instance-a", BOOT_ID, claim);
+        verify(client).cancelSideQuery("query-1", claim);
+
+        // Mismatched instance or boot is ignored without contacting the client.
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-2", "other-instance", BOOT_ID, claim);
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-3", "instance-a", "other-boot", claim);
+        verify(client, times(1)).cancelSideQuery(any(), any());
     }
 
     private static ManagedAgentProperties properties() {

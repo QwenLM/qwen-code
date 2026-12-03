@@ -125,6 +125,7 @@ describe.skipIf(process.platform === 'win32')(
     it.each([
       'eslint-rules/no-core-root-barrel-import.js',
       'eslint.legacy-core-barrel-imports.mjs',
+      '.oxlintrc.json',
       'nested/.gitignore',
       '.prettierignore',
       'nested/.prettierrc.json',
@@ -465,6 +466,8 @@ describe.skipIf(process.platform === 'win32')(
         '--max-warnings',
         '0',
         '--no-warn-ignored',
+        '--concurrency',
+        'auto',
         '--',
         `./${special}`,
       ]);

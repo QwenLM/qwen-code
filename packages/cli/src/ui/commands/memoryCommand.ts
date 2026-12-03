@@ -73,9 +73,11 @@ async function migrateWorktree(
     }
 
     const preview = [
-      t('Source memory directory: {{path}}', {
-        path: sanitizeTerminalLine(plan.source),
-      }),
+      ...plan.sources.map((sourcePath) =>
+        t('Source memory directory: {{path}}', {
+          path: sanitizeTerminalLine(sourcePath),
+        }),
+      ),
       t('Target memory directory: {{path}}', {
         path: sanitizeTerminalLine(plan.target),
       }),
