@@ -9161,6 +9161,10 @@ export class Session implements SessionContext {
               deferRecording: false,
               useEventBus:
                 this.config.isEventBusAgentLoopEnabled?.('acp') === true,
+              // The next prompt waits for this one, so a cancelled batch's
+              // tools must stop first; a Managed session waits for its Runtime.
+              waitForCancelledToolBatch:
+                this.config.getSessionExecutionEngine?.() !== 'managed',
               onModelEvent: host.onModelEvent!,
             },
           );
