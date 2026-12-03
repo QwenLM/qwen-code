@@ -303,6 +303,14 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
+- **Do not auto-approve named third-party provider additions as routine
+  `docs-only` changes.** Any PR adding a new third-party provider, gateway URL,
+  or vendor-specific section to `docs/` (including
+  `docs/users/configuration/model-providers.md`) is an endorsement decision
+  governed by `CONTRIBUTING.md` § Adding a Provider (Preset or Documentation),
+  not just a factual check of JSON syntax or `/v1/models` output. Escalate to a
+  maintainer to verify affiliation disclosure, operational maturity,
+  privacy/data-handling terms, and organic user demand before approving.
 
 ## GitHub Operations
 

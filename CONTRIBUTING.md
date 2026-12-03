@@ -137,19 +137,23 @@ npm start
 
 </details>
 
-### Adding a Provider Preset
+### Adding a Provider (Preset or Documentation)
 
-A built-in preset is an **endorsement**, not just a convenience. Users route API keys and full prompt data through these endpoints, so the bar is high.
+A built-in preset or a named third-party section in official documentation (such as `docs/users/configuration/model-providers.md`) is an **endorsement**, not just a convenience. Users route API keys, prompts, and private code through these endpoints, so both paths share the same bar.
 
-**Tier 1 — Built-in Preset** requires all of the following:
+**Tier 1 — Built-in Preset or Official Docs Listing** requires all of the following:
 
-- **Affiliation Disclosure** — PR author must disclose any relationship with the provider.
-- **Operational Maturity** — publicly operational with demonstrated uptime; public SLA or status page preferred.
-- **Organic User Demand** — evidence of community demand (issues, discussions), not just a self-listing.
-- **Data and Security Transparency** — provider's data handling practices must be publicly documented.
-- **Maintenance Commitment** — provider team commits to tracking Qwen Code protocol changes.
+- **Affiliation Disclosure** — PR author must disclose any employment, commercial, or maintenance relationship with the provider.
+- **Operational Maturity** — publicly operational with an established domain and demonstrated uptime; a verifiable operating entity and public status page or SLA are preferred.
+- **Organic User Demand** — evidence of independent community demand (issues, discussions, or non-affiliated users), not just a vendor self-listing.
+- **Data and Security Transparency** — publicly accessible Privacy Policy and Terms of Service stating data retention practices and whether prompts or code are logged or used for training.
+- **Maintenance Commitment** — provider team commits to tracking Qwen Code protocol changes and keeping listed details accurate.
 
-**Default Path — Custom Provider**: for providers that don't meet Tier 1, users connect via the built-in custom-provider flow (`/auth` or `/model` → Custom Provider). No code change or project endorsement needed.
+**Default Path — Custom Provider**: for providers that don't meet Tier 1, users connect via the built-in custom-provider flow (`/auth` or `/model` → Custom Provider) or standard `settings.json` configuration. No code change, named docs section, or project endorsement is needed. Providers are welcome to publish a "Use with Qwen Code" guide on their own documentation site.
+
+**Generic protocol documentation**: docs-only PRs that clarify general protocol or lookup behavior (such as `vendor/model` matching, `modalities` overrides, or `wireApi` routing) should be documented generically without naming a specific non-Tier-1 vendor.
+
+**Lifecycle & Removal**: listed providers whose endpoints become unreachable, whose domains expire or change ownership, or whose documentation drifts without maintenance may be removed without notice to protect users from dead links and domain-takeover risks.
 
 **If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/cli/src/serve/envSnapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
 
