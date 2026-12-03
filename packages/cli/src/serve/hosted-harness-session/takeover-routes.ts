@@ -85,7 +85,10 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession } from './session-state.js';
+import {
+  rememberHostedAdmission,
+  type HostedSession,
+} from './session-state.js';
 import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import { ensureMemberPlanMode, hostedApprovalForTurn } from './turn.js';
 import {
@@ -302,7 +305,7 @@ export function registerHostedTakeoverRoutes({
     // The recovered Turn is now driven: session.active keeps /prompt refused
     // until the terminal record, after which the refusal no longer applies.
     session.recoveredTurn = undefined;
-    session.admissions.set(promptId, {
+    rememberHostedAdmission(session, promptId, {
       digest: recoveryDigest,
       lastEventId: session.managed.authority.committedSequence,
     });
@@ -1138,7 +1141,7 @@ export function registerHostedTakeoverRoutes({
         cancelRunnable.checkpoint.identity.checkpointId
     )
       return error(res, 409, 'hosted_recovery_identity_mismatch');
-    session.admissions.set(promptId, {
+    rememberHostedAdmission(session, promptId, {
       digest: recoveryDigest,
       lastEventId: session.managed.authority.committedSequence,
     });

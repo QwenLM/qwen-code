@@ -10,8 +10,9 @@ import {
 const RUNNING_POLL_INTERVAL_MS = 10_000;
 
 /**
- * The sends this session made that the daemon reports back to it (a
- * person's `/send`, or the model's `create_sub_session` in `sent` mode).
+ * The launches this session made that the daemon lists for it: a person's
+ * `/send`, and the model's `create_sub_session` in `first-turn` mode or in
+ * `sent` mode when the daemon reports it back.
  * Re-read when the daemon says one started or settled, when `refreshKey`
  * changes, and slowly while one is still running.
  */
