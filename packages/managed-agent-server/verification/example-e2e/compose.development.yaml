@@ -1,11 +1,11 @@
 services:
   example:
     volumes:
-      - ${REPO_ROOT}/dist:/app/dist:ro
-      - ${EXAMPLE_SOURCE_DIRECTORY:-${REPO_ROOT}/packages/managed-agent-server/verification/target/example-source-archives}:/app/source-archives:ro
+      - '${REPO_ROOT}/dist:/app/dist:ro'
+      - '${EXAMPLE_SOURCE_DIRECTORY:-${REPO_ROOT}/packages/managed-agent-server/verification/target/example-source-archives}:/app/source-archives:ro'
   harness:
     volumes:
-      - ${REPO_ROOT}/dist:/app/dist:ro
+      - '${REPO_ROOT}/dist:/app/dist:ro'
   model:
     volumes:
-      - ${REPO_ROOT}/packages/managed-agent-server/verification/target/example-model.mjs:/app/example-model.mjs:ro
+      - '${REPO_ROOT}/packages/managed-agent-server/verification/target/example-model.mjs:/app/example-model.mjs:ro'
