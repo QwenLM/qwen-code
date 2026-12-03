@@ -35,6 +35,9 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('linux', 'x64')).toMatch(
       /vendor[/\\]session-scan[/\\]x64-linux[/\\]qwen-session-scan$/,
     );
+    expect(sessionScannerPath('linux', 'arm64')).toMatch(
+      /vendor[/\\]session-scan[/\\]arm64-linux[/\\]qwen-session-scan$/,
+    );
     expect(sessionScannerPath('darwin', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
     );

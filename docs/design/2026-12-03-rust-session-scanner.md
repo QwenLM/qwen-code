@@ -54,7 +54,7 @@ Following the `packages/core/vendor/landlock-run/` layout:
 
 - Source: `packages/core/vendor/session-scan/src/qwen-session-scan.rs`
 - Build script: `scripts/build_session_scan.mjs`
-- Prebuilt binaries: `packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]` (starting with `x64-linux`; other platforms automatically fall back to the JS track until built in CI/release).
+- Prebuilt binaries: `packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]` (starting with `x64-linux` and `arm64-linux`; other platforms automatically fall back to the JS track until built in CI/release).
 - Packaging & permissions:
   - `scripts/copy_bundle_assets.js` already copies `packages/core/vendor/` to `dist/vendor/`.
   - `packages/core/scripts/postinstall.js` and `packages/cli/src/utils/managed-npm-update.ts` restore `0o755` executable bits on `vendor/session-scan/*/qwen-session-scan` (and clear macOS quarantine when applicable), with lazy self-healing in `resolveSessionScanner()`, and `scripts/check-release-tarball-exec-bits.mjs` enforces `0111` in packed release tarballs.
@@ -115,9 +115,9 @@ In `packages/cli/src/serve/server/persisted-session-list-cache.ts` and `session-
 
 ## Constraints & Risks
 
-- **Prebuilt binary coverage:** Only `x64-linux` is built locally in this change; macOS (`arm64-darwin`, `x64-darwin`), Linux `arm64-linux`, and `x64-win32` automatically use the improved JS track until built in CI/release with `scripts/build_session_scan.mjs`.
+- **Prebuilt binary coverage:** `x64-linux` and `arm64-linux` are built locally in this change; macOS (`arm64-darwin`, `x64-darwin`) and `x64-win32` automatically use the improved JS track until built in CI/release with `scripts/build_session_scan.mjs`.
 - **JSON escape & Unicode fidelity:** Rust must accurately decode JSON escapes including `\uXXXX` UTF-16 surrogate pairs (e.g., emoji in prompts/titles) so output matches `JSON.parse` byte-for-byte.
-- **Platform `O_NOFOLLOW` constants:** Linux `aarch64` uses `O_NOFOLLOW = 0x10000` while Linux `x86_64` uses `0x20000` and macOS uses `0x0100`; compile-time `#[cfg]` definitions plus `lstat`/`fstat` `dev/ino` verification guard all targets.
+- **Platform `O_NOFOLLOW` constants:** Linux `aarch64` uses `O_NOFOLLOW = 0x8000` (`0o100000`) while Linux `x86_64` uses `0x20000` and macOS uses `0x0100`; compile-time `#[cfg]` definitions plus `lstat`/`fstat` `dev/ino` verification guard all targets.
 - **inotify limits:** Using one non-recursive watcher per cached workspace `chats/` directory (and closing it upon expiry/eviction) keeps fd/watch usage negligible, and any `EMFILE`/`ENOSPC` error fails closed to the 2 s TTL.
 
 ## Validation Plan & Acceptance Criteria

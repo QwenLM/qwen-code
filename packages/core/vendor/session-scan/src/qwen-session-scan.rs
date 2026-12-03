@@ -25,7 +25,7 @@ const PROMPT_CODE_POINT_CAP: usize = 201;
 const OPEN_SAFE_FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const OPEN_SAFE_FLAGS: i32 = 0x10000 | 0x800; // O_NOFOLLOW (arm64) | O_NONBLOCK
+const OPEN_SAFE_FLAGS: i32 = 0x8000 | 0x800; // O_NOFOLLOW (0o100000 on arm64) | O_NONBLOCK
 
 #[cfg(target_os = "macos")]
 const OPEN_SAFE_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK

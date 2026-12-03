@@ -3090,13 +3090,14 @@ describe('package scripts', () => {
             'x64-win32': 0o644,
           },
           { 'x64-linux': 0o755 },
-          { 'x64-linux': 0o755, 'x64-win32': 0o644 },
+          { 'x64-linux': 0o755, 'arm64-linux': 0o755, 'x64-win32': 0o644 },
         );
         const { entries } = checkReleaseTarballExecBits(fixture);
         expect(entries.map(([name]) => name)).toEqual([
           'package/vendor/landlock-run/x64-linux/qwen-landlock-run',
           'package/vendor/ripgrep/arm64-darwin/rg',
           'package/vendor/ripgrep/x64-linux/rg',
+          'package/vendor/session-scan/arm64-linux/qwen-session-scan',
           'package/vendor/session-scan/x64-linux/qwen-session-scan',
         ]);
         for (const [name, mode] of entries) {
