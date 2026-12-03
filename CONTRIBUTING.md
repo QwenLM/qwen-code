@@ -137,8 +137,6 @@ npm start
 
 </details>
 
-<a name="adding-a-provider-preset"></a>
-
 ### Adding a Provider (Preset or Documentation)
 
 A built-in preset or a named third-party section in official documentation (such as `docs/users/configuration/model-providers.md`) is an **endorsement**, not just a convenience. Users route API keys, prompts, and private code through these endpoints, so both paths share the same bar.

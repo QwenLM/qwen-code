@@ -60,14 +60,25 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-harness-health.ts',
+    {
+      reason:
+        'The listener-less Hosted Harness health file path (QWEN_HOSTED_HARNESS_HEALTH_FILE / QWEN_RUNTIME_DIR) is a process-scoped deployment setting; callers may omit the environment argument.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup checks read the process-scoped work URL, pool instance identity, and resident Session limit once per launch.',
+        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session limit, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
         'computed:HOSTED_HARNESS_MAX_SESSIONS_ENV': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
+        whole: 2,
       },
     },
   ],
@@ -480,7 +491,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         "launcher's previous value once, stamps '1' for the Hosted Harness profile under a refcount so co-resident " +
         'embedded daemons restore the ambient value only at last close (delete when unset), and releases the same ' +
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
-        'for other profiles applies to the per-daemon base env copy, not process.env.',
+        'for other profiles applies to the per-daemon base env copy, not process.env. ' +
+        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -494,6 +506,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:NODE_EXTRA_CA_CERTS': 1,
         'key:NODE_TLS_REJECT_UNAUTHORIZED': 1,
         'key:QWEN_CODE_IDE_WORKSPACE_PATH': 1,
+        'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
