@@ -16,7 +16,7 @@ import {
 import { execFile, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
@@ -1063,21 +1063,32 @@ describe('e2e workflow', () => {
     );
   });
 
-  it('skips main push E2E for docs and non-CLI packages while keeping web-shell and core covered', () => {
-    const ignored = yml.on.push['paths-ignore'];
-    expect(ignored).toEqual(
-      expect.arrayContaining([
-        'docs/**',
-        '**/*.md',
-        'packages/managed-agent-server/**',
-        'packages/sdk-java/**',
-        'packages/sdk-python/**',
-        'scripts/tests/**',
-      ]),
-    );
-    expect(ignored).not.toContain('packages/core/**');
-    expect(ignored).not.toContain('packages/cli/**');
-    expect(ignored).not.toContain('packages/web-shell/**');
+  it.each([
+    ['README.md', false],
+    ['docs/users/configuration/settings.md', false],
+    ['packages/cli/README.md', false],
+    ['packages/sdk-java/pom.xml', false],
+    ['packages/sdk-python/pyproject.toml', false],
+    ['packages/managed-agent-server/pom.xml', false],
+    ['packages/vscode-ide-companion/src/extension.ts', false],
+    ['scripts/tests/e2e-workflow.test.js', false],
+    ['.github/pull_request_template.md', false],
+    ['.github/workflows/e2e.yml', true],
+    ['packages/core/src/skills/bundled/qc-helper/SKILL.md', true],
+    ['packages/cli/src/commands/extensions/examples/context/QWEN.md', true],
+    [
+      'integration-tests/fixtures/chat-transcript-contract/v1/capability-matrix.md',
+      true,
+    ],
+    ['packages/web-shell/client/App.tsx', true],
+    ['packages/vscode-ide-companion/scripts/generate-notices.js', true],
+  ])('sets push E2E eligibility for %s to %s', (path, expected) => {
+    const match = yml.on.push.paths.findLast((pattern) => {
+      const glob = pattern.startsWith('!') ? pattern.slice(1) : pattern;
+      // GitHub's catch-all also includes dotfiles.
+      return glob === '**' || matchesGlob(path, glob);
+    });
+    expect(match !== undefined && !match.startsWith('!')).toBe(expected);
   });
 
   it('isolates child-process-heavy suites from the three parallel forks', () => {
