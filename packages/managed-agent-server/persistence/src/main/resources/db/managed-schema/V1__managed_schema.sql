@@ -1593,3 +1593,17 @@ CREATE TABLE ma_harness_request (
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
+
+CREATE TABLE ma_harness_contract (
+    capability_digest VARCHAR(128) NOT NULL COMMENT 'Configured Hosted Harness capability digest scoping this shared contract.',
+    contract_hash CHAR(64) NOT NULL COMMENT 'SHA-256 hex digest of the canonical contract JSON.',
+    contract_json MEDIUMTEXT NOT NULL COMMENT 'Canonical JSON serialization of the active Hosted Harness feature contract.',
+    lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds while the active contract lease lasts.',
+    generation BIGINT UNSIGNED NOT NULL COMMENT 'Monotonically increasing contract generation, incremented on contract change.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_contract_business_key UNIQUE (capability_digest),
+    CONSTRAINT ck_ma_harness_contract_generation CHECK (generation >= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_contract_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared Hosted Harness feature contract across control-plane replicas, leased in database time.';

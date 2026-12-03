@@ -12,9 +12,11 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
@@ -35,7 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -904,6 +908,159 @@ public class HarnessPlacementStoreTest {
             demand.get(30, TimeUnit.SECONDS);
             assertThat(admitted).isEqualTo(1);
             assertThat(placements.get(TENANT, SESSION).epoch()).isEqualTo(owner.epoch() + 1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void sharedContractBootstrapsRenewsPreservesLiveMismatchAndPromotesAfterExpiry() {
+        String digest = "sha256:" + "a".repeat(64);
+        String otherDigest = "sha256:" + "b".repeat(64);
+        var c1 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1Reordered = new HarnessContract(new LinkedHashSet<>(List.of("model-selection/1", "event-ingest/1")),
+                1, 1, new LinkedHashSet<>(List.of("hosted-workspace-shell/1")));
+        var c2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "side-query/1"), 1, 1,
+                Set.of("hosted-workspace-shell/1", "hosted-workspace-files/1"));
+        var c0 = new HarnessContract(Set.of("event-ingest/1"), 1, 1, Set.of("hosted-workspace-shell/1"));
+        var c1NoTitle = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 0, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1TitleV2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 2, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1NoProfile = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1, Set.of());
+        var c1LifecycleV2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 2,
+                Set.of("hosted-workspace-shell/1"));
+
+        assertThat(c2.satisfies(c1)).isTrue();
+        assertThat(c1.satisfies(c1Reordered)).isTrue();
+        assertThat(c1.satisfies(c2)).isFalse();
+        assertThat(c0.satisfies(c1)).isFalse();
+        assertThat(c1NoTitle.satisfies(c1)).isFalse();
+        assertThat(c1.satisfies(c1NoTitle)).isTrue();
+        assertThat(c1TitleV2.satisfies(c1)).isFalse();
+        assertThat(c1NoProfile.satisfies(c1)).isFalse();
+        assertThat(c1LifecycleV2.satisfies(c1)).isFalse();
+
+        assertThat(placements.findContract(digest)).isNull();
+        assertThatThrownBy(() -> placements.findContract(" "))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tx.execute(status -> placements.observeContract(digest, c1, 0)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        SharedContract first = tx.execute(status -> placements.observeContract(digest, c1, 60_000));
+        assertThat(first.contract()).isEqualTo(c1);
+        assertThat(first.hash()).matches("[0-9a-f]{64}");
+        assertThat(first.generation()).isEqualTo(1);
+        assertThat(first.live()).isTrue();
+        assertThat(placements.findContract(digest)).isEqualTo(first);
+
+        Long initialLease = jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest);
+        // Re-observing the same contract with a shorter lease never shrinks lease_until or bumps generation.
+        SharedContract shorter = tx.execute(status -> placements.observeContract(digest, c1Reordered, 1_000));
+        assertThat(shorter).isEqualTo(first);
+        assertThat(jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest))
+                .isEqualTo(initialLease);
+
+        // Re-observing with a longer lease extends lease_until monotonically while preserving generation.
+        SharedContract extended = tx.execute(status -> placements.observeContract(digest, c1Reordered, 120_000));
+        assertThat(extended).isEqualTo(first);
+        Long extendedLease = jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest);
+        assertThat(extendedLease).isGreaterThan(initialLease);
+
+        // A differing contract while live neither overwrites the row nor extends lease_until.
+        SharedContract duringLive = tx.execute(status -> placements.observeContract(digest, c2, 300_000));
+        assertThat(duringLive).isEqualTo(first);
+        assertThat(jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest))
+                .isEqualTo(extendedLease);
+
+        // Once expired, findContract still returns the last-known contract with live = false.
+        jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+        SharedContract expired = placements.findContract(digest);
+        assertThat(expired).isEqualTo(new SharedContract(c1, first.hash(), 1, false));
+
+        // Same-hash renewal after expiry revives the lease without incrementing generation.
+        SharedContract revived = tx.execute(status -> placements.observeContract(digest, c1Reordered, 60_000));
+        assertThat(revived).isEqualTo(first);
+        assertThat(placements.findContract(digest)).isEqualTo(first);
+
+        // Different-hash observation after expiry promotes atomically and increments generation.
+        jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+        SharedContract promoted = tx.execute(status -> placements.observeContract(digest, c2, 60_000));
+        assertThat(promoted.contract()).isEqualTo(c2);
+        assertThat(promoted.hash()).isNotEqualTo(first.hash());
+        assertThat(promoted.generation()).isEqualTo(2);
+        assertThat(promoted.live()).isTrue();
+        assertThat(placements.findContract(digest)).isEqualTo(promoted);
+
+        // Distinct capability_digest scopes are completely isolated.
+        assertThat(placements.findContract(otherDigest)).isNull();
+        SharedContract scoped = tx.execute(status -> placements.observeContract(otherDigest, c0, 60_000));
+        assertThat(scoped.contract()).isEqualTo(c0);
+        assertThat(scoped.generation()).isEqualTo(1);
+        assertThat(placements.findContract(digest)).isEqualTo(promoted);
+    }
+
+    @Test
+    void concurrentColdStartContractObservationsSettleOnOneGeneration() throws Exception {
+        String digest = "sha256:" + "c".repeat(64);
+        var c1 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1, Set.of());
+        var c2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "side-query/1"), 1, 1, Set.of());
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<SharedContract>> futures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                HarnessContract offered = (i % 2 == 0) ? c1 : c2;
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return tx.execute(status -> placements.observeContract(digest, offered, 60_000));
+                }));
+            }
+            start.countDown();
+            List<SharedContract> results = new ArrayList<>();
+            for (var future : futures) {
+                results.add(future.get(30, TimeUnit.SECONDS));
+            }
+            SharedContract winner = placements.findContract(digest);
+            assertThat(winner).isNotNull();
+            assertThat(winner.generation()).isEqualTo(1);
+            assertThat(winner.live()).isTrue();
+            assertThat(winner.contract()).isIn(c1, c2);
+            assertThat(results).allSatisfy(observed -> assertThat(observed).isEqualTo(winner));
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_harness_contract WHERE capability_digest = ?", Integer.class, digest))
+                    .isEqualTo(1);
+
+            // Concurrent post-expiry promotion also serializes cleanly on one next generation.
+            HarnessContract nextOffered = winner.contract().equals(c1) ? c2 : c1;
+            var c3 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "client-files/1"),
+                    1, 1, Set.of());
+            jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+            var promoteStart = new CountDownLatch(1);
+            List<Future<SharedContract>> promoteFutures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                HarnessContract candidate = (i % 2 == 0) ? nextOffered : c3;
+                promoteFutures.add(pool.submit(() -> {
+                    promoteStart.await();
+                    return tx.execute(status -> placements.observeContract(digest, candidate, 60_000));
+                }));
+            }
+            promoteStart.countDown();
+            List<SharedContract> promotedResults = new ArrayList<>();
+            for (var future : promoteFutures) {
+                promotedResults.add(future.get(30, TimeUnit.SECONDS));
+            }
+            SharedContract promoted = placements.findContract(digest);
+            assertThat(promoted).isNotNull();
+            assertThat(promoted.generation()).isEqualTo(2);
+            assertThat(promoted.live()).isTrue();
+            assertThat(promoted.contract()).isIn(nextOffered, c3);
+            assertThat(promotedResults).allSatisfy(observed -> assertThat(observed).isEqualTo(promoted));
         } finally {
             pool.shutdownNow();
         }
