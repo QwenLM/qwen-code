@@ -2777,6 +2777,12 @@ export function createServeApp(
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   if (hostedHarness) {
+    const { instanceId } = hostedHarness;
+    const configuredWorkUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
+    const workUrl =
+      configuredWorkUrl !== undefined && instanceId !== undefined
+        ? resolveHostedHarnessWorkUrl(configuredWorkUrl)
+        : undefined;
     const broker =
       opts.managedRuntimeBrokerUrl && opts.managedRuntimeBrokerToken
         ? {
@@ -2789,7 +2795,15 @@ export function createServeApp(
       hostedHarness,
       primaryBoundWorkspace,
       broker,
-      { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
+      {
+        sseAdmissionCaps,
+        daemonLog,
+        maxSessions: hostedHarnessMaxSessions(),
+        // Only the validated work origin may carry both plaintext protocols.
+        ...(workUrl?.protocol === 'http:'
+          ? { insecureSessionStoreOrigin: workUrl.origin }
+          : {}),
+      },
     );
     const preparation = registerHostedPackagePreparation(
       app,
@@ -2798,12 +2812,10 @@ export function createServeApp(
     );
     stopHostedPackagePreparation = preparation.close;
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
-    const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
-    const { instanceId } = hostedHarness;
     if (workUrl !== undefined && instanceId !== undefined) {
       const host = formatHostForAuthority(opts.hostname);
       const stop = startHostedHarnessWorkPoll({
-        workUrl: resolveHostedHarnessWorkUrl(workUrl),
+        workUrl,
         selfUrl: () => `http://${host}:${getPort()}`,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
