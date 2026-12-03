@@ -21,6 +21,7 @@ import {
   type Node,
 } from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { MAX_READY_PROMPT_BUDGET_MS } from '../../integration-tests/ready-prompt-budget.js';
 
 // A wait ceiling is invisible on a green run: the editor-parity repaints land
@@ -46,11 +47,9 @@ async function budgetsIn(ci: boolean) {
   );
 }
 
+const repoRoot = resolve(import.meta.dirname, '../..');
 const rawSource = readFileSync(
-  join(
-    resolve(import.meta.dirname, '../..'),
-    'integration-tests/interactive/tui-editor-parity.test.ts',
-  ),
+  join(repoRoot, 'integration-tests/interactive/tui-editor-parity.test.ts'),
   'utf8',
 );
 const FOCUS_PIN = /^\s*(?:it|describe|test)\s*\.\s*(?:only|skip|todo)\s*\(/m;
@@ -198,6 +197,39 @@ describe('tui-editor-parity wait ceiling (#17544)', () => {
     // must fit it: a re-raised wait reds here instead of killing that step
     // mid-run with no per-case evidence.
     expect(cases.length * noAk.timeout).toBeLessThanOrEqual(20 * 60_000);
+    // The TUI parity workflow runs this file in three serial legs with
+    // --retry=0, so the same ceilings are spent nine times inside that job.
+    // Keep the job's own timeout above the worst case, or a fully stalled run
+    // is killed at job level with no per-case evidence. The overhead is the
+    // measured non-leg time of run 46855891552 (2151 s job minus the 1146 s
+    // acceptance step = 1005 s), rounded up for setup variance.
+    const workflow = parseYaml(
+      readFileSync(join(repoRoot, '.github/workflows/tui-parity.yml'), 'utf8'),
+    ) as {
+      jobs?: Record<
+        string,
+        {
+          'timeout-minutes'?: number;
+          steps?: Array<{ name?: string; run?: string }>;
+        }
+      >;
+    };
+    const parity = workflow.jobs?.['parity'];
+    const timeoutMinutes = parity?.['timeout-minutes'];
+    expect(timeoutMinutes).toBeTypeOf('number');
+    const acceptance = parity?.steps?.find((step) =>
+      step.name?.startsWith('Three-leg product acceptance'),
+    );
+    const legs = /for leg in ([^;\n]+); do/
+      .exec(acceptance?.run ?? '')?.[1]
+      .trim()
+      .split(/\s+/);
+    expect(legs, 'three-leg acceptance step').toHaveLength(3);
+    const PARITY_JOB_OVERHEAD_MS = 17 * 60_000;
+    expect(
+      cases.length * legs!.length * noAk.timeout + PARITY_JOB_OVERHEAD_MS,
+      'worst-case parity ceilings plus job overhead must fit the job timeout',
+    ).toBeLessThanOrEqual(timeoutMinutes! * 60_000);
     // The options ride in the second argument: an object in the third is the
     // deprecated form Vitest 4 throws on.
     for (const { call } of cases) {
