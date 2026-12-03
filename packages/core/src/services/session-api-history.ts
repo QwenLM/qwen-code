@@ -11,12 +11,11 @@ import type {
   ChatRecord,
   GoalTurnEndRecordPayload,
   SlashCommandRecordPayload,
+  ToolResultsWithheldRecordPayload,
   TurnResultRecordPayload,
-  ToolResultAdmissionPayload,
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
-import { buildSyntheticToolResponseParts } from '../core/turn-interruption.js';
 import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
 import {
   appendAutoMemorySnapshot,
@@ -24,6 +23,10 @@ import {
   findLatestAutoMemorySnapshot,
 } from '../memory/request-context.js';
 import { markCompressedHistory } from '../core/environmentContext.js';
+import {
+  appendPermissionContext,
+  findLatestPermissionContext,
+} from '../core/permission-context.js';
 import {
   clearApiHistoryDirectoryContext,
   getApiHistoryPromptId,
@@ -51,10 +54,14 @@ export function getRecordRewindId(record: ChatRecord): string | undefined {
 
 /**
  * A turn starts at its prompt entry; a tool-loop continuation carries the
- * turn's id but no prompt of its own.
+ * turn's id but no prompt of its own. A retained model response can also carry
+ * its summarized prompt's id, but is not a rewind target.
  */
 function isPromptEntry(content: Content): boolean {
-  return !content.parts?.some((part) => part.functionResponse);
+  return (
+    content.role === 'user' &&
+    !content.parts?.some((part) => part.functionResponse)
+  );
 }
 
 /** Returns the unique matching prompt entry at or after `startIndex`, or -1. */
@@ -237,6 +244,45 @@ function copyContentForApiHistory(content: Content): Content {
   };
 }
 
+export function withholdCancelledToolResult(part: Part): Part {
+  const response = part.functionResponse;
+  if (!response?.id) return part;
+  return {
+    functionResponse: {
+      id: response.id,
+      name: response.name,
+      response: {
+        error: 'The user cancelled before the tool result was sent.',
+      },
+    },
+  };
+}
+
+export function withholdToolResultsInHistory(
+  history: Content[],
+  callIds: readonly string[],
+): Set<string> {
+  const remaining = new Set(callIds);
+  const replaced = new Set<string>();
+  for (let index = history.length - 1; index >= 0 && remaining.size; index--) {
+    const entry = history[index]!;
+    const parts = entry.parts;
+    if (!parts) continue;
+    for (const [partIndex, part] of parts.entries()) {
+      // A newer call with no response must not silence an older call's
+      // delivered response, even if they share a provider's ID.
+      const callId = part.functionCall?.id;
+      if (callId) remaining.delete(callId);
+      const resultId = part.functionResponse?.id;
+      if (resultId && remaining.delete(resultId)) {
+        parts[partIndex] = withholdCancelledToolResult(part);
+        replaced.add(resultId);
+      }
+    }
+  }
+  return replaced;
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
@@ -345,66 +391,36 @@ export class SessionApiHistoryAccumulator {
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
-  private pendingToolResults = new Map<
-    string,
-    { entry: Content; parts: Part[] }
-  >();
-  private withheldEntries = new Set<Content>();
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
     if (isInternalCodeModeToolResult(record)) {
       return;
     }
-    if (
-      record.type === 'system' &&
-      record.subtype === 'tool_result_admission'
-    ) {
-      const payload = record.systemPayload as
-        | ToolResultAdmissionPayload
-        | undefined;
-      const decision = payload?.decision;
-      if (decision !== 'admitted' && typeof decision?.withheld !== 'string')
-        return;
-      const ids = payload?.recordUuids;
-      if (
-        Array.isArray(ids) &&
-        ids.every((id) => this.pendingToolResults.has(id)) &&
-        new Set(ids).size === ids.length
-      ) {
-        for (const id of ids) {
-          const pending = this.pendingToolResults.get(id)!;
-          const visible =
-            decision === 'admitted'
-              ? pending.parts
-              : buildSyntheticToolResponseParts(
-                  pending.parts.flatMap(({ functionResponse }) =>
-                    functionResponse?.id
-                      ? [
-                          {
-                            callId: functionResponse.id,
-                            name: functionResponse.name ?? '',
-                          },
-                        ]
-                      : [],
-                  ),
-                  decision.withheld,
-                );
-          pending.entry.parts = [...visible, ...(pending.entry.parts ?? [])];
-          this.withheldEntries.delete(pending.entry);
-          this.pendingToolResults.delete(id);
-        }
-      }
-      return;
-    }
-    if (
-      record.type === 'assistant' ||
-      (record.type === 'user' && !record.subtype) ||
-      isApiHistoryCompressionCandidate(record)
-    ) {
-      this.pendingToolResults.clear();
-    }
     if (record.type === 'system') {
+      if (record.subtype === 'tool_results_withheld') {
+        const payload = record.systemPayload as
+          | ToolResultsWithheldRecordPayload
+          | undefined;
+        if (!Array.isArray(payload?.callIds)) return;
+        withholdToolResultsInHistory(this.history, payload.callIds);
+        return;
+      }
+      if (record.subtype === 'permission_context_snapshot') {
+        const snapshot = record.message?.parts?.[0];
+        if (
+          snapshot &&
+          findLatestPermissionContext([{ role: 'user', parts: [snapshot] }]) &&
+          typeof snapshot.text === 'string' &&
+          findLatestPermissionContext(this.history)?.text !== snapshot.text
+        ) {
+          const length = this.history.length;
+          appendPermissionContext(this.history, { ...snapshot });
+          if (this.history.length > length)
+            this.systemNotificationFlags.push(false);
+        }
+        return;
+      }
       if (record.subtype === 'memory_catalog_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (
@@ -482,7 +498,6 @@ export class SessionApiHistoryAccumulator {
       }
       if (!isApiHistoryCompressionCandidate(record)) return;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
-      this.withheldEntries.clear();
       this.compressionCandidate = payload.compressedHistory;
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
@@ -520,7 +535,6 @@ export class SessionApiHistoryAccumulator {
     ) {
       return;
     }
-
     if (!record.message || record.subtype === 'realtime_message') return;
     for (const part of record.message.parts ?? []) {
       if (part.functionCall?.id) {
@@ -532,24 +546,22 @@ export class SessionApiHistoryAccumulator {
     }
     const lengthBeforeAppend = this.history.length;
     appendApiHistoryRecord(this.history, record, this.completedToolCallIds);
+    if (record.type === 'tool_result' && record.subtype === 'tool_loop_end') {
+      const callId = record.toolCallResult?.callId;
+      if (
+        callId &&
+        record.message.parts?.some(
+          (part) => part.functionResponse?.id === callId,
+        ) &&
+        hasUniqueToolResult(this.history, callId)
+      ) {
+        this.completedToolCallIds.add(callId);
+      }
+    }
     // A `mid_turn_user_message` merges into the previous entry instead of
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
       this.systemNotificationFlags.push(isSystemNotificationRecord(record));
-    }
-    if (
-      record.type === 'tool_result' &&
-      record.requiresToolResultAdmission !== undefined
-    ) {
-      // Keep its position: a queued user message can merge into this entry
-      // before the tool result is admitted. Only the tool parts are withheld.
-      const entry = this.history.at(-1)!;
-      this.pendingToolResults.set(record.uuid, {
-        entry,
-        parts: entry.parts ?? [],
-      });
-      this.withheldEntries.add(entry);
-      entry.parts = [];
     }
     this.lastMaterialRecord = record;
   }
@@ -600,15 +612,11 @@ export class SessionApiHistoryAccumulator {
     }
     let apiHistory = this.history;
     let flags = this.systemNotificationFlags;
-    if (this.withheldEntries.size || options.stripThoughtsFromHistory) {
+    if (options.stripThoughtsFromHistory) {
       const keptHistory: Content[] = [];
       const keptFlags: boolean[] = [];
       for (let i = 0; i < apiHistory.length; i++) {
-        const entry = apiHistory[i]!;
-        if (!entry.parts?.length && this.withheldEntries.has(entry)) continue;
-        const stripped = options.stripThoughtsFromHistory
-          ? stripThoughtsFromContent(entry)
-          : entry;
+        const stripped = stripThoughtsFromContent(apiHistory[i]!);
         if (stripped === null) continue;
         keptHistory.push(stripped);
         keptFlags.push(flags[i] === true);

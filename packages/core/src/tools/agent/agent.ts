@@ -5,6 +5,11 @@
  */
 
 import { shellResultText } from '../../utils/shell-result.js';
+import {
+  DEFAULT_WORKTREE_ROOT,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+} from '../../utils/worktree-root.js';
 import { goalTurnContext } from '../../goals/goal-turn-context.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -44,6 +49,7 @@ import type { SubagentExecutor } from '../../agents/runtime/subagent-executor.js
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
 import type { AgentExternalInput } from '../../agents/runtime/agent-types.js';
 import type { Content } from '@google/genai';
+import type { DispatchedLlmRequest } from '../../core/llm-chat.js';
 import {
   FORK_AGENT,
   FORK_DEFAULT_MAX_TURNS,
@@ -77,11 +83,13 @@ import { truncateWorkflowText } from '../../agents/workflow-result-format.js';
 import { getStartupContextLength } from '../../core/environmentContext.js';
 import {
   childLaunchDepth,
+  getAgentLaunchPromptId,
   getCurrentAgentConfiguredToolAllowlist,
   getCurrentAgentDisallowedTools,
   getCurrentAgentId,
   isTopLevelSession,
   runWithAgentContext,
+  runWithAgentLaunchPromptId,
   spawnBlockReason,
 } from '../../agents/runtime/agent-context.js';
 import { matchesAgentToolBlocklist } from '../../agents/runtime/subagent-plan-tool-policy.js';
@@ -93,12 +101,14 @@ import {
   type SubagentInvocationKind,
   type SubagentSpanMetadata,
 } from '../../telemetry/index.js';
+import { getToolApiOwnerPromptId } from '../../telemetry/tool-duration.js';
 import {
   AgentEventEmitter,
   AgentEventType,
 } from '../../agents/runtime/agent-events.js';
 import type {
   AgentToolCallEvent,
+  AgentToolOutputUpdateEvent,
   AgentToolResultEvent,
   AgentFinishEvent,
   AgentErrorEvent,
@@ -852,6 +862,39 @@ function endBackgroundFixFollowUp(
   };
 }
 
+function trackPendingToolTimeouts(
+  registry: ReturnType<Config['getBackgroundTaskRegistry']>,
+  agentId: string,
+  emitter: AgentEventEmitter,
+): () => void {
+  const pendingCalls = new Set<string>();
+  const onOutputUpdate = (event: AgentToolOutputUpdateEvent) => {
+    if (!event.pendingTimeout) return;
+    if (pendingCalls.has(event.callId)) return;
+    pendingCalls.add(event.callId);
+    registry.appendActivity(agentId, {
+      name: event.pendingTimeout.toolName,
+      description: event.pendingTimeout.message,
+      at: event.timestamp,
+      pendingToolCallId: event.callId,
+    });
+  };
+  const onResult = ({ callId }: AgentToolResultEvent) => {
+    if (pendingCalls.delete(callId)) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
+  };
+  emitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+  emitter.on(AgentEventType.TOOL_RESULT, onResult);
+  return () => {
+    emitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onOutputUpdate);
+    emitter.off(AgentEventType.TOOL_RESULT, onResult);
+    for (const callId of pendingCalls) {
+      registry.clearPendingToolActivity(agentId, callId);
+    }
+  };
+}
+
 /**
  * Agent tool that enables primary agents to delegate tasks to specialized agents.
  * The tool dynamically loads available agents and includes them in its description
@@ -957,7 +1000,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
           type: 'string',
           enum: ['worktree'],
           description:
-            "Isolation mode. 'worktree' creates a temporary git worktree under <projectRoot>/.qwen/worktrees/agent-<7hex> so the agent works on an isolated copy of the repo. The worktree is auto-removed if the agent makes no changes; otherwise the worktree path and branch are returned in the result.",
+            "Isolation mode. 'worktree' creates a temporary git worktree under the configured worktree.root directory (default <projectRoot>/.qwen/worktrees/agent-<7hex>) so the agent works on an isolated copy of the repo. The worktree is auto-removed if the agent makes no changes; otherwise the worktree path and branch are returned in the result.",
         },
         working_dir: {
           type: 'string',
@@ -1676,8 +1719,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   readonly eventEmitter: AgentEventEmitter = new AgentEventEmitter();
   private currentDisplay: AgentResultDisplay | null = null;
   private currentToolCalls: AgentResultDisplay['toolCalls'] = [];
+  /**
+   * Set while a top-level foreground run mirrors its inline prompts on its
+   * registry entry: clears the record as soon as the user answers, since
+   * the call's result arrives only once it has finished running.
+   */
+  private onInlineApprovalAnswered?: (callId: string) => void;
   private callId?: string;
   private executionBackend?: 'container';
+  private attributedDurationMs?: number;
 
   constructor(
     private readonly config: Config,
@@ -1691,6 +1741,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   // Background agents carry the tool-use id through to completion notifications.
   setCallId(callId: string): void {
     this.callId = callId;
+  }
+
+  getAttributedDurationMs(): number | undefined {
+    return this.attributedDurationMs;
   }
 
   /**
@@ -1921,6 +1975,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
             pendingConfirmationCallId = undefined;
+            this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
               ToolConfirmationOutcome.ProceedAlways,
@@ -1993,6 +2048,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     agentConfig: Config,
     eventEmitter: AgentEventEmitter = this.eventEmitter,
     subagentId?: string,
+    parentRequest?: DispatchedLlmRequest,
   ): Promise<{
     subagent: SubagentExecutor;
     initialMessages?: Content[];
@@ -2000,7 +2056,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     toolConfig: ToolConfig;
   }> {
     const llmClient = this.config.getLlmClient();
-    const generationConfig = llmClient?.getChat().getGenerationConfig();
+    const parentChat = llmClient?.getChat();
+    const generationConfig =
+      parentRequest?.generationConfig ??
+      parentChat?.getDispatchedGenerationConfig?.() ??
+      parentChat?.getGenerationConfig();
     const parentToolNames = generationConfig?.systemInstruction
       ? extractParentToolNames(generationConfig)
       : [];
@@ -2237,17 +2297,31 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       FORK_AGENT.name,
       agentConfig,
       promptConfig,
-      {},
+      parentRequest ? { model: parentRequest.model } : {},
       { max_turns: FORK_DEFAULT_MAX_TURNS },
       toolConfig,
       eventEmitter,
       undefined,
-      undefined,
+      parentRequest?.runtimeView,
       this.params.description,
       subagentId,
     );
 
     return { subagent, initialMessages, taskPrompt, toolConfig };
+  }
+
+  private async executeSubagent(
+    execute: () => Promise<void>,
+    attributeExternalExecution?: boolean,
+  ): Promise<void> {
+    if (!attributeExternalExecution) return execute();
+    const startedAt = Date.now();
+    try {
+      await execute();
+    } finally {
+      this.attributedDurationMs =
+        (this.attributedDurationMs ?? 0) + Math.max(0, Date.now() - startedAt);
+    }
   }
 
   // Runs the SubagentStop hook after execution. On a blocking decision, feeds
@@ -2261,6 +2335,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       transcriptPath?: string;
       resolvedMode: PermissionMode;
       signal?: AbortSignal;
+      attributeExternalExecution?: boolean;
     },
   ): Promise<string | undefined> {
     const { agentId, agentType, transcriptPath, resolvedMode, signal } = opts;
@@ -2288,10 +2363,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         );
 
         const typedStopOutput = stopHookOutput as StopHookOutput | undefined;
+        const continuation = typedStopOutput?.getContinuationReason();
 
         if (
-          !typedStopOutput?.isBlockingDecision() &&
-          !typedStopOutput?.shouldStopExecution()
+          continuation === undefined ||
+          subagent.getTerminateMode() === AgentTerminateMode.HOOK_STOPPED
         ) {
           return undefined;
         }
@@ -2312,14 +2388,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         }
 
         const continueContext = new ContextState();
-        continueContext.set(
-          'task_prompt',
-          typedStopOutput.getEffectiveReason(),
-        );
+        continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
-        await subagent.execute(continueContext, signal, {
-          resetStats: false,
-        });
+        await this.executeSubagent(
+          () =>
+            subagent.execute(continueContext, signal, { resetStats: false }),
+          opts.attributeExternalExecution,
+        );
 
         if (signal?.aborted) return undefined;
       } catch (hookError) {
@@ -2490,6 +2565,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       agentType: string;
       resolvedMode: PermissionMode;
       externalExecutor?: boolean;
+      attributeExternalExecution?: boolean;
       signal?: AbortSignal;
       updateOutput?: (output: ToolResultDisplay) => void;
       /**
@@ -2534,7 +2610,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       }
 
       // Execute the subagent (blocking)
-      await subagent.execute(contextState, signal);
+      await this.executeSubagent(
+        () => subagent.execute(contextState, signal),
+        opts.attributeExternalExecution,
+      );
 
       let stopHookWarning: string | undefined;
       if (hookSystem && !signal?.aborted) {
@@ -2543,6 +2622,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           agentType,
           resolvedMode,
           signal,
+          attributeExternalExecution: opts.attributeExternalExecution,
         });
       }
 
@@ -2865,6 +2945,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       path: string;
       branch: string;
       repoRoot: string;
+      worktreeRoot?: string;
       /**
        * True when `path` is a caller-owned worktree supplied via
        * `working_dir` (not provisioned by this tool). Teardown is the
@@ -2895,7 +2976,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // site funnels through this helper, so this one guard covers them
       // all.
       if (isolation.externallyManaged) return {};
-      const wtService = new GitWorktreeService(isolation.repoRoot);
+      const wtService = new GitWorktreeService(isolation.repoRoot, {
+        worktreeRoot: isolation.worktreeRoot,
+      });
       // The two checks have no data dependency on each other and each
       // spawns its own `git` invocation. Run them concurrently so
       // cleanup wall-clock on the common case is the slower of the two
@@ -2929,6 +3012,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       try {
         const result = await wtService.removeUserWorktree(isolation.slug, {
           deleteBranch: true,
+          // Isolation worktrees are created named, so the slug ref is
+          // provably theirs even if the agent switched branches.
+          branchOwned: true,
         });
         if (!result.success) {
           // Removal itself failed (could not delete the directory). The
@@ -2960,6 +3046,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           );
           return {
             preservedBranch: isolation.branch,
+          };
+        }
+        if (result.branchSkipped || result.keptBranch) {
+          // A branch survived the removal (the checkout's own branch, or
+          // a refused slug delete). Same shape as branchPreserved: the
+          // directory is gone, only the branch survives.
+          const kept = result.keptBranch ?? isolation.branch;
+          debugLogger.warn(
+            `[Agent] Removed worktree directory ${isolation.path} but kept ` +
+              `branch ${kept} (checkout no longer on the slug branch)`,
+          );
+          return {
+            preservedBranch: kept,
           };
         }
       } catch (error) {
@@ -3084,6 +3183,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         );
       }
       const isFork = isForkRequested;
+      const parentRequest = isFork
+        ? this.config.getLlmClient()?.getChat().getDispatchedRequest?.()
+        : undefined;
       if (isFork) {
         debugLogger.debug(
           `[AgentTool] Fork request accepted with inherited context (${
@@ -3256,12 +3358,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           // resolveSubagentModel maps it to the actual model ID, falling back to
           // the parent's current model when the sub-agent inherits (forks always
           // inherit, since FORK_AGENT has no model selector).
-          const resolvedSubagentModel = this.resolveSubagentModel(
-            subagentConfig.model,
-          );
+          const resolvedSubagentModel = parentRequest
+            ? undefined
+            : this.resolveSubagentModel(subagentConfig.model);
           subagentModelId = resolvedSubagentModel?.modelId;
-          subagentModelId ??= this.config.getModel();
+          subagentModelId ??= parentRequest?.model ?? this.config.getModel();
           const parentContentGeneratorConfig =
+            parentRequest?.runtimeView?.contentGeneratorConfig ??
             this.config.getContentGeneratorConfig();
           const authType =
             resolvedSubagentModel?.authType ??
@@ -3465,13 +3568,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       } else if (this.params.isolation === 'worktree') {
         const cwd = this.config.getTargetDir();
-        // Refuse nested isolation. If the parent itself is already
-        // running inside a worktree (cwd contains `.qwen/worktrees/`),
-        // creating a sibling isolation worktree at the repo root
-        // would leave the model's mental map pointing at the outer
-        // worktree while the override aimed it at the inner one.
-        // Same guard `enter_worktree` uses.
-        if (/\.qwen[\\/]worktrees[\\/]/.test(cwd)) {
+        let worktreeRoot: string;
+        try {
+          worktreeRoot = parseWorktreeRoot(
+            this.config.getWorktreeRoot?.(),
+          ).normalized;
+        } catch (error) {
+          return failWorktreeProvisioning(
+            `Failed to set up worktree isolation: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        if (isPathInsideWorktreeRoot(cwd, DEFAULT_WORKTREE_ROOT)) {
           return failWorktreeProvisioning(
             `Failed to set up worktree isolation: parent is already inside ` +
               `a worktree (${cwd}). Nested isolation worktrees are not ` +
@@ -3479,7 +3588,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               `the outer worktree.`,
           );
         }
-        const probe = new GitWorktreeService(cwd);
+        const probe = new GitWorktreeService(cwd, { worktreeRoot });
         const gitCheck = await probe.checkGitAvailable();
         if (!gitCheck.available) {
           return failWorktreeProvisioning(
@@ -3491,12 +3600,22 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             `Failed to set up worktree isolation: ${cwd} is not a git repository.`,
           );
         }
-        // Anchor the worktree at the repo top-level so monorepo subdir
-        // launches still gather worktrees under `<repoRoot>/.qwen/...`,
-        // which is also the path the startup sweep scans.
         const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+        if (
+          (await probe.isLinkedWorktree?.()) ||
+          isPathInsideWorktreeRoot(cwd, worktreeRoot, projectRoot)
+        ) {
+          return failWorktreeProvisioning(
+            `Failed to set up worktree isolation: parent is already inside ` +
+              `a worktree (${cwd}). Nested isolation worktrees are not ` +
+              `supported — the model's inherited paths would still reference ` +
+              `the outer worktree.`,
+          );
+        }
         const wtService =
-          projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+          projectRoot === cwd
+            ? probe
+            : new GitWorktreeService(projectRoot, { worktreeRoot });
 
         // Refuse isolation when the parent has uncommitted changes.
         // `git worktree add -b <branch> <path> <base>` checks out the
@@ -3562,6 +3681,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           path: created.worktree.path,
           branch: created.worktree.branch,
           repoRoot: projectRoot,
+          worktreeRoot,
         };
 
         // Tag the isolation worktree with the parent session id for
@@ -3678,6 +3798,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           {
             customIgnoreFiles:
               this.config.getFileFilteringOptions().customIgnoreFiles,
+            inheritAgentToolSettlement: true,
           },
         );
         installSessionWorkflowRevisionWriteThrough(
@@ -3733,6 +3854,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         signal,
         updateOutput,
       };
+      const launchSessionId = this.config.getSessionId();
+      const rootPromptId =
+        getAgentLaunchPromptId(launchSessionId) ??
+        (isTopLevelSession()
+          ? getToolApiOwnerPromptId(launchSessionId)
+          : undefined);
+      const runInLaunchContext = <T>(
+        run: () => Promise<T>,
+        depth?: number,
+      ): Promise<T> =>
+        runWithAgentLaunchPromptId(launchSessionId, rootPromptId, () =>
+          runWithAgentContext(hookOpts.agentId, run, depth),
+        );
 
       const shouldBubble = Boolean(
         shouldRunInBackground &&
@@ -3772,6 +3906,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           agentConfig,
           backgroundEventEmitter,
           hookOpts.agentId,
+          parentRequest,
         );
         subagent = fork.subagent;
         taskPrompt = fork.taskPrompt;
@@ -3927,6 +4062,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           const registerOptions = backgroundSlotReservation
             ? { slotReservation: backgroundSlotReservation }
             : {};
+          signal?.throwIfAborted();
           registry.register(
             {
               agentId: hookOpts.agentId,
@@ -3936,6 +4072,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               // slot reservation above was taken against this same model.
               model: subagentModelId,
               isBackgrounded: true,
+              workspacePinned: Boolean(
+                worktreeIsolation || executionEnvironment,
+              ),
               status: 'running',
               startTime: Date.now(),
               abortController: bgAbortController,
@@ -4055,6 +4194,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           description: this.params.description,
           parentSessionId: sessionId,
           toolUseId: this.callId,
+          rootPromptId,
           // Populated when a subagent (whose reasoning loop is wrapped in
           // runWithAgentContext below) launches a nested agent. Null at
           // top-level launches from the user session.
@@ -4159,6 +4299,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
         bgEmitter.on(AgentEventType.TOOL_CALL, onToolCall);
         bgEmitter.on(AgentEventType.USAGE_METADATA, onUsageMetadata);
+        const cleanupTimeoutTracking = trackPendingToolTimeouts(
+          registry,
+          hookOpts.agentId,
+          bgEmitter,
+        );
 
         // Bridge permission prompts to the parent session's Background tasks
         // UI when bubbling is enabled. No-op subscription otherwise (the
@@ -4242,6 +4387,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           residentRegistered = false;
           bgEmitter.off(AgentEventType.TOOL_CALL, onToolCall);
           bgEmitter.off(AgentEventType.USAGE_METADATA, onUsageMetadata);
+          cleanupTimeoutTracking();
           cleanupApprovalBridge?.();
           cleanupOwnedMonitorNotifications();
           cleanupJsonl?.();
@@ -4596,7 +4742,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                     recordOutcome,
                     fireStartHook,
                   );
-                return runWithAgentContext(hookOpts.agentId, body, launchDepth);
+                return runInLaunchContext(body, launchDepth);
               },
             );
           return isFork ? runInForkContext(framedBgBody) : framedBgBody();
@@ -4777,7 +4923,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // load-bearing path.
             undefined,
             (recordSpanOutcome) =>
-              runWithAgentContext(hookOpts.agentId, async () => {
+              runInLaunchContext(async () => {
                 try {
                   await this.runSubagentWithHooks(subagent, contextState, {
                     ...hookOpts,
@@ -4835,9 +4981,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           this.buildSubagentSpanSpec(hookOpts, subagentConfig, 'foreground'),
           fgAbortController.signal,
           (recordSpanOutcome) =>
-            runWithAgentContext(hookOpts.agentId, () =>
+            runInLaunchContext(() =>
               this.runSubagentWithHooks(subagent, contextState, {
                 ...fgHookOpts,
+                attributeExternalExecution: fgHookOpts.externalExecutor,
                 recordSpanOutcome,
               }),
             ),
@@ -4939,6 +5086,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       };
       runtimeEventEmitter.on(AgentEventType.TOOL_CALL, onFgToolCall);
       runtimeEventEmitter.on(AgentEventType.USAGE_METADATA, onFgUsageMetadata);
+      const cleanupTimeoutTracking = trackPendingToolTimeouts(
+        registry,
+        hookOpts.agentId,
+        runtimeEventEmitter,
+      );
 
       // Nested foreground launches under a backgrounded ancestor (a fork or
       // any background agent that spawns sub-agents) have no inline UI:
@@ -4966,6 +5118,16 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
+      // Without such an ancestor the prompt is answered inline in the parent
+      // session. Record it on this entry too, so the live panel says the
+      // agent is waiting for approval instead of showing its last activity.
+      const cleanupInlineApprovalTracking = approvalAncestorId
+        ? undefined
+        : registry.trackInlineApprovals(hookOpts.agentId, runtimeEventEmitter);
+      if (cleanupInlineApprovalTracking) {
+        this.onInlineApprovalAnswered = (callId) =>
+          registry.clearInlineApproval(hookOpts.agentId, callId);
+      }
 
       try {
         ({ cleanup: cleanupFgJsonl } = attachJsonlTranscriptWriter(
@@ -5003,6 +5165,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           description: this.params.description,
           parentSessionId: fgSessionId,
           toolUseId: this.callId,
+          rootPromptId,
           parentAgentId: getCurrentAgentId(),
           createdAt: new Date().toISOString(),
           status: 'running',
@@ -5197,7 +5360,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           AgentEventType.USAGE_METADATA,
           onFgUsageMetadata,
         );
+        cleanupTimeoutTracking();
         cleanupNestedApprovalBridge?.();
+        cleanupInlineApprovalTracking?.();
+        this.onInlineApprovalAnswered = undefined;
         signal?.removeEventListener('abort', onParentAbort);
         cleanupOwnedMonitorNotifications();
         // Release the JSONL writer's listeners and close the fd before

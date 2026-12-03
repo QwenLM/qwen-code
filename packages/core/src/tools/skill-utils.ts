@@ -8,6 +8,11 @@ import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import type { SkillConfig, SkillLevel } from '../skills/types.js';
+import {
+  getSkillSource,
+  getTurnSkillSnapshot,
+  type TurnSkillSnapshot,
+} from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
@@ -59,10 +64,11 @@ export function skillModelInvocationBlock(
   config: Config,
   skillManager: SkillManager,
   skill: SkillConfig,
+  liveOnly?: boolean,
 ): 'disabled' | 'inactive' | 'hidden' | undefined {
-  if (!config.isSkillEnabled(skill)) return 'disabled';
+  if (!config.isSkillEnabled(getSkillSource(skill))) return 'disabled';
   if (skill.disableModelInvocation) return 'hidden';
-  if (!skillManager.isSkillActive(skill)) return 'inactive';
+  if (!skillManager.isSkillActive(skill, liveOnly)) return 'inactive';
   return undefined;
 }
 
@@ -71,7 +77,17 @@ export function skillModelInvocationBlock(
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
  * so that token estimates stay in sync with actual usage.
  */
-export function buildSkillLlmContent(baseDir: string, body: string): string {
+export function buildSkillLlmContent(
+  baseDir: string,
+  body: string,
+  skill?: Pick<SkillConfig, 'name' | 'level'>,
+  config?: Pick<Config, 'getUserSettingsPath'> | null,
+): string {
+  if (config && skill?.level === 'bundled' && skill.name === 'qc-helper') {
+    body = body.replace('{{userSettingsPath}}', () =>
+      JSON.stringify(config.getUserSettingsPath()),
+    );
+  }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
 }
 
@@ -160,7 +176,12 @@ export function clearCollectedSkillEntriesCache(
 export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
+  options?: { liveOnly?: boolean },
 ): Promise<CollectedAvailableSkills> {
+  const snapshot = options?.liveOnly ? undefined : getTurnSkillSnapshot();
+  if (snapshot) {
+    return collectAvailableSkillEntriesUncached(skillManager, config, snapshot);
+  }
   const cached = collectCache.get(skillManager);
   if (cached && Date.now() - cached.ts < COLLECT_CACHE_TTL_MS) {
     return cached.promise;
@@ -186,15 +207,27 @@ export async function collectAvailableSkillEntries(
 async function collectAvailableSkillEntriesUncached(
   skillManager: SkillManager,
   config: Config,
+  snapshot?: TurnSkillSnapshot,
 ): Promise<CollectedAvailableSkills> {
   // Include a skill only when the model could invoke it right now (see
   // `skillModelInvocationBlock`). Keeps the listing small in large monorepos
   // where most conditional skills are not yet relevant.
-  const allSkills = await skillManager.listSkills();
-  const isEnabled = (skill: SkillConfig) => config.isSkillEnabled(skill);
+  const allSkills = snapshot
+    ? [
+        ...snapshot.skills,
+        ...(await skillManager.listSkills({ level: 'bundled' })).filter(
+          (skill) =>
+            !snapshot.skills.some((pinned) => pinned.name === skill.name),
+        ),
+      ]
+    : await skillManager.listSkills();
+  const isEnabled = (skill: SkillConfig) =>
+    config.isSkillEnabled(getSkillSource(skill));
 
   const availableSkills = allSkills.filter(
-    (s) => skillModelInvocationBlock(config, skillManager, s) === undefined,
+    (s) =>
+      skillModelInvocationBlock(config, skillManager, s, !snapshot) ===
+      undefined,
   );
   const hiddenSkillNames = new Set(
     allSkills.filter((s) => s.disableModelInvocation).map((s) => s.name),
@@ -210,7 +243,7 @@ async function collectAvailableSkillEntriesUncached(
           !s.disableModelInvocation &&
           s.paths &&
           s.paths.length > 0 &&
-          !skillManager.isSkillActive(s) &&
+          !skillManager.isSkillActive(s, !snapshot) &&
           isEnabled(s),
       )
       .map((s) => s.name),
@@ -452,6 +485,12 @@ export class ReviewWorkflowActivationError extends Error {
   }
 }
 
+export class AutofixPrActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -465,7 +504,8 @@ export class ReviewWorkflowActivationError extends Error {
  *
  * The registrations dedup, so calling this repeatedly for the same
  * skill is safe — and necessary, since folder trust can be granted mid-session.
- * Await review workflow registration before returning the skill to the model.
+ * Await review workflow and autofix_pr tool registration before returning the
+ * skill to the model.
  */
 export async function applySkillSideEffects(
   config:
@@ -474,6 +514,7 @@ export async function applySkillSideEffects(
           Config,
           | 'isExplicitlyTrustedFolder'
           | 'enableReviewWorkflow'
+          | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
         >)
     | null
@@ -485,8 +526,8 @@ export async function applySkillSideEffects(
   }
   // A workspace agent runs inside a read-only capability boundary. The skill's
   // body still reaches the model, but its hooks spawn commands (PreToolUse
-  // fires before the invocation guard), and its grants and workflow
-  // registration have no place there.
+  // fires before the invocation guard), and its grants and tool registrations
+  // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
@@ -503,6 +544,14 @@ export async function applySkillSideEffects(
     }
     return;
   }
+  if (
+    'sourceFilePath' in skill &&
+    (skill.allowedTools?.length || Object.keys(skill.hooks ?? {}).length)
+  ) {
+    throw new Error(
+      `turn_skill_session_effects_unavailable: "${skill.name}" requires session-scoped hooks or allow rules and cannot run in this pinned turn`,
+    );
+  }
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',
   });
@@ -512,6 +561,13 @@ export async function applySkillSideEffects(
       await config.enableReviewWorkflow();
     } catch (error) {
       throw new ReviewWorkflowActivationError(error);
+    }
+  }
+  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+    try {
+      await config.enableAutofixPrTool();
+    } catch (error) {
+      throw new AutofixPrActivationError(error);
     }
   }
 }

@@ -9,9 +9,9 @@
   flex: 1;
 }
 
-/* Clears the absolutely positioned dialog close button (top-2 right-2). */
+/* Clears the absolutely positioned dialog close button (top-2 end-2). */
 .fullscreenToggle {
-  margin-right: 2rem;
+  margin-inline-end: 2rem;
   flex: 0 0 auto;
 }
 
@@ -122,7 +122,7 @@
   font: inherit;
   letter-spacing: inherit;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
 }
 
 .advancedChevron {
@@ -136,7 +136,7 @@
 }
 
 .advancedBadge {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -498,4 +498,53 @@
   .optionRow {
     transition: none;
   }
+}
+
+.weixinPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.weixinStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.weixinStatusLabel {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.weixinStatusMeta {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.weixinHint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.weixinLink {
+  color: var(--foreground);
+  font-size: 12px;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.weixinActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

@@ -24,14 +24,20 @@ import {
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
 } from '../constants/sessions';
 import {
-  getTranslator,
+  languageDirection,
   normalizeLanguage,
+  useTranslator,
   type WebShellLanguage,
 } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import { Spinner } from './ui/spinner';
 import { WorkspaceUnavailableState } from './WorkspaceUnavailableState';
 import { useDaemonAvailabilityController } from '../daemon/availability-context.js';
+import {
+  hasManagedLocalTarget,
+  managedSelectionFromRoute,
+} from './managed/managed-session-storage';
+import type { WebShellSessionAdapter } from '../daemon/session/session-adapter.js';
 
 function surfaceTheme(theme: WebShellTheme | undefined): WebShellTheme {
   return theme ?? WebShellThemeId.Dark;
@@ -62,6 +68,7 @@ interface WorkspaceSessionProviderProps {
   workspaceId?: string;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: WebShellSessionAdapter;
   lockWorkspaceCwd?: string;
   clientId?: string;
   restartSseOnPrompt?: boolean;
@@ -150,7 +157,8 @@ function ResolvedWorkspaceSessionProvider(
   ) {
     standaloneGateActiveRef.current = true;
   }
-  const t = getTranslator(surfaceLanguage(webShellProps.language));
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const t = useTranslator(resolvedLanguage);
   const contextConflictsWithWorkspace =
     sessionContext?.kind !== undefined &&
     sessionContext.kind !== 'workspace' &&
@@ -162,6 +170,7 @@ function ResolvedWorkspaceSessionProvider(
         title={t('session.loadFailed')}
         description={t('session.contextConflict')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
       />
     );
@@ -193,6 +202,7 @@ function WorkspaceSessionProviderWorkspace({
   workspaceId,
   workspaceCwd,
   sessionContext,
+  sessionAdapter,
   lockWorkspaceCwd,
   clientId,
   restartSseOnPrompt,
@@ -261,10 +271,9 @@ function WorkspaceSessionProviderWorkspace({
     : workspace.capabilities?.workspaces?.find(
         (entry) => entry.id === effectiveWorkspaceId,
       );
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const resolvedDir = languageDirection(resolvedLanguage);
+  const t = useTranslator(resolvedLanguage);
 
   useEffect(() => {
     if (!lockWorkspaceCwd || !workspace.capabilities || pathWorkspace) return;
@@ -319,8 +328,24 @@ function WorkspaceSessionProviderWorkspace({
     lockWorkspaceCwd,
   ]);
 
+  // Managed 的工作区/会话由 managedAgentProvider 经宿主 HTTP provider 提供，不存在 daemon workspace/capabilities；
+  // 但这些门禁不能被「宿主注入了 provider」整体关掉——本组件在 App 之上，普通本地会话分支同样经过这里。
+  // 因此按 App 的同一份选择规则判定当前渲染的是不是 managed 视图（managed=1，或在默认为 managed home 的
+  // 页面且 URL 未写 managed=0）；本地会话目标（chat 页 + 会话 id）永远保留 daemon 门禁。
+  const managedProvided =
+    appProps.managedAgentProvider !== undefined &&
+    managedSelectionFromRoute(
+      navigation?.route,
+      hasManagedLocalTarget({
+        sessionId,
+        workspaceId,
+        workspaceCwd,
+        sessionContext,
+      }),
+    ).open;
   // Keep an unscoped session mounted when a later refresh fails.
   if (
+    !managedProvided &&
     (effectiveWorkspaceCwd ||
       effectiveWorkspaceId ||
       (effectiveSessionId && !workspace.capabilities)) &&
@@ -336,6 +361,7 @@ function WorkspaceSessionProviderWorkspace({
         }
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           if (availability && availability.getSnapshot() !== 'available') {
@@ -348,6 +374,7 @@ function WorkspaceSessionProviderWorkspace({
     );
   }
   if (
+    !managedProvided &&
     (effectiveSessionId || effectiveWorkspaceCwd || effectiveWorkspaceId) &&
     !workspace.capabilities
   ) {
@@ -355,6 +382,8 @@ function WorkspaceSessionProviderWorkspace({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -364,13 +393,18 @@ function WorkspaceSessionProviderWorkspace({
       </div>
     );
   }
-  if (lockWorkspaceCwd && registrationErrorCwd === lockWorkspaceCwd) {
+  if (
+    !managedProvided &&
+    lockWorkspaceCwd &&
+    registrationErrorCwd === lockWorkspaceCwd
+  ) {
     return (
       <WorkspaceUnavailableState
         title={t('workspace.loadFailed')}
         description={t('workspace.loadFailedDescription')}
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           registrationRef.current = undefined;
@@ -379,11 +413,13 @@ function WorkspaceSessionProviderWorkspace({
       />
     );
   }
-  if (lockWorkspaceCwd && !targetWorkspace) {
+  if (!managedProvided && lockWorkspaceCwd && !targetWorkspace) {
     return (
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -393,13 +429,20 @@ function WorkspaceSessionProviderWorkspace({
       </div>
     );
   }
-  if ((effectiveWorkspaceCwd || effectiveWorkspaceId) && !targetWorkspace) {
+  // Managed 的工作区由 managedAgentProvider 经宿主 HTTP provider 提供（session.workspace 已 ready），
+  // 不存在 daemon targetWorkspace；沿用此门禁会把可用会话误报成「工作区不存在」。
+  if (
+    !managedProvided &&
+    (effectiveWorkspaceCwd || effectiveWorkspaceId) &&
+    !targetWorkspace
+  ) {
     return (
       <WorkspaceUnavailableState
         title={t('workspace.notFound')}
         description={t('workspace.notFoundDescription')}
         actionLabel={t('session.new')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         onAction={() => {
           navigation?.beginSessionNavigation();
           setUsePrimaryNewSession(true);
@@ -421,6 +464,11 @@ function WorkspaceSessionProviderWorkspace({
             (targetWorkspace
               ? { kind: 'workspace', cwd: targetWorkspace.cwd }
               : undefined))
+      }
+      sessionAdapter={
+        !usePrimaryNewSession && sessionContext?.kind === 'standalone'
+          ? sessionAdapter
+          : undefined
       }
       workspaceCwd={
         sessionContext?.kind === 'workspace' || !sessionContext
@@ -471,6 +519,7 @@ type StandaloneResolution =
 function StandaloneSessionGate({
   sessionId,
   sessionContext,
+  sessionAdapter,
   attachedSessionId,
   chromeTheme,
   chromeLanguage,
@@ -489,18 +538,39 @@ function StandaloneSessionGate({
   );
   const [resolutionSessionId, setResolutionSessionId] = useState(sessionId);
   const resolutionGenerationRef = useRef(0);
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const resolvedDir = languageDirection(resolvedLanguage);
+  const t = useTranslator(resolvedLanguage);
 
   const standaloneSupported =
     workspace.capabilities?.features?.includes(
       STANDALONE_SESSIONS_CAPABILITY,
     ) === true;
 
+  // Same selection rule as the render below: a managed view never resolves a
+  // daemon standalone session, even on a daemon that advertises the
+  // capability — otherwise the discarded resolution still issues lookup
+  // ladders in the background.
+  const managedProvided =
+    appProps.managedAgentProvider !== undefined &&
+    managedSelectionFromRoute(
+      navigation?.route,
+      hasManagedLocalTarget({
+        ...workspaceProviderProps,
+        sessionId,
+        sessionContext,
+      }),
+    ).open;
+
+  const hasSessionAdapter = sessionAdapter !== undefined;
   useEffect(() => {
-    if (sessionContext?.kind !== 'standalone' || !standaloneSupported) return;
+    if (
+      sessionContext?.kind !== 'standalone' ||
+      !standaloneSupported ||
+      managedProvided ||
+      hasSessionAdapter
+    )
+      return;
     const generation = resolutionGenerationRef.current + 1;
     resolutionGenerationRef.current = generation;
     setResolutionSessionId(sessionId);
@@ -570,6 +640,8 @@ function StandaloneSessionGate({
     sessionId,
     sessionContext?.kind,
     standaloneSupported,
+    managedProvided,
+    hasSessionAdapter,
     workspace.client,
   ]);
 
@@ -577,6 +649,7 @@ function StandaloneSessionGate({
     ...workspaceProviderProps,
     sessionId,
     sessionContext,
+    sessionAdapter,
     chromeTheme,
     chromeLanguage,
     webShellProps: appProps,
@@ -586,13 +659,15 @@ function StandaloneSessionGate({
   }
 
   const capabilities = workspace.capabilities;
-  if (workspace.status === 'error') {
+  // 与 workspace 分支同口径：只有 managed 视图才豁免 daemon 门禁，本地会话目标始终保留。
+  if (!managedProvided && workspace.status === 'error') {
     return (
       <WorkspaceUnavailableState
         title={t('session.loadFailed')}
         description={t('session.capabilitiesFailed')}
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           if (availability && availability.getSnapshot() !== 'available') {
@@ -604,11 +679,13 @@ function StandaloneSessionGate({
       />
     );
   }
-  if (!capabilities) {
+  if (!managedProvided && !capabilities) {
     return (
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -618,17 +695,29 @@ function StandaloneSessionGate({
       </div>
     );
   }
-  if (!standaloneSupported) {
+  if (!managedProvided && !hasSessionAdapter && !standaloneSupported) {
     return (
       <WorkspaceUnavailableState
         title={t('session.standaloneUnavailable')}
         description={t('session.standaloneUpgradeRequired')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
       />
     );
   }
-  if (attachedSessionId === sessionId) {
+  // A managed view carrying a standalone context (a bookmarked
+  // `?context=standalone&managed=1` on a host that does not mount
+  // ManagedStandaloneApp, or the managed→standalone transition window) never
+  // resolves a daemon standalone session: the resolver effect above carries
+  // the same `managedProvided` guard, so no lookup ladder runs even on a
+  // daemon that advertises the capability. Return before the resolution
+  // states so the view renders the managed page instead of stranding on
+  // "Resolving session…".
+  if (managedProvided) {
+    return <WorkspaceSessionProviderWorkspace {...routedProps} />;
+  }
+  if (sessionAdapter || attachedSessionId === sessionId) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
   if (resolutionSessionId !== sessionId || resolution.status === 'loading') {
@@ -636,6 +725,8 @@ function StandaloneSessionGate({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -654,6 +745,7 @@ function StandaloneSessionGate({
           webShellProps.onSessionIdChange ? t('session.new') : undefined
         }
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={
           webShellProps.onSessionIdChange
@@ -682,6 +774,7 @@ function StandaloneSessionGate({
         }
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => setAttempt((current) => current + 1)}
       />
@@ -694,6 +787,7 @@ function StandaloneSessionGate({
         description={t('session.archivedDescription')}
         actionLabel={t('session.unarchive')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         onAction={() => {
           const requestedSessionId = sessionId!;
           const normalizedSessionId = requestedSessionId.toLowerCase();

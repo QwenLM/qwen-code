@@ -25,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.SessionEventHub;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -156,6 +157,9 @@ class ManagedAgentServerIntegrationTest {
         // cannot pass for the wrong reason.
         assertThat(applicationContext.containsBean("managedArtifactScheduler")).isTrue();
         assertThat(applicationContext.containsBean("runtimeRecoveryScheduler")).isFalse();
+        assertThat(applicationContext.getBeanNamesForType(
+                com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpController.class))
+                .isEmpty();
     }
 
     // Keeps the dispatch recovery scanner from claiming a Turn that the
@@ -167,7 +171,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void allowsRepeatingLifecycleOperationsWithNewCommandKeys() {
-        String tenant = "tenant-repeat-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "create", "digest-create", "qwen-code", null,
                 null, List.of(), null).sessionId();
@@ -203,11 +207,11 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void retriesReplayTheRevisionTheyWereAdmittedWith() {
-        String tenant = "tenant-revision-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         CommandAdmission first = applicationContext
                 .getBean(ManagedAgentService.class).createSession(tenant,
-                        "revision-create", "qwen-code", "1", null, null,
-                        List.of());
+                        "revision-actor", "revision-create", "qwen-code", "1",
+                        null, null, List.of());
         ManagedAgentProperties changed = new ManagedAgentProperties();
         changed.setAgentRevision("2");
         JdbcManagedWorkspaceRegistry workspaces = applicationContext.getBean(
@@ -220,27 +224,30 @@ class ManagedAgentServerIntegrationTest {
                 harness, workspaces, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
 
         CommandAdmission retry = upgraded.createSession(tenant,
-                "revision-create", "qwen-code", "1", null, null, List.of());
+                "revision-actor", "revision-create", "qwen-code", "1", null,
+                null, List.of());
         assertThat(retry.sessionId()).isEqualTo(first.sessionId());
         assertThat(retry.replayed()).isTrue();
         assertThatThrownBy(() -> upgraded.createSession(tenant,
-                "revision-create", "qwen-code", "2", null, null, List.of()))
+                "revision-actor", "revision-create", "qwen-code", "2", null,
+                null, List.of()))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error ->
                         assertThat(error.getCode())
                                 .isEqualTo("idempotency_conflict"));
         assertThatThrownBy(() -> upgraded.createSession(tenant,
-                "revision-new", "qwen-code", "1", null, null, List.of()))
+                "revision-actor", "revision-new", "qwen-code", "1", null,
+                null, List.of()))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error ->
                         assertThat(error.getCode())
                                 .isEqualTo("unsupported_feature"));
         CommandAdmission omitted = upgraded.createSession(tenant,
-                "revision-omitted", "qwen-code", null, null, null,
-                List.of());
+                "revision-actor", "revision-omitted", "qwen-code", null, null,
+                null, List.of());
         assertThat(store.requireSession(tenant, omitted.sessionId())
                 .agentRevision()).isEqualTo("2");
         assertThat(store.requireSession(tenant, first.sessionId())
                 .agentRevision()).isEqualTo("1");
-        assertThat(upgraded.getPublicSession(tenant, null, first.sessionId())
+        assertThat(upgraded.getPublicSession(tenant, "revision-actor", first.sessionId())
                 .agentRevision()).isEqualTo("1");
     }
 
@@ -258,7 +265,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("invalid_tenant"));
 
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor("tenant-header"))
                         .header(TenantContextFilter.HEADER, "tenant-header")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
@@ -283,7 +290,7 @@ class ManagedAgentServerIntegrationTest {
         // A NBSP-only title must coerce to untitled on create, matching the
         // rename route's blankness predicate; otherwise the server stores a
         // value it later refuses to accept back on PATCH (validRenameTitle).
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor("tenant-nbsp-create"))
                         .header(TenantContextFilter.HEADER, "tenant-nbsp-create")
                         .header("Authorization", "Bearer ignored-by-design")
                         .header("Idempotency-Key", "create-key-nbsp")
@@ -298,7 +305,7 @@ class ManagedAgentServerIntegrationTest {
     void metadataTitleLongerThan256AnswersInvalidTitle() throws Exception {
         // The metadata-wide 512 value cap must not preempt the unified
         // title policy: an over-long title entry answers the title code.
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor("tenant-meta-long-title"))
                         .header(TenantContextFilter.HEADER, "tenant-meta-long-title")
                         .header("Authorization", "Bearer ignored-by-design")
                         .header("Idempotency-Key", "create-key-meta-long-title")
@@ -319,7 +326,7 @@ class ManagedAgentServerIntegrationTest {
                 {"agent_id":"qwen-code","metadata":{"title":"demo"},
                  "input":[{"type":"text","text":"hello"}]}
                 """;
-        MvcResult first = mvc.perform(post("/v1/agents/sessions")
+        MvcResult first = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Authorization", "Bearer ignored-by-design")
                         .header("Idempotency-Key", "create-key")
@@ -333,6 +340,7 @@ class ManagedAgentServerIntegrationTest {
                 .andReturn();
         String sessionId = objectMapper.readTree(
                 first.getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         assertThat(UUID.fromString(sessionId).toString()).isEqualTo(sessionId);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM"
                         + " INFORMATION_SCHEMA.COLUMNS WHERE"
@@ -366,7 +374,7 @@ class ManagedAgentServerIntegrationTest {
                         event.get("sequence").asLong() > firstSequence);
 
         int submitsBeforeReplay = harness.submitCount();
-        MvcResult replay = mvc.perform(post("/v1/agents/sessions")
+        MvcResult replay = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "create-key")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -380,7 +388,7 @@ class ManagedAgentServerIntegrationTest {
                 .isEqualTo(sessionId);
         assertThat(harness.submitCount()).isEqualTo(submitsBeforeReplay);
 
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "create-key")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -405,7 +413,7 @@ class ManagedAgentServerIntegrationTest {
         harness.returnRuntimeRecovery(tenant, recovery);
         int submissions = harness.submitCount();
 
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "runtime-recovery-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -416,6 +424,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString()).get("id")
                 .asText();
+        legacyState(tenant, sessionId);
 
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 mvc.perform(get("/v1/agents/sessions/{id}/events",
@@ -431,8 +440,8 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void managesThePublicSessionLifecycle() throws Exception {
-        String tenant = "tenant-lifecycle-" + UUID.randomUUID();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        String tenant = UUID.randomUUID().toString();
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "lifecycle-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -440,10 +449,11 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn();
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
 
         int renames = harness.renameCount();
         mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
-                        .header(TenantContextFilter.HEADER, tenant + "-other")
+                        .header(TenantContextFilter.HEADER, tenant.substring(0, 30) + "-other")
                         .header("Idempotency-Key", "lifecycle-other-tenant")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"not allowed\"}"))
@@ -464,8 +474,6 @@ class ManagedAgentServerIntegrationTest {
                         .value("managed title"));
         assertThat(harness.renameCount()).isEqualTo(renames + 1);
         assertThat(harness.title(sessionId)).isEqualTo("managed title");
-        assertThat(store.requireSession(tenant, sessionId).harnessBootId())
-                .isNotNull();
 
         mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
                         .header(TenantContextFilter.HEADER, tenant)
@@ -522,8 +530,11 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("session_not_active"));
         JsonNode closed = awaitOperation(tenant, sessionId, closeId);
+        // The synchronous rename no longer attaches the Harness, so this
+        // empty-input Session was never held: the Harness is asked to close
+        // anyway, but its answer confirms nothing.
         assertThat(closed.get("admission_stage").asText())
-                .isEqualTo("harness_confirmed");
+                .isEqualTo("java_durable");
         assertThat(closed.get("delivery_state").asText())
                 .isEqualTo("confirmed");
         assertThat(closed.get("receipt_id").asText()).startsWith("rcpt_");
@@ -628,8 +639,8 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void rejectsCloseUntilTheActiveTurnSettles() throws Exception {
-        String tenant = "tenant-close-active-" + UUID.randomUUID();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        String tenant = UUID.randomUUID().toString();
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "close-active-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -638,6 +649,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn();
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
                 assertThat(harness.hasHeldTurn()).isTrue());
         int closes = harness.closeCount(sessionId);
@@ -675,8 +687,8 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void deletesAClosedSessionWhileTheHarnessIsUnavailable()
             throws Exception {
-        String tenant = "tenant-closed-delete-" + UUID.randomUUID();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        String tenant = UUID.randomUUID().toString();
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "closed-delete-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -685,6 +697,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn();
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
             assertThat(store.findActiveTurns(tenant,
                     java.util.List.of(sessionId)))
@@ -718,9 +731,9 @@ class ManagedAgentServerIntegrationTest {
     }
 
     @Test
-    void retriesAFailedRenameWithTheSameIdempotencyKey() throws Exception {
-        String tenant = "tenant-rename-retry-" + UUID.randomUUID();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+    void aFailedTitleNotificationStillCompletesTheRenameAndReplays() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "rename-retry-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -728,36 +741,45 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn();
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
+        int sends = harness.renameCount();
         harness.failNextRename();
 
+        // The lost journal notification never fails the request: the SQL
+        // title is already durable, so the rename answers 200.
         mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "rename-retry")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"retry title\"}"))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.error.code")
-                        .value("hosted_harness_unavailable"));
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Qwen-Idempotent-Replay", "false"))
+                .andExpect(jsonPath("$.metadata.title").value("retry title"));
+        assertThat(store.requireSession(tenant, sessionId).title()).isEqualTo("retry title");
+        assertThat(harness.renameCount()).isEqualTo(sends + 1);
 
-        // The answered failure retired its command row, so a different key
-        // is admitted instead of wedging on session_operation_active.
+        // The completed command never wedges a later rename on a fresh key.
         mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "another-rename")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"blocked\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata.title").value("blocked"));
 
-        // An already submitted, superseded identity cannot become a new title revision.
+        // The same-key retry replays the recorded outcome — the current
+        // persisted title — and sends no further notification.
         mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "rename-retry")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"retry title\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("session_mutation_superseded"));
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Qwen-Idempotent-Replay", "true"))
+                .andExpect(jsonPath("$.metadata.title").value("blocked"));
+        assertThat(harness.renameCount()).isEqualTo(sends + 2);
         JsonNode events = objectMapper.readTree(events(tenant, sessionId).getResponse().getContentAsString()).get("data");
-        assertThat(events).filteredOn(event -> "session.updated".equals(event.get("type").asText())).hasSize(1);
+        assertThat(events).filteredOn(event -> "session.updated".equals(event.get("type").asText())).hasSize(2);
     }
 
     @Test
@@ -766,6 +788,7 @@ class ManagedAgentServerIntegrationTest {
         MvcResult created = mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"requestId":"trace-1",
@@ -781,6 +804,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
 
         MvcResult submitted = mvc.perform(post(
                                 "/api/agent/web-shell/v1/turns/submit")
@@ -881,6 +905,7 @@ class ManagedAgentServerIntegrationTest {
         MvcResult created = mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"idempotencyKey":"active-create",
@@ -890,6 +915,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         String submit = """
                 {"idempotencyKey":"active-turn","sessionId":"%s",
                  "input":[{"type":"text","text":"hold"}]}
@@ -965,6 +991,7 @@ class ManagedAgentServerIntegrationTest {
         MvcResult created = mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"idempotencyKey":"concurrent-create",
@@ -974,6 +1001,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         List<Map<String, Object>> input = List.of(Map.of(
                 "type", "text", "text", "race"));
         CyclicBarrier gate = new CyclicBarrier(2);
@@ -998,7 +1026,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void commitsHarnessEventsAsOneReplayableBatch() throws Exception {
-        String tenant = "tenant-batch-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "batch-create",
                 "sha256:" + "a".repeat(64), "qwen-code", null, null,
@@ -1079,7 +1107,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void preservesTextOrderAcrossToolsAndReasoningInMessages() {
-        String tenant = "tenant-order-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "order-create", "digest-create",
                 "qwen-code", null, null, List.of(), null);
@@ -1116,7 +1144,7 @@ class ManagedAgentServerIntegrationTest {
         // `workflow_launch` block with no text key; the projected user
         // message names its pin exactly as the daemon journal does
         // (`workflowLaunchSummaryText`), never an empty parts list.
-        String tenant = "tenant-workflow-input-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "workflow-input-create", "digest-create",
                 "qwen-code", null, null, List.of(), null);
@@ -1154,7 +1182,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void eventsNameTheProjectedItemsAndPartsTheyChange() {
-        String tenant = "tenant-identity-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "identity-create",
                 "sha256:" + "d".repeat(64), "qwen-code", null, null,
@@ -1213,7 +1241,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void singleAppendsContinueTheTextPartBeforeThem() {
-        String tenant = "tenant-single-identity-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "single-identity-create", "digest-create",
                 "qwen-code", null, null, List.of(), null).sessionId();
@@ -1243,7 +1271,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void retractionRenamesTheDeltaThatContinuedTheRetractedOne() {
         pauseRecoveryScanning();
-        String tenant = "tenant-retract-identity-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "retract-identity-create",
                 "sha256:" + "7".repeat(64), "qwen-code", null, null,
@@ -1341,7 +1369,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void ignoresLateEnvironmentResultFromAnOlderTurn() {
         pauseRecoveryScanning();
-        String tenant = "tenant-environment-order-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "environment-create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null,
@@ -1380,7 +1408,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void persistsRetryBackoffAcrossClaims() {
         pauseRecoveryScanning();
-        String tenant = "tenant-retry-backoff-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "retry-create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null,
@@ -1392,25 +1420,60 @@ class ManagedAgentServerIntegrationTest {
         String firstOwner = "retry-owner-1";
         assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                 firstOwner, Duration.ofMinutes(1))).isPresent();
-        long retryAfter = System.currentTimeMillis() + 60_000;
+        long before = store.databaseNow();
 
         store.scheduleTurnRetry(tenant, session.sessionId(), turn.turnId(),
-                firstOwner, retryAfter, false);
+                firstOwner, 60_000, false);
+        long after = store.databaseNow();
 
         assertThat(store.findTurn(tenant, session.sessionId(), turn.turnId()))
                 .get().satisfies(record -> {
                     assertThat(record.retryCount()).isEqualTo(1);
-                    assertThat(record.retryAfter()).isEqualTo(retryAfter);
+                    assertThat(record.retryAfter()).isBetween(before + 60_000, after + 60_000);
                     assertThat(record.dispatchOwner()).isNull();
                 });
         DispatchTarget target = new DispatchTarget(tenant,
                 session.sessionId(), turn.turnId());
-        assertThat(store.findDispatchable(retryAfter - 1, 100))
+        assertThat(store.findDispatchable(100))
                 .doesNotContain(target);
         assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                 "retry-owner-2", Duration.ofMinutes(1))).isEmpty();
-        assertThat(store.findDispatchable(retryAfter, 100))
+        jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 60000 WHERE tenant_id = ?", tenant);
+        assertThat(store.findDispatchable(100))
                 .contains(target);
+    }
+
+    // An Action park is dispatch bookkeeping: public and Web Shell reads
+    // still see the running Turn without an error code.
+    @Test
+    void hidesTheActionParkMarkFromTurnReads() throws Exception {
+        pauseRecoveryScanning();
+        String tenant = UUID.randomUUID().toString();
+        Admission session = store.insertSessionCommand(tenant,
+                "CREATE_SESSION", "parked-create",
+                "sha256:" + "1".repeat(64), "qwen-code", null, null,
+                List.of(), null);
+        Admission turn = store.insertTurnCommand(tenant, "SUBMIT_TURN",
+                "parked-turn", "sha256:" + "2".repeat(64),
+                session.sessionId(), List.of(),
+                "sha256:" + "3".repeat(64));
+        jdbc.update("UPDATE ma_turn SET error_code = ? WHERE tenant_id = ?"
+                        + " AND session_id = ? AND turn_id = ?",
+                com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore.HARNESS_ACTION_PARKED,
+                tenant, session.sessionId(), turn.turnId());
+
+        mvc.perform(get("/v1/agents/sessions/{id}", session.sessionId())
+                        .header(TenantContextFilter.HEADER, tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active_turn.id").value(turn.turnId()))
+                .andExpect(jsonPath("$.active_turn.error_code").doesNotExist());
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"" + session.sessionId() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeTurn.turnId").value(turn.turnId()))
+                .andExpect(jsonPath("$.activeTurn.errorCode").doesNotExist());
     }
 
     // #14387: the recovery-blocked mark is durable on the still-active
@@ -1420,7 +1483,7 @@ class ManagedAgentServerIntegrationTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"hosted_workflow_recovery_blocked", "hosted_harness_recovery_blocked"})
     void marksATurnRecoveryBlockedWithoutSettlingIt(String recoveryCode) throws Exception {
         pauseRecoveryScanning();
-        String tenant = "tenant-turn-blocked-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "blocked-create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null,
@@ -1469,21 +1532,23 @@ class ManagedAgentServerIntegrationTest {
                 session.sessionId(), turn.turnId());
         if ("hosted_harness_recovery_blocked".equals(recoveryCode)) {
             long due = store.findTurn(tenant, session.sessionId(), turn.turnId()).orElseThrow().retryAfter();
-            assertThat(store.findDispatchable(due - 1, 100)).doesNotContain(target);
-            assertThat(store.findDispatchable(due, 100)).contains(target);
+            assertThat(due - store.databaseNow()).isBetween(1L, 15_000L);
+            assertThat(store.findDispatchable(100)).doesNotContain(target);
             assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                     "too-soon", Duration.ofMinutes(1))).isEmpty();
             assertThatThrownBy(() -> store.beginOperation(tenant, session.sessionId(),
                     OperationKind.CLOSE, "", "blocked-close", "close-digest"))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("turn_active"));
+            jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 15000 WHERE tenant_id = ?", tenant);
+            assertThat(store.findDispatchable(100)).contains(target);
         } else {
-            assertThat(store.findDispatchable(Long.MAX_VALUE, 100)).doesNotContain(target);
+            assertThat(store.findDispatchable(100)).doesNotContain(target);
         }
         store.insertCancelCommand(tenant, "CANCEL_TURN", "blocked-cancel",
                 "sha256:" + "4".repeat(64), session.sessionId(),
                 turn.turnId());
-        assertThat(store.findDispatchable(Long.MAX_VALUE, 100))
+        assertThat(store.findDispatchable(100))
                 .contains(target);
         assertThat(store.findTurn(tenant, session.sessionId(),
                 turn.turnId()).get().status()).isEqualTo("CANCELLING");
@@ -1520,7 +1585,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void aHarnessParkSettlesOnlyFromItsOriginalLeasedJournal() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-recheck-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant, "CREATE_SESSION", "create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null, List.of(), null);
         Admission turn = store.insertTurnCommand(tenant, "SUBMIT_TURN", "turn", "sha256:" + "2".repeat(64),
@@ -1561,7 +1626,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void journaledProgressRestartsTheRetryBudget() {
         pauseRecoveryScanning();
-        String tenant = "tenant-retry-reset-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "reset-create", "sha256:" + "4".repeat(64),
                 "qwen-code", null, null, List.of(), null);
@@ -1663,7 +1728,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void exemptWaitsDoNotConsumeTheTurnRetryBudget() {
         pauseRecoveryScanning();
-        String tenant = "tenant-exempt-budget-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "exempt-create", "sha256:" + "7".repeat(64),
                 "qwen-code", null, null, List.of(), null);
@@ -1745,7 +1810,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void transfersHarnessGenerationOnlyBeforeAdmissionUnderDispatchLease() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-takeover-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "takeover-create",
                 "sha256:" + "d".repeat(64), "qwen-code", null, null,
@@ -1783,7 +1848,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void bindsTheSessionHarnessOnlyWhileTheColumnIsEmpty() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-session-bind-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "session-bind-create",
                 "sha256:" + "3".repeat(64), "qwen-code", null, null,
@@ -1803,7 +1868,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void recoversAdmittedHarnessGenerationAndEventEpochUnderDispatchLease() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-recovery-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "recovery-create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null,
@@ -1877,7 +1942,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void aFormerOwnerCannotRebindAfterItsClaimLapsed() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-stale-owner-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "stale-owner-create",
                 "sha256:" + "4".repeat(64), "qwen-code", null, null,
@@ -1968,7 +2033,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void adoptsRecoveryAdmissionOntoANullTurnEpoch() {
         pauseRecoveryScanning();
-        String tenant = "tenant-harness-null-epoch-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "null-epoch-create",
                 "sha256:" + "1".repeat(64), "qwen-code", null, null,
@@ -2024,7 +2089,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void retractsOnlyTheIncompleteContinuationEpoch() {
         pauseRecoveryScanning();
-        String tenant = "tenant-retract-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "retract-create",
                 "sha256:" + "4".repeat(64), "qwen-code", null, null,
@@ -2107,7 +2172,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void retractsInBandRetryOutputFromItsFirstDelta() {
         pauseRecoveryScanning();
-        String tenant = "tenant-inband-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "inband-create",
                 "sha256:" + "4".repeat(64), "qwen-code", null, null,
@@ -2219,7 +2284,7 @@ class ManagedAgentServerIntegrationTest {
 
     private void assertBoundedRetractionAcrossAttachment(int consumedThrough, String caseName) {
         pauseRecoveryScanning();
-        String tenant = "tenant-bounded-" + caseName + "-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant, "CREATE_SESSION", "bounded-create",
                 "sha256:" + "4".repeat(64), "qwen-code", null, null, List.of(), null);
         Admission turn = store.insertTurnCommand(tenant, "SUBMIT_TURN", "bounded-turn",
@@ -2299,7 +2364,7 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void doesNotPublishRolledBackEvents() throws Exception {
-        String tenant = "tenant-rollback-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         Admission session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", "rollback-create",
                 "sha256:" + "d".repeat(64), "qwen-code", null, null,
@@ -2333,6 +2398,7 @@ class ManagedAgentServerIntegrationTest {
         MvcResult created = mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"idempotencyKey":"uncertain-create",
@@ -2342,6 +2408,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         MvcResult submitted = mvc.perform(post(
                         "/api/agent/web-shell/v1/turns/submit")
                         .header(TenantContextFilter.HEADER, tenant)
@@ -2395,16 +2462,17 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void keepsPagingSessionsAcrossRowsWhoseUpdatedAtMoved()
             throws Exception {
-        String tenant = "tenant-paging-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         List<String> ids = new ArrayList<>();
         for (String name : List.of("page-a", "page-b", "page-c")) {
-            ids.add(objectMapper.readTree(mvc.perform(post("/v1/agents/sessions")
+            ids.add(objectMapper.readTree(mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                             .header(TenantContextFilter.HEADER, tenant)
                             .header("Idempotency-Key", "paging-" + name)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                     .andExpect(status().isAccepted()).andReturn()
                     .getResponse().getContentAsString()).get("id").asText());
+            legacyState(tenant, ids.get(ids.size() - 1));
         }
 
         JsonNode first = objectMapper.readTree(mvc.perform(
@@ -2455,10 +2523,11 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void replaysASubmittedTurnWhileTheHarnessIsUnavailable()
             throws Exception {
-        String tenant = "tenant-unavailable-submit-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"idempotencyKey":"unavailable-create",
@@ -2467,6 +2536,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         String submit = """
                 {"idempotencyKey":"unavailable-turn","sessionId":"%s",
                  "input":[{"type":"text","text":"hold"}]}
@@ -2543,7 +2613,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void replaysACreationWithInputWhileTheHarnessIsUnavailable()
             throws Exception {
-        String tenant = "tenant-unavailable-create-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String create = """
                 {"idempotencyKey":"unavailable-create-in",
                  "agentId":"qwen-code",
@@ -2552,15 +2622,17 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(create))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
 
         harness.setAvailable(false);
         try {
-            mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+            mvc.perform(post("/api/agent/web-shell/v1/sessions/create").principal(tenantActor(tenant))
                             .header(TenantContextFilter.HEADER, tenant)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(create))
@@ -2574,15 +2646,16 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void replaysACompletedRenameAfterTheSessionWasDeleted() throws Exception {
-        String tenant = "tenant-rename-replay-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "replay-create")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         lifecycle(patch("/v1/agents/sessions/{id}", sessionId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"title\":\"before delete\"}"), tenant,
@@ -2627,7 +2700,7 @@ class ManagedAgentServerIntegrationTest {
         // Without the required Idempotency-Key header the request fails
         // binding before the body is read: the parameter advice answers 400
         // invalid_request.
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor("tenant-415"))
                         .header(TenantContextFilter.HEADER, "tenant-415")
                         .contentType(MediaType.TEXT_PLAIN)
                         .content("not json"))
@@ -2636,7 +2709,7 @@ class ManagedAgentServerIntegrationTest {
         // With the header present, dispatch reaches the body read and the
         // text/plain payload raises HttpMediaTypeNotSupportedException: the
         // dedicated handler answers 415, never the 500 catch-all.
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor("tenant-415"))
                         .header(TenantContextFilter.HEADER, "tenant-415")
                         .header("Idempotency-Key", "media-415")
                         .contentType(MediaType.TEXT_PLAIN)
@@ -2649,15 +2722,16 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void replaysACompletedUnarchiveAfterTheSessionWasDeleted()
             throws Exception {
-        String tenant = "tenant-unarchive-replay-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "replay-create")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         String closeId = objectMapper.readTree(mvc.perform(
                         post("/v1/agents/sessions/{id}/close", sessionId)
                                 .header(TenantContextFilter.HEADER, tenant)
@@ -2697,15 +2771,16 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void aCreateReplayAfterTheSessionWasDeletedAnswers404()
             throws Exception {
-        String tenant = "tenant-create-replay-delete-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "replay-create")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         String deleteId = objectMapper.readTree(lifecycle(
                         delete("/v1/agents/sessions/{id}", sessionId), tenant,
                         "replay-delete")
@@ -2718,7 +2793,7 @@ class ManagedAgentServerIntegrationTest {
         // re-reads the Session before responding, so a create replay after
         // delete answers 404 — the shared replay header scopes its
         // last-visible promise to those two routes.
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "replay-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2731,7 +2806,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void aWebShellCreateReplayAfterTheSessionWasDeletedAnswersTheRecordedAdmission()
             throws Exception {
-        String tenant = "tenant-ws-create-replay-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String create = """
                 {"idempotencyKey":"ws-replay-create",
                  "agentId":"qwen-code",
@@ -2740,11 +2815,13 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(create))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         String deleteId = objectMapper.readTree(lifecycle(
                         delete("/v1/agents/sessions/{id}", sessionId), tenant,
                         "ws-replay-delete")
@@ -2757,7 +2834,7 @@ class ManagedAgentServerIntegrationTest {
         // route re-reads the Session and answers 404, while the WebShell
         // route answers the recorded 202 admission carrying the tombstoned
         // sessionId.
-        mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/create").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(create))
@@ -2768,15 +2845,16 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void theTitleBoundIsEnforcedInUtf16CodeUnits() throws Exception {
-        String tenant = "tenant-title-units-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "title-units")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         // 128 astral characters are exactly 256 UTF-16 code units — the
         // boundary where the schema's code-point count and the server's
         // unit count still agree.
@@ -2818,7 +2896,7 @@ class ManagedAgentServerIntegrationTest {
         assertThat(webShellTitle.get("maxLength").asInt()).isEqualTo(256);
         assertThat(webShellTitle.get("description").asText())
                 .contains("UTF-16");
-        mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/create").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idempotencyKey\":\"title-webshell-over\","
@@ -2830,12 +2908,12 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void enforcesOneTitlePolicyAcrossCreateAndRename() throws Exception {
-        String tenant = "tenant-title-policy-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         // 256 — the Harness client's own cap, so every accepted title stays
         // writable through every path end to end.
         String fullTitle = "t".repeat(256);
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "title-create")
                                 .contentType(MediaType.APPLICATION_JSON)
@@ -2844,13 +2922,14 @@ class ManagedAgentServerIntegrationTest {
                                         + "\"}}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         lifecycle(patch("/v1/agents/sessions/{id}", sessionId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"title\":\"" + fullTitle + "\"}"), tenant,
                 "title-rewrite")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.metadata.title").value(fullTitle));
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "title-create-too-long")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2873,7 +2952,7 @@ class ManagedAgentServerIntegrationTest {
                 "title-control")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("invalid_title"));
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "title-create-control")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2895,7 +2974,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("invalid_title"));
         // On create a blank title normalizes to absent, never stored.
-        mvc.perform(post("/v1/agents/sessions")
+        mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "title-create-blank")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2908,9 +2987,9 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void foldsTurnStatusesAndConflictMessagesWithTheRootLocaleUnderATurkishDefault()
             throws Exception {
-        String tenant = "tenant-locale-turn-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "locale-turn-create")
                                 .contentType(MediaType.APPLICATION_JSON)
@@ -2918,6 +2997,7 @@ class ManagedAgentServerIntegrationTest {
                                         + "{\"type\":\"text\",\"text\":\"hold\"}]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
         await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
                 assertThat(harness.hasHeldTurn()).isTrue());
 
@@ -2954,15 +3034,16 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void foldsSessionStatusesWithTheRootLocaleUnderATurkishDefault()
             throws Exception {
-        String tenant = "tenant-locale-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(
-                        post("/v1/agents/sessions")
+                        post("/v1/agents/sessions").principal(tenantActor(tenant))
                                 .header(TenantContextFilter.HEADER, tenant)
                                 .header("Idempotency-Key", "locale-create")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString()).get("id").asText();
+        legacyState(tenant, sessionId);
 
         java.util.Locale previous = java.util.Locale.getDefault();
         java.util.Locale.setDefault(new java.util.Locale("tr", "TR"));
@@ -2986,10 +3067,11 @@ class ManagedAgentServerIntegrationTest {
 
     @Test
     void rejectsInputBeyondTheAggregateCharacterBudget() throws Exception {
-        String tenant = "tenant-input-budget-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"idempotencyKey":"budget-create",
@@ -2998,6 +3080,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         String chunk = "x".repeat(1_000_000);
         StringBuilder oversized = new StringBuilder(
                 "{\"idempotencyKey\":\"budget-submit\",\"sessionId\":\""
@@ -3034,13 +3117,13 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void acceptsWebShellMetadataWithoutAClientIdOnlyContract()
             throws Exception {
-        String tenant = "tenant-metadata-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         // The WebShell handlers forward no metadata at all (the controller
         // passes null), so anything a client sends here is accepted and
         // ignored — neither validated and dropped, nor persisted: a
         // metadata title does not become the Session's title.
         MvcResult created = mvc.perform(
-                post("/api/agent/web-shell/v1/sessions/create")
+                post("/api/agent/web-shell/v1/sessions/create").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -3055,6 +3138,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(
                 created.getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
                         .header(TenantContextFilter.HEADER, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -3087,7 +3171,7 @@ class ManagedAgentServerIntegrationTest {
         // Hosted Harness's 64 KiB durable-record limit is accepted and
         // persisted, then fails the Turn when the Harness refuses it
         // (413 -> hosted_harness_rejected).
-        String tenant = "tenant-oversized-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         // Prompt arm: the serialized prompt itself is over the limit.
         assertHarnessRejectsOversizedCommand(tenant, "prompt",
                 "x".repeat(100_000));
@@ -3105,6 +3189,7 @@ class ManagedAgentServerIntegrationTest {
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
+                        .principal(tenantActor(tenant))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idempotencyKey\":\"oversized-create-"
                                 + arm + "\",\"agentId\":\"qwen-code\","
@@ -3112,6 +3197,7 @@ class ManagedAgentServerIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn()
                 .getResponse().getContentAsString())
                 .get("sessionId").asText();
+        legacyState(tenant, sessionId);
         mvc.perform(post("/api/agent/web-shell/v1/turns/submit")
                         .header(TenantContextFilter.HEADER, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -3189,6 +3275,7 @@ class ManagedAgentServerIntegrationTest {
         private final AtomicInteger renameFailures = new AtomicInteger();
         private final AtomicInteger closeFailures = new AtomicInteger();
         private final Map<String, String> titles = new ConcurrentHashMap<>();
+        private final Map<String, Long> renameRevisions = new ConcurrentHashMap<>();
         private final Map<String, CountDownLatch> gates =
                 new ConcurrentHashMap<>();
         private final Set<String> cancelled =
@@ -3401,11 +3488,15 @@ class ManagedAgentServerIntegrationTest {
 
         @Override
         public boolean supportsFencedTitles() {
-            return true;
+            // An unavailable Harness cannot fence titles, exactly like the
+            // real UnavailableHarnessConnector: the synchronous rename still
+            // succeeds, but its best-effort journal notification is skipped.
+            return available;
         }
 
         @Override
         public void rename(String tenantId, String sessionId, String title, long revision) {
+            renameRevisions.put(sessionId, revision);
             rename(tenantId, sessionId, title);
         }
 
@@ -3456,6 +3547,10 @@ class ManagedAgentServerIntegrationTest {
 
         String title(String sessionId) {
             return titles.get(sessionId);
+        }
+
+        long renameRevision(String sessionId) {
+            return renameRevisions.getOrDefault(sessionId, 0L);
         }
 
         void failNextRename() {
@@ -3511,7 +3606,7 @@ class ManagedAgentServerIntegrationTest {
     }
     @Test
     void preAcquireCleanupUsesCurrentLifecycleAuthorityAndDoesNotAcquire() {
-        String tenant = "tenant-cleanup-authority-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String harnessSession = "harness-" + UUID.randomUUID();
         String operation = "operation-" + UUID.randomUUID();
         var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope(tenant, "workspace", "1", "/workspace", "capability", "session");
@@ -3538,7 +3633,7 @@ class ManagedAgentServerIntegrationTest {
                 bindings, sessions, executions, "cleanup-probe", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
             var binding = broker.warm(harnessSession).toCompletableFuture().join();
             jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
-                com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.beginHarnessLifecycle(connection, tenant, harnessSession, operation);
+                RuntimeAdmissionFences.beginHarnessLifecycle(connection, tenant, harnessSession, operation);
                 return null;
             });
             jdbc.update("UPDATE ma_session_head SET claim_generation = 7, claim_lease_until = ? WHERE tenant_id = ? AND harness_session_id = ?",
@@ -3566,5 +3661,29 @@ class ManagedAgentServerIntegrationTest {
             org.mockito.Mockito.verify(transport, org.mockito.Mockito.never()).release(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
             org.mockito.Mockito.verify(provisioner, org.mockito.Mockito.times(1)).provision(org.mockito.ArgumentMatchers.any(com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest.class));
         }
+    }
+
+    private static com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor tenantActor(String tenant) {
+        return new com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor() {
+            @Override
+            public String tenantId() {
+                return tenant;
+            }
+
+            @Override
+            public String actorId() {
+                return "actor-a";
+            }
+
+            @Override
+            public String getName() {
+                return "actor-a";
+            }
+        };
+    }
+
+    private void legacyState(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
     }
 }

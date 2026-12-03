@@ -17,17 +17,26 @@ import {
   isCodeModeToolCallAllowed,
   planCodeModeBindings,
   type CodeModeBindingPlan,
+  describeCodeModeBinding,
 } from '../tools/code-mode.js';
 import { executeCodeMode } from './host-client.js';
 import {
   CODE_MODE_MAX_CONTROL_FRAME_BYTES,
   CODE_MODE_MAX_FRAME_BYTES,
+  CODE_MODE_MAX_OUTPUT_CHARS,
   encodeFrame,
   FrameDecoder,
   type HostMessage,
   type ParentMessage,
 } from './protocol.js';
-import type { ToolCallRuntimeContext } from './tool-call-runtime.js';
+import {
+  getCodeModeResultProjection,
+  codeModeFields,
+  shellReceipt,
+  runWithCodeModeFields,
+  getCurrentToolCallSource,
+  type ToolCallRuntimeContext,
+} from './tool-call-runtime.js';
 
 function plan(...jsNames: string[]): CodeModeBindingPlan {
   return {
@@ -97,7 +106,6 @@ function registryWith(
 
 describe('CodeModeOnly exposure', () => {
   const directTools = [
-    'tool_search',
     'ask_user_question',
     'agent',
     'enter_plan_mode',
@@ -161,7 +169,7 @@ describe('CodeModeOnly exposure', () => {
   );
 
   it('keeps tool_call hidden and exec non-nestable', () => {
-    for (const name of ['tool_call']) {
+    for (const name of ['tool_call', 'tool_search']) {
       expect(getToolExposure(name)).toBe('hidden');
       expect(isCodeModeToolCallAllowed(name, 'model')).toBe(false);
       expect(isCodeModeToolCallAllowed(name, 'code_mode')).toBe(false);
@@ -203,7 +211,197 @@ describe('CodeModeOnly exposure', () => {
 
     expect(directRegistry.getAllToolNames()).not.toContain('exec');
     expect(codeModeRegistry.getAllToolNames()).toContain('exec');
-    expect(codeModeRegistry.getAllToolNames()).toContain('tool_search');
+    expect(codeModeRegistry.getAllToolNames()).not.toContain('tool_search');
+    expect(directRegistry.getAllToolNames()).toContain('tool_search');
+  });
+
+  it('describes every eligible binding in the active registry and keeps controls at top level', async () => {
+    const registry = await makeFakeConfig({
+      codeModeOnly: true,
+    }).createToolRegistry(undefined, { skipDiscovery: true });
+    await registry.warmAll();
+    registry.registerTool(new MockTool({ name: 'test-dynamic' }));
+    const { bindings } = registry.getCodeModeBindingPlan();
+    const eager = buildExecDescription({ bindings, collisions: [] });
+    const declared = registry.getFunctionDeclarations().map(({ name }) => name);
+    const nativeFields: Record<string, string> = {
+      glob: 'paths: string[]',
+      run_shell_command: 'exit_code?: number',
+      grep_search: 'matches: Array<',
+      list_directory: 'entries: Array<',
+      read_file: 'nextOffset?: number',
+      get_goal: 'active?: boolean',
+    };
+    expect(bindings.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'test-dynamic',
+        'read_file',
+        'glob',
+        'grep_search',
+        'run_shell_command',
+      ]),
+    );
+    for (const binding of bindings) {
+      const signature = describeCodeModeBinding(binding);
+      expect(eager).toContain(signature);
+      expect(signature).toContain(
+        nativeFields[binding.name] ??
+          binding.codeModeResultSignature ??
+          'Promise<CodeModeToolResult>;',
+      );
+      expect(declared).not.toContain(binding.name);
+    }
+    for (const name of declared) {
+      expect(['exec', 'direct-only']).toContain(getToolExposure(name!));
+    }
+    expect(eager).toContain('Pass a glob path directly to read_file');
+    expect(eager).toContain('For run_shell_command');
+
+    for (const name of Object.keys(nativeFields)) {
+      registry.registerTool(new MockTool({ name }));
+    }
+    const overrides = registry.getCodeModeBindingPlan();
+    for (const name of Object.keys(nativeFields)) {
+      const binding = overrides.bindings.find((entry) => entry.name === name)!;
+      expect(describeCodeModeBinding(binding)).toContain(
+        'Promise<CodeModeToolResult>;',
+      );
+    }
+    const description = buildExecDescription(overrides);
+    expect(description).not.toContain('Pass a glob path directly to read_file');
+    expect(description).not.toContain('For run_shell_command');
+  });
+
+  it('declares search fields and resolves local MCP output schema references', () => {
+    const bindings = plan(
+      'glob',
+      'grep_search',
+      'mcp__reports__get',
+      'read_file',
+    );
+    bindings.bindings[0].codeModeResultKind = 'paths';
+    bindings.bindings[1].codeModeResultKind = 'matches';
+    bindings.bindings[2].mcpOutput = {
+      schema: {
+        type: 'object',
+        required: ['rows'],
+        properties: {
+          rows: { type: 'array', items: { $ref: '#/$defs/row' } },
+        },
+        $defs: {
+          row: {
+            type: 'object',
+            required: ['count'],
+            properties: { count: { type: 'integer' } },
+          },
+        },
+      },
+    };
+    const description = buildExecDescription(bindings);
+    expect(description).toMatch(
+      /tools\.glob\(args:.*paths: string\[\]; truncated: boolean/,
+    );
+    expect(description).toMatch(
+      /tools\.grep_search\(args:.*matches: Array<\{ path: string; line: number; text: string/,
+    );
+    expect(description).toMatch(
+      /tools\.mcp__reports__get\(args:.*structuredContent\?: \{ "rows": Array<\{ "count": number \}> \}/,
+    );
+    expect(description).toMatch(
+      /tools\.read_file\(args:.*Promise<CodeModeToolResult>;/,
+    );
+  });
+
+  it('includes sibling properties alongside MCP output schema compositions', () => {
+    const bindings = plan('mcp__reports__get');
+    bindings.bindings[0].mcpOutput = {
+      schema: {
+        properties: { rows: { type: 'array', items: { type: 'string' } } },
+        required: ['rows'],
+        allOf: [
+          {
+            $ref: '#/$defs/base',
+            properties: { active: { type: 'boolean' } },
+            required: ['active'],
+          },
+        ],
+        $defs: {
+          base: {
+            properties: { version: { type: 'integer' } },
+            required: ['version'],
+          },
+        },
+      },
+    };
+    const declaration = buildExecDescription(bindings);
+    for (const field of [
+      '"rows": Array<string>',
+      '"active": boolean',
+      '"version": number',
+    ]) {
+      expect(declaration).toContain(field);
+    }
+  });
+
+  it('withholds the original structured payload after receipt replacement', () => {
+    const data = { paths: ['/original'], truncated: false };
+    const project = getCodeModeResultProjection({
+      llmContent: 'Found /original',
+      returnDisplay: '',
+      codeModeData: data,
+    })!;
+    expect(project('Found /original\nHook advice')).toMatchObject(data);
+    expect(project('Summary')).toEqual({
+      output: 'Summary',
+      paths: [],
+      truncated: true,
+    });
+    const mcp = getCodeModeResultProjection({
+      llmContent: '{"total":2}',
+      returnDisplay: '',
+      codeModeData: { structuredContent: { total: 2 } },
+    })!;
+    expect(mcp('Summary')).toEqual({ output: 'Summary', truncated: true });
+    const background = shellReceipt('Task started with private paths', '', {
+      task_id: 'task1',
+      output_file: '/out',
+      status_file: '/status',
+    });
+    expect(background('Replaced')).toEqual({
+      output: '',
+      truncated: true,
+      notices: ['Replaced'],
+    });
+  });
+
+  it('only attaches producer fields to a complete public text receipt within the shared budget', () => {
+    const build = vi.fn(() => ({ sourceId: 'r1' }));
+    expect(codeModeFields(build)).toEqual({});
+    expect(build).not.toHaveBeenCalled();
+    const data = runWithCodeModeFields(() => {
+      expect(getCurrentToolCallSource()).toBeUndefined();
+      return codeModeFields(build);
+    });
+    const project = getCodeModeResultProjection({
+      llmContent: [
+        { text: 'public' },
+        { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+        { text: 'receipt' },
+      ],
+      returnDisplay: 'private UI',
+      ...data,
+    })!;
+    expect(project('public\nreceipt\npost-hook notice')).toEqual({
+      sourceId: 'r1',
+      output: 'public\nreceipt\npost-hook notice',
+    });
+    for (const output of [
+      'public',
+      'rewritten',
+      'public\nreceipt' + 'a'.repeat(100_000),
+    ]) {
+      expect(project(output)).toEqual({ output, truncated: true });
+    }
   });
 
   it('keeps Direct declarations unchanged', () => {
@@ -231,7 +429,6 @@ describe('CodeModeOnly exposure', () => {
       'agent',
       'ask_user_question',
       'exec',
-      'tool_search',
     ]);
     const exec = declarations.find((item) => item.name === 'exec');
     expect(exec?.description).toContain('tools.read_file');
@@ -307,8 +504,8 @@ describe('CodeModeOnly exposure', () => {
     ]);
     for (const fragment of [
       'tools.z_tool(args: { "count": number })',
-      'tools.a_tool(args: { "query": string })',
       'ImageContent',
+      'truncated?: boolean',
       'generatedImage',
       'text(result.value.output)',
       'setTimeout(callback: () => void, delayMs?: number)',
@@ -320,7 +517,7 @@ describe('CodeModeOnly exposure', () => {
     expect(buildExecDescription(first)).not.toContain('text(result.value)');
   });
 
-  it('keeps deferred tool schemas when search is unavailable', () => {
+  it('provides deferred signatures and complete input constraints inside the runtime', async () => {
     const deferredPlan = planCodeModeBindings(
       [
         new MockTool({
@@ -329,7 +526,7 @@ describe('CodeModeOnly exposure', () => {
           params: {
             type: 'object',
             properties: {
-              url: { type: 'string' },
+              url: { type: 'string', minLength: 5 },
               depth: { type: 'integer' },
             },
             required: ['url'],
@@ -340,12 +537,19 @@ describe('CodeModeOnly exposure', () => {
     );
     const description = buildExecDescription(deferredPlan);
 
-    expect(deferredPlan.bindings[0]?.deferred).toBe(true);
-    expect(description).toContain(
-      'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
-    );
-    expect(description).not.toContain('mcp__server__fetch(args: Record');
-    expect(description).toContain('"deferred":true');
+    expect(description).not.toContain('mcp__server__fetch');
+    const result = await runWith('text(ALL_TOOLS[0])', deferredPlan, vi.fn());
+    expect(JSON.parse(result.output)).toMatchObject({
+      jsName: 'mcp__server__fetch',
+      deferred: true,
+      signature: expect.stringContaining(
+        'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
+      ),
+      parametersJsonSchema: {
+        required: ['url'],
+        properties: { url: { minLength: 5 } },
+      },
+    });
   });
 
   it('omits deferred metadata while retaining callable bindings and stable declarations', () => {
@@ -369,7 +573,7 @@ describe('CodeModeOnly exposure', () => {
     const before = registry.getFunctionDeclarations();
     const description = before.find((d) => d.name === 'exec')!.description!;
     expect(description).toContain('tools.read_file(args:');
-    expect(description).toContain('tool_search');
+    expect(description).toContain('ALL_TOOLS.filter');
     expect(description).not.toContain('remote_lookup');
     expect(description).not.toContain('PRIVATE_DEFERRED_DESCRIPTION');
     expect(
@@ -382,7 +586,7 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getFunctionDeclarations()).toEqual(before);
     const scoped = registry.getFunctionDeclarationsFiltered(['remote_lookup']);
     expect(scoped.map((d) => d.name)).toEqual(['exec']);
-    expect(scoped[0].description).toContain('tools.remote_lookup(args:');
+    expect(scoped[0].description).not.toContain('tools.remote_lookup(args:');
     expect(scoped[0].description).not.toContain('tools.read_file(args:');
   });
 
@@ -428,6 +632,28 @@ describe('CodeModeOnly exposure', () => {
 });
 
 describe('code mode protocol', () => {
+  it('can inspect a large schema with a literal __proto__ property inside the host', async () => {
+    const toolPlan = plan('lookup');
+    toolPlan.bindings[0]!.parametersJsonSchema = {
+      type: 'object',
+      properties: {
+        ['__proto__']: {
+          type: 'string',
+          description: 'x'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES),
+        },
+      },
+    };
+    const result = await runWith(
+      'const fields = ALL_TOOLS[0].parametersJsonSchema.properties; text([Object.keys(fields), fields.__proto__.description.length]);',
+      toolPlan,
+      vi.fn(),
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['__proto__'],
+      CODE_MODE_MAX_CONTROL_FRAME_BYTES,
+    ]);
+  });
+
   it('allows large completion media without widening control messages', () => {
     const data = 'A'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES);
     const complete: HostMessage = {
@@ -547,6 +773,8 @@ describe('isolated code mode host', () => {
           jsName: 'echo',
           description: 'echo description',
           deferred: false,
+          signature: 'tools.echo(args: {  }): Promise<CodeModeToolResult>;',
+          parametersJsonSchema: { type: 'object' },
         },
       ],
     });
@@ -662,10 +890,37 @@ describe('isolated code mode host', () => {
     expect(result.output).toBe('abc');
   });
 
+  it('fits whole search entries and complete MCP values alongside the existing output', async () => {
+    const result = await runWith(
+      `const files = await tools.glob({});
+       const remote = await tools.remote({});
+       text([files.paths, files.truncated, files.output.length, remote.structuredContent, remote.truncated]);`,
+      plan('glob', 'remote'),
+      async (name) =>
+        name === 'glob'
+          ? {
+              ...success('g', name, 'x'.repeat(99_990)),
+              paths: ['/a', '/bbbbbb'],
+              truncated: false,
+            }
+          : {
+              ...success('m', name, 'x'.repeat(99_995)),
+              structuredContent: { count: 2 },
+            },
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['/a'],
+      true,
+      99_990,
+      null,
+      true,
+    ]);
+  });
+
   it('bounds return values and oversized nested tool content', async () => {
     const result = await runWith(
       `const nested = await tools.large({});
-      text(typeof nested.content);
+      text([nested.output, typeof nested.content, nested.truncated]);
       try { await tools.fail({}); } catch (error) { text(error.message.length); }
       return 'v'.repeat(1000);`,
       plan('large', 'fail'),
@@ -685,7 +940,7 @@ describe('isolated code mode host', () => {
       { maxOutputChars: 100 },
     );
 
-    expect(result.output).toBe('undefined\n100000');
+    expect(result.output).toBe('["ok","undefined",true]\n100000');
     expect(result.value).toMatch(/^\[Code mode value truncated\]/);
     expect((result.value as string).length).toBeLessThanOrEqual(100);
   });
@@ -803,6 +1058,24 @@ describe('isolated code mode host', () => {
     }
   });
 
+  it('signals host clipping on a plain tool result only above the text limit', async () => {
+    const limit = CODE_MODE_MAX_OUTPUT_CHARS;
+    const result = await runWith(
+      `for (const length of [${limit - 1}, ${limit}, ${limit + 1}]) {
+        const r = await tools.plain({ length });
+        text([r.output.length, r.truncated]);
+      }`,
+      plan('plain'),
+      async (name, { length }) =>
+        success('id', name, 'x'.repeat(Number(length))),
+    );
+    expect(result.output.split('\n').map((line) => JSON.parse(line))).toEqual([
+      [limit - 1, null],
+      [limit, null],
+      [limit, true],
+    ]);
+  });
+
   it('enforces the memory limit and rejects unavailable or recursive tools', async () => {
     await expect(
       run('return new ArrayBuffer(128 * 1024 * 1024).byteLength', {
@@ -851,7 +1124,9 @@ describe('isolated code mode host', () => {
     const result = await run(
       `setTimeout(() => text('late'), 60_000);
       text('done');`,
-      { timeoutMs: 25 },
+      // Wall-clock budget: generous enough that CI contention cannot
+      // interrupt this trivial program during setup.
+      { timeoutMs: 5_000 },
     );
 
     expect(result.output).toBe('done');

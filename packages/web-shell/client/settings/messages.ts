@@ -22,15 +22,37 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.placeholder.general.outputLanguage': 'auto (follow input)',
   'settings.option.general.outputLanguage.useCustom': (v) =>
     `Use "${v?.value ?? ''}"`,
-  'settings.label.ui.accessibility.enableLoadingPhrases':
-    'Enable Loading Phrases',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    'Show rotating loading phrases. Turn off to hide both built-in and host-provided phrases.',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
-    'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Restart the owning session to apply changes.',
+    'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
 
-  'settings.models.editWindow': 'Edit context window',
+  'settings.models.editWindow': 'Provider window limit',
+  'settings.modelPreferences.title': 'Model defaults',
+  'settings.modelPreferences.name': 'Model name',
+  'settings.modelPreferences.contextWindow': 'Context window',
+  'settings.modelPreferences.tokens': 'tokens',
+  'settings.modelPreferences.limit': (v) => `Limit ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `Enter a whole number from 1 to ${v?.tokens ?? ''}.`,
+  'settings.modelPreferences.alwaysOn': 'Always on',
+  'settings.modelPreferences.providerDefault': 'Model default',
+  'settings.modelPreferences.providerSettings': 'Provider configuration',
+  'settings.modelPreferences.inherit': 'Reset to inherited',
+  'settings.modelPreferences.source.model': 'Model default',
+  'settings.modelPreferences.source.system': 'Policy',
+  'settings.modelPreferences.source.user': 'User',
+  'settings.modelPreferences.source.workspace': 'Workspace',
+  'settings.modelPreferences.appliesNextTurn':
+    'These changes apply from the next turn in every task that follows the defaults, including existing tasks.',
+  'settings.modelPreferences.save': 'Save settings',
+  'settings.modelPreferences.saveFailed': 'Could not save model preferences',
+  'settings.modelPreferences.retry': 'Retry',
+  'settings.modelPreferences.catalogChanged':
+    'The model catalog changed. Reload models to review your edits.',
+  'settings.modelPreferences.reload': 'Reload models',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `${v?.model ?? ''} is no longer available. Discard its edits to continue.`,
+  'settings.modelPreferences.discardEdits': 'Discard edits',
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
@@ -57,6 +79,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.scope.workspace': 'Workspace',
   'settings.value.on': 'ON',
   'settings.value.off': 'OFF',
+  'settings.value.unset': 'Not set',
   'settings.action.edit': 'Edit',
   'settings.action.select': 'Select',
   'settings.action.save': 'Save',
@@ -114,22 +137,62 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.ui.chatWidth': 'Chat width',
   'settings.description.ui.chatWidth':
     'Frontend-only chat content width. Stored in this browser.',
+  'settings.arrowKeyHistory.label': 'Recall history with arrow keys',
+  'settings.arrowKeyHistory.description':
+    'Press Up or Down in the message box to recall previous prompts. Saved in this browser.',
+  'settings.arrowKeyHistory.disabledByHost':
+    'The host app has turned off arrow-key history recall.',
   'settings.label.ui.enableFollowupSuggestions': 'Enable Follow-up Suggestions',
   'settings.description.ui.enableFollowupSuggestions':
     'Show context-aware follow-up suggestions after a task completes. Press Tab or Right Arrow to insert, Enter to accept and submit.',
+  'settings.label.ui.followupSuggestionCount': 'Follow-up Suggestion Count',
+  'settings.description.ui.followupSuggestionCount':
+    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list above the composer.',
   'settings.option.ui.chatWidth.1000': 'Regular',
   'settings.option.ui.chatWidth.wide': 'Ultra wide',
   'settings.label.visionModel': 'Vision Model',
   'settings.description.visionModel':
     'Image-capable model used as the vision bridge. Leave empty to auto-select.',
+  // `/model --vision --timeout` writes this setting; kept here with the
+  // settings strings so the transcript export drops them.
+  'model.setVisionTimeout': 'Set Vision Bridge Timeout',
+  'model.invalidOption': (v) => `Invalid /model option "${v?.option ?? ''}".`,
+  'model.invalidVisionTimeout': (v) =>
+    `Invalid --timeout value "${v?.value ?? ''}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.`,
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
-    '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。重新创建所属会话后生效。',
+    '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
 
-  'settings.models.editWindow': '配置窗口大小',
+  'settings.models.editWindow': '供应商窗口上限',
+  'settings.modelPreferences.title': '模型默认设置',
+  'settings.modelPreferences.name': '模型名称',
+  'settings.modelPreferences.contextWindow': '上下文窗口',
+  'settings.modelPreferences.tokens': 'tokens',
+  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `请输入 1 至 ${v?.tokens ?? ''} 之间的整数。`,
+  'settings.modelPreferences.alwaysOn': '始终开启',
+  'settings.modelPreferences.providerDefault': '模型默认',
+  'settings.modelPreferences.providerSettings': '供应商配置',
+  'settings.modelPreferences.inherit': '恢复继承',
+  'settings.modelPreferences.source.model': '模型默认',
+  'settings.modelPreferences.source.system': '管理策略',
+  'settings.modelPreferences.source.user': '用户设置',
+  'settings.modelPreferences.source.workspace': '工作区设置',
+  'settings.modelPreferences.appliesNextTurn':
+    '这些设置从下一轮起对所有跟随默认值的任务生效，包括已有任务。',
+  'settings.modelPreferences.save': '保存设置',
+  'settings.modelPreferences.saveFailed': '无法保存模型偏好',
+  'settings.modelPreferences.retry': '重试',
+  'settings.modelPreferences.catalogChanged':
+    '模型列表已变更，请重新加载模型并检查你的修改。',
+  'settings.modelPreferences.reload': '重新加载模型',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `${v?.model ?? ''} 已不可用。请放弃对该模型的修改后继续。`,
+  'settings.modelPreferences.discardEdits': '放弃修改',
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
@@ -153,6 +216,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.scope.workspace': '工作区',
   'settings.value.on': '开',
   'settings.value.off': '关',
+  'settings.value.unset': '未设置',
   'settings.action.edit': '编辑',
   'settings.action.select': '选择',
   'settings.action.save': '保存',
@@ -210,6 +274,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.chatWidth': '屏宽',
   'settings.description.ui.chatWidth':
     '纯前端的聊天内容宽度设置，保存在当前浏览器中。',
+  'settings.arrowKeyHistory.label': '用上下键寻回历史消息',
+  'settings.arrowKeyHistory.description':
+    '在消息输入框中按 ↑ 或 ↓ 可寻回历史消息。此设置保存在当前浏览器中。',
+  'settings.arrowKeyHistory.disabledByHost': '宿主应用已关闭方向键历史寻回。',
   'settings.option.ui.chatWidth.1000': '常规',
   'settings.option.ui.chatWidth.wide': '超宽',
   'settings.category.General': '通用',
@@ -250,6 +318,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.placeholder.general.outputLanguage': '自动（跟随输入）',
   'settings.option.general.outputLanguage.useCustom': (v) =>
     `使用“${v?.value ?? ''}”`,
+  'settings.label.general.displayLanguage': '语言：显示翻译',
+  'settings.description.general.displayLanguage':
+    '在终端和 Web Shell 中把模型的回复和展开的思考翻译成该语言显示。模型照常回答；存储的对话、模型读到的内容和复制的文本保持原文。每个翻译的块调用一次 fast model，未设置时使用会话模型。无需安装任何东西，也无需打开实验性功能。修改后新会话生效。',
+  'settings.option.general.displayLanguage.off': '关闭',
+  'settings.option.general.displayLanguage.zh-CN': '简体中文',
+  'settings.option.general.displayLanguage.en': 'English',
   'settings.label.general.preventSystemSleep': '运行时防止系统睡眠',
   'settings.description.general.preventSystemSleep':
     '当 Qwen Code 正在流式生成模型回复或执行工具时防止系统睡眠。空闲输入状态和权限确认状态不会阻止睡眠。',
@@ -280,9 +354,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在每条助手回复前显示 [HH:MM:SS] 时间戳。',
   'settings.label.review.sandbox': '沙箱隔离被评审代码：review',
   'settings.description.review.sandbox':
-    '在容器里运行被评审仓库自己的命令——带安装脚本的 `npm ci`、构建、测试套件以及每个变异探针——而不是直接以你的身份运行。评审会执行它所评审的代码，而今天这些命令继承评审进程的整个环境（在 CI 上包括模型和 GitHub 凭据）。“auto”在 docker 或 podman 可用时使用容器，两者都不可用时直接运行；“required”拒绝在非沙箱环境运行这些命令，此时依赖执行的证据（构建/测试发现、变异判定、`Source: [probe]`）在本次评审中不可用，而不是终止评审；“off”是今天的行为并保持默认，因为毫无预兆地把构建放进容器会改变原生模块的编译目标。仅在 User、System、SystemDefaults 作用域生效；Workspace 作用域的值会被忽略，仓库无法关掉为约束它而存在的隔离。',
+    '在隔离边界内运行被评审仓库自己的命令——共享内核沙箱下采用两阶段依赖安装（联网 `--ignore-scripts` 获取 + 离线生命周期脚本重建）、构建、测试套件及变异探针——而不是直接以你的身份运行；非沙箱命令会继承评审进程的全部环境（在 CI 上含模型与 GitHub 凭据）。“auto”优先使用 docker/podman 硬化容器，Linux 无容器时回退到 `bwrap`，均不可用时直接运行；“required”拒绝在沙箱外执行，仅令依赖执行的证据不可用而不中止评审；“tiered”按信任分档（受信 PR 用容器/`bwrap`，不可信或高风险走硬件隔离，fail-closed）；“off”保持默认直接运行。仅在 User/System/SystemDefaults 作用域生效，忽略 Workspace 作用域。',
   'settings.option.review.sandbox.off': '关闭（直接运行被评审代码）',
-  'settings.option.review.sandbox.auto': '自动（有可用容器时使用容器）',
+  'settings.option.review.sandbox.auto':
+    '自动（容器或 Linux bwrap 可用时使用）',
   'settings.option.review.sandbox.required': '强制（绝不在沙箱外运行）',
   'settings.label.review.approachRounds': '方向提示轮次阈值：review',
   'settings.description.review.approachRounds':
@@ -303,6 +378,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': '启用后续建议',
   'settings.description.ui.enableFollowupSuggestions':
     '任务完成后显示上下文相关的后续建议。按 Tab 或右方向键插入，按 Enter 接受并提交。',
+  'settings.label.ui.followupSuggestionCount': '后续建议条数',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在输入框上方显示可点击列表。',
   'settings.label.ui.compactMode': '紧凑模式',
   'settings.description.ui.compactMode':
     '已退役：紧凑视图在 TUI 和 Web Shell 中都始终开启。保留此键是为了让既有设置文件不再出现告警。',
@@ -316,11 +394,17 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.ui.showStatusInTitle':
     '在终端窗口标题中显示 Qwen Code 会话名称和状态。',
   'settings.label.ui.showResponseTokensPerSecond': '显示回复 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '启用加载文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '显示轮换加载文案。关闭后隐藏内置及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式输出时，在回复 token 计数旁显示实时的 tokens/秒估值。下个会话生效。',
+  'settings.label.ui.sidebar.showPrWatches': '显示 PR 监视入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 侧栏列出 PR 监视入口。关闭只隐藏按钮——监视继续运行，/autofix-pr 仍可打开该页面。',
+  'settings.label.ui.sidebar.showGoals': '显示目标入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 侧栏列出目标入口。关闭只隐藏按钮——目标继续运行，/goal 仍可打开该页面。',
+  'settings.label.ui.sidebar.showArtifacts': '显示产物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 侧栏列出产物入口。关闭只隐藏工作区产物库按钮——会话自身的产物面板不受影响。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -332,6 +416,13 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.visionModel': '视觉模型',
   'settings.description.visionModel':
     '用于视觉桥接的图像能力模型。留空则自动选择。',
+  'model.setVisionTimeout': '设置视觉桥接超时',
+  'model.invalidOption': (v) => `无效的 /model 选项“${v?.option ?? ''}”。`,
+  'model.invalidVisionTimeout': (v) =>
+    `无效的 --timeout 值 "${v?.value ?? ''}"。请使用正整数秒数，例如 60、60s 或 90000ms。`,
+  'settings.label.visionBridgeTimeoutMs': '视觉桥接超时（毫秒）',
+  'settings.description.visionBridgeTimeoutMs':
+    '视觉桥接图片转写调用的单次超时（毫秒，正整数，最大 2147483647）。留空使用内置的 30 秒。视觉端点较慢或经过代理时可调大。也可用 /model --vision --timeout <秒数> 设置。',
   'settings.label.modelFallbacks': '模型回退',
   'settings.description.modelFallbacks':
     '主模型遇到容量错误（429/503/529）时按序尝试的回退模型 ID 列表（逗号分隔，最多 3 个）。例如“qwen-plus,qwen-turbo”。可用 CLI --fallback-model 设置。',
@@ -436,9 +527,18 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': '启用 Agent 协作',
   'settings.description.experimental.agentCollaboration':
     '启用持久化的工作区 Agent 在共享任务线程上协作（实验性）。与 Agent Team 相互独立：两个开关互不隐含。启用只表示允许协作；把 Agent 开放给外部调用方、信任某个连接、注册 host 仍各自需要显式配置。也可通过 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 环境变量启用。',
+  'settings.label.experimental.mods': 'Mods（实验性）',
+  'settings.description.experimental.mods':
+    '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
   'settings.label.experimental.unifiedAgentLoop': '统一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '让 headless 会话（`-p` 与 stream-json）和 ACP 会话（Zed、VS Code、Web Shell、channel）运行在共享的 agent loop 上（实验性）。Ink TUI 的模型请求和工具批也经由它运行，而 Ink TUI 的轮次续发、OpenTUI 和子代理暂时保留各自现有的 loop。也可通过 QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=1 环境变量启用。',
+    '让会话运行在共享的 agent loop 上。未设置时，每个入口使用自己的默认值：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理运行在共享 loop 上，Hosted Harness 仍用自己的 loop（在该入口上属实验性）。设为 `true` 时它们都运行在共享 loop 上（Hosted Harness 的模型轮运行在它上面，同时保留其 journal 化工具派发），设为 `false` 时它们都用各自的 loop，headless、ACP 会话、两个 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量按入口覆盖此设置：`1` 开启所有入口，`0` 关闭所有入口，逗号分隔的列表（如 `headless,acp=0`）强制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作为整值识别，不在列表内生效；列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+  'settings.label.experimental.eventBusAgentLoop': '事件总线 Agent Loop',
+  'settings.description.experimental.eventBusAgentLoop':
+    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI 和子代理运行在内核上，其他运行共享 loop 的入口使用过程式路径。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这四个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+  'settings.label.experimental.modelAvailabilityTracking': '模型可用性台账',
+  'settings.description.experimental.modelAvailabilityTracking':
+    '在会话内跨请求记住模型健康状态（实验性）。当某个 fallback 模型在容量错误（429/503/529）上耗尽重试后，模型 fallback 链在本轮剩余请求中跳过它，并在下一轮重新探测一次；显式重试也会重新探测被跳过的模型。primary 模型仍每个请求都会被尝试。永久配额耗尽仍快速失败，不视为瞬时容量跳过。关闭时 fallback 链行为与之前完全一致。',
   'settings.label.experimental.artifact': '启用 Artifacts',
   'settings.description.experimental.artifact':
     '启用 artifact 工具，默认开启。在交互式非 SDK 会话中，模型可以把自包含 HTML 页面发布为交互式 Artifact 并在浏览器中打开；非 SDK 的 daemon 会话可使用仅记录元数据的 record_artifact 工具。设为 false 或用 QWEN_CODE_DISABLE_ARTIFACT=1 可同时禁用两者。',
@@ -459,4 +559,822 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.agents.arena.preserveArtifacts': '保留 Arena 产物',
   'settings.description.agents.arena.preserveArtifacts':
     '启用后，Arena worktree 和会话状态文件会在会话结束或主智能体退出后保留。',
+  'settings.label.worktree.defaultForNewSessions': '新会话默认使用 Worktree',
+  'settings.description.worktree.defaultForNewSessions':
+    '开启（默认）时，受信任 Git workspace 中的新 Web Shell 会话默认进入隔离 worktree：composer 缺省为 Worktree 模式，首条消息发送时创建 worktree。设为 false 则缺省使用当前分支。仅影响 Web Shell composer 的缺省值；显式模式选择与 daemon API 不变。',
+  'settings.label.worktree.root': 'Worktree 根目录',
+  'settings.description.worktree.root':
+    '创建通用 CLI worktree 与 Web Shell 会话 worktree 的仓库内相对目录（默认 .qwen/worktrees）。必须位于仓库内部，拒绝绝对路径、.. 穿越、.git 以及直接设为 .qwen。不影响 Arena worktree（agents.arena.worktreeBaseDir）。',
+  'settings.label.worktree.maxRetained': '保留的会话 Worktree 上限',
+  'settings.description.worktree.maxRetained':
+    '每个归属唯一的管理根保留最近相应数量的合规会话 worktree，默认 15。活跃及置顶会话不占删除候选配额。设为 0 只关闭自动清扫，不禁止显式恢复快照。归属不明、根重叠或配置不可读时保留；不顺带删除孤儿快照。不影响工具/agent worktree。',
+};
+
+export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
+  'settings.label.general.outputLanguage': 'Язык: вывод модели',
+  'settings.description.general.outputLanguage':
+    'Язык, на котором модель отвечает. Оставьте пустым, чтобы следовать языку ввода (auto). Изменения перезаписывают output-language.md сессии и применяются к текущей сессии.',
+  'settings.placeholder.general.outputLanguage': 'auto (следовать вводу)',
+  'settings.option.general.outputLanguage.useCustom': (v) =>
+    `Использовать «${v?.value ?? ''}»`,
+  'settings.label.general.displayLanguage': 'Язык: перевод отображения',
+  'settings.description.general.displayLanguage':
+    'Показывать ответы модели и раскрытые размышления в переводе на этот язык в терминале и Web Shell. Модель отвечает как обычно; сохранённый разговор, то, что читает модель, и копируемый текст остаются в оригинале. Каждый переведённый блок — один вызов быстрой модели, а если она не задана, модели сессии. Ничего устанавливать и включать экспериментальные функции не нужно. Применяется к новым сессиям.',
+  'settings.option.general.displayLanguage.off': 'Выключено',
+  'settings.option.general.displayLanguage.zh-CN': '简体中文',
+  'settings.option.general.displayLanguage.en': 'English',
+  'settings.label.experimental.generatedUi': 'Generated UI',
+  'settings.description.experimental.generatedUi':
+    'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',
+  'settings.label.experimental.mods': 'Mods (экспериментально)',
+  'settings.description.experimental.mods':
+    'Включить экспериментальные Mods из включённых расширений в доверенных локальных терминальных, headless и ACP сессиях. Требуется перезапуск.',
+
+  'settings.models.editWindow': 'Лимит окна провайдера',
+  'settings.modelPreferences.title': 'Настройки моделей по умолчанию',
+  'settings.modelPreferences.name': 'Название модели',
+  'settings.modelPreferences.contextWindow': 'Окно контекста',
+  'settings.modelPreferences.tokens': 'токенов',
+  'settings.modelPreferences.limit': (v) => `Лимит: ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `Введите целое число от 1 до ${v?.tokens ?? ''}.`,
+  'settings.modelPreferences.alwaysOn': 'Всегда включено',
+  'settings.modelPreferences.providerDefault': 'По умолчанию для модели',
+  'settings.modelPreferences.providerSettings': 'Конфигурация провайдера',
+  'settings.modelPreferences.inherit': 'Восстановить унаследованное значение',
+  'settings.modelPreferences.source.model': 'По умолчанию для модели',
+  'settings.modelPreferences.source.system': 'Политика',
+  'settings.modelPreferences.source.user': 'Пользователь',
+  'settings.modelPreferences.source.workspace': 'Рабочая область',
+  'settings.modelPreferences.appliesNextTurn':
+    'Со следующего запроса изменения применяются ко всем задачам, использующим настройки по умолчанию, включая уже созданные.',
+  'settings.modelPreferences.save': 'Сохранить настройки',
+  'settings.modelPreferences.saveFailed':
+    'Не удалось сохранить настройки моделей',
+  'settings.modelPreferences.retry': 'Повторить',
+  'settings.modelPreferences.catalogChanged':
+    'Список моделей изменился. Обновите его и проверьте свои изменения.',
+  'settings.modelPreferences.reload': 'Обновить список моделей',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `Модель «${v?.model ?? ''}» больше недоступна. Отмените изменения для этой модели, чтобы продолжить.`,
+  'settings.modelPreferences.discardEdits': 'Отменить изменения',
+  'settings.models.windowHint':
+    'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
+  'settings.models.windowSaved':
+    'Сохранено. Перезапустите существующие сессии, чтобы применить.',
+  'settings.models.saved': 'Сохранено',
+  'settings.label.advisorModel': 'Модель Advisor',
+  'settings.label.imageModel': 'Модель изображений',
+  'settings.label.voiceModel': 'Голосовая модель',
+  'settings.description.advisorModel':
+    'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
+  'settings.description.imageModel':
+    'Модель для генерации изображений. Добавьте пользовательскую модель с назначением «генерация изображений», затем выберите её здесь.',
+  'settings.description.voiceModel':
+    'Модель для голосовой транскрипции. Добавьте пользовательскую модель с назначением «голосовая транскрипция», затем выберите её здесь.',
+
+  'settings.category.Archived': 'Архивные разговоры',
+  'settings.title': 'Настройки',
+  'settings.loading': 'Загрузка настроек...',
+  'settings.empty': 'Настройки недоступны.',
+  'settings.footer':
+    '↑↓ Навигация  Enter Переключить  Tab Область  r Обновить  ESC Закрыть',
+  'settings.footer.edit': 'Enter Сохранить  ESC Отмена',
+  'settings.footer.theme': '↑↓ Навигация  Enter Выбрать  ESC Назад',
+  'settings.scope.user': 'Пользователь',
+  'settings.scope.workspace': 'Рабочая область',
+  'settings.value.on': 'ВКЛ',
+  'settings.value.off': 'ВЫКЛ',
+  'settings.value.unset': 'Не задано',
+  'settings.action.edit': 'Изменить',
+  'settings.action.select': 'Выбрать',
+  'settings.action.save': 'Сохранить',
+  'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
+  'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
+  'settings.invalidNumber': 'Некорректное число',
+  'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
+  'settings.localControl.title': 'Local Control',
+  'settings.localControl.description':
+    'Продолжите эту сессию Qwen Code с телефона в той же доверенной сети.',
+  'settings.localControl.on': 'Вкл',
+  'settings.localControl.off': 'Выкл',
+  'settings.localControl.network': 'Локальная сеть',
+  'settings.localControl.selectNetwork': 'Выберите сеть',
+  'settings.localControl.qr': 'QR-код Local Control',
+  'settings.localControl.enable': 'Включить Local Control',
+  'settings.localControl.disable': 'Отключить доступ с телефона',
+  'settings.localControl.explicitPick': 'Задано при запуске демона',
+  'settings.localControl.encrypted': 'Зашифровано',
+  'settings.localControl.unencrypted':
+    'Без шифрования — только доверенные сети; включите снова после смены сети',
+  'settings.localControl.awake': 'Этот Mac останется активным',
+  'settings.localControl.maySleep': 'Этот Mac может уснуть',
+  'settings.localControl.urlRedacted':
+    'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
+  'settings.models.title': 'Модели',
+  'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
+  'settings.models.credentialEnv': 'Переменная окружения ключа',
+  'settings.models.add': '+ Добавить модель',
+  'settings.models.addDisabled': 'Хост отключил добавление моделей.',
+  'settings.models.setCurrent': 'Сделать текущей',
+  'settings.models.current': 'Текущая',
+  'settings.models.runtime': 'Runtime',
+  'settings.models.savedConfiguration': 'Сохранённая конфигурация',
+  'settings.models.ambiguousWindow':
+    'Несколько конфигураций используют этот маршрут. Окно контекста здесь изменить нельзя.',
+  'settings.models.delete': 'Удалить',
+  'settings.models.confirmDelete': 'Подтвердить',
+  'settings.models.cancel': 'Отмена',
+  'settings.models.empty': 'Настроенных моделей пока нет.',
+  'settings.models.loading': 'Загрузка моделей…',
+  'settings.models.deleteFailed': 'Не удалось удалить модель',
+  'settings.models.runtimeSyncFailed':
+    'Изменение сохранено, но запущенные сессии не удалось обновить. Перезапустите qwen serve, прежде чем пользоваться обновлённым списком моделей.',
+  'settings.models.fallbacks.title': 'Резервные модели',
+  'settings.models.fallbacks.hint': (v) =>
+    `Выберите до ${v?.max ?? 3}; пробуются по порядку, когда основная модель на пределе.`,
+  'settings.models.fallbacks.confirm': 'Подтвердить',
+  'settings.models.fallbacks.empty': 'Нет доступных моделей.',
+  'settings.models.fallbacks.saveFailed':
+    'Не удалось сохранить резервные модели',
+  'settings.models.fallbacks.limitReached': (v) =>
+    `Выбрано максимум ${v?.max ?? 3} резервных моделей; снимите одну, чтобы выбрать другую.`,
+  'settings.corrupted': (v) =>
+    `Файл настроек повреждён${v?.recovered === 'true' ? ' (восстановлен из резервной копии)' : ''}`,
+  'settings.label.ui.chatWidth': 'Ширина чата',
+  'settings.description.ui.chatWidth':
+    'Ширина содержимого чата только на фронтенде. Хранится в этом браузере.',
+  'settings.arrowKeyHistory.label': 'История запросов по клавишам со стрелками',
+  'settings.arrowKeyHistory.description':
+    'Нажмите ↑ или ↓ в поле ввода, чтобы вернуть предыдущий запрос. Настройка сохраняется в этом браузере.',
+  'settings.arrowKeyHistory.disabledByHost':
+    'Основное приложение отключило вызов истории клавишами со стрелками.',
+  'settings.label.ui.enableFollowupSuggestions':
+    'Включить предложения следующих шагов',
+  'settings.description.ui.enableFollowupSuggestions':
+    'Показывать контекстные предложения после завершения задачи. Нажмите Tab или стрелку вправо, чтобы вставить, Enter — чтобы принять и отправить.',
+  'settings.label.ui.followupSuggestionCount':
+    'Количество предложений следующих шагов',
+  'settings.description.ui.followupSuggestionCount':
+    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список над полем ввода.',
+  'settings.option.ui.chatWidth.1000': 'Обычная',
+  'settings.option.ui.chatWidth.wide': 'Сверхширокая',
+  'settings.label.visionModel': 'Модель зрения',
+  'settings.description.visionModel':
+    'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
+  'settings.category.General': 'Общие',
+  'settings.category.UI': 'Интерфейс',
+  'settings.category.Privacy': 'Конфиденциальность',
+  'settings.category.Model': 'Модель',
+  'settings.category.Context': 'Контекст',
+  'settings.category.Tools': 'Инструменты',
+  'settings.category.Daemon': 'Демон',
+  'settings.category.Connections': 'Подключения',
+  'settings.category.Experimental': 'Экспериментальные',
+  'settings.category.Advanced': 'Расширенные',
+  'settings.label.general.enableAutoUpdate': 'Включить автообновление',
+  'settings.description.general.enableAutoUpdate':
+    'При запуске автоматически проверять и устанавливать обновления.',
+  'settings.label.general.showSessionRecap': 'Показывать обзор сессии',
+  'settings.description.general.showSessionRecap':
+    'После возвращения в терминал спустя некоторое время автоматически показать строку «на чём остановились». По умолчанию выключено. В любой момент можно вызвать вручную через /recap.',
+  'settings.label.general.sessionRecapAwayThresholdMinutes':
+    'Порог отсутствия для обзора сессии (минуты)',
+  'settings.description.general.sessionRecapAwayThresholdMinutes':
+    'Сколько минут терминал должен быть не в фокусе, чтобы при следующем фокусе показать автоматический обзор. По умолчанию 5 минут, как в Claude Code; увеличьте, если часто ненадолго переключаетесь между окнами.',
+  'settings.label.general.cleanupPeriodDays': 'Период очистки (дни)',
+  'settings.description.general.cleanupPeriodDays':
+    'Сколько дней хранить резервные копии сессий для /rewind в ~/.qwen/file-history/ и debug-логи сессий в runtime debug/. Фоновая очистка выполняется не чаще раза в день. 0 — минимальное хранение (около 1 часа); сессии, которых касались за последний час, и текущая активная сессия всё равно защищены.',
+  'settings.label.general.gitCoAuthor.commit': 'Атрибуция: commit',
+  'settings.description.general.gitCoAuthor.commit':
+    'При создании commit через Qwen Code добавлять трейлер Co-authored-by и пофайловую git note с AI-атрибуцией. Если выключить, пропускаются оба.',
+  'settings.label.general.gitCoAuthor.pr': 'Атрибуция: PR',
+  'settings.description.general.gitCoAuthor.pr':
+    'При gh pr create добавлять в описание PR строку атрибуции Qwen Code.',
+  'settings.label.general.language': 'Язык: интерфейс',
+  'settings.description.general.language':
+    'Язык интерфейса. auto определяет его по системным настройкам; можно положить JS-файлы в ~/.qwen/locales/ и использовать собственный код языка.',
+  'settings.label.general.preventSystemSleep':
+    'Не давать системе уснуть во время работы',
+  'settings.description.general.preventSystemSleep':
+    'Не давать системе уснуть, пока Qwen Code стримит ответ модели или выполняет инструменты. Простой ввода и ожидание подтверждения прав не блокируют сон.',
+  'settings.label.review.attribution': 'Атрибуция: review',
+  'settings.description.review.attribution':
+    'В публикуемые на GitHub текст review и строковые комментарии добавляется подвал с моделью и версией CLI (например «_— qwen3-coder via Qwen Code /review (v0.21.2)_»). Если выключить, опубликованный review без видимой AI-атрибуции: нет подвала и нет меток «**[Critical]**»/«**[Suggestion]**» в списках. В исходном тексте атрибуция всё равно узнаваема: у каждого комментария невидимая метка серьёзности («<!-- qwen-review critical -->»), у тела review — ledger («<!-- qwen-review-ledger ... -->») — автоматизация, читающая комментарии (GitHub API, связанные workflow), по-прежнему узнаёт продукты /review, а presubmit-дедупликация узнаёт прошлые комментарии аккаунта ревьюера по метке серьёзности (кроме чужих комментариев без атрибуции). Ещё одно следствие: режим qwen-autofix «только Critical» (с 5-го раунда или раньше при бюджете роста diff) не сможет узнать опубликованные находки как Critical и отложить их. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.label.review.effort': 'Effort по умолчанию: review',
+  'settings.description.review.effort':
+    'Сила /review, если не заданы --effort и нет запомненной проектом явной силы. «auto» сохраняет встроенные правила (high для PR, medium для локальных правок). Явно указанная или запомненная сила важнее; действующий --comment всё равно форсирует high, --fix — не ниже medium. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.option.review.effort.auto':
+    'Авто (high для PR, medium для локальных)',
+  'settings.option.review.effort.low': 'Низкая',
+  'settings.option.review.effort.medium': 'Средняя',
+  'settings.option.review.effort.high': 'Высокая',
+  'settings.label.review.comment':
+    'Публиковать комментарии по умолчанию: review',
+  'settings.description.review.comment':
+    'Считать каждый PR /review выполненным с --comment: находки публикуются в PR даже без флага. Публикация всё равно привязана к указанному при вызове PR. Включайте, только если ревью всегда должно публиковаться. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.label.review.severityFloor': 'Нижняя граница публикации: review',
+  'settings.description.review.severityFloor':
+    'Минимальный уровень публикации для PR /review без --severity-floor. «auto» сохраняет адаптив по раундам: до 5-го включительно публикуются Suggestion, с 6-го только Critical, остальные высокоуверенные Suggestion записываются и откладываются (низкоуверенные и Nice-to-have по-прежнему только в терминале); при «auto» в раундах 2–5 также откладываются новые Suggestion по коду, не менявшемуся с прошлого раунда — именно это не даёт раундам раздувать PR. «critical» с 1-го раунда держит эту позу; «suggestion» каждый раунд публикует Suggestion. Не-PR цели не имеют раундов и игнорируют это. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.option.review.severityFloor.auto':
+    'Авто (с 6-го раунда только Critical)',
+  'settings.option.review.severityFloor.critical':
+    'Только Critical (каждый раунд)',
+  'settings.option.review.severityFloor.suggestion': 'Suggestion и Critical',
+  'settings.label.review.reverseAuditRounds':
+    'Верхняя граница обратного аудита: review',
+  'settings.description.review.reverseAuditRounds':
+    'Понижает верхнюю границу циклов обратного аудита в каждом интенсивном ревью. Граница обычно выбирается по топологии diff (маленький — 10, по частям — 5; гигантский — 3 при дедлайне ревью и 5 без него: урезание только из-за лимитов CI и только когда лимит есть), потому что один цикл на маленьком diff занимает одного агента, а на гигантском — около 90 минут. Настройка только понижает применимую ступень, не повышает: неположительные или вне диапазона значения (ниже 3 или выше ступени плана) игнорируются, ступень не меняется — JSON Schema здесь без типа integer, дробь пройдёт валидацию редактора, но будет отброшена в рантайме. Перед включением поймите цену: цикл заканчивается после двух раундов без новых находок, занижение границы не ускоряет сходимость, а чаще останавливает ревью до неё — каждая такая остановка раскрывается как непроверенная область, а верх вывода сжимается до Comment, поэтому более дешёвое ревью уже не может дать Approve. Чтобы снизить стоимость ревью в целом, сначала используйте «effort». Эта настройка никак не удлиняет цикл: дедлайн ревью ограничивает один прогон, а не продлевает его; на гигантском diff дедлайн снижает границу с 5 до 3, а не повышает. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.label.output.showTimestamps': 'Показывать метки времени',
+  'settings.description.output.showTimestamps':
+    'Показывать метку [HH:MM:SS] перед каждым ответом ассистента.',
+  'settings.label.review.sandbox': 'Песочница для проверяемого кода: review',
+  'settings.description.review.sandbox':
+    'Запускать команды проверяемого репозитория в изолированной среде (в общих песочницах — двухфазная установка: онлайн-загрузка с `--ignore-scripts`, затем офлайн-выполнение хуков), а не напрямую: вне песочницы команды наследуют всё окружение ревью (в CI — ключи модели и GitHub). «auto» использует контейнер (docker/podman) или Linux `bwrap`, иначе запускает напрямую; «required» запрещает запуск вне песочницы (недоступны лишь доказательства от исполнения, само ревью продолжается); «tiered» делит PR на доверенные (контейнер/`bwrap`) и недоверенные (аппаратная изоляция, fail-closed); «off» — запуск напрямую по умолчанию. Действует только в User/System/SystemDefaults.',
+  'settings.option.review.sandbox.off':
+    'Выкл (запускать проверяемый код напрямую)',
+  'settings.option.review.sandbox.auto':
+    'Авто (контейнер или Linux bwrap, если доступны)',
+  'settings.option.review.sandbox.required':
+    'Обязательно (никогда вне песочницы)',
+  'settings.label.review.approachRounds':
+    'Порог раундов для подсказки о направлении: review',
+  'settings.description.review.approachRounds':
+    'После скольких раундов ревью PR можно добавить пояснение, что проблема скорее в направлении изменений, а не в текущем патче. Оно появляется, только если diff с первой оценки ревью тоже вырос в несколько раз, и никогда на Approve. Это только раскрытие: не добавляет находок, не меняет вывод, ничего не блокирует — оно есть потому, что каждая находка якорится на строке текущего diff, поэтому ревью может сказать, где направление даёт течь, но не может сказать, что другой подход закрыл бы все эти дыры сразу. 0 оставляет встроенный порог в 5 раундов; больше — текст позже; очень большое значение выключает его. Неположительные значения игнорируются. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется, репозиторий не задаёт политику ревьюера.',
+  'settings.label.ui.theme': 'Тема',
+  'settings.description.ui.theme': 'Цветовая тема интерфейса.',
+  'settings.label.ui.allowedApprovalModes': 'Режимы одобрения Web Shell',
+  'settings.description.ui.allowedApprovalModes':
+    'Режимы одобрения выполнения, которые предлагает Web Shell. Если не задано, показываются default, auto-edit, auto и yolo; пустой список не даёт вариантов. Хостовый allowedApprovalModes важнее этой настройки. Влияет только на отображение, не меняет текущий режим и не навязывает права бэкенда. Действует только в областях User, System, SystemDefaults; значение Workspace игнорируется с предупреждением. Правите settings.json напрямую.',
+  'settings.label.ui.hideTips': 'Скрывать подсказки',
+  'settings.description.ui.hideTips': 'Скрывать подсказки в интерфейсе.',
+  'settings.label.ui.enableWelcomeBack': 'Показывать диалог «с возвращением»',
+  'settings.description.ui.enableWelcomeBack':
+    'Показывать диалог «с возвращением» при входе в проект с историей сессий. После выбора «начать новый чат» больше не показывается, пока не изменится сводка проекта.',
+  'settings.label.ui.enableUserFeedback': 'Включить отзыв пользователя',
+  'settings.description.ui.enableUserFeedback':
+    'После диалога показывать необязательную форму отзыва, чтобы улучшить работу Qwen.',
+  'settings.label.ui.compactMode': 'Компактный режим',
+  'settings.description.ui.compactMode':
+    'Снято: компактный вид всегда включён и в TUI, и в Web Shell. Ключ сохранён, чтобы старые файлы настроек не предупреждали.',
+  'settings.label.ui.shellOutputMaxLines': 'Максимум строк вывода Shell',
+  'settings.description.ui.shellOutputMaxLines':
+    'Максимум строк вывода shell, показываемых встроенно. 0 снимает лимит и показывает весь вывод; скрытые строки по-прежнему видны индикатором +N lines.',
+  'settings.label.ui.disableWorkflowKeywordTrigger':
+    'Отключить срабатывание Workflow по ключевым словам',
+  'settings.description.ui.disableWorkflowKeywordTrigger':
+    'Если настройка включена, запросы от человека с ключевыми словами `workflow` или `ultracode` больше не подсказывают модели использовать инструмент Workflow в текущем ходе. При включённой поддержке Workflow это действует в терминале, IDE, веб-интерфейсе и для сообщений SDK, явно помеченных как отправленные человеком. Обычные запросы в неинтерактивном режиме и автоматические сообщения не вызывают эту подсказку.',
+  'settings.label.ui.showStatusInTitle': 'Статус в заголовке окна',
+  'settings.description.ui.showStatusInTitle':
+    'Показывать имя и статус сессии Qwen Code в заголовке окна терминала.',
+  'settings.label.ui.showResponseTokensPerSecond':
+    'Показывать токены/сек ответа',
+  'settings.description.ui.showResponseTokensPerSecond':
+    'Пока модель стримит, рядом со счётчиком токенов ответа показывать оценку tokens/сек. Вступает в силу со следующей сессии.',
+  'settings.label.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR»',
+  'settings.description.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR» в боковой панели Web Shell. Выключение скрывает только кнопку — наблюдения продолжаются, а /autofix-pr по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showGoals': 'Показывать пункт «Цели»',
+  'settings.description.ui.sidebar.showGoals':
+    'Показывать пункт «Цели» в боковой панели Web Shell. Выключение скрывает только кнопку — цели продолжают выполняться, а /goal по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showArtifacts': 'Показывать пункт «Артефакты»',
+  'settings.description.ui.sidebar.showArtifacts':
+    'Показывать пункт «Артефакты» в боковой панели Web Shell. Выключение скрывает только кнопку библиотеки артефактов рабочей области — панель артефактов самой сессии не затрагивается.',
+  'settings.label.ui.showToolCallDetails':
+    'Показывать детали вызовов инструментов',
+  'settings.description.ui.showToolCallDetails':
+    'Показывать параметры и результаты инструментов встроенно. Если выключить, обычные вызовы сворачиваются в одну строку; в виртуализированной истории детали раскрываются кликом по сводке или Ctrl+O. Запросы одобрения, команды shell от пользователя и сфокусированный интерактивный shell остаются раскрытыми.',
+  'settings.label.privacy.usageStatisticsEnabled':
+    'Включить статистику использования',
+  'settings.description.privacy.usageStatisticsEnabled':
+    'Включить сбор статистики использования. Отключение этой настройки также останавливает обновление каталога models.dev.',
+  'settings.label.fastModel': 'Быстрая модель',
+  'settings.description.fastModel':
+    'Модель для подсказок ввода и спекулятивного исполнения. Оставьте пустым, чтобы использовать основную. Более маленькая/быстрая модель (например qwen3-coder-flash) снижает задержку и стоимость.',
+  'settings.label.visionBridgeTimeoutMs': 'Тайм-аут моста зрения (мс)',
+  'settings.description.visionBridgeTimeoutMs':
+    'Тайм-аут одной попытки в миллисекундах для вызова транскрипции изображений моста зрения (положительное целое до 2147483647). Без значения используются встроенные 30 с. Увеличьте для медленных или проксируемых vision-эндпоинтов. Задаётся через /model --vision --timeout <секунды>.',
+  'settings.label.modelFallbacks': 'Резервные модели',
+  'settings.description.modelFallbacks':
+    'Список ID резервных моделей (через запятую, до 3), которые пробуются по порядку при ошибках ёмкости основной (429/503/529). Например «qwen-plus,qwen-turbo». Можно задать CLI --fallback-model.',
+  'settings.label.model.reasoningEffort': 'Сила рассуждения',
+  'settings.description.model.reasoningEffort':
+    'Сила размышления reasoning-моделей, действует для всех провайдеров. Задаётся через /effort. Провайдеры отображают её на диапазон текущей модели (Gemini — до «high»; Anthropic отрезает неподдерживаемые ступени). Пустое значение — значение по умолчанию модели/провайдера.',
+  'settings.option.model.reasoningEffort.low': 'Низкая',
+  'settings.option.model.reasoningEffort.medium': 'Средняя',
+  'settings.option.model.reasoningEffort.high': 'Высокая',
+  'settings.option.model.reasoningEffort.xhigh': 'Очень высокая',
+  'settings.option.model.reasoningEffort.max': 'Максимум',
+  'settings.label.mcpServers': 'MCP-серверы',
+  'settings.description.mcpServers': 'Конфигурация MCP-серверов.',
+  'settings.label.advisorMaxUses': 'Лимит вызовов Advisor за сессию',
+  'settings.description.advisorMaxUses':
+    'Максимум нативных запросов Advisor за сессию, общий для исполнителя и его субагентов. Неудачные запросы тоже считаются. 0 — без лимита. Каждый запрос отправляет содержимое сессии выбранному провайдеру и тратит дополнительные токены. Действуют только настройки областей user и system.',
+  'settings.label.context.fileFiltering.respectGitIgnore':
+    'Соблюдать .gitignore',
+  'settings.description.context.fileFiltering.respectGitIgnore':
+    'При поиске соблюдать файлы .gitignore.',
+  'settings.label.context.fileFiltering.respectQwenIgnore':
+    'Соблюдать .qwenignore',
+  'settings.description.context.fileFiltering.respectQwenIgnore':
+    'При поиске соблюдать файлы .qwenignore.',
+  'settings.label.context.fileFiltering.enableFuzzySearch':
+    'Включить нечёткий поиск',
+  'settings.description.context.fileFiltering.enableFuzzySearch':
+    'Включить нечёткий поиск при поиске файлов.',
+  'settings.label.tools.toolSearch.enabled': 'Включить ToolSearch',
+  'settings.description.tools.toolSearch.enabled':
+    'Если включено, отложенные инструменты сначала проверяют schema через ToolSearch, затем вызываются через ToolCall. Мост просмотра и вызова держит список объявленных инструментов стабильным — мост не переобъявляет раскрытые инструменты — и уменьшает размер промпта, не трогая префикс prompt-cache. Список объявлений всё же не неизменен: сессия переобъявляет при восстановлении; при обновлении набора инструментов (обнаружение MCP, первый вход в режим плана в живой истории, смена определений субагентов), если в живой истории есть прямой вызов всё ещё скрытого отложенного инструмента; когда смена определений субагентов переписывает описание самого инструмента agent; и когда MCP-сервер регистрируется в сессии с alwaysLoadTools: true.',
+  'settings.label.tools.toolSearch.threshold':
+    'Порог предзагрузки отложенных инструментов (%)',
+  'settings.description.tools.toolSearch.threshold':
+    'Процент окна контекста, отведённый на предзагрузку обычных отложенных инструментов при запуске сессии, включая встроенные и MCP-инструменты. По умолчанию 0, поэтому предзагрузка по порогу отключена. Такие инструменты обычно доступны через стабильный мост ToolSearch + ToolCall, поэтому перед первым использованием требуется дополнительный вызов tool_search. Если задано N и схемы всех подходящих отложенных инструментов укладываются в N% окна контекста, инструменты объявляются сразу и доступны для прямых вызовов без обращения к мосту. В противном случае они остаются доступны через мост, пока оба его инструмента зарегистрированы. Инструменты, переведённые в отложенные через tools.eager, не участвуют в предзагрузке и остаются доступны по запросу, пока мост зарегистрирован. Если один из инструментов моста не зарегистрирован (значение false для tools.toolSearch.enabled отключает оба, а правило запрета tool_search или tool_call отключает один), модель не видит оставшиеся скрытыми инструменты и не может вызвать их через мост в этой сессии. В журнал записывается предупреждение. Эти правила работы моста и выдачи предупреждений относятся к режиму прямого вызова. В режиме CodeModeOnly схемы отложенных инструментов ищутся через tool_search верхнего уровня, а вызовы выполняются через exec. Предзагрузка отложенных инструментов и стартовые каталоги пропускаются. Настройка tools.eager также сокращает начальное описание exec. Если поиск недоступен в текущей области, описание exec включает сигнатуры всех разрешённых инструментов. В режиме прямого вызова инструменты остаются зарегистрированными, поэтому вызов по имени проходит обычную проверку и согласование. Даже при пороге 0 отложенные инструменты могут объявляться через tools.visible, проверку истории при каждом обновлении набора инструментов (включая возобновление сессии, обнаружение MCP, первый вход в режим планирования и изменение определений субагентов), резервную немедленную загрузку при неполном мосте и позднюю регистрацию ACP в демоне, которая явно раскрывает и закрепляет create_sub_session.',
+  'settings.label.tools.webSearch.enabled': 'Включить WebSearch',
+  'settings.description.tools.webSearch.enabled':
+    'false отключает встроенный инструмент web_search. Автозапуск при старте требует, чтобы enabled, model и бэкенд только из переменных окружения оставались незаданными; при true автовывод разрешён, только если бэкенд только из переменных окружения тоже не задан, иначе модель нужно указать. Переопределение: ENABLE_WEB_SEARCH.',
+  'settings.label.tools.webSearch.model': 'Модель поиска',
+  'settings.description.tools.webSearch.model':
+    'Селектор модели явного пути поиска («modelId» или «authType:modelId»). Если задан WEB_SEARCH_BASE_URL, это чистый ID модели этой точки; иначе должна совпасть запись modelProviders с envKey, совместимая с DashScope. Автопуть использует qwen3.8-flash. Переопределение: WEB_SEARCH_MODEL.',
+  'settings.label.tools.webSearch.webExtractor':
+    'Открывать страницы результатов',
+  'settings.description.tools.webSearch.webExtractor':
+    'Разрешить поисковому агенту открывать и читать страницы результатов (DashScope web_extractor), чтобы ответы были обоснованнее. DashScope тарифицирует это отдельно. Переопределение: WEB_SEARCH_EXTRACTOR.',
+  'settings.label.tools.webSearch.timeoutMs': 'Тайм-аут поиска (мс)',
+  'settings.description.tools.webSearch.timeoutMs':
+    'Общий бюджет времени одного вызова web_search в миллисекундах (по умолчанию 120000, максимум 600000; остальные значения откатываются к умолчанию). Поисковый агент делает несколько запросов и может открывать страницы; если бюджет исчерпан после хотя бы одного завершённого поиска, возвращаются частичные результаты — если бюджет кончился до первого поиска, инструмент сообщает ошибку тайм-аута, потому что рассказ без выполненного поиска не является аудируемым доказательством. Более низкий лимит одного инструмента (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) сработает раньше и отбросит частичные результаты; держите его выше этого бюджета. Переопределение: WEB_SEARCH_TIMEOUT_MS.',
+  'settings.label.tools.webSearch.maxPerSession': 'Максимум поисков за сессию',
+  'settings.description.tools.webSearch.maxPerSession':
+    'Максимум вызовов web_search в одной сессии (по умолчанию 200, максимум 10000; остальные значения откатываются к умолчанию). Счётчик общий с субагентами и сбрасывается при смене сессии (/clear, /resume, ветка). По достижении лимита дальнейшие поиски пропускаются, модели предлагается продолжить с уже собранным. Переопределение: WEB_SEARCH_MAX_PER_SESSION.',
+  'settings.label.tools.listDirectory.enabled': 'Включить ListDirectory',
+  'settings.description.tools.listDirectory.enabled':
+    'Включить встроенный инструмент list_directory. По умолчанию выключен; включается автоматически, если явно в белом списке coreTools (--core-tools / tools.core).',
+  'settings.label.tools.codeModeOnly': 'Только режим кода (экспериментально)',
+  'settings.description.tools.codeModeOnly':
+    'Обычные инструменты доступны модели только через изолированный exec JavaScript. Инструменты прямого управления остаются. Игнорируется в режимах safe и bare.',
+  'settings.label.tools.todoWrite.enabled': 'Включить Todo Write',
+  'settings.description.tools.todoWrite.enabled':
+    'Включить встроенный инструмент todo_write и его подсказку в системном промпте.',
+  'settings.label.tools.workflowsEnabled': 'Динамический Workflow',
+  'settings.description.tools.workflowsEnabled':
+    'Включить инструмент Workflow: модель может писать и запускать скрипт, оркестрирующий несколько субагентов параллельно. По умолчанию выключено; один запуск может породить много субагентов и токенов. QWEN_CODE_ENABLE_WORKFLOWS=1 и QWEN_CODE_DISABLE_WORKFLOWS=1 перекрывают настройку (запрет важнее). Не связано с видом «план и ревью» Session Workflow. Чтобы ключевые слова не направляли диалог, см. «Отключить срабатывание Workflow по ключевым словам».',
+  'settings.label.tools.lspEnabled': 'LSP-интеллект кода',
+  'settings.description.tools.lspEnabled':
+    'Экспериментально. Включает LSP без `--experimental-lsp`: переход к определению, поиск ссылок, подсказки, символы, диагностика и code action. По умолчанию выключено. Серверы берутся из `.lsp.json` рабочей области или включённых расширений и работают с вашими правами; серверы из рабочей области требуют явного доверия к папке — включите `security.folderTrust.enabled` и доверьтесь папке либо пусть IDE сообщит, что рабочая область доверенная — иначе они пропускаются. При `tools.executionSandbox` запуск отклоняется; `--safe-mode`, `QWEN_CODE_SAFE_MODE=1` и `--bare` стартуют без LSP. QWEN_CODE_ENABLE_LSP=1 / QWEN_CODE_DISABLE_LSP=1 перекрывают настройку (запрет важнее); проектные `.env` и `settings.env` их задать не могут.',
+  'settings.label.tools.workflowSizeGuideline':
+    'Масштаб динамического Workflow',
+  'settings.description.tools.workflowSizeGuideline':
+    'Рекомендуемый масштаб динамического workflow, который пишет модель: «small» — меньше 5 агентов, «medium» (по умолчанию) — меньше 15, «large» — меньше 50, «unrestricted» — без указания. Это совет, а не жёсткий лимит. От него же зависит, с какого числа агентов работающий workflow помечается как крупный (порог можно перекрыть QWEN_CODE_WORKFLOW_SIZE_WARNING_AGENTS). Изменение действует со следующего сообщения.',
+  'settings.option.tools.workflowSizeGuideline.small':
+    'Малый (меньше 5 агентов)',
+  'settings.option.tools.workflowSizeGuideline.medium':
+    'Средний (меньше 15 агентов)',
+  'settings.option.tools.workflowSizeGuideline.large':
+    'Крупный (меньше 50 агентов)',
+  'settings.option.tools.workflowSizeGuideline.unrestricted':
+    'Без ограничений (без указания)',
+  'settings.label.tools.workflowNameOnly': 'Только именованные Workflow',
+  'settings.description.tools.workflowNameOnly':
+    'Модель может запускать только именованные workflow: сохранённые и из расширений, по имени. Нельзя запускать встроенные скрипты или пути, и выполняющийся скрипт не может вкладывать скрипты по пути, поэтому каждый запуск модели можно сопоставить правилу прав Workflow(name:...). Это не замена политике одобрения: модель всё ещё может сохранить новый файл workflow и запустить его по имени, а правила на конкретное имя или сводку скрипта по-прежнему спрашивают. Запуски хоста через ACP (run-saved, run-script, retry, rerun) не ограничиваются. QWEN_CODE_WORKFLOW_NAME_ONLY=1 тоже включает. Workspace может задать только true.',
+  'settings.label.tools.shell.enableInteractiveShell':
+    'Интерактивный Shell (PTY)',
+  'settings.description.tools.shell.enableInteractiveShell':
+    'Использовать node-pty для интерактивного shell. Если не задано, явный одноразовый prompt по умолчанию идёт через child_process; интерактивный и ввод-ориентированный режимы — через PTY.',
+  'settings.label.policy.permissionStrategy': 'Стратегия согласования прав',
+  'settings.description.policy.permissionStrategy':
+    'Определяет, как обрабатываются запросы разрешений при нескольких подключённых клиентах. В режиме `first-responder` (по умолчанию) ответить может любой клиент, и учитывается первый ответ. В режиме `designated` решение принимает только клиент, отправивший исходный запрос. Если он анонимен, действует `first-responder`. Идентификатор клиента берётся из указанного самим клиентом заголовка `X-Qwen-Client-Id` без подтверждения владения (аутентификация по токену сопряжения пока не реализована). Поэтому видимый в SSE идентификатор `originatorClientId` не защищает от подмены инициатора другим клиентом с тем же идентификатором. В режиме `consensus` должны согласиться N из M голосующих. По умолчанию N=floor(M/2)+1. При M=2 нужно единогласие, а при большем чётном M требуется квалифицированное большинство (M=4 → 3, M=6 → 4). При M=2 и расхождении голосов запрос завершается только по заданному тайм-ауту, при отмене одним из голосующих или при отмене сессии. В режиме `local-only` принимать решение могут только клиенты с loopback-адресов. Удалённые клиенты по-прежнему могут отменить ожидающий запрос через специальный ответ `({outcome:"cancelled"})`. Отмена доступна при любой стратегии. Чтобы ограничить и отмену, запустите отдельный демон, привязанный к loopback-адресу. Настройка считывается при запуске демона и требует его перезапуска.',
+  'settings.option.policy.permissionStrategy.first-responder':
+    'Первый ответивший',
+  'settings.option.policy.permissionStrategy.designated':
+    'Назначенный инициатор',
+  'settings.option.policy.permissionStrategy.consensus': 'Кворум согласия',
+  'settings.option.policy.permissionStrategy.local-only': 'Только локально',
+  'settings.label.serve.maxSessions': 'Максимум одновременных сессий',
+  'settings.description.serve.maxSessions':
+    'Верхняя граница одновременно живых сессий одной рабочей области; лишние новые запросы получают 503, подключение к уже существующим не затрагивается. 0 — без лимита. Действует только в областях пользователя, системы и системных умолчаний; если передан qwen serve --max-sessions, действует аргумент. После изменения нужен перезапуск daemon.',
+  'settings.label.experimental.cron': 'Включить инструменты Cron/Loop',
+  'settings.description.experimental.cron':
+    'Включить внутрисессионные инструменты cron/loop. Тогда модель может создавать периодические подсказки через cron_create, cron_list и cron_delete. Можно отключить переменной QWEN_CODE_DISABLE_CRON=1.',
+  'settings.label.experimental.sessionWorkflow':
+    'Session Workflow: план и ревью',
+  'settings.description.experimental.sessionWorkflow':
+    'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
+  'settings.label.experimental.emitToolUseSummaries':
+    'Сводки использования инструментов',
+  'settings.description.experimental.emitToolUseSummaries':
+    'После завершения каждой группы вызовов инструментов модель генерирует краткую метку. Для завершённой группы она заменяет заголовок `Tool × N`, а при принудительном раскрытии группы отображается под ней приглушённой строкой `● <label>`. Требуется настроенная быстрая модель. Метка генерируется параллельно со следующим вызовом API, чтобы скрыть задержку. Сейчас настройка влияет только на отображение в интерактивном CLI. Отправка сообщения `tool_use_summary` через SDK и в неинтерактивном режиме пока не подключена. Фабрика сообщений уже экспортируется. Настройку можно переопределить переменной окружения `QWEN_CODE_EMIT_TOOL_USE_SUMMARIES=0` или `QWEN_CODE_EMIT_TOOL_USE_SUMMARIES=1`.',
+  'settings.label.experimental.sessionWriterLease':
+    'Включить аренду записи сессии ACP',
+  'settings.description.experimental.sessionWriterLease':
+    'Включить межпроцессный барьер записи для устойчивых сессий ACP и daemon. Действующее значение замораживается при старте процесса ACP или daemon. Каждый параллельный писатель ACP или daemon должен включить это; интерактивные и headless-писатели в протоколе не участвуют.',
+  'settings.label.experimental.agentTeam': 'Включить Agent Team',
+  'settings.description.experimental.agentTeam':
+    'Включить инструменты командной работы агентов (экспериментально). Тогда модель может создавать команды агентов и координировать работу через team_create, team_delete, send_message, task_create, task_update и task_list. Также включается QWEN_CODE_ENABLE_AGENT_TEAM=1.',
+  'settings.label.experimental.agentCollaboration':
+    'Включить сотрудничество агентов',
+  'settings.description.experimental.agentCollaboration':
+    'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
+  'settings.label.experimental.unifiedAgentLoop': 'Единый Agent Loop',
+  'settings.description.experimental.unifiedAgentLoop':
+    'Запускать сессии на общем agent loop. Если настройка не задана, headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты работают на общем loop, а Hosted Harness — на своём (для него общий loop экспериментальный). `true` переводит всех на общий loop (раунд модели Hosted Harness тоже на нём, с сохранением journal-диспетчеризации инструментов), `false` — всех на свои loop, включая headless, ACP, оба TUI и субагентов. QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP перекрывает по входам: `1` включает все, `0` выключает все, список через запятую (например `headless,acp=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core, speculation, hosted). Голые `1`/`0` распознаются только как целое значение, не внутри списка; неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+  'settings.label.experimental.eventBusAgentLoop': 'Agent Loop на шине событий',
+  'settings.description.experimental.eventBusAgentLoop':
+    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI и субагенты работают на ядре, а остальные входы на общем loop — на процедурном пути. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих четырёх входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+  'settings.label.experimental.artifact': 'Включить Artifacts',
+  'settings.description.experimental.artifact':
+    'Включить инструменты artifact, по умолчанию включены. В интерактивных не-SDK сессиях модель может публиковать самодостаточные HTML-страницы как интерактивный Artifact и открывать их в браузере; не-SDK сессии daemon могут использовать record_artifact, который пишет только метаданные. false или QWEN_CODE_DISABLE_ARTIFACT=1 отключают оба.',
+  'settings.label.experimental.modelAvailabilityTracking':
+    'Отслеживание доступности моделей',
+  'settings.description.experimental.modelAvailabilityTracking':
+    'Запоминать состояние моделей между запросами в одном сеансе (экспериментально). Если резервная модель исчерпала попытки из-за временной перегрузки (429/503/529), цепочка пропускает её до конца текущего хода и проверяет один раз в следующем ходе. Повтор запроса вручную также проверяет пропущенные модели. Основная модель по-прежнему вызывается при каждом запросе. Окончательное исчерпание квоты сразу приводит к ошибке и не считается временной перегрузкой. При отключении цепочка резервных моделей работает как раньше.',
+  'settings.label.experimental.liveVoice.enabled': 'Live Voice: живой голос',
+  'settings.description.experimental.liveVoice.enabled':
+    'Включить экспериментальный голосовой диалог в реальном времени в Web Shell на macOS.',
+  'settings.label.experimental.liveVoice.shortcut':
+    'Глобальная горячая клавиша Live Voice',
+  'settings.description.experimental.liveVoice.shortcut':
+    'Electron accelerator, который глобально регистрирует Qwen Live Host.',
+  'settings.label.goals.modelProposed': 'Goal, предложенная моделью',
+  'settings.description.goals.modelProposed':
+    'Управляет инструментом propose_goal: модель может предложить Goal сессии на ваше одобрение. «alwaysAsk» (по умолчанию) показывает каждое предложение в диалоге, пока вы не примете, Goal не ставится; «disabled» убирает инструмент. Вручную введённый /goal не затрагивается. Это подтверждение полномочий, действует только из областей User, System, SystemDefaults; значение Workspace игнорируется.',
+  'settings.option.goals.modelProposed.alwaysAsk': 'Всегда спрашивать',
+  'settings.option.goals.modelProposed.disabled': 'Отключено',
+  'settings.label.omni.enabled': 'Включить доставку медиа Omni',
+  'settings.description.omni.enabled':
+    'Включить медиаконвейер omni. Медиафайлы по @ (видео, изображения, аудио) и медиа по URL @https:// распознаются (ffprobe), хранятся адресно по содержимому в .qwen/omni/objects/, загружаются через временный канал DashScope и доставляются как oss:// URL, а не inline base64. Действует только для совместимых с DashScope точек. Также включается QWEN_CODE_ENABLE_OMNI=1.',
+  'settings.label.agents.arena.preserveArtifacts': 'Сохранять артефакты Arena',
+  'settings.description.agents.arena.preserveArtifacts':
+    'Если включено, worktree Arena и файлы состояния сессии сохраняются после конца сессии или выхода главного агента.',
+  'settings.label.worktree.defaultForNewSessions':
+    'Новые сессии по умолчанию в Worktree',
+  'settings.description.worktree.defaultForNewSessions':
+    'Если включено (по умолчанию), новые сессии Web Shell в доверенном Git workspace по умолчанию идут в изолированный worktree: композер по умолчанию в режиме Worktree, worktree создаётся при отправке первого сообщения. false — по умолчанию текущая ветка. Меняет только умолчание композера Web Shell; явный выбор режима и API daemon не затрагиваются.',
+  'settings.label.worktree.root': 'Корневой каталог worktree',
+  'settings.description.worktree.root':
+    'Относительный каталог внутри репозитория для общих worktree CLI и сессионных worktree Web Shell (по умолчанию .qwen/worktrees). Должен оставаться внутри репозитория: абсолютные пути, .., .git и напрямую .qwen отклоняются. Не влияет на Arena (agents.arena.worktreeBaseDir).',
+  'settings.label.worktree.maxRetained': 'Лимит сохраняемых worktree',
+  'settings.description.worktree.maxRetained':
+    'Для каждого управляемого корня с уникальным владельцем сохраняйте до N самых недавних worktree для сеансов (по умолчанию N = 15). Активные и закреплённые сессии не входят в квоту на удаление. Значение 0 отключает только автоматическую очистку, но не явное восстановление снимков. При неясном владельце, перекрывающихся корнях или нечитаемой конфигурации состояние сохраняется. Сиротские снимки не удаляются. Рабочие деревья инструментов и агентов не затрагиваются.',
+};
+
+export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
+  'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
+  'settings.description.experimental.generatedUi':
+    'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
+  'settings.models.editWindow': 'تعديل نافذة السياق',
+  'settings.models.windowHint':
+    'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
+  'settings.models.windowSaved':
+    'تم الحفظ. أعد تشغيل الجلسات الحالية لتطبيق التغيير.',
+  'settings.models.saved': 'تم الحفظ',
+  'settings.label.advisorModel': 'نموذج المستشار',
+  'settings.label.imageModel': 'نموذج الصور',
+  'settings.label.voiceModel': 'نموذج الصوت',
+  'settings.description.advisorModel':
+    'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
+  'settings.description.imageModel':
+    'النموذج المستخدم لتوليد الصور. أضف نموذجاً مخصصاً بغرض توليد الصور، ثم اختره هنا.',
+  'settings.description.voiceModel':
+    'النموذج المستخدم لنسخ الصوت. أضف نموذجاً مخصصاً بغرض نسخ الصوت، ثم اختره هنا.',
+  'settings.title': 'الإعدادات',
+  'settings.loading': 'جارٍ تحميل الإعدادات...',
+  'settings.empty': 'لا توجد إعدادات متاحة.',
+  'settings.footer':
+    '↑↓ للتنقل  Enter للتبديل  Tab للنطاق  r للتحديث  ESC للإغلاق',
+  'settings.footer.edit': 'Enter للحفظ  ESC للإلغاء',
+  'settings.footer.theme': '↑↓ للتنقل  Enter للاختيار  ESC للرجوع',
+  'settings.scope.user': 'المستخدم',
+  'settings.scope.workspace': 'مساحة العمل',
+  'settings.value.on': 'مفعّل',
+  'settings.value.off': 'معطّل',
+  'settings.action.edit': 'تعديل',
+  'settings.action.select': 'اختيار',
+  'settings.action.save': 'حفظ',
+  'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
+  'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
+  'settings.invalidNumber': 'رقم غير صالح',
+  'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
+  'settings.localControl.title': 'التحكم المحلي',
+  'settings.localControl.description':
+    'تابع جلسة Qwen Code هذه من هاتف على نفس الشبكة الموثوقة.',
+  'settings.localControl.on': 'مفعّل',
+  'settings.localControl.off': 'معطّل',
+  'settings.localControl.network': 'الشبكة المحلية',
+  'settings.localControl.selectNetwork': 'اختر شبكة',
+  'settings.localControl.qr': 'رمز QR للتحكم المحلي',
+  'settings.localControl.enable': 'تشغيل التحكم المحلي',
+  'settings.localControl.disable': 'قطع وصول الهاتف',
+  'settings.localControl.explicitPick': 'محدّد عند بدء الخادم الخفي',
+  'settings.localControl.encrypted': 'مشفّر',
+  'settings.localControl.unencrypted':
+    'غير مشفّر — للشبكات الموثوقة فقط؛ أعد التفعيل بعد تغيّر الشبكة',
+  'settings.localControl.awake': 'سيبقى جهاز Mac هذا مستيقظاً',
+  'settings.localControl.maySleep': 'قد يدخل جهاز Mac هذا في وضع السكون',
+  'settings.localControl.urlRedacted':
+    'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
+  'settings.models.title': 'النماذج',
+  'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
+  'settings.models.credentialEnv': 'متغير بيئة المفتاح',
+  'settings.models.add': '+ إضافة نموذج',
+  'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
+  'settings.models.setCurrent': 'تعيين كحالي',
+  'settings.models.current': 'الحالي',
+  'settings.models.runtime': 'بيئة التشغيل',
+  'settings.models.savedConfiguration': 'تهيئة محفوظة',
+  'settings.models.ambiguousWindow':
+    'تتشارك عدة تهيئات في هذا المسار. لا يمكن تعديل نافذة السياق هنا.',
+  'settings.models.delete': 'حذف',
+  'settings.models.confirmDelete': 'تأكيد',
+  'settings.models.cancel': 'إلغاء',
+  'settings.models.empty': 'لا توجد نماذج مهيأة بعد.',
+  'settings.models.loading': 'جارٍ تحميل النماذج…',
+  'settings.models.deleteFailed': 'فشل حذف النموذج',
+  'settings.models.runtimeSyncFailed':
+    'تم حفظ التغيير، لكن تعذر تحديث الجلسات الجارية. أعد تشغيل qwen serve قبل استخدام قائمة النماذج المحدثة.',
+  'settings.models.fallbacks.title': 'نماذج الاحتياط',
+  'settings.models.fallbacks.hint': (v) =>
+    `اختر حتى ${v?.max ?? 3}؛ تُجرَّب بالترتيب عند بلوغ النموذج الرئيسي حد السعة.`,
+  'settings.models.fallbacks.confirm': 'تأكيد',
+  'settings.models.fallbacks.empty': 'لا توجد نماذج قابلة للاختيار.',
+  'settings.models.fallbacks.saveFailed': 'فشل حفظ نماذج الاحتياط',
+  'settings.models.fallbacks.limitReached': (v) =>
+    `تم اختيار الحد الأقصى وهو ${v?.max ?? 3} نماذج احتياط؛ ألغِ تحديد أحدها لاختيار آخر.`,
+  'settings.corrupted': (v) =>
+    `ملف الإعدادات تالف${v?.recovered === 'true' ? ' (تمت استعادته من النسخة الاحتياطية)' : ''}`,
+  'settings.label.ui.chatWidth': 'عرض المحادثة',
+  'settings.description.ui.chatWidth':
+    'إعداد واجهة أمامية فقط لعرض محتوى المحادثة. محفوظ في هذا المتصفح.',
+  'settings.option.ui.chatWidth.1000': 'عادي',
+  'settings.option.ui.chatWidth.wide': 'عريض جداً',
+  'settings.category.General': 'عام',
+  'settings.category.UI': 'الواجهة',
+  'settings.category.Privacy': 'الخصوصية',
+  'settings.category.Model': 'النموذج',
+  'settings.category.Context': 'السياق',
+  'settings.category.Tools': 'الأدوات',
+  'settings.category.Daemon': 'الخادم الخفي',
+  'settings.category.Connections': 'الاتصالات',
+  'settings.category.Archived': 'المحادثات المؤرشفة',
+  'settings.category.Experimental': 'تجريبي',
+  'settings.category.Advanced': 'متقدم',
+  'settings.label.general.enableAutoUpdate': 'تفعيل التحديث التلقائي',
+  'settings.description.general.enableAutoUpdate':
+    'التحقق التلقائي من التحديثات وتثبيتها عند بدء التشغيل.',
+  'settings.label.general.showSessionRecap': 'إظهار ملخص الجلسة',
+  'settings.description.general.showSessionRecap':
+    'إظهار ملخص موجز عند العودة بعد الابتعاد لفترة. معطّل افتراضياً. ويمكن تشغيله يدوياً في أي وقت عبر /recap.',
+  'settings.label.general.sessionRecapAwayThresholdMinutes':
+    'عتبة الغياب لملخص الجلسة (بالدقائق)',
+  'settings.description.general.sessionRecapAwayThresholdMinutes':
+    'عدد الدقائق بعد فقدان التركيز قبل تشغيل الملخص التلقائي عند العودة. الافتراضي 5 دقائق؛ يمكنك زيادتها إذا كنت تبدّل النوافذ لفترات قصيرة.',
+  'settings.label.general.cleanupPeriodDays': 'فترة التنظيف (أيام)',
+  'settings.description.general.cleanupPeriodDays':
+    'عدد أيام الاحتفاظ بنسخ الجلسات الاحتياطية في ~/.qwen/file-history/ للأمر /rewind وسجلات التصحيح في مجلد runtime debug/. يعمل التنظيف في الخلفية مرة واحدة يومياً على الأكثر. القيمة 0 تعني أقل مدة احتفاظ (ساعة واحدة تقريباً)، مع حماية الجلسات النشطة.',
+  'settings.label.general.gitCoAuthor.commit': 'الإسناد: الإيداعات',
+  'settings.description.general.gitCoAuthor.commit':
+    'إضافة سطر Co-authored-by وملاحظة git لنسبة الذكاء الاصطناعي لكل ملف عند إنشاء إيداعات Git بواسطة Qwen Code.',
+  'settings.label.general.gitCoAuthor.pr': 'الإسناد: طلبات السحب',
+  'settings.description.general.gitCoAuthor.pr':
+    'إضافة سطر نسبة Qwen Code إلى وصف طلب السحب عند إنشاء PR عبر gh pr create.',
+  'settings.label.general.language': 'اللغة: الواجهة',
+  'settings.description.general.language':
+    'لغة واجهة المستخدم. استخدم "auto" للاكتشاف التلقائي من إعدادات النظام، أو ضع ملفات لغة مخصصة في ~/.qwen/locales/.',
+  'settings.label.general.outputLanguage': 'اللغة: مخرجات النموذج',
+  'settings.description.general.outputLanguage':
+    'اللغة التي يرد بها النموذج. اتركه فارغاً لاتباع لغة إدخالك (auto). تعيد التغييرات كتابة output-language.md وتنطبق على الجلسة الجارية.',
+  'settings.placeholder.general.outputLanguage': 'تلقائي (متابعة الإدخال)',
+  'settings.option.general.outputLanguage.useCustom': (v) =>
+    `استخدام "${v?.value ?? ''}"`,
+  'settings.label.general.preventSystemSleep': 'منع سكون النظام أثناء التشغيل',
+  'settings.description.general.preventSystemSleep':
+    'منع سكون النظام أثناء بث ردود النموذج أو تنفيذ الأدوات في Qwen Code.',
+  'settings.label.review.attribution': 'الإسناد: المراجعة',
+  'settings.description.review.attribution':
+    'تذييل الردود والتعليقات المنشورة على GitHub ببيان النموذج وإصدار CLI عند تشغيل /review. ينطبق في نطاقات User وSystem وSystemDefaults فقط.',
+  'settings.label.review.effort': 'الجهد الافتراضي: المراجعة',
+  'settings.description.review.effort':
+    'مستوى الجهد الافتراضي للأمر /review عند عدم تحديد --effort. القيمة "auto" تستخدم high لطلبات السحب وmedium للتغييرات المحلية.',
+  'settings.option.review.effort.auto':
+    'تلقائي (high لطلبات السحب، medium للمحلي)',
+  'settings.option.review.effort.low': 'منخفض',
+  'settings.option.review.effort.medium': 'متوسط',
+  'settings.option.review.effort.high': 'مرتفع',
+  'settings.label.review.comment': 'نشر التعليقات افتراضياً: المراجعة',
+  'settings.description.review.comment':
+    'التعامل مع كل /review لطلب سحب كما لو أن --comment محدد ونشر النتائج تلقائياً.',
+  'settings.label.review.severityFloor': 'الحد الأدنى لخطورة النشر: المراجعة',
+  'settings.description.review.severityFloor':
+    'أدنى مستوى خطورة يُنشر على GitHub عند تشغيل /review دون --severity-floor.',
+  'settings.option.review.severityFloor.auto':
+    'تلقائي (Critical فقط بعد الجولة 6)',
+  'settings.option.review.severityFloor.critical': 'Critical فقط (كل جولة)',
+  'settings.option.review.severityFloor.suggestion': 'Suggestion و Critical',
+  'settings.label.review.reverseAuditRounds':
+    'الحد الأقصى لجولات التدقيق العكسي: المراجعة',
+  'settings.description.review.reverseAuditRounds':
+    'تخفيض الحد الأقصى لجولات حلقة التدقيق العكسي في المراجعات عالية الجهد.',
+  'settings.label.output.showTimestamps': 'إظهار الطوابع الزمنية',
+  'settings.description.output.showTimestamps':
+    'عرض الطابع الزمني [HH:MM:SS] قبل كل رد من المساعد.',
+  'settings.label.review.sandbox': 'عزل الكود المُراجَع في بيئة عزل: المراجعة',
+  'settings.description.review.sandbox':
+    'تشغيل أوامر المستودع أثناء المراجعة داخل حاوية أو Linux `bwrap` (جلب الحزم عبر الشبكة مع `--ignore-scripts` ثم تشغيل سكربتات التثبيت دون اتصال) بدلاً من بيئتك المباشرة التي تورّث بيانات اعتماد النموذج وGitHub.',
+  'settings.option.review.sandbox.off': 'معطّل (تشغيل الكود مباشرة)',
+  'settings.option.review.sandbox.auto':
+    'تلقائي (حاوية أو Linux bwrap عند توفرهما)',
+  'settings.option.review.sandbox.required':
+    'إلزامي (عدم التشغيل خارج بيئة العزل)',
+  'settings.label.review.approachRounds': 'عتبة جولات تلميح النهج: المراجعة',
+  'settings.description.review.approachRounds':
+    'عدد جولات المراجعة قبل السماح بإضافة ملاحظة حول اتجاه التغيير نفسه بدلاً من الرقعة الحالية.',
+  'settings.label.ui.theme': 'السمة',
+  'settings.description.ui.theme': 'سمة الألوان لواجهة المستخدم.',
+  'settings.label.ui.allowedApprovalModes': 'أوضاع الموافقة في Web Shell',
+  'settings.description.ui.allowedApprovalModes':
+    'أوضاع الموافقة المعروضة في Web Shell. إبقاء القائمة فارغة لا يعرض خيارات، ويلتزم المضيف بما يسمح به.',
+  'settings.label.ui.hideTips': 'إخفاء النصائح',
+  'settings.description.ui.hideTips': 'إخفاء تلميحات المساعدة من الواجهة.',
+  'settings.label.ui.enableWelcomeBack': 'إظهار نافذة الترحيب بالعودة',
+  'settings.description.ui.enableWelcomeBack':
+    'إظهار نافذة الترحيب بالعودة عند الرجوع إلى مشروع له سجل محادثات.',
+  'settings.label.ui.enableUserFeedback': 'تفعيل ملاحظات المستخدم',
+  'settings.description.ui.enableUserFeedback':
+    'عرض نموذج تقييم اختياري بعد الردود للمساعدة في تحسين Qwen Code.',
+  'settings.label.ui.enableFollowupSuggestions': 'تفعيل اقتراحات المتابعة',
+  'settings.description.ui.enableFollowupSuggestions':
+    'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
+  'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
+  'settings.description.ui.followupSuggestionCount':
+    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أعلى مربع الإدخال.',
+  'settings.label.ui.compactMode': 'الوضع المضغوط',
+  'settings.description.ui.compactMode':
+    'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
+  'settings.label.ui.shellOutputMaxLines': 'الحد الأقصى لأسطر مخرجات الصدفة',
+  'settings.description.ui.shellOutputMaxLines':
+    'أقصى عدد أسطر لمخرجات الصدفة المعروضة مباشرة؛ 0 لعرض المخرجات كاملة.',
+  'settings.label.ui.disableWorkflowKeywordTrigger':
+    'تعطيل التشغيل التلقائي بكلمة workflow',
+  'settings.description.ui.disableWorkflowKeywordTrigger':
+    'عند التفعيل، لن يوجّه ذكر كلمة workflow في الموجه هذه الجولة تلقائياً نحو أداة Workflow.',
+  'settings.label.ui.showStatusInTitle': 'إظهار الحالة في شريط العنوان',
+  'settings.description.ui.showStatusInTitle':
+    'عرض اسم جلسة Qwen Code وحالتها في عنوان نافذة الطرفية.',
+  'settings.label.ui.showResponseTokensPerSecond':
+    'إظهار الرموز/ثانية في الاستجابة',
+  'settings.label.ui.accessibility.enableLoadingPhrases':
+    'تفعيل عبارات التحميل',
+  'settings.description.ui.accessibility.enableLoadingPhrases':
+    'عرض عبارات التحميل الدوّارة. أوقفه لإخفاء العبارات المدمجة وعبارات المضيف.',
+  'settings.description.ui.showResponseTokensPerSecond':
+    'عرض تقدير مباشر لمعدل الرموز في الثانية بجانب عداد الرموز أثناء البث.',
+  'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
+  'settings.description.ui.showToolCallDetails':
+    'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',
+  'settings.label.privacy.usageStatisticsEnabled': 'تفعيل إحصائيات الاستخدام',
+  'settings.description.privacy.usageStatisticsEnabled':
+    'السماح بجمع إحصائيات الاستخدام.',
+  'settings.label.fastModel': 'النموذج السريع',
+  'settings.description.fastModel':
+    'نموذج لتوليد الاقتراحات والتنفيذ التخميني. اتركه فارغاً لاستخدام النموذج الرئيسي.',
+  'settings.label.visionModel': 'نموذج الرؤية',
+  'settings.description.visionModel':
+    'نموذج بقدرات صور يُستخدم لجسر الرؤية. اتركه فارغاً للاختيار التلقائي.',
+  'settings.label.modelFallbacks': 'نماذج الاحتياط',
+  'settings.description.modelFallbacks':
+    'قائمة معرّفات النماذج الاحتياطية مفصولة بفواصل (حتى 3) عند مواجهة أخطاء السعة في النموذج الرئيسي.',
+  'settings.label.model.reasoningEffort': 'جهد الاستدلال',
+  'settings.description.model.reasoningEffort':
+    'مستوى جهد التفكير للنماذج الداعمة للاستدلال. اضبطه عبر /effort.',
+  'settings.option.model.reasoningEffort.low': 'منخفض',
+  'settings.option.model.reasoningEffort.medium': 'متوسط',
+  'settings.option.model.reasoningEffort.high': 'مرتفع',
+  'settings.option.model.reasoningEffort.xhigh': 'مرتفع جداً',
+  'settings.option.model.reasoningEffort.max': 'الأقصى',
+  'settings.label.mcpServers': 'خوادم MCP',
+  'settings.description.mcpServers': 'تهيئة خوادم MCP.',
+  'settings.label.advisorMaxUses': 'حد استدعاءات المستشار بالجلسة',
+  'settings.description.advisorMaxUses':
+    'أقصى عدد من طلبات المستشار الأصلية لكل جلسة (0 يعني بلا حد).',
+  'settings.label.context.fileFiltering.respectGitIgnore': 'احترام .gitignore',
+  'settings.description.context.fileFiltering.respectGitIgnore':
+    'احترام ملفات .gitignore أثناء البحث.',
+  'settings.label.context.fileFiltering.respectQwenIgnore':
+    'احترام .qwenignore',
+  'settings.description.context.fileFiltering.respectQwenIgnore':
+    'احترام ملفات .qwenignore أثناء البحث.',
+  'settings.label.context.fileFiltering.enableFuzzySearch':
+    'تفعيل البحث الضبابي',
+  'settings.description.context.fileFiltering.enableFuzzySearch':
+    'استخدام البحث الضبابي عند البحث عن الملفات.',
+  'settings.label.tools.toolSearch.enabled': 'تفعيل ToolSearch',
+  'settings.description.tools.toolSearch.enabled':
+    'عند التفعيل، تفحص الأدوات المؤجلة مخططها عبر ToolSearch قبل استدعائها عبر ToolCall للحفاظ على استقرار قائمة الأدوات وذاكرة الموجه.',
+  'settings.label.tools.toolSearch.threshold':
+    'عتبة التحميل المسبق للأدوات المؤجلة (%)',
+  'settings.description.tools.toolSearch.threshold':
+    'نسبة نافذة السياق المخصصة للتحميل المسبق للأدوات المؤجلة عند بدء الجلسة.',
+  'settings.label.tools.webSearch.enabled': 'تفعيل WebSearch',
+  'settings.description.tools.webSearch.enabled':
+    'تعطيل أو تفعيل أداة web_search المدمجة للبحث على الويب.',
+  'settings.label.tools.webSearch.model': 'نموذج البحث',
+  'settings.description.tools.webSearch.model':
+    'محدّد نموذج مسار البحث الصريح ("modelId" أو "authType:modelId").',
+  'settings.label.tools.webSearch.webExtractor': 'فتح صفحات نتائج البحث',
+  'settings.description.tools.webSearch.webExtractor':
+    'السماح لوكيل البحث بفتح صفحات النتائج وقراءتها لدعم الإجابات بالأدلة.',
+  'settings.label.tools.webSearch.timeoutMs': 'مهلة البحث (مللي ثانية)',
+  'settings.description.tools.webSearch.timeoutMs':
+    'الميزانية الزمنية الإجمالية لاستدعاء web_search بالمللي ثانية (الافتراضي 120000، الحد الأقصى 600000).',
+  'settings.label.tools.webSearch.maxPerSession':
+    'الحد الأقصى لعمليات البحث في الجلسة',
+  'settings.description.tools.webSearch.maxPerSession':
+    'أقصى عدد استدعاءات web_search في جلسة واحدة (الافتراضي 200، الحد الأقصى 10000).',
+  'settings.label.tools.listDirectory.enabled': 'تفعيل ListDirectory',
+  'settings.description.tools.listDirectory.enabled':
+    'تفعيل أداة list_directory المدمجة لسرد محتويات المجلدات.',
+  'settings.label.tools.codeModeOnly': 'وضع الكود فقط (تجريبي)',
+  'settings.description.tools.codeModeOnly':
+    'تُعرَض الأدوات العادية للنموذج فقط عبر أداة JavaScript exec المعزولة.',
+  'settings.label.tools.todoWrite.enabled': 'تفعيل Todo Write',
+  'settings.description.tools.todoWrite.enabled':
+    'تفعيل أداة todo_write المدمجة وإرشاداتها في موجه النظام.',
+  'settings.label.tools.workflowsEnabled': 'سير العمل الديناميكي',
+  'settings.description.tools.workflowsEnabled':
+    'تفعيل أداة Workflow التي تتيح للنموذج كتابة سكربتات لتنسيق عدة وكلاء فرعيين على التوازي.',
+  'settings.label.tools.lspEnabled': 'ذكاء الكود LSP',
+  'settings.description.tools.lspEnabled':
+    'تجريبي. تفعيل خدمات ذكاء الكود LSP دون الراية ‎--experimental-lsp.',
+  'settings.label.tools.workflowSizeGuideline':
+    'إرشاد حجم سير العمل الديناميكي',
+  'settings.description.tools.workflowSizeGuideline':
+    'الإرشاد المقترح لعدد الوكلاء في مسارات العمل الديناميكية.',
+  'settings.option.tools.workflowSizeGuideline.small': 'صغير (أقل من 5 وكلاء)',
+  'settings.option.tools.workflowSizeGuideline.medium':
+    'متوسط (أقل من 15 وكيلاً)',
+  'settings.option.tools.workflowSizeGuideline.large':
+    'كبير (أقل من 50 وكيلاً)',
+  'settings.option.tools.workflowSizeGuideline.unrestricted': 'غير مقيّد',
+  'settings.label.tools.workflowNameOnly': 'السماح بسير العمل المسمّى فقط',
+  'settings.description.tools.workflowNameOnly':
+    'تقييد النموذج بتشغيل مسارات العمل المحفوظة والموسّعة بالاسم فقط.',
+  'settings.label.tools.shell.enableInteractiveShell': 'الصدفة التفاعلية (PTY)',
+  'settings.description.tools.shell.enableInteractiveShell':
+    'استخدام node-pty لتوفير تجربة صدفة تفاعلية.',
+  'settings.label.policy.permissionStrategy': 'استراتيجية تنسيق الأذونات',
+  'settings.description.policy.permissionStrategy':
+    'كيفية حسم طلبات الأذونات عند اتصال عدة عملاء. يتطلب إعادة تشغيل الخادم الخفي.',
+  'settings.option.policy.permissionStrategy.first-responder': 'أول مستجيب',
+  'settings.option.policy.permissionStrategy.designated': 'العميل المعيّن',
+  'settings.option.policy.permissionStrategy.consensus': 'نصاب التوافق',
+  'settings.option.policy.permissionStrategy.local-only': 'المحلي فقط',
+  'settings.label.serve.maxSessions': 'الحد الأقصى للجلسات المتزامنة',
+  'settings.description.serve.maxSessions':
+    'الحد الأقصى للجلسات النشطة معاً في مساحة العمل الواحدة (0 بلا حد).',
+  'settings.label.experimental.cron': 'تفعيل أدوات Cron/Loop',
+  'settings.description.experimental.cron':
+    'تفعيل أدوات الجدولة داخل الجلسة (cron_create وcron_list وcron_delete).',
+  'settings.label.experimental.sessionWorkflow':
+    'سير عمل الجلسة: التخطيط والمراجعة',
+  'settings.description.experimental.sessionWorkflow':
+    'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
+  'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
+  'settings.description.experimental.emitToolUseSummaries':
+    'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',
+  'settings.label.experimental.sessionWriterLease':
+    'تفعيل عقد الكتابة لجلسات ACP',
+  'settings.description.experimental.sessionWriterLease':
+    'تفعيل قفل الكتابة عبر العمليات لجلسات ACP والـ daemon المحفوظة.',
+  'settings.label.experimental.agentTeam': 'تفعيل فريق الوكلاء',
+  'settings.description.experimental.agentTeam':
+    'تفعيل أدوات تعاون فرق الوكلاء التجريبية (team_create وsend_message وغيرها).',
+  'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
+  'settings.description.experimental.agentCollaboration':
+    'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
+  'settings.label.experimental.unifiedAgentLoop': 'حلقة الوكيل الموحّدة',
+  'settings.description.experimental.unifiedAgentLoop':
+    'تشغيل الجلسات على حلقة الوكيل المشتركة الموحّدة عبر نقاط الدخول.',
+  'settings.label.experimental.eventBusAgentLoop': 'حلقة الوكيل بناقل الأحداث',
+  'settings.description.experimental.eventBusAgentLoop':
+    'تشغيل حلقة الوكيل المشتركة على بنية ناقل الأحداث (تجريبي).',
+  'settings.label.experimental.artifact': 'تفعيل المخرجات (Artifacts)',
+  'settings.description.experimental.artifact':
+    'تفعيل أداة نشر وعرض المخرجات التفاعلية في الجلسات.',
+  'settings.label.experimental.liveVoice.enabled': 'الصوت المباشر Live Voice',
+  'settings.description.experimental.liveVoice.enabled':
+    'تفعيل محادثة الصوت المباشر التجريبية في Web Shell على macOS.',
+  'settings.label.experimental.liveVoice.shortcut':
+    'اختصار الصوت المباشر العام',
+  'settings.description.experimental.liveVoice.shortcut':
+    'مفتاح الاختصار العام المسجّل عبر Qwen Live Host.',
+  'settings.label.goals.modelProposed': 'أهداف مقترحة من النموذج',
+  'settings.description.goals.modelProposed':
+    'التحكم بأداة propose_goal التي تتيح للنموذج اقتراح هدف جلسة لموافقتك.',
+  'settings.option.goals.modelProposed.alwaysAsk': 'السؤال دائماً',
+  'settings.option.goals.modelProposed.disabled': 'معطّل',
+  'settings.label.omni.enabled': 'تفعيل تسليم وسائط Omni',
+  'settings.description.omni.enabled':
+    'تفعيل خط أنابيب وسائط Omni لرفع الوسائط وتمريرها عبر عناوين oss:// بدلاً من base64.',
+  'settings.label.agents.arena.preserveArtifacts': 'الاحتفاظ بمخرجات الساحة',
+  'settings.description.agents.arena.preserveArtifacts':
+    'الاحتفاظ بأشجار العمل وملفات الحالة لجلسات Arena بعد انتهاء الجلسة.',
 };

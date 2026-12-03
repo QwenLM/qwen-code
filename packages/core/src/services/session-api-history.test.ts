@@ -35,13 +35,75 @@ import {
   InMemoryImagePayloadStore,
   replaceImagePayloadsInPlace,
 } from './image-payload-references.js';
-import { getStartupContextLength } from '../core/environmentContext.js';
+import {
+  getStartupContextLength,
+  RETAINED_COMPACTION_TAIL_REMINDER,
+} from '../core/environmentContext.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import {
   countApiUserPrompts,
   findApiRewindCutPoint,
 } from './api-user-prompt.js';
 import { selectForkHistory } from '../tools/agent/fork-subagent.js';
+
+it('replaces only the latest withheld tool result in model history', () => {
+  const base = {
+    parentUuid: null,
+    sessionId: 'session',
+    timestamp: '2026-12-04T00:00:00Z',
+    cwd: '/tmp',
+    version: 'test',
+  };
+  const result = (uuid: string, id: string, output: string): ChatRecord => ({
+    ...base,
+    uuid,
+    type: 'tool_result',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: { id, name: 'read_file', response: { output } },
+        },
+      ],
+    },
+  });
+  const sent = result('sent', 'reused-id', 'Already sent');
+  const unsent = result('unsent', 'reused-id', 'Completed locally');
+  const unrelated = result('other', 'other-id', 'Unrelated result');
+  const marker: ChatRecord = {
+    ...base,
+    uuid: 'withheld',
+    type: 'system',
+    subtype: 'tool_results_withheld',
+    systemPayload: { callIds: ['reused-id'] },
+  };
+
+  expect(
+    buildApiHistoryFromConversation({
+      messages: [sent, unrelated, unsent, marker],
+    }),
+  ).toEqual([
+    sent.message,
+    unrelated.message,
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'reused-id',
+            name: 'read_file',
+            response: {
+              error: 'The user cancelled before the tool result was sent.',
+            },
+          },
+        },
+      ],
+    },
+  ]);
+  expect(unsent.message?.parts?.[0]?.functionResponse?.response).toEqual({
+    output: 'Completed locally',
+  });
+});
 
 describe('compressed recovery boundaries', () => {
   const checkpoint = (history: Content[]): ChatRecord => ({
@@ -533,84 +595,6 @@ function records(toolCallId = 'finish'): ChatRecord[] {
   ];
 }
 
-describe('model history of completed tools', () => {
-  const [call, result] = records();
-  const held: ChatRecord = { ...result, requiresToolResultAdmission: true };
-  const receipt = (...ids: string[]): ChatRecord => ({
-    ...call,
-    type: 'system',
-    subtype: 'tool_result_admission',
-    uuid: 'admission',
-    message: undefined,
-    systemPayload: { decision: 'admitted', recordUuids: ids },
-  });
-  const project = (...messages: ChatRecord[]) =>
-    buildApiHistoryFromConversation({ messages: [call, ...messages] });
-
-  it('requires a complete, unique receipt in the same round; legacy records retain their history', () => {
-    expect(project(result)).toEqual([call.message, result.message]);
-    for (const invalid of [
-      [],
-      ['other'],
-      [result.uuid, 'other'],
-      [result.uuid, result.uuid],
-    ]) {
-      expect(project(held, receipt(...invalid))).toEqual([call.message]);
-    }
-    expect(project(held, call, receipt(result.uuid))).toEqual([
-      call.message,
-      call.message,
-    ]);
-    expect(project(held, receipt(result.uuid))).toEqual([
-      call.message,
-      result.message,
-    ]);
-  });
-
-  it('restores the same synthetic closure a live host used for an explicit block', () => {
-    const denied: ChatRecord = {
-      ...receipt(),
-      systemPayload: {
-        decision: { withheld: 'hook blocked delivery' },
-        recordUuids: [result.uuid],
-      },
-    };
-    expect(project(held, denied, receipt(result.uuid))).toEqual([
-      call.message,
-      {
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              id: 'finish',
-              name: 'update_goal',
-              response: { error: 'hook blocked delivery' },
-            },
-          },
-        ],
-      },
-    ]);
-  });
-
-  it('keeps queued user input in order whether or not its preceding result was admitted', () => {
-    const input: ChatRecord = {
-      ...call,
-      type: 'user',
-      uuid: 'input',
-      subtype: 'mid_turn_user_message',
-      message: { role: 'user', parts: [{ text: 'user follow-up' }] },
-    };
-    expect(project(held, input)).toEqual([call.message, input.message]);
-    expect(project(held, input, receipt(held.uuid))).toEqual([
-      call.message,
-      {
-        role: 'user',
-        parts: [...held.message!.parts!, ...input.message!.parts!],
-      },
-    ]);
-  });
-});
-
 describe('Goal turn end history metadata', () => {
   it('keeps the boundary outside model history and across a later user prompt', () => {
     const messages = records();
@@ -784,6 +768,82 @@ describe('Goal turn end history metadata', () => {
       buildSessionHistoryFromConversation({ messages }).completedToolCallIds,
     ).toBeUndefined();
   });
+});
+
+describe('tool loop end history metadata', () => {
+  it.each([
+    ['tool_loop_end', 'stopped-call', 'clean'],
+    [undefined, 'stopped-call', 'interrupted_prompt'],
+    ['tool_loop_end', 'another-call', 'interrupted_prompt'],
+  ] as const)(
+    'classifies a tool result with subtype %s and call %s as %s',
+    (subtype, callId, expectedKind) => {
+      const base = {
+        sessionId: 'session',
+        timestamp: '2026-11-10T00:00:00.000Z',
+        cwd: '/workspace',
+        version: 'test',
+      };
+      const messages: ChatRecord[] = [
+        {
+          ...base,
+          uuid: 'prompt',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'Read a file' }] },
+        },
+        {
+          ...base,
+          uuid: 'call',
+          parentUuid: 'prompt',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { functionCall: { id: 'stopped-call', name: 'read_file' } },
+            ],
+          },
+        },
+        {
+          ...base,
+          uuid: 'result',
+          parentUuid: 'call',
+          type: 'tool_result',
+          subtype,
+          toolCallResult: {
+            callId,
+            status: 'cancelled',
+            executionStatus: 'not_started',
+          },
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: 'stopped-call',
+                  name: 'read_file',
+                  response: { error: 'Skipped after a tool loop' },
+                },
+              },
+            ],
+          },
+        },
+      ];
+      const restored = buildSessionHistoryFromConversation({ messages });
+      expect(restored.completedToolCallIds).toEqual(
+        expectedKind === 'clean' ? ['stopped-call'] : undefined,
+      );
+      expect(JSON.stringify(restored.apiHistory)).toBe(
+        JSON.stringify(messages.map((record) => record.message)),
+      );
+      expect(
+        buildSessionRecoveryPlanFromApiHistory({
+          sessionId: 'session',
+          ...restored,
+        }).kind,
+      ).toBe(expectedKind);
+    },
+  );
 });
 
 describe('trailingSystemNotifications provenance signal', () => {
@@ -1424,9 +1484,37 @@ describe('prompt resolution across tool-loop continuations', () => {
     const toolLap = continuation();
     markApiHistoryPrompt(userPrompt, 'session########1');
     markApiHistoryPrompt(toolLap, 'session########1');
-    const history = [userPrompt, toolLap];
+    const modelReply: Content = { role: 'model', parts: [{ text: 'reply' }] };
+    markApiHistoryPrompt(modelReply, 'session########1');
+    const history = [userPrompt, modelReply, toolLap];
 
     expect(findApiHistoryPromptIndex(history, 'session########1')).toBe(0);
+  });
+
+  it('refuses a retained model owner as a rewind prompt after compaction', async () => {
+    const history = await composePostCompactHistory(
+      [],
+      '<state_snapshot>Earlier work.</state_snapshot>',
+    );
+    history.push(
+      { role: 'user', parts: [{ text: RETAINED_COMPACTION_TAIL_REMINDER }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'call-1', name: 'read_file', args: {} } },
+        ],
+      },
+      continuation(),
+    );
+    markApiHistoryPrompt(history[3]!, 'session########1');
+    const prefix = getStartupContextLength(history, {
+      includeCompressed: true,
+    });
+    expect(prefix).toBe(3);
+    expect(findApiHistoryPromptIndex(history, 'session########1', prefix)).toBe(
+      -1,
+    );
+    expect(getApiHistoryPromptId(history[3]!)).toBe('session########1');
   });
 
   it('still refuses two prompt entries sharing one id', () => {

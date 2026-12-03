@@ -186,15 +186,12 @@ describe('Code Mode Goal evidence', () => {
           { budgetBytes: 256_000 },
         ).evidence.find((entry) => entry.uuid === outer.uuid)?.proofKind,
       ).toBe('execution_output');
-      const modelResultIds = (messages: typeof records) =>
-        buildApiHistoryFromConversation({ messages })
+      const history = buildApiHistoryFromConversation({ messages: records });
+      expect(
+        history
           .flatMap((content) => content.parts ?? [])
           .filter((part) => part.functionResponse)
-          .map((part) => part.functionResponse?.id);
-      expect(modelResultIds(records)).toEqual([]);
-      await recorder.recordToolResultAdmission(response.responseParts);
-      expect(
-        modelResultIds(await recorder.readActiveTranscriptChain()),
+          .map((part) => part.functionResponse?.id),
       ).toEqual([request.callId]);
     },
     15_000,

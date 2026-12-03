@@ -13,6 +13,7 @@ const {
   restoreWorktreeContextMock,
   generatePromptSuggestionMock,
   startSpeculationMock,
+  prepareFileWatchersForProcessExitMock,
 } = vi.hoisted(() => ({
   writeTerminalTitleSpy: vi.fn(),
   useWakeRepaintMock: vi.fn(),
@@ -20,10 +21,25 @@ const {
   restoreWorktreeContextMock: vi.fn(),
   generatePromptSuggestionMock: vi.fn(),
   startSpeculationMock: vi.fn(),
+  prepareFileWatchersForProcessExitMock: vi.fn(),
   buildWakeRepaintSpy: vi.fn((deps: Record<string, unknown>) =>
     vi.fn(() => deps),
   ),
 }));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js')
+      >();
+    return {
+      ...actual,
+      prepareFileWatchersForProcessExit: prepareFileWatchersForProcessExitMock,
+    };
+  },
+);
 
 vi.mock('./hooks/use-wake-repaint.js', () => ({
   useWakeRepaint: useWakeRepaintMock,
@@ -82,7 +98,8 @@ import { renderHook } from '@testing-library/react';
 import * as interactiveMods from '../services/interactive-mod-session.js';
 import { ModSession } from '../services/mod-session.js';
 import { CommandService } from '../services/CommandService.js';
-import { registerCleanup } from '../utils/cleanup.js';
+import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
+import * as processUtils from '../utils/processUtils.js';
 import { useContext, useState, useReducer, useEffect, act } from 'react';
 import {
   AppContainer,
@@ -144,6 +161,10 @@ import {
   type ThoughtExpandedValue,
 } from './contexts/ThoughtExpandedContext.js';
 import {
+  useToolDetailsExpanded,
+  type ToolDetailsExpandedValue,
+} from './contexts/ToolDetailsExpandedContext.js';
+import {
   type HistoryItem,
   type HistoryItemWithoutId,
   MessageType,
@@ -166,18 +187,32 @@ import type { Content } from '@google/genai';
 
 // Mock useStdout to capture terminal title writes
 let mockStdout: { write: ReturnType<typeof vi.fn> };
+const boxLayoutListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock('ink', async (importOriginal) => {
   const actual = await importOriginal<typeof import('ink')>();
+  const React = await import('react');
+  const measureElement = vi.fn(() => ({ width: 80, height: 5 }));
   return {
     ...actual,
     useStdout: () => ({ stdout: mockStdout }),
-    // Must return a measurement, not undefined: AppContainer's footer
-    // re-measurement layout effect dereferences `.height` on the result.
-    // An undefined return throws inside the commit; ink's error handling
-    // catches it, tears down the AppContainer tree, and renders an error
-    // panel in its place, so NO post-mount state update is ever observed
-    // (#10430).
-    measureElement: vi.fn(() => ({ width: 80, height: 5 })),
+    // Existing height fixtures set this geometry source; layout notifications
+    // let a child-only change reach the container without changing its props.
+    measureElement,
+    useBoxMetrics: () => {
+      const [, update] = React.useReducer((tick: number) => tick + 1, 0);
+      React.useEffect(() => {
+        boxLayoutListeners.add(update);
+        return () => {
+          boxLayoutListeners.delete(update);
+        };
+      }, []);
+      return {
+        ...measureElement(),
+        left: 0,
+        top: 0,
+        hasMeasured: true,
+      };
+    },
   };
 });
 
@@ -187,11 +222,13 @@ let capturedUIState: UIState;
 let capturedUIActions: UIActions;
 let capturedRenderMode: RenderMode;
 let capturedThoughtExpanded: ThoughtExpandedValue;
+let capturedToolDetailsExpanded: ToolDetailsExpandedValue;
 function TestContextConsumer() {
   capturedUIState = useContext(UIStateContext)!;
   capturedUIActions = useContext(UIActionsContext)!;
   capturedRenderMode = useRenderMode().renderMode;
   capturedThoughtExpanded = useThoughtExpanded();
+  capturedToolDetailsExpanded = useToolDetailsExpanded();
   return <Box ref={capturedUIState.mainControlsRef} />;
 }
 
@@ -428,6 +465,9 @@ describe('AppContainer State Management', () => {
   const mockedUseSettingsCommand = useSettingsCommand as Mock;
   const mockedUseModelCommand = useModelCommand as Mock;
   const mockedUseSlashCommandProcessor = useSlashCommandProcessor as Mock;
+  const mockIsCommandCancellationBlocked = vi.fn(() => false);
+  const mockIsCommandCommitting = vi.fn(() => false);
+  const mockCancelSlashCommand = vi.fn(() => false);
   const mockedUseLlmStream = useLlmStream as Mock;
   const mockedUseVim = useVim as Mock;
   const mockedUseFolderTrust = useFolderTrust as Mock;
@@ -466,6 +506,9 @@ describe('AppContainer State Management', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsCommandCancellationBlocked.mockReturnValue(false);
+    mockIsCommandCommitting.mockReturnValue(false);
+    mockCancelSlashCommand.mockReturnValue(false);
     restoreCiEnv = clearCiEnv();
     vi.stubEnv('TERM', 'xterm-256color');
     originalStdoutIsTTY = process.stdout.isTTY;
@@ -481,6 +524,7 @@ describe('AppContainer State Management', () => {
     capturedUIActions = null!;
     capturedRenderMode = 'render';
     capturedThoughtExpanded = null!;
+    capturedToolDetailsExpanded = null!;
     mockClearPendingState = vi.fn();
 
     // **Provide a default return value for EVERY mocked hook.**
@@ -556,6 +600,9 @@ describe('AppContainer State Management', () => {
       closeModelDialog: vi.fn(),
     });
     mockedUseSlashCommandProcessor.mockReturnValue({
+      isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+      isCommandCommitting: mockIsCommandCommitting,
+      cancelSlashCommand: mockCancelSlashCommand,
       handleSlashCommand: vi.fn(),
       slashCommands: [],
       pendingHistoryItems: [],
@@ -1460,49 +1507,85 @@ describe('AppContainer State Management', () => {
   });
 
   describe('Basic Rendering', () => {
-    it('continues quitting when cancelling the active request fails', () => {
-      vi.useFakeTimers();
-      const cancelOngoingRequest = vi.fn(() => {
-        throw new Error('cancel failed');
-      });
-      const requestShutdown = vi.fn();
-      mockedUseLlmStream.mockReturnValue({
-        streamingState: StreamingState.Responding,
-        submitQuery: vi.fn(),
-        initError: null,
-        pendingHistoryItems: [],
-        thought: null,
-        cancelOngoingRequest,
-        retryLastPrompt: vi.fn(),
-        streamingResponseLengthRef: { current: 0 },
-        isReceivingContent: false,
-      });
-      vi.spyOn(mockConfig, 'getLlmClient').mockReturnValue({
-        initialize: vi.fn().mockResolvedValue(undefined),
-        setTools: vi.fn().mockResolvedValue(undefined),
-        isInitialized: vi.fn().mockReturnValue(false),
-        requestShutdown,
-      } as unknown as LlmClient);
+    it.each([false, true])(
+      'prepares watchers before quitting when cancellation throws: %s',
+      async (cancelThrows) => {
+        vi.useFakeTimers();
+        const order: string[] = [];
+        prepareFileWatchersForProcessExitMock.mockImplementation(() => {
+          order.push('watchers');
+        });
+        const cancelOngoingRequest = vi.fn(() => {
+          order.push('cancel');
+          if (cancelThrows) throw new Error('cancel failed');
+        });
+        const requestShutdown = vi.fn(() => {
+          order.push('shutdown');
+        });
+        vi.mocked(runExitCleanup).mockImplementation(async () => {
+          order.push('cleanup');
+        });
+        const exit = vi
+          .spyOn(processUtils, 'exitCleanly')
+          .mockImplementation(async () => {
+            order.push('exit');
+            return undefined as never;
+          });
+        mockedUseLlmStream.mockReturnValue({
+          streamingState: StreamingState.Responding,
+          submitQuery: vi.fn(),
+          initError: null,
+          pendingHistoryItems: [],
+          thought: null,
+          cancelOngoingRequest,
+          retryLastPrompt: vi.fn(),
+          streamingResponseLengthRef: { current: 0 },
+          isReceivingContent: false,
+        });
+        vi.spyOn(mockConfig, 'getLlmClient').mockReturnValue({
+          initialize: vi.fn().mockResolvedValue(undefined),
+          setTools: vi.fn().mockResolvedValue(undefined),
+          isInitialized: vi.fn().mockReturnValue(false),
+          requestShutdown,
+        } as unknown as LlmClient);
 
-      render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
+        render(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
 
-      const slashCommandActions = mockedUseSlashCommandProcessor.mock.calls.at(
-        -1,
-      )?.[12] as { quit: (messages: HistoryItem[]) => void };
-      const timerCount = vi.getTimerCount();
-      expect(() => slashCommandActions.quit([])).not.toThrow();
+        const slashCommandActions =
+          mockedUseSlashCommandProcessor.mock.calls.at(-1)?.[11] as {
+            quit: (messages: HistoryItem[]) => void;
+          };
+        try {
+          act(() => slashCommandActions.quit([]));
 
-      expect(cancelOngoingRequest).toHaveBeenCalledOnce();
-      expect(requestShutdown).toHaveBeenCalledOnce();
-      expect(vi.getTimerCount()).toBe(timerCount + 1);
-    });
+          expect(order).toEqual(['watchers', 'cancel', 'shutdown']);
+          expect(cancelOngoingRequest).toHaveBeenCalledOnce();
+          expect(requestShutdown).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(99);
+          expect(vi.mocked(runExitCleanup)).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(order).toEqual([
+            'watchers',
+            'cancel',
+            'shutdown',
+            'cleanup',
+            'exit',
+          ]);
+          expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+        } finally {
+          exit.mockRestore();
+          prepareFileWatchersForProcessExitMock.mockReset();
+          vi.mocked(runExitCleanup).mockReset();
+        }
+      },
+    );
 
     it('shows recording failures as warnings and unsubscribes on unmount', async () => {
       const addItem = vi.fn();
@@ -2002,6 +2085,9 @@ describe('AppContainer State Management', () => {
       const submitQuery = vi.fn();
       const addMessage = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand,
         slashCommands,
         pendingHistoryItems: [],
@@ -2061,32 +2147,6 @@ describe('AppContainer State Management', () => {
           ['same warning', 'late memory warning'],
         ),
       ).toEqual(['early warning', 'same warning', 'late memory warning']);
-    });
-
-    it('provides UIStateContext with state management', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
-    });
-
-    it('provides UIActionsContext with action handlers', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
     });
 
     it('refreshStatic clears the terminal before remounting history', () => {
@@ -2539,6 +2599,9 @@ describe('AppContainer State Management', () => {
         ) => {
           slashRefreshStatic = refreshStatic;
           return {
+            isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+            isCommandCommitting: mockIsCommandCommitting,
+            cancelSlashCommand: mockCancelSlashCommand,
             handleSlashCommand: vi.fn(),
             slashCommands: [],
             pendingHistoryItems: [],
@@ -2579,19 +2642,6 @@ describe('AppContainer State Management', () => {
       expect(mockStdout.write).not.toHaveBeenCalledWith(
         ansiEscapes.clearTerminal,
       );
-    });
-
-    it('provides ConfigContext with config object', () => {
-      expect(() => {
-        render(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
-      }).not.toThrow();
     });
 
     it('keeps input active while compression is processing', () => {
@@ -4924,6 +4974,9 @@ describe('AppContainer State Management', () => {
         const mockQueueMessage = vi.fn();
 
         mockedUseSlashCommandProcessor.mockReturnValue({
+          isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+          isCommandCommitting: mockIsCommandCommitting,
+          cancelSlashCommand: mockCancelSlashCommand,
           handleSlashCommand: mockHandleSlashCommand,
           slashCommands: [],
           pendingHistoryItems: [],
@@ -4964,6 +5017,9 @@ describe('AppContainer State Management', () => {
         const mockHandleSlashCommand = vi.fn();
         const mockQueueMessage = vi.fn();
         mockedUseSlashCommandProcessor.mockReturnValue({
+          isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+          isCommandCommitting: mockIsCommandCommitting,
+          cancelSlashCommand: mockCancelSlashCommand,
           handleSlashCommand: mockHandleSlashCommand,
           slashCommands: [],
           pendingHistoryItems: [],
@@ -5146,6 +5202,101 @@ describe('AppContainer State Management', () => {
       },
     );
 
+    it('keeps interrupt keys from cancelling or arming quit during a command commit', () => {
+      const cancelOngoingRequest = vi.fn();
+      const handleSlashCommand = vi.fn();
+      mockIsCommandCancellationBlocked.mockReturnValue(true);
+      mockIsCommandCommitting.mockReturnValue(true);
+      mockedUseLlmStream.mockReturnValue({
+        ...mockedUseLlmStream(),
+        streamingState: StreamingState.Responding,
+        cancelOngoingRequest,
+      });
+      mockedUseSlashCommandProcessor.mockReturnValue({
+        ...mockedUseSlashCommandProcessor(),
+        handleSlashCommand,
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+
+      const ctrlC = { ...escKey, name: 'c', ctrl: true, sequence: '\u0003' };
+      const ctrlD = { ...escKey, name: 'd', ctrl: true, sequence: '\u0004' };
+      for (const key of [escKey, ctrlC, ctrlC, ctrlD, ctrlD]) {
+        act(() => getGlobalKeypress()!(key));
+      }
+      expect(cancelOngoingRequest).not.toHaveBeenCalled();
+      expect(handleSlashCommand).not.toHaveBeenCalled();
+
+      mockIsCommandCancellationBlocked.mockReturnValue(false);
+      mockIsCommandCommitting.mockReturnValue(false);
+      act(() => getGlobalKeypress()!(ctrlC));
+      expect(cancelOngoingRequest).toHaveBeenCalledOnce();
+      expect(handleSlashCommand).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['c', '\u0003'],
+      ['d', '\u0004'],
+    ])(
+      'allows double Ctrl+%s to quit a non-cancellable action outside a commit',
+      (name, sequence) => {
+        const handleSlashCommand = vi.fn();
+        mockIsCommandCancellationBlocked.mockReturnValue(true);
+        mockedUseLlmStream.mockReturnValue({
+          ...mockedUseLlmStream(),
+          streamingState: StreamingState.Responding,
+        });
+        mockedUseSlashCommandProcessor.mockReturnValue({
+          ...mockedUseSlashCommandProcessor(),
+          handleSlashCommand,
+        });
+        render(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
+
+        const key = { ...escKey, name, ctrl: true, sequence };
+        act(() => getGlobalKeypress()!(key));
+        expect(handleSlashCommand).not.toHaveBeenCalled();
+        act(() => getGlobalKeypress()!(key));
+        expect(handleSlashCommand).toHaveBeenCalledExactlyOnceWith('/quit');
+      },
+    );
+
+    it('keeps the MCP shortcut from replacing a slash command awaiting consent', () => {
+      const handleSlashCommand = vi.fn();
+      mockConfig.getMcpServers = vi.fn(() => ({
+        fixture: { command: 'fixture' },
+      }));
+      mockedUseSlashCommandProcessor.mockReturnValue({
+        ...mockedUseSlashCommandProcessor(),
+        handleSlashCommand,
+        confirmationRequest: { prompt: 'Move?', onConfirm: vi.fn() },
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+
+      const ctrlT = { ...escKey, name: 't', ctrl: true, sequence: '\u0014' };
+      act(() => getGlobalKeypress()!(ctrlT));
+      expect(handleSlashCommand).not.toHaveBeenCalled();
+    });
+
     it('cancels the ongoing request on a single Esc with an empty buffer and queued follow-ups', async () => {
       // Positive counterpart to the vim-INSERT guard above: while the agent
       // is Responding and the buffer is empty, one Esc must reach the
@@ -5176,7 +5327,11 @@ describe('AppContainer State Management', () => {
         clearQueue: vi.fn(),
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
         removeGoalTurns: vi.fn().mockReturnValue([]),
       });
@@ -5296,7 +5451,11 @@ describe('AppContainer State Management', () => {
         clearQueue: mockClearQueue,
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -6761,7 +6920,11 @@ describe('AppContainer State Management', () => {
         popAllMessages: vi
           .fn()
           .mockReturnValue({ modelText: 'queued follow-up' }),
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -7595,6 +7758,87 @@ describe('AppContainer State Management', () => {
   describe('Terminal Height Calculation', () => {
     const mockedMeasureElement = measureElement as Mock;
     const mockedUseTerminalSize = useTerminalSize as Mock;
+    beforeEach(() => {
+      vi.spyOn(mockConfig, 'getLlmClient').mockReturnValue(undefined!);
+    });
+
+    it('R3-2 resizes the live text buffer when the input prefix changes', async () => {
+      vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
+      mockedUseTerminalSize.mockReturnValue({ columns: 100, rows: 30 });
+      let view: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
+      });
+      expect(mockedUseTextBuffer.mock.calls.at(-1)?.[0].viewport.width).toBe(
+        94,
+      );
+      await act(async () => capturedUIActions.setInputPrefixWidth?.(6));
+      expect(mockedUseTextBuffer.mock.calls.at(-1)?.[0].viewport.width).toBe(
+        90,
+      );
+      mockedUseTerminalSize.mockReturnValue({ columns: 120, rows: 30 });
+      await act(async () => {
+        view!.rerender(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
+      });
+      expect(mockedUseTextBuffer.mock.calls.at(-1)?.[0].viewport.width).toBe(
+        110,
+      );
+      await act(async () => capturedUIActions.setInputPrefixWidth?.(2));
+      expect(mockedUseTextBuffer.mock.calls.at(-1)?.[0].viewport.width).toBe(
+        114,
+      );
+      view!.unmount();
+    });
+
+    it('updates transcript height when controls geometry changes without input changes', async () => {
+      vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
+      mockedUseTerminalSize.mockReturnValue({ columns: 100, rows: 50 });
+      mockedMeasureElement.mockReturnValue({ width: 100, height: 5 });
+      let view: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <AppContainer
+            config={mockConfig}
+            settings={mockSettings}
+            version="1.0.0"
+            initializationResult={mockInitResult}
+          />,
+        );
+      });
+      expect(view!.frames.join('\n')).not.toMatch(/Error|Cannot|undefined/);
+      await vi.waitFor(() => {
+        expect(boxLayoutListeners.size).toBeGreaterThan(0);
+      });
+      const previousHeight = capturedUIState.availableTerminalHeight!;
+      const previousBuffer = capturedUIState.buffer;
+
+      mockedMeasureElement.mockReturnValue({ width: 100, height: 6 });
+      await act(async () => {
+        boxLayoutListeners.forEach((listener) => listener());
+      });
+
+      expect(capturedUIState.buffer).toBe(previousBuffer);
+      await vi.waitFor(() => {
+        expect(capturedUIState.availableTerminalHeight).toBe(
+          previousHeight - 1,
+        );
+      });
+    });
+
     const makeTodoHistory = (
       status: 'pending' | 'in_progress' | 'completed',
     ): HistoryItem[] => [
@@ -7670,22 +7914,15 @@ describe('AppContainer State Management', () => {
       expect(lastCall[2]).toBe(1);
     });
 
-    it('reports the Mod band input and measures the controls again for a new tree', () => {
+    it('reports the Mod band input to its render owner', () => {
       mockedUseTerminalSize.mockReturnValue({ columns: 100, rows: 30 });
       mockedMeasureElement.mockReturnValue({ width: 100, height: 5 });
-      let band: interactiveMods.ModBand | undefined;
-      let notify = () => {};
       const setRenderInput = vi.fn();
       const modSession = {
         initialize: vi.fn().mockResolvedValue(undefined),
         subscribe: () => () => {},
         setPresentation: vi.fn(),
         setRenderInput,
-        subscribeBand: (listener: () => void) => {
-          notify = listener;
-          return () => {};
-        },
-        getBand: () => band,
       } as unknown as interactiveMods.InteractiveModSession;
       const getModSession = interactiveMods.getInteractiveModSession;
       const owner = vi
@@ -7716,18 +7953,6 @@ describe('AppContainer State Management', () => {
             view: {},
           },
         });
-        const measured = mockedMeasureElement.mock.calls.length;
-        act(() => {
-          band = {
-            tree: { type: 'Text', children: ['☀'] },
-            owner: 'token-weather',
-            revision: 1,
-          };
-          notify();
-        });
-        expect(mockedMeasureElement.mock.calls.length).toBeGreaterThan(
-          measured,
-        );
       } finally {
         owner.mockRestore();
         mockedMeasureElement.mockReset();
@@ -7838,6 +8063,7 @@ describe('AppContainer State Management', () => {
         expect.arrayContaining([
           expect.objectContaining({ display: { kind: 'collapse-summary' } }),
         ]),
+        mockConfig.getSessionId(),
       );
       expect(historyManager.history.at(-1)).toMatchObject({
         type: 'info',
@@ -8236,12 +8462,14 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('does not remeasure footer height for sticky todo status-only updates', async () => {
+    it('retains transcript height for sticky todo status-only updates with unchanged controls geometry', async () => {
       // Scoped stub: makeFakeConfig().initialize() rejects on React's
       // double-mount, which leaks async renders and destabilizes the
       // footer-measurement timing this test depends on. Kept per-test so
       // unrelated tests in this block still exercise the real init gate.
       vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
+      // Keep randomized feedback out of this layout fixture's stub stats.
+      vi.spyOn(mockConfig, 'getUsageStatisticsEnabled').mockReturnValue(false);
 
       const historyManager = {
         history: makeTodoHistory('pending'),
@@ -8255,55 +8483,50 @@ describe('AppContainer State Management', () => {
       mockedUseTerminalSize.mockReturnValue({ columns: 80, rows: 24 });
       mockedMeasureElement.mockReturnValue({ width: 80, height: 4 });
 
-      let view: ReturnType<typeof render>;
-      await act(async () => {
-        view = render(
+      let refresh!: () => void;
+      function Harness() {
+        const [, update] = useReducer((value: number) => value + 1, 0);
+        refresh = update;
+        return (
           <AppContainer
             config={mockConfig}
             settings={mockSettings}
             version="1.0.0"
             initializationResult={mockInitResult}
-          />,
+          />
         );
+      }
+      let view: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<Harness />);
       });
 
       // Let any pending state updates from useLayoutEffect settle.
       await act(async () => {
-        view!.rerender(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
+        refresh();
       });
 
       const heightAfterSettle = capturedUIState.availableTerminalHeight;
 
-      // Switch the mock to a different height so any re-measurement triggered
-      // by the status-only rerender below would change controlsHeight (and
-      // therefore availableTerminalHeight). Without this, the production
-      // same-value short-circuit on setControlsHeight makes the equality
-      // assertion pass even when the optimization regresses.
-      mockedMeasureElement.mockReturnValue({ width: 80, height: 10 });
-
       historyManager.history = makeTodoHistory('in_progress');
       await act(async () => {
-        view!.rerender(
-          <AppContainer
-            config={mockConfig}
-            settings={mockSettings}
-            version="1.0.0"
-            initializationResult={mockInitResult}
-          />,
-        );
+        refresh();
       });
 
-      // The sticky todo status change (pending → in_progress) must not alter
-      // the computed terminal height. Combined with the mock-height swap
-      // above, this fails iff the footer was re-measured.
       expect(capturedUIState.availableTerminalHeight).toBe(heightAfterSettle);
+      await vi.waitFor(() =>
+        expect(boxLayoutListeners.size).toBeGreaterThan(0),
+      );
+      mockedMeasureElement.mockReturnValue({ width: 80, height: 10 });
+      await act(async () =>
+        boxLayoutListeners.forEach((listener) => listener()),
+      );
+      await vi.waitFor(() =>
+        expect(capturedUIState.availableTerminalHeight).toBe(
+          heightAfterSettle! - 6,
+        ),
+      );
+      view!.unmount();
     });
   });
 
@@ -8353,6 +8576,9 @@ describe('AppContainer State Management', () => {
 
       const mockHandleSlashCommand = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: mockHandleSlashCommand,
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8381,6 +8607,9 @@ describe('AppContainer State Management', () => {
 
       const mockHandleSlashCommand = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: mockHandleSlashCommand,
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8401,6 +8630,65 @@ describe('AppContainer State Management', () => {
       expect(mockHandleSlashCommand).not.toHaveBeenCalledWith('/quit');
     });
 
+    it.each([
+      { name: 'c', sequence: '\x03', elapsed: 750, shouldQuit: true },
+      { name: 'd', sequence: '\x04', elapsed: 750, shouldQuit: true },
+      { name: 'c', sequence: '\x03', elapsed: 1001, shouldQuit: false },
+      { name: 'd', sequence: '\x04', elapsed: 1001, shouldQuit: false },
+    ])(
+      'uses the normal auth-dialog exit window for Ctrl+$name at $elapsed ms',
+      async ({ name, sequence, elapsed, shouldQuit }) => {
+        vi.useFakeTimers();
+        const auth = mockedUseAuthCommand();
+        mockedUseAuthCommand.mockReturnValue({
+          ...auth,
+          isAuthDialogOpen: true,
+          state: { ...auth.state, isAuthDialogOpen: true },
+        });
+        const handleSlashCommand = vi.fn();
+        mockedUseSlashCommandProcessor.mockReturnValue({
+          ...mockedUseSlashCommandProcessor(),
+          handleSlashCommand,
+        });
+        mockedUseTextBuffer.mockReturnValue({ text: '', setText: vi.fn() });
+        const key: Key = {
+          name,
+          sequence,
+          ctrl: true,
+          meta: false,
+          shift: false,
+          paste: false,
+        };
+
+        try {
+          await act(async () => {
+            render(
+              <AppContainer
+                config={mockConfig}
+                settings={mockSettings}
+                version="1.0.0"
+                initializationResult={mockInitResult}
+              />,
+            );
+          });
+          await act(async () => getGlobalKeypress()!(key));
+          expect(handleSlashCommand).not.toHaveBeenCalledWith('/quit');
+          await act(async () => {
+            vi.advanceTimersByTime(elapsed);
+          });
+          await act(async () => getGlobalKeypress()!(key));
+          expect(
+            handleSlashCommand.mock.calls.filter(
+              ([command]) => command === '/quit',
+            ),
+          ).toHaveLength(shouldQuit ? 1 : 0);
+        } finally {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('should require double Ctrl+C to exit when dialogs are open', () => {
       vi.useFakeTimers();
 
@@ -8413,6 +8701,9 @@ describe('AppContainer State Management', () => {
 
       const mockHandleSlashCommand = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: mockHandleSlashCommand,
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8453,6 +8744,9 @@ describe('AppContainer State Management', () => {
 
       const mockHandleSlashCommand = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: mockHandleSlashCommand,
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8476,6 +8770,9 @@ describe('AppContainer State Management', () => {
     it('cancels a btw request shown behind a browsed answer on Ctrl+C', () => {
       const cancelBtw = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: vi.fn(),
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8523,6 +8820,9 @@ describe('AppContainer State Management', () => {
 
       const mockHandleSlashCommand = vi.fn();
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: mockHandleSlashCommand,
         slashCommands: [],
         pendingHistoryItems: [],
@@ -8850,6 +9150,30 @@ describe('AppContainer State Management', () => {
         /setThoughtExpanded\(\s*\(prev\)\s*=>\s*!prev/,
       );
     });
+  });
+
+  it('provides tool batch toggling through the shared set helper', () => {
+    render(
+      <AppContainer
+        config={mockConfig}
+        settings={mockSettings}
+        version="1.0.0"
+        initializationResult={mockInitResult}
+      />,
+    );
+
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(
+      new Set(['tool-batch-1']),
+    );
+
+    act(() => {
+      capturedToolDetailsExpanded.toggleBatch('tool-batch-1');
+    });
+    expect(capturedToolDetailsExpanded.expandedBatchIds).toEqual(new Set());
   });
 
   describe('Model Dialog Integration', () => {
@@ -9758,7 +10082,7 @@ describe('AppContainer State Management', () => {
       renderRewindHarness();
       const actions = mockedUseSlashCommandProcessor.mock.calls.at(
         -1,
-      )?.[12] as Parameters<typeof useSlashCommandProcessor>[12];
+      )?.[11] as Parameters<typeof useSlashCommandProcessor>[11];
       act(() => actions.openRewindSelector('slash-command'));
       expect(capturedUIState.isRewindSelectorOpen).toBe(true);
     });
@@ -9799,7 +10123,7 @@ describe('AppContainer State Management', () => {
       renderRewindHarness();
       const actions = mockedUseSlashCommandProcessor.mock.calls.at(
         -1,
-      )?.[12] as Parameters<typeof useSlashCommandProcessor>[12];
+      )?.[11] as Parameters<typeof useSlashCommandProcessor>[11];
       act(() => actions.openRewindSelector('slash-command'));
       expect(capturedUIState.isRewindSelectorOpen).toBe(false);
     });
@@ -9823,7 +10147,7 @@ describe('AppContainer State Management', () => {
         );
         const actions = mockedUseSlashCommandProcessor.mock.calls.at(
           -1,
-        )?.[12] as Parameters<typeof useSlashCommandProcessor>[12];
+        )?.[11] as Parameters<typeof useSlashCommandProcessor>[11];
         act(() => actions.openRewindSelector('slash-command'));
         expect(capturedUIState.isRewindSelectorOpen).toBe(false);
         if (blockedBy === 'ide')
@@ -10304,8 +10628,10 @@ describe('AppContainer State Management', () => {
 
       // Seed 4, not the record count 3: the next pre-increment mint is
       // then `${sessionId}########4`, above every id the transcript wears.
+      // The visible Prompts statistic seeds from the user-turn count (3), not
+      // the mint seed (S1).
       await vi.waitFor(() => {
-        expect(seedPromptCount).toHaveBeenCalledWith(4);
+        expect(seedPromptCount).toHaveBeenCalledWith(4, 3);
       });
     });
 
@@ -10326,6 +10652,9 @@ describe('AppContainer State Management', () => {
 
     it('consumes the latch on a model-invocable slash command (skills)', () => {
       mockedUseSlashCommandProcessor.mockReturnValue({
+        isCommandCancellationBlocked: mockIsCommandCancellationBlocked,
+        isCommandCommitting: mockIsCommandCommitting,
+        cancelSlashCommand: mockCancelSlashCommand,
         handleSlashCommand: vi.fn(),
         slashCommands: [
           {
@@ -10676,7 +11005,7 @@ describe('AppContainer State Management', () => {
               ...mockSettings.merged.agents,
               crossSessionHeldExpiry: '1m',
             },
-            ui: { ...mockSettings.merged.ui, customWittyPhrases: [version] },
+            ui: { ...mockSettings.merged.ui, theme: version },
           },
         }) as unknown as LoadedSettings;
 

@@ -1,29 +1,64 @@
-# Tool result admission on session recovery
+# Tool results after user cancellation
 
 [简体中文](2026-11-03-tool-result-admission.zh-CN.md)
 
-## Contract
+## Scope and behavior
 
-A completed tool result remains available to the local transcript. A new session recording includes that result in model history only when its admission is recorded. This addresses [#15595](https://github.com/QwenLM/qwen-code/issues/15595), where resuming a session exposed output a `UserPromptSubmit` hook had withheld.
+In ordinary local Serve/ACP and Ink sessions, a user can cancel a turn
+after a tool finishes but before the client dispatches its result to the
+model. The completed result remains visible in the conversation record.
+Subsequent model requests in the same process or after reopening the session
+pair that tool call with a cancellation response. Results from normal
+completion and results already dispatched before cancellation stay in model
+history.
 
-## Recording and recovery
+[#15595](https://github.com/QwenLM/qwen-code/issues/15595) originally reported
+a tool result withheld by `UserPromptSubmit`. After
+[#18266](https://github.com/QwenLM/qwen-code/pull/18266), the hook runs for
+fresh user input and skips tool-result turns. Explicit user cancellation
+before dispatch is the remaining case reproduced on main.
 
-- Each outer completion written by the ordinary tool-result recorder is marked `requiresToolResultAdmission`. The completion is recorded before the next hook can run. A session can install a hook after the tool finishes.
-- A model send past the prompt hook appends a `tool_result_admission` system record referencing the completion UUIDs of the current round. The sender matches the submitted function responses and their companion parts. The receipt records permission for this input independently of whether the provider responds. A host that explicitly ends a tool batch in live history, such as a Goal checkpoint, makes the same decision at that boundary.
-- Recovery holds the tool parts in their original positions until the corresponding decision arrives. A missing or invalid receipt exposes no result bytes. A tool-only send cancelled before admission leaves history untouched and reports its error when the caller reads the stream. Senders identify the exact tool-owned parts before adding independent input; cancellation removes those parts, including companion text and images, by object identity. Separately supplied input retains the normal history-push and interrupted-prompt behavior even when its text equals a tool companion. Ordinary prompts and prepared-request replay retain their pre-change cancellation behavior. An explicit ACP block or cancellation after tools finish can close the calls with the same synthetic error as the live session. A process that dies before the decision leaves the calls for existing orphan repair. Separately queued user input keeps its position.
-- ACP prompt, cron and background-notification turns pass the completed batch parts into the shared model round. Blocked or cancelled tool-result rounds record the same withholding decision and remove tool-owned companion content while retaining separately queued user input. Each completed result keeps its first valid decision. If setup fails after admission, including during compression, live history retains that admitted result just as recovery does. A send-guard cut refreshes the retained snapshot, including provenance and independent input, before separately claimed manual-plan-exit notices are added. Previously withheld results retain their original reason. The initial Cron and Notification requests retain their existing hook policy.
-- A terminal path that keeps a completed batch without another model send follows the same admission contract. With no applicable prompt hook it confirms an allow receipt before keeping the results. With an unfinished applicable hook it records withholding and keeps only synthetic closures and independent input. This tightens cancelled, quota-switch and exhausted-capacity paths; cancellation does not itself grant permission. Legacy ACP result rounds retain their existing no-prompt-hook policy. Explicit Goal termination retains its existing permission policy. A prior valid decision cannot be reversed.
-- Admission awaits the recorder’s confirmed write before publishing model history, including normal sends and Goal termination. Writer unavailability, rejected records and write errors propagate instead of allowing the raw result; a topology change that prevents a valid current-round receipt is rejected. This is a confirmed-write/process-recovery guarantee, not a new power-loss or filesystem `fsync` guarantee.
-- When an ACP shared round already failed or was cancelled, a tool result settlement error is logged and the round keeps its original outcome. Unconfirmed tool output stays out of history. A legacy cron turn that is cancelled while preparing its next message settles the completed batch under the existing legacy hook policy.
-- Late results may replace an orphan-repair placeholder only when the first response for that call is still that placeholder and the call’s consecutive user-history segment has not been followed by another model turn. A result beyond that boundary is dropped before recording or emitting it; the existing recovery format cannot express an update to that earlier slot. The chat reserves that history slot before recording the result, confirms admission, and then replaces it. Ink reuses the shared batch’s finalized result and deferred recording callback inside that reservation, preserving its attachments and recording it once before admission. Sends wait for this operation; competing synchronous history mutations fail before changing history. A rejected replacement writes no completion or receipt. A failed write releases the reservation and retains the placeholder. Switching sessions during confirmation does not redirect the record or replacement to the new chat. Within the permitted user-history segment, existing recovery hoists the function response but does not move its companion parts with it. If independent user input intervenes, live and recovered requests can therefore order those companions differently. This change preserves admission, tool pairing and content; it does not promise byte-identical late-result requests.
-- Restore re-execution writes an intentionally unmarked completion and inserts the same response directly into live history under its existing restore authorization. That writer is outside the new ordinary-result admission gate.
-- The full and indexed history readers use the same projection. Internal Code Mode results remain outside model history. A compression checkpoint already contains model history and supersedes earlier decisions.
-- Ink retains the shared loop’s stream-idle waiting, ordered batch drain and send-time capacity checks. Shared tool-requested termination outside Goal confirms admission before retaining results, following ACP’s explicit termination policy even with a prompt hook. Quota-switch and capacity stops continue to withhold when an applicable hook has not run. Terminal retention does not drain separately queued input.
-- A sent ACP message releases its tool-part ownership before a later independent steering message is prepared. OpenTUI settles mixed successful/cancelled batches even when cancellation arrives before steering or during context refresh. Its terminal history publication checks the captured session and turn both before and after receipt acknowledgement. If model setup fails after confirmed admission, retained history keeps the tool-output provenance used for later dispatch accounting.
-- Declining every tool stops queued Mod prompts. If the receipt write fails, Ink still finishes cancellation cleanup, including pausing the associated Goal and releasing its turn permit. The write failure propagates and history publication still requires confirmation. A retried date reminder and independent input remain outside the tool-owned packet.
+## Cancellation and recovery
 
-## Compatibility and verification
+- Serve/ACP binds the direct Stop notification and the daemon's acknowledged
+  cancellation request to the active prompt they target. The tool executor's
+  permission cancellation and interruptions from other sources keep their
+  existing handling. Ink binds explicit cancellation to its continuation
+  controller and excludes quiet Mod aborts.
+- For an unsent continuation, the recorder appends a
+  `tool_results_withheld` entry keyed by tool-call IDs. The original tool
+  completion stays available for display. Live history uses a cancellation
+  response for each affected call. The full and selective transcript readers
+  apply the same replacement when they rebuild model history. A reused ID in
+  a newer call cannot mask an older round's delivered result.
+- Ink also observes the existing dispatch callback for a continuation that
+  has entered the model sender. Dispatch is the client's handoff to the
+  provider transport. The callback gives no assurance of provider receipt or
+  acknowledgement. Release of a completed tool batch alone does not establish
+  that the result was dispatched.
 
-Pre-change completions lack admission evidence. They keep their prior recovery behavior, including for output withheld in old sessions. Starting with the new writer, a crash between completion and admission can leave the full output available only in the transcript.
+## Compatibility and limits
 
-Use a local recording model to inspect the first and resumed requests. Block, allow, cancel a pending hook, and kill the process after completion is on disk. Check each call ID, the whole request body, and the relative position of additional user input. The legacy ACP loop also provides a control: it permits ordinary tool results without running the prompt hook on that round.
+Historical records without an applicable cancellation entry keep their
+existing interpretation. The cancellation entry uses the regular transcript
+writer. If the process stops before the entry reaches disk, or the write
+fails, a later restore may still read the original result. This version
+does not introduce crash-atomic recording or a new filesystem durability
+guarantee.
+
+The verified scope is ordinary local Serve/ACP and Ink. OpenTUI,
+Hosted/Managed sessions, and Goal-specific cancellation remain outside this
+change.
+
+## Verification
+
+Use a loopback model and a temporary workspace. In one tool batch, read a
+file with a fixed marker and hold a second tool until the test releases it.
+After the read completes, cancel the turn before the second tool finishes.
+The next model request, both in the existing process and after reload,
+should contain no copy of the marker. The original read remains visible,
+and the affected calls stay paired. Complete the same batch normally, or
+cancel only after the endpoint receives the result, and check that the
+next request contains the marker once. A separate post-dispatch process
+interruption checks retention in the restarted session and isolation from
+a new session.

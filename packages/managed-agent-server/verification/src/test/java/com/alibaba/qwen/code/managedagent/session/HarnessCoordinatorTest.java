@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -15,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessGenerationFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessProtocolFailure;
@@ -29,14 +31,17 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.host.MacOsIdentityProbeTimeoutException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,12 +49,13 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,7 +70,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -134,88 +139,6 @@ class HarnessCoordinatorTest {
                 Clock.systemUTC(), properties).close();
     }
 
-    @Test
-    void sessionCreateWarmWarmsTheSessionWithoutAPublicEvent() {
-        AgentStateStore store = mock(AgentStateStore.class);
-        HarnessConnector harness = mock(HarnessConnector.class);
-        RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
-        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(runtimeWarmer.isEnabled()).thenReturn(true);
-        when(runtimeWarmer.warm("session"))
-                .thenReturn(CompletableFuture.completedFuture(null));
-        ExecutorService executor = directExecutor();
-        HarnessCoordinator coordinator = sessionCreateWarmCoordinator(store,
-                harness, runtimeWarmer, executor, true);
-        try {
-            coordinator.warmSession("tenant", "session");
-        } finally {
-            coordinator.close();
-        }
-        verify(executor).execute(any(Runnable.class));
-        verify(runtimeWarmer).warm("session");
-        verify(store, times(2)).findSessionWorktree("tenant", "session");
-        verifyNoMoreInteractions(store);
-    }
-
-    @ParameterizedTest(name = "setting = {0}, warmer = {1}, files = {2}")
-    @CsvSource({"false, true, true", "true, false, true", "true, true, false"})
-    void sessionCreateWarmIsSkippedUnlessEveryGateIsOpen(boolean setting,
-            boolean warmerEnabled, boolean filesAvailable) {
-        AgentStateStore store = mock(AgentStateStore.class);
-        HarnessConnector harness = mock(HarnessConnector.class);
-        RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
-        when(harness.isWorkspaceFilesAvailable()).thenReturn(filesAvailable);
-        when(runtimeWarmer.isEnabled()).thenReturn(warmerEnabled);
-        HarnessCoordinator coordinator = sessionCreateWarmCoordinator(store,
-                harness, runtimeWarmer, directExecutor(), setting);
-        try {
-            coordinator.warmSession("tenant", "session");
-        } finally {
-            coordinator.close();
-        }
-        verify(runtimeWarmer, never()).warm(anyString());
-        verifyNoInteractions(store);
-    }
-
-    @ParameterizedTest(name = "thrown = {0}")
-    @ValueSource(booleans = {true, false})
-    void aFailedSessionCreateWarmIsLoggedWithoutAPublicEvent(boolean thrown) {
-        AgentStateStore store = mock(AgentStateStore.class);
-        HarnessConnector harness = mock(HarnessConnector.class);
-        RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
-        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(runtimeWarmer.isEnabled()).thenReturn(true);
-        IllegalStateException failure = new IllegalStateException("down");
-        if (thrown) {
-            when(runtimeWarmer.warm("session")).thenThrow(failure);
-        } else {
-            when(runtimeWarmer.warm("session"))
-                    .thenReturn(CompletableFuture.failedFuture(failure));
-        }
-        ch.qos.logback.classic.Logger coordinatorLog =
-                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(HarnessCoordinator.class);
-        ListAppender<ILoggingEvent> logged = new ListAppender<>();
-        logged.start();
-        coordinatorLog.addAppender(logged);
-        HarnessCoordinator coordinator = sessionCreateWarmCoordinator(store,
-                harness, runtimeWarmer, directExecutor(), true);
-        try {
-            coordinator.warmSession("tenant", "session");
-        } finally {
-            coordinator.close();
-            coordinatorLog.detachAppender(logged);
-            logged.stop();
-        }
-        assertThat(logged.list).anySatisfy(event -> {
-            assertThat(event.getLevel()).isEqualTo(Level.WARN);
-            assertThat(event.getFormattedMessage())
-                    .contains("create warm failed")
-                    .contains("session=session");
-        });
-        verify(store, times(2)).findSessionWorktree("tenant", "session");
-        verifyNoMoreInteractions(store);
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"preparing", "failed", "blocked", "removing", "removed"})
     void unreadyWorktreesNeverWarmOrSpendDispatchRetries(String state) {
@@ -230,9 +153,9 @@ class HarnessCoordinatorTest {
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                 .thenReturn(Optional.of(claimed));
         when(store.requireSession("tenant", "session")).thenReturn(boundSessionRecord());
-        HarnessCoordinator coordinator = sessionCreateWarmCoordinator(store, harness, runtime, directExecutor(), true);
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+                runtime, directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
         try {
-            coordinator.warmSession("tenant", "session");
             coordinator.dispatch("tenant", "session", "turn");
         } finally {
             coordinator.close();
@@ -256,7 +179,8 @@ class HarnessCoordinatorTest {
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                 .thenReturn(Optional.of(claimed));
         when(store.requireSession("tenant", "session")).thenReturn(boundSessionRecord());
-        HarnessCoordinator coordinator = sessionCreateWarmCoordinator(store, harness, runtime, directExecutor(), true);
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+                runtime, directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
         try {
             coordinator.dispatch("tenant", "session", "turn");
         } finally {
@@ -267,20 +191,51 @@ class HarnessCoordinatorTest {
         verify(harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
     }
 
+    @Test
+    void identityProbeTimeoutDoesNotFailTheEnvironment() {
+        AgentStateStore store = mock(AgentStateStore.class);
+        HarnessCoordinator coordinator = new HarnessCoordinator(store,
+                mock(HarnessConnector.class), new HarnessEventProjector(),
+                mock(RuntimeWarmer.class), directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        Throwable timeout = new CompletionException(
+                new MacOsIdentityProbeTimeoutException(
+                        "macOS native identity probe timed out"));
+        try {
+            coordinator.runtimeWarmResult(boundSessionRecord(),
+                    turn("tenant", "session", "turn",
+                            "11111111-1111-4111-8111-111111111111", null, 0),
+                    timeout);
+        } finally {
+            coordinator.close();
+        }
+        verify(store, never()).appendPublicEventIfAbsent(anyString(), anyString(),
+                anyString(), eq("environment.failed"), any(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void identityMismatchFailsTheEnvironment() {
+        AgentStateStore store = mock(AgentStateStore.class);
+        HarnessCoordinator coordinator = new HarnessCoordinator(store,
+                mock(HarnessConnector.class), new HarnessEventProjector(),
+                mock(RuntimeWarmer.class), directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        try {
+            coordinator.runtimeWarmResult(boundSessionRecord(),
+                    turn("tenant", "session", "turn",
+                            "11111111-1111-4111-8111-111111111111", null, 0),
+                    new IOException("macOS storage identity changed or is unavailable"));
+        } finally {
+            coordinator.close();
+        }
+        verify(store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
+                eq("environment.failed"), eq(Map.of("code", "runtime_warm_failed")),
+                eq(false), eq("runtime:failed:turn"));
+    }
+
     private static JdbcSessionWorktreeStore.Descriptor worktree(String state) {
         return new JdbcSessionWorktreeStore.Descriptor("worktree", "session", "workspace", state,
                 "qwen/session", "a".repeat(40), ".qwen-managed-worktrees/worktree", "operation", 1, null);
-    }
-
-    private static HarnessCoordinator sessionCreateWarmCoordinator(
-            AgentStateStore store, HarnessConnector harness,
-            RuntimeWarmer runtimeWarmer, ExecutorService executor,
-            boolean sessionCreateWarm) {
-        ManagedAgentProperties properties = new ManagedAgentProperties();
-        properties.getRuntimeBroker().setSessionCreateWarm(sessionCreateWarm);
-        return new HarnessCoordinator(store, harness,
-                new HarnessEventProjector(), runtimeWarmer, executor,
-                Clock.systemUTC(), properties);
     }
 
     @Test
@@ -647,31 +602,48 @@ class HarnessCoordinatorTest {
                 anyString(), anyString(), anyString(), anyString());
     }
 
+    // A pool wait spends no admission budget — 10 charged failures outlive
+    // both budgets (pre 5, post 10) — but it ages out at the churn cap
+    // (4 × the phase budget) like a generation wait: an ownership handoff
+    // that never resolves must not keep the Turn retrying forever.
     @ParameterizedTest
     @CsvSource({"503,harness_pool_unavailable", "409,harness_owner_still_live",
             "409,harness_placement_changed", "409,harness_placement_quiescing", "409,harness_placement_released"})
-    void poolCapacityAndOwnershipWaitsOutliveBothAdmissionBudgets(int status, String code) {
+    void poolCapacityAndOwnershipWaitsOutliveTheChargedBudgetsButAgeOut(int status, String code) {
         for (boolean submitted : List.of(false, true)) {
             var failure = new ManagedAgentException(status, code, "Waiting for a Harness owner");
-            AgentStateStore store = dispatchWithCreateOrLoadFailure(failure, submitted, 100, unboundSessionRecord());
+            AgentStateStore store = dispatchWithCreateOrLoadFailure(failure, submitted, 10, unboundSessionRecord());
             verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(true));
             verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
             verify(store, never()).markTurnFailureRecovery(anyString(), anyString(), anyString(), anyString(), anyString());
+            AgentStateStore aged = dispatchWithCreateOrLoadFailure(failure, submitted, 100, unboundSessionRecord());
+            verify(aged).failTurn(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq(submitted ? "hosted_harness_unavailable_after_admission" : "hosted_harness_unavailable"),
+                    anyString());
+            verify(aged, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
         }
     }
 
-    @Test
-    void hostedDrainCutoffOutlivesBothAdmissionBudgets() {
+    // The drain cutoff and a closing Session wait the same way: exempt
+    // below the churn cap, terminal with the phase's unavailable code at it.
+    @ParameterizedTest
+    @ValueSource(strings = {"hosted_harness_quiescing", "hosted_session_closing"})
+    void hostedDrainCutoffOutlivesTheChargedBudgetsButAgesOut(String code) {
         for (boolean submitted : List.of(false, true)) {
             var failure = mock(HarnessHttpFailure.class);
             when(failure.getStatusCode()).thenReturn(409);
-            when(failure.getErrorCode()).thenReturn("hosted_harness_quiescing");
-            AgentStateStore store = dispatchWithCreateOrLoadFailure(failure, submitted, 100, unboundSessionRecord());
+            when(failure.getErrorCode()).thenReturn(code);
+            AgentStateStore store = dispatchWithCreateOrLoadFailure(failure, submitted, 10, unboundSessionRecord());
             verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(true));
             verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
             verify(store, never()).markTurnFailureRecovery(anyString(), anyString(), anyString(), anyString(), anyString());
+            AgentStateStore aged = dispatchWithCreateOrLoadFailure(failure, submitted, 100, unboundSessionRecord());
+            verify(aged).failTurn(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq(submitted ? "hosted_harness_unavailable_after_admission" : "hosted_harness_unavailable"),
+                    anyString());
+            verify(aged, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
         }
     }
 
@@ -684,6 +656,132 @@ class HarnessCoordinatorTest {
         verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("hosted_harness_unavailable"), anyString());
         verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    // Pull-only mode bounds a Turn's claim wait (120 s by default) from the
+    // later of its acceptance and the Session's current demand.
+    @ParameterizedTest
+    @CsvSource({
+            // Accepted and waiting past the deadline.
+            "130,125,false,true",
+            // Queued behind earlier work: the wait starts at the demand.
+            "130,10,false,false",
+            // An earlier failed Turn's demand does not shorten this Turn's wait.
+            "10,500,false,false",
+            // A submitted Turn is no longer waiting for a claim.
+            "130,125,true,false"})
+    void pullOnlyClaimWaitFailsATurnAtItsDeadline(long acceptedSecondsAgo,
+            long demandSecondsAgo, boolean submitted, boolean fails) {
+        long accepted = System.currentTimeMillis() - acceptedSecondsAgo * 1000;
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(demandSecondsAgo * 1000),
+                acceptedTurn(accepted, submitted, 1), unboundSessionRecord());
+        if (fails) {
+            verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), eq("hosted_harness_capacity_unavailable"),
+                    eq("No Hosted Harness claimed the Session in time."));
+            verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                    anyString(), anyString(), anyLong(), anyBoolean());
+        } else {
+            verify(store).scheduleTurnRetry(eq("tenant"), eq("session"),
+                    eq("turn"), anyString(), anyLong(), eq(true));
+            verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                    anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void pullOnlyClaimWaitRetriesNoLaterThanItsDeadline() {
+        long before = System.currentTimeMillis();
+        // Six retries in, the backoff has reached its one-minute cap, but
+        // one second is left of the wait.
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(119_000),
+                acceptedTurn(before - 119_000, false, 6), unboundSessionRecord());
+        var retryDelay = ArgumentCaptor.forClass(Long.class);
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), retryDelay.capture(), eq(true));
+        assertThat(retryDelay.getValue()).isBetween(
+                before + 1_000 - System.currentTimeMillis(), 1_000L);
+    }
+
+    // P5.4: on the dispatcher's virtual thread, a Turn not yet submitted
+    // waits for its claim in one drive, pass after pass, until the deadline.
+    @Test
+    void pullOnlyClaimWaitStaysInOneDriveUntilItsDeadline()
+            throws InterruptedException {
+        TurnRecord claimed = acceptedTurn(System.currentTimeMillis() - 130_000,
+                false, 1, "RUNNING");
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(60_000))
+                .thenThrow(new HarnessClaimWait(130_000));
+        AgentStateStore store = dispatchOnVirtualThread(harness, claimed, claimed);
+        verify(harness, times(2)).createOrLoad("tenant", "session", false);
+        verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("hosted_harness_capacity_unavailable"),
+                eq("No Hosted Harness claimed the Session in time."));
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    @Test
+    void pullOnlyClaimWaitEndsItsDriveWhenTheTurnChangesState()
+            throws InterruptedException {
+        long accepted = System.currentTimeMillis();
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(new HarnessClaimWait(0));
+        AgentStateStore store = dispatchOnVirtualThread(harness,
+                acceptedTurn(accepted, false, 1, "RUNNING"),
+                acceptedTurn(accepted, false, 1, "CANCELLING"));
+        verify(harness).createOrLoad("tenant", "session", false);
+        verify(store).releaseTurnLease(eq("tenant"), eq("session"),
+                eq("turn"), anyString());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    private static AgentStateStore dispatchOnVirtualThread(
+            HarnessConnector harness, TurnRecord claimed, TurnRecord reread)
+            throws InterruptedException {
+        AgentStateStore store = mock(AgentStateStore.class);
+        when(store.markTurnFailureRecovery(anyString(), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(true);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.findTurn("tenant", "session", "turn"))
+                .thenReturn(Optional.of(reread));
+        when(store.requireSession("tenant", "session"))
+                .thenReturn(unboundSessionRecord());
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
+                new HarnessEventProjector(), mock(RuntimeWarmer.class),
+                directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        try {
+            Thread.ofVirtual().start(() -> coordinator.dispatch("tenant",
+                    "session", "turn")).join();
+        } finally {
+            coordinator.close();
+        }
+        return store;
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount) {
+        return acceptedTurn(createdAt, submitted, retryCount, "RUNNING");
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount, String status) {
+        return new TurnRecord("tenant", "session", "turn", "prompt",
+                List.of(Map.of("type", "text", "text", "recover")),
+                "sha256:" + "a".repeat(64), status, submitted, null, 0L,
+                "previous-owner", Long.MAX_VALUE, retryCount, 1, 0, null, null,
+                null, createdAt, createdAt, null, 1);
     }
 
     // A permanent transport failure meets the pre-admission budget even on
@@ -1506,6 +1604,8 @@ class HarnessCoordinatorTest {
         } finally {
             coordinator.close();
         }
+        verify(harness).pullHolderBoot("tenant", "session");
+        verify(harness).supportsEventIngest();
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
@@ -2642,6 +2742,87 @@ class HarnessCoordinatorTest {
         }
     }
 
+    // Pool waits age out like generation waits: a closing Session, a full
+    // cold-open slot or a drain cutoff that never resolves must not keep a
+    // Turn retrying forever — a caller can fill an instance's cold-open
+    // slots with its own suspended Sessions. The cap is 4 × the phase's
+    // budget (pre 5, post 10): the last run below it still retries exempt,
+    // and at it the Turn fails with its phase's unavailable code.
+    @ParameterizedTest(name = "{0} submitted={1} consecutive={2} terminal={3}")
+    @CsvSource({
+            "hosted_session_closing, false, 19, false",
+            "hosted_session_closing, false, 20, true",
+            "hosted_session_open_busy, false, 19, false",
+            "hosted_session_open_busy, false, 20, true",
+            "hosted_harness_quiescing, false, 20, true",
+            "hosted_session_closing, true, 39, false",
+            "hosted_session_closing, true, 40, true",
+            "hosted_session_open_busy, true, 40, true"})
+    void boundsPoolWaitsAtTheChurnCap(String code, boolean submitted,
+            int consecutiveFailures, boolean terminal) {
+        AgentStateStore store = mock(AgentStateStore.class);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
+        when(runtimeWarmer.isEnabled()).thenReturn(false);
+        TurnRecord claimed = new TurnRecord("tenant", "session", "turn",
+                "prompt", List.of(Map.of("type", "text", "text", "wait")),
+                "sha256:" + "a".repeat(64), "RUNNING", submitted, null, 0L,
+                "previous-owner", Long.MAX_VALUE, consecutiveFailures,
+                consecutiveFailures, consecutiveFailures, null, null, null,
+                1, 1, null, 1);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.findTurn("tenant", "session", "turn"))
+                .thenReturn(Optional.of(claimed));
+        when(store.requireSession("tenant", "session"))
+                .thenReturn(unboundSessionRecord());
+        HarnessHttpFailure wait = new HarnessHttpFailure("wait", null, 409,
+                "{\"code\":\"" + code + "\"}", Map.of("code", code));
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenThrow(wait);
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
+                new HarnessEventProjector(), runtimeWarmer,
+                directExecutor(), Clock.systemUTC(),
+                new ManagedAgentProperties());
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+        if (terminal) {
+            verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), eq(submitted
+                            ? "hosted_harness_unavailable_after_admission"
+                            : "hosted_harness_unavailable"), anyString());
+            verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                    anyString(), anyString(), anyLong(), anyBoolean());
+        } else {
+            verify(store).scheduleTurnRetry(eq("tenant"), eq("session"),
+                    eq("turn"), anyString(), anyLong(), eq(true));
+            verify(store, never()).failTurn(anyString(), anyString(),
+                    anyString(), anyString(), anyString(), anyString());
+        }
+    }
+
+    // A wedged teardown is a refusal, not a wait: the Turn fails at once
+    // under the code that names the operator recovery it needs, before
+    // and after admission alike, without spending a retry.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void teardownBlockedFailsImmediatelyWithItsOwnCode(boolean submitted) {
+        HarnessHttpFailure wedged = new HarnessHttpFailure("wedged", null, 409,
+                "{\"code\":\"hosted_session_teardown_blocked\"}",
+                Map.of("code", "hosted_session_teardown_blocked"));
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(wedged,
+                submitted, 0, unboundSessionRecord());
+        verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("hosted_session_teardown_blocked"),
+                anyString());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
     // Missing admission acknowledgement does not prove this prompt never ran.
     // Retain its cancellation entry rather than orphaning native input.
     @Test
@@ -3105,7 +3286,6 @@ class HarnessCoordinatorTest {
                 .thenReturn(new Attachment("boot-new", blocked, 4L, "epoch-new"));
         when(store.parkTurnForRuntimeRecovery(eq("tenant"), eq("session"),
                 eq("turn"), anyString(), anyString(), anyLong())).thenReturn(true);
-        long expectedRetryAfter = 1_000 + OperationReconciler.RECHECK.toMillis();
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
                 new HarnessEventProjector(), runtimeWarmer, directExecutor(),
                 Clock.fixed(Instant.ofEpochMilli(1_000), ZoneOffset.UTC),
@@ -3118,7 +3298,7 @@ class HarnessCoordinatorTest {
         // The Turn stays active on its own park code; it is never terminally
         // failed and never enters the budget-exempt retry lane.
         verify(store).parkTurnForRuntimeRecovery(eq("tenant"), eq("session"),
-                eq("turn"), anyString(), anyString(), eq(expectedRetryAfter));
+                eq("turn"), anyString(), anyString(), eq(OperationReconciler.RECHECK.toMillis()));
         verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
                 anyString(), anyString(), anyLong(), anyBoolean());
         verify(store, never()).failRecoveryBlockedTurn(anyString(), anyString(),
@@ -3139,8 +3319,8 @@ class HarnessCoordinatorTest {
         RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
         when(harness.isAvailable()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(store.findDispatchable(anyLong(), eq(50))).thenReturn(List.of());
-        when(store.findRuntimeRecoveryParked(anyLong(), eq(50)))
+        when(store.findDispatchable(eq(50))).thenReturn(List.of());
+        when(store.findRuntimeRecoveryParked(eq(50)))
                 .thenReturn(List.of(new DispatchTarget("tenant", "session", "turn")));
         TurnRecord claimed = turn("tenant", "session", "turn", "original-prompt",
                 "epoch-old", 4, "RUNNING", true, 0);
@@ -3186,8 +3366,8 @@ class HarnessCoordinatorTest {
         RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
         when(harness.isAvailable()).thenReturn(true);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(store.findDispatchable(anyLong(), eq(50))).thenReturn(List.of());
-        when(store.findRuntimeRecoveryParked(anyLong(), eq(50)))
+        when(store.findDispatchable(eq(50))).thenReturn(List.of());
+        when(store.findRuntimeRecoveryParked(eq(50)))
                 .thenReturn(List.of(new DispatchTarget("tenant", "session", "turn")));
         TurnRecord claimed = turn("tenant", "session", "turn", "original-prompt",
                 "epoch-old", 4, "RUNNING", true, 0);
@@ -3255,8 +3435,8 @@ class HarnessCoordinatorTest {
         HarnessConnector harness = mock(HarnessConnector.class);
         RuntimeWarmer runtimeWarmer = mock(RuntimeWarmer.class);
         when(harness.isAvailable()).thenReturn(true);
-        when(store.findDispatchable(anyLong(), eq(50))).thenReturn(List.of());
-        when(store.findRuntimeRecoveryParked(anyLong(), eq(50)))
+        when(store.findDispatchable(eq(50))).thenReturn(List.of());
+        when(store.findRuntimeRecoveryParked(eq(50)))
                 .thenReturn(List.of(new DispatchTarget("tenant", "session", "turn")));
         TurnRecord claimed = turn("tenant", "session", "turn", "prompt",
                 "epoch-old", 4, "CANCELLING", true, 0);
@@ -3471,29 +3651,37 @@ class HarnessCoordinatorTest {
                 .thenReturn(Optional.of(running));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenAnswer(invocation -> Optional.of(current.get()));
+        CountDownLatch streaming = new CountDownLatch(1);
+        CountDownLatch renewals = new CountDownLatch(3);
         when(store.renewTurn(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), any(Duration.class)))
-                .thenReturn(!"lease-lost".equals(mode));
+                .thenAnswer(invocation -> {
+                    streaming.await();
+                    renewals.countDown();
+                    return !"lease-lost".equals(mode);
+                });
         HarnessConnector harness = mock(HarnessConnector.class);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("boot"))).thenReturn(true);
         when(harness.recoverManagedRuntime("tenant", "session", false))
                 .thenReturn(new Attachment("boot"));
-        CountDownLatch streaming = new CountDownLatch(1);
-        CountDownLatch cancelled = new CountDownLatch(1);
         SourceStream stream = mock(SourceStream.class);
         when(stream.eventEpoch()).thenReturn("epoch");
         when(stream.next()).thenAnswer(invocation -> {
-            cancelled.await();
+            // Another API replica changes the Turn after streaming has started.
+            current.set(turn("tenant", "session", "turn", "prompt", "epoch", 1,
+                    "completed".equals(mode) ? "COMPLETED" : "CANCELLING"));
+            streaming.countDown();
+            // The direct executor runs cancellation inline on the single renewal
+            // thread, so renewal three proves the first two checks returned.
+            // Keep the stream open until then; ten seconds is only a hang guard.
+            assertTrue(renewals.await(10, TimeUnit.SECONDS));
             return new SourceEvent(2L, "turn_complete",
                     Map.of("stopReason", "cancelled"), "prompt", Map.of());
         }).thenReturn(null);
         when(harness.stream("tenant", "session", 1, "epoch"))
-                .thenAnswer(invocation -> {
-                    streaming.countDown();
-                    return stream;
-                });
+                .thenReturn(stream);
         AtomicBoolean loseDelivery = new AtomicBoolean("retry".equals(mode));
         doAnswer(invocation -> {
             if (loseDelivery.getAndSet(false)) {
@@ -3501,40 +3689,27 @@ class HarnessCoordinatorTest {
             }
             current.set(turn("tenant", "session", "turn", "prompt",
                     "epoch", 2, "CANCELLED"));
-            cancelled.countDown();
             return null;
         }).when(harness).cancelOriginalTurn("tenant", "session", "prompt");
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getDispatch().setLeaseRenewInterval(Duration.ofMillis(20));
-        ExecutorService executor = Executors.newCachedThreadPool();
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
                 new HarnessEventProjector(), mock(RuntimeWarmer.class),
-                executor, Clock.systemUTC(), properties);
+                directExecutor(), Clock.systemUTC(), properties);
         try {
             coordinator.dispatch("tenant", "session", "turn");
-            assertTrue(streaming.await(2, TimeUnit.SECONDS));
-            // Another API replica persists this state without calling the
-            // running owner's coordinator directly.
-            current.set(turn("tenant", "session", "turn", "prompt",
-                    "epoch", 1, "completed".equals(mode)
-                            ? "COMPLETED" : "CANCELLING"));
-            verify(store, timeout(2_000).atLeastOnce()).renewTurn(eq("tenant"),
-                    eq("session"), eq("turn"), anyString(),
-                    any(Duration.class));
+            assertThat(renewals.getCount()).isZero();
             if ("accepted".equals(mode) || "retry".equals(mode)) {
-                assertTrue(cancelled.await(2, TimeUnit.SECONDS));
-                verify(harness, timeout(2_000).times(
-                        "retry".equals(mode) ? 2 : 1))
+                verify(harness, times("retry".equals(mode) ? 2 : 1))
                         .cancelOriginalTurn("tenant", "session", "prompt");
             } else {
-                verify(harness, after(200).never()).cancelOriginalTurn(anyString(),
+                verify(harness, never()).cancelOriginalTurn(anyString(),
                         anyString(), anyString());
             }
             verify(harness, never()).cancel(anyString(), anyString());
         } finally {
-            cancelled.countDown();
+            streaming.countDown();
             coordinator.close();
-            executor.shutdownNow();
         }
     }
 
@@ -3601,6 +3776,44 @@ class HarnessCoordinatorTest {
                     .contains("will retry")
                     .contains("failure=HarnessStreamIdleFailure");
         });
+    }
+
+    @Test
+    void aCertifiedActionParkEndsTheDriveWithoutATransientRetry() {
+        AgentStateStore store = boundCancellingStore();
+        TurnRecord running = turn("tenant", "session", "turn", "prompt", "epoch", 1);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), any(Duration.class))).thenReturn(Optional.of(running));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(running));
+        when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq("boot"))).thenReturn(true);
+        when(store.parkTurnForAction(eq("tenant"), eq("session"), eq("turn"), anyString()))
+                .thenReturn(true);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot"));
+        SourceStream stream = mock(SourceStream.class);
+        when(stream.eventEpoch()).thenReturn("epoch");
+        when(stream.next()).thenReturn(null);
+        when(harness.stream("tenant", "session", 1, "epoch")).thenReturn(stream);
+        HarnessCoordinator coordinator = coordinator(store, harness);
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+
+        // The park presents the lease this drive claimed, never the stale row's owner.
+        ArgumentCaptor<String> owner = ArgumentCaptor.forClass(String.class);
+        verify(store).claimTurn(eq("tenant"), eq("session"), eq("turn"),
+                owner.capture(), any(Duration.class));
+        verify(store).parkTurnForAction("tenant", "session", "turn", owner.getValue());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                anyString(), anyString(), anyLong(), anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString());
+        verify(stream).close();
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -3971,6 +4184,291 @@ class HarnessCoordinatorTest {
                 anyString(), anyString(), anyString(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource({"submit,false", "continue,false", "submit,true", "continue,true"})
+    void vanishedAdmissionReentersRecoveryAndBindsTheNewWatermark(String path, boolean vanishesAgain) {
+        boolean continuing = "continue".equals(path);
+        var claimed = turn("tenant", "session", "turn", "prompt", continuing ? "epoch-old" : null, 0,
+                continuing, 0);
+        var current = new AtomicReference<>(claimed);
+        var sessionBoot = new AtomicReference<>("boot-old");
+        var sessionEpoch = new AtomicReference<>("epoch-old");
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var runtime = mock(RuntimeWarmer.class);
+        var recovered = mock(HarnessRuntimeRecovery.class);
+        when(recovered.isContinuationReady()).thenReturn(true);
+        when(recovered.getCheckpointId()).thenReturn("checkpoint-new");
+        when(recovered.getActivationId()).thenReturn("activation-new");
+        var oldRecovery = mock(HarnessRuntimeRecovery.class);
+        when(oldRecovery.isContinuationReady()).thenReturn(true);
+        when(oldRecovery.getCheckpointId()).thenReturn("checkpoint-old");
+        when(oldRecovery.getActivationId()).thenReturn("activation-old");
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.requireSession("tenant", "session")).thenAnswer(call -> new SessionRecord("tenant", "session",
+                "qwen-code", null, "ACTIVE", sessionBoot.get(), sessionEpoch.get(), 0, 0, 1, 1, null, 1));
+        when(store.findTurn("tenant", "session", "turn")).thenAnswer(call -> Optional.of(current.get()));
+        when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"), anyString(), anyString()))
+                .thenAnswer(call -> {
+                    String boot = call.getArgument(4);
+                    if (boot.equals(sessionBoot.get())) {
+                        return true;
+                    }
+                    if (current.get().submissionAttempted() || current.get().harnessEventEpoch() != null) {
+                        return false;
+                    }
+                    sessionBoot.set(boot);
+                    return true;
+                });
+        when(store.bindRecoveredHarness(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                anyString(), anyString())).thenAnswer(call -> {
+                    if (!current.get().submissionAttempted() || current.get().harnessEventEpoch() == null
+                            || !sessionBoot.get().equals(call.getArgument(4))) {
+                        return false;
+                    }
+                    sessionBoot.set(call.getArgument(5));
+                    return true;
+                });
+        when(store.withdrawSubmissionAttempted(eq("tenant"), eq("session"), eq("turn"), anyString()))
+                .thenAnswer(call -> {
+                    assertThat(current.get().harnessEventEpoch()).isNull();
+                    current.set(turn("tenant", "session", "turn", "prompt", null, 0, false, 0));
+                    return true;
+                });
+        doAnswer(call -> {
+            assertThat(current.get().harnessEventEpoch()).isNull();
+            current.set(turn("tenant", "session", "turn", "prompt", null, 0, true, 0));
+            return null;
+        }).when(store).markSubmissionAttempted(eq("tenant"), eq("session"), eq("turn"), anyString());
+        doAnswer(call -> {
+            TurnRecord row = current.get();
+            assertThat(row.submissionAttempted()).isTrue();
+            assertThat((String) call.getArgument(4)).isEqualTo(row.harnessEventEpoch());
+            assertThat((String) call.getArgument(5)).isEqualTo(sessionEpoch.get());
+            current.set(turn("tenant", "session", "turn", "prompt", call.getArgument(6), call.getArgument(7),
+                    row.status(), row.submissionAttempted(), row.retryCount()));
+            sessionEpoch.set(call.getArgument(6));
+            return null;
+        }).when(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                any(), any(), anyString(), anyLong());
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot-old", continuing ? oldRecovery : null, 0L, "epoch-old"),
+                        new Attachment("boot-new", recovered, 9L, "epoch-new"));
+        var lost = new HarnessAttachmentLostFailure(new HarnessHttpFailure("gone", null, 404,
+                "{\"code\":\"hosted_session_not_found\"}", Map.of("code", "hosted_session_not_found")));
+        var submits = new AtomicInteger();
+        when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString())).thenAnswer(call -> {
+            assertThat(current.get().submissionAttempted()).isTrue();
+            if (submits.getAndIncrement() == 0 || vanishesAgain) {
+                throw lost;
+            }
+            throw new HarnessHttpFailure("already admitted", null, 409,
+                    "{\"code\":\"hosted_prompt_recovery_required\"}", Map.of("code", "hosted_prompt_recovery_required"));
+        });
+        when(harness.continueManagedRuntime("tenant", "session", "prompt", "checkpoint-old", "activation-old"))
+                .thenThrow(lost);
+        when(harness.continueManagedRuntime("tenant", "session", "prompt", "checkpoint-new", "activation-new"))
+                .thenAnswer(call -> {
+                    if (vanishesAgain) {
+                        throw lost;
+                    }
+                    return new Admission(9, "epoch-new");
+                });
+        var stream = mock(SourceStream.class);
+        when(stream.eventEpoch()).thenReturn("epoch-new");
+        when(stream.next()).thenReturn(new SourceEvent(10L, "turn_complete", Map.of("stopReason", "end_turn"),
+                "prompt", Map.of())).thenReturn(null);
+        // F1: both arms consume from the continuation's admission — the
+        // epoch-less arm drives the continuation-ready park itself.
+        when(harness.stream("tenant", "session", 9L, "epoch-new")).thenReturn(stream);
+        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), runtime,
+                directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+        verify(harness, times(2)).recoverManagedRuntime("tenant", "session", false);
+        verify(harness, times(continuing ? 0 : 2)).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+        var order = inOrder(store, harness);
+        if (continuing) {
+            order.verify(store).bindRecoveredHarness(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("boot-old"), eq("boot-new"));
+            order.verify(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("epoch-old"), eq("epoch-old"), eq("epoch-new"), eq(0L));
+            order.verify(harness).continueManagedRuntime("tenant", "session", "prompt", "checkpoint-new", "activation-new");
+        } else {
+            // The recovery arm still never takes an epoch-less Turn; the
+            // coded-409 arm drives the continuation-ready park itself (F1).
+            verify(harness, times(vanishesAgain ? 0 : 1)).continueManagedRuntime(
+                    "tenant", "session", "prompt", "checkpoint-new", "activation-new");
+            verify(store, never()).bindRecoveredHarness(anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyString());
+        }
+        if (vanishesAgain) {
+            verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), anyLong(), eq(false));
+            verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
+        } else {
+            order.verify(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq(continuing ? "epoch-new" : null), eq(continuing ? "epoch-new" : "epoch-old"),
+                    eq("epoch-new"), eq(continuing ? 9L : 0L));
+            if (!continuing) {
+                order.verify(harness).continueManagedRuntime("tenant", "session", "prompt",
+                        "checkpoint-new", "activation-new");
+                order.verify(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                        eq("epoch-new"), eq("epoch-new"), eq("epoch-new"), eq(9L));
+            }
+            order.verify(harness).stream("tenant", "session", 9L, "epoch-new");
+        }
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    // #17521 F1: an epoch-less resubmission whose attach surfaces a
+    // continuation-ready park must drive the continue route — opening the
+    // stream alone never settles such a park. A park that is not
+    // continuation-ready keeps the stream semantics.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void epochlessResubmissionDrivesOnlyAContinuationReadyPark(boolean ready) {
+        var claimed = turn("tenant", "session", "turn", "prompt", null, 0, true, 0);
+        var current = new AtomicReference<>(claimed);
+        var sessionBoot = new AtomicReference<String>(null);
+        var sessionEpoch = new AtomicReference<String>(null);
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var runtime = mock(RuntimeWarmer.class);
+        when(runtime.isEnabled()).thenReturn(false);
+        var recovered = mock(HarnessRuntimeRecovery.class);
+        when(recovered.hasUnknownOutcome()).thenReturn(false);
+        when(recovered.isContinuationReady()).thenReturn(ready);
+        when(recovered.getCheckpointId()).thenReturn("checkpoint-new");
+        when(recovered.getActivationId()).thenReturn("activation-new");
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.requireSession("tenant", "session")).thenAnswer(call -> new SessionRecord("tenant", "session",
+                "qwen-code", null, "ACTIVE", sessionBoot.get(), sessionEpoch.get(), 0, 0, 1, 1, null, 1));
+        when(store.findTurn("tenant", "session", "turn")).thenAnswer(call -> Optional.of(current.get()));
+        when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"), anyString(), anyString()))
+                .thenAnswer(call -> {
+                    sessionBoot.set(call.getArgument(4));
+                    return true;
+                });
+        doAnswer(call -> {
+            current.set(turn("tenant", "session", "turn", "prompt", null, 0, true, 0));
+            return null;
+        }).when(store).markSubmissionAttempted(eq("tenant"), eq("session"), eq("turn"), anyString());
+        doAnswer(call -> {
+            TurnRecord row = current.get();
+            assertThat(row.submissionAttempted()).isTrue();
+            assertThat((String) call.getArgument(4)).isEqualTo(row.harnessEventEpoch());
+            assertThat((String) call.getArgument(5)).isEqualTo(sessionEpoch.get());
+            current.set(turn("tenant", "session", "turn", "prompt", call.getArgument(6), call.getArgument(7),
+                    row.status(), row.submissionAttempted(), row.retryCount()));
+            sessionEpoch.set(call.getArgument(6));
+            return null;
+        }).when(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                any(), any(), anyString(), anyLong());
+        when(harness.createOrLoad("tenant", "session", false))
+                .thenReturn(new Attachment("boot-new", recovered, 9L, "epoch-new"));
+        when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString()))
+                .thenThrow(new HarnessHttpFailure("already admitted", null, 409,
+                        "{\"code\":\"hosted_prompt_recovery_required\"}",
+                        Map.of("code", "hosted_prompt_recovery_required")));
+        when(harness.continueManagedRuntime("tenant", "session", "prompt", "checkpoint-new", "activation-new"))
+                .thenReturn(new Admission(9, "epoch-new"));
+        var stream = mock(SourceStream.class);
+        when(stream.eventEpoch()).thenReturn("epoch-new");
+        when(stream.next()).thenReturn(new SourceEvent(10L, "turn_complete", Map.of("stopReason", "end_turn"),
+                "prompt", Map.of())).thenReturn(null);
+        when(harness.stream("tenant", "session", ready ? 9L : 0L, "epoch-new")).thenReturn(stream);
+        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), runtime,
+                directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+        if (ready) {
+            verify(harness).continueManagedRuntime("tenant", "session", "prompt", "checkpoint-new", "activation-new");
+            verify(store, times(2)).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    any(), any(), anyString(), anyLong());
+            verify(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("epoch-new"), eq("epoch-new"), eq("epoch-new"), eq(9L));
+            verify(harness).stream("tenant", "session", 9L, "epoch-new");
+        } else {
+            verify(harness, never()).continueManagedRuntime(anyString(), anyString(), anyString(), anyString(),
+                    anyString());
+            verify(store, times(1)).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    any(), any(), anyString(), anyLong());
+            verify(harness).stream("tenant", "session", 0L, "epoch-new");
+        }
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    // #14387 consistency: the epoch-less continuation drive must refuse a
+    // workflow Turn the same way the bound recovery arm does — continuing
+    // re-runs the deterministic script while the first run stays
+    // unwitnessed. Same-boot attach so the pre-submit generation check
+    // passes and the resubmission reaches the coded-409 arm.
+    @Test
+    void epochlessWorkflowResubmissionBlocksInsteadOfContinuing() {
+        var claimed = new TurnRecord("tenant", "session", "turn", "prompt",
+                List.of(Map.of("type", "workflow_launch", "script", "run")),
+                "sha256:" + "a".repeat(64), "RUNNING", true, null, 0L,
+                "previous-owner", Long.MAX_VALUE, 0, 0, 0, null, null, null,
+                1, 1, null, 1);
+        var current = new AtomicReference<>(claimed);
+        var sessionEpoch = new AtomicReference<String>(null);
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var runtime = mock(RuntimeWarmer.class);
+        when(runtime.isEnabled()).thenReturn(false);
+        var recovered = mock(HarnessRuntimeRecovery.class);
+        when(recovered.hasUnknownOutcome()).thenReturn(false);
+        when(recovered.isContinuationReady()).thenReturn(true);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(claimed));
+        when(store.requireSession("tenant", "session")).thenAnswer(call -> new SessionRecord("tenant", "session",
+                "qwen-code", null, "ACTIVE", "boot-new", sessionEpoch.get(), 0, 0, 1, 1, null, 1));
+        when(store.findTurn("tenant", "session", "turn")).thenAnswer(call -> Optional.of(current.get()));
+        when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"), anyString(), anyString()))
+                .thenReturn(true);
+        when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                eq(AgentStateStore.WORKFLOW_RECOVERY_BLOCKED), anyString())).thenReturn(true);
+        doAnswer(call -> {
+            current.set(turn("tenant", "session", "turn", "prompt", null, 0, true, 0));
+            return null;
+        }).when(store).markSubmissionAttempted(eq("tenant"), eq("session"), eq("turn"), anyString());
+        doAnswer(call -> {
+            TurnRecord row = current.get();
+            current.set(turn("tenant", "session", "turn", "prompt", call.getArgument(6), call.getArgument(7),
+                    row.status(), row.submissionAttempted(), row.retryCount()));
+            sessionEpoch.set(call.getArgument(6));
+            return null;
+        }).when(store).recordRecoveryAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                any(), any(), anyString(), anyLong());
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot-new", recovered, 9L, "epoch-new"));
+        when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString()))
+                .thenThrow(new HarnessHttpFailure("already admitted", null, 409,
+                        "{\"code\":\"hosted_prompt_recovery_required\"}",
+                        Map.of("code", "hosted_prompt_recovery_required")));
+        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), runtime,
+                directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+        try {
+            coordinator.dispatch("tenant", "session", "turn");
+        } finally {
+            coordinator.close();
+        }
+        verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                eq(AgentStateStore.WORKFLOW_RECOVERY_BLOCKED), anyString());
+        verify(harness, never()).continueManagedRuntime(anyString(), anyString(), anyString(), anyString(),
+                anyString());
+        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
+    }
+
     @Test
     void continuesRecoveredRuntimeWithoutReplayingThePrompt() {
         String tenantId = "tenant-recovery";
@@ -4133,7 +4631,7 @@ class HarnessCoordinatorTest {
         }
 
         verify(store).scheduleTurnRetry(eq(tenantId), eq(sessionId),
-                eq(turnId), anyString(), eq(18_000L), eq(false));
+                eq(turnId), anyString(), eq(8_000L), eq(false));
         verify(store, never()).releaseTurnLease(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString());
         verify(store, never()).failTurn(anyString(), anyString(), anyString(),

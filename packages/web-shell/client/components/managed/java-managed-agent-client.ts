@@ -26,6 +26,13 @@ import type {
   ManagedArtifactResponse,
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
+import type {
+  ManagedSideQuery,
+  ManagedSideQueryContext,
+  ManagedSideQueryCreate,
+  ManagedSideQueryPage,
+} from './managed-side-query-types';
+import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
 
@@ -58,6 +65,8 @@ export type JavaAgentSessionPage = Omit<
 export type JavaAgentEvent = Schemas['WebShellEvent'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
+
+export type JavaAgentTerminalTicket = Schemas['WebShellTerminalTicket'];
 
 const RESYNC_REQUIRED = 'agent.session.resync_required';
 
@@ -146,6 +155,28 @@ export class JavaManagedAgentClient {
 
   getSession(sessionId: string, signal?: AbortSignal) {
     return this.post<JavaAgentSession>('/sessions/get', { sessionId }, signal);
+  }
+
+  terminalTicket(
+    sessionId: string,
+    terminalId: string,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentTerminalTicket> {
+    return this.post(
+      '/sessions/terminal-ticket',
+      { sessionId, terminalId },
+      signal,
+    );
+  }
+
+  terminalWebSocketUrl(sessionId: string, terminalId: string): string {
+    const url = new URL(
+      `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(sessionId)}/terminal`,
+    );
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('terminalId', terminalId);
+    url.searchParams.set('replay', '1');
+    return url.toString();
   }
 
   getRecovery(sessionId: string, signal?: AbortSignal) {
@@ -554,6 +585,40 @@ export class JavaManagedAgentClient {
     );
   }
 
+  /**
+   * The transport the client filesystem bridge drives: the WebShell API base
+   * plus a fetch that attaches the provider's auth headers (resolved per call
+   * so token refresh is honoured) and credentials. The bridge owns the
+   * register/SSE/response exchange; this only supplies the authenticated pipe.
+   */
+  clientFilesTransport(): {
+    baseUrl: string;
+    fetch: import('../../local-files/managed-client-files-bridge.js').ManagedFetch;
+  } {
+    return {
+      baseUrl: `${this.baseUrl}${API_PREFIX}`,
+      fetch: async (url, init) => {
+        const supplied = await this.options.getHeaders?.();
+        const headers = new Headers(supplied);
+        if (init?.headers) {
+          for (const [key, value] of Object.entries(init.headers)) {
+            headers.set(key, value);
+          }
+        }
+        if (!headers.has('content-type')) {
+          headers.set('content-type', 'application/json');
+        }
+        return this.fetchImpl(url, {
+          method: init?.method,
+          headers,
+          body: init?.body,
+          signal: init?.signal,
+          credentials: this.credentials,
+        });
+      },
+    };
+  }
+
   listExtensionPackages(workspaceId: string, signal?: AbortSignal) {
     return this.post<ManagedExtensionCatalog>(
       '/workspace-extensions/query',
@@ -883,6 +948,17 @@ export class JavaManagedAgentClient {
     return this.post<ManagedArtifactPage>('/artifacts/query', request, signal);
   }
 
+  listWorkspaceArtifacts(
+    request: { workspaceId: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedArtifactPage>(
+      '/workspaces/artifacts/query',
+      request,
+      signal,
+    );
+  }
+
   getArtifact(sessionId: string, artifactId: string, signal?: AbortSignal) {
     return this.post<ManagedArtifactResponse>(
       '/artifacts/get',
@@ -1188,6 +1264,100 @@ export class JavaManagedAgentClient {
     }
   }
 
+  sideQueryContext(sessionId: string, signal?: AbortSignal) {
+    return this.post<ManagedSideQueryContext>(
+      '/session-side-queries/context',
+      { sessionId },
+      signal,
+    );
+  }
+
+  createSideQuery(
+    sessionId: string,
+    request: ManagedSideQueryCreate,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedSideQuery>(
+      '/session-side-queries/create',
+      { sessionId, ...request, idempotencyKey },
+      signal,
+    );
+  }
+
+  listSideQueries(
+    request: { sessionId: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedSideQueryPage>(
+      '/session-side-queries/list',
+      request,
+      signal,
+    );
+  }
+
+  getSideQuery(sessionId: string, queryId: string, signal?: AbortSignal) {
+    return this.post<ManagedSideQuery>(
+      '/session-side-queries/get',
+      { sessionId, queryId },
+      signal,
+    );
+  }
+
+  cancelSideQuery(sessionId: string, queryId: string, signal?: AbortSignal) {
+    return this.post<ManagedSideQuery>(
+      '/session-side-queries/cancel',
+      { sessionId, queryId },
+      signal,
+    );
+  }
+
+  async *streamSideQuery(
+    request: { sessionId: string; queryId: string; afterRevision?: number },
+    signal?: AbortSignal,
+  ): AsyncGenerator<ManagedSideQuery> {
+    const response = await this.request(
+      '/session-side-queries/stream',
+      request,
+      signal,
+      true,
+    );
+    if (!response.body) throw new Error('Side query stream is unavailable');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let revision = request.afterRevision ?? -1;
+    try {
+      while (true) {
+        const result = await reader.read();
+        buffer += decoder.decode(result.value, { stream: !result.done });
+        let boundary = nextFrameBoundary(buffer);
+        while (boundary) {
+          const frame = buffer.slice(0, boundary.index);
+          buffer = buffer.slice(boundary.index + boundary.length);
+          const { data } = parseEventFrameFields(frame);
+          if (data.length) {
+            const value = JSON.parse(data.join('\n')) as ManagedSideQuery;
+            if (
+              value.sessionId !== request.sessionId ||
+              value.queryId !== request.queryId ||
+              !Number.isSafeInteger(value.resultRevision)
+            )
+              throw new Error('Side query stream identity mismatch');
+            if (value.resultRevision > revision) {
+              revision = value.resultRevision;
+              yield value;
+            }
+          }
+          boundary = nextFrameBoundary(buffer);
+        }
+        if (result.done) break;
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
+
   queryUserMessages(sessionId: string, signal?: AbortSignal) {
     return this.post<
       import('./use-managed-user-messages').ManagedUserMessageSnapshot
@@ -1260,36 +1430,6 @@ export class JavaManagedAgentClient {
     }
     return response;
   }
-}
-
-function nextFrameBoundary(
-  value: string,
-): { index: number; length: number } | undefined {
-  const match = /\r?\n\r?\n/.exec(value);
-  return match?.index === undefined
-    ? undefined
-    : { index: match.index, length: match[0].length };
-}
-
-function parseEventFrameFields(frame: string): {
-  data: string[];
-  id?: number;
-  name?: string;
-} {
-  const data: string[] = [];
-  let id: number | undefined;
-  let name: string | undefined;
-  for (const line of frame.split(/\r?\n/)) {
-    if (!line || line.startsWith(':')) continue;
-    const separator = line.indexOf(':');
-    const field = separator < 0 ? line : line.slice(0, separator);
-    const value =
-      separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '');
-    if (field === 'data') data.push(value);
-    if (field === 'id' && /^\d+$/.test(value)) id = Number(value);
-    if (field === 'event') name = value;
-  }
-  return { data, id, name };
 }
 
 function decodeEventFrame(

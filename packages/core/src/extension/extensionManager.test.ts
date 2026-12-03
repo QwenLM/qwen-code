@@ -46,6 +46,9 @@ import {
 import { resetLocalGitVersionCacheForTesting } from './github.js';
 import { FileTokenStorage } from '../mcp/token-storage/file-token-storage.js';
 import { SkillManager } from '../skills/skill-manager.js';
+import * as skillLoad from '../skills/skill-load.js';
+import * as subagentLoad from '../subagents/subagent-manager.js';
+import * as workflowLoad from '../agents/runtime/workflow-extension.js';
 import { getGlobalDispatcher } from 'undici';
 
 const mockGit = {
@@ -2663,6 +2666,134 @@ describe('extension tests', () => {
   });
 
   describe('loadExtension', () => {
+    it('overlaps independent resource reads and retains discovery metadata', async () => {
+      const extensionDir = writeTree(
+        addExt({ name: 'parallel-suite', addContextFile: true }),
+        {
+          'commands/review.md': 'Review the supplied example.',
+          'skills/valid/SKILL.md':
+            '---\nname: valid\ndescription: Valid skill\n---\nSkill instructions.',
+          'skills/broken/SKILL.md': 'Invalid skill manifest.',
+          'agents/helper.md':
+            '---\nname: helper\ndescription: Valid helper\n---\nAgent instructions.',
+          'agents/blocked.md':
+            '---\nname: blocked\ndescription: Blocked helper\nexecutionBackend: remote\n---\nAgent instructions.',
+          'workflows/audit.js':
+            "export const meta = { name: 'audit', description: 'Audit examples' };\nreturn 1;\n",
+        },
+      );
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const gate = deferred();
+      const completed: string[] = [];
+      const readSkills = skillLoad.loadSkillsFromDir;
+      const readAgents = subagentLoad.loadSubagentFromDir;
+      const readWorkflows = workflowLoad.loadExtensionWorkflows;
+      vi.spyOn(skillLoad, 'loadSkillsFromDir').mockImplementation(
+        async (...args) => {
+          await gate.promise;
+          return readSkills(...args);
+        },
+      );
+      vi.spyOn(subagentLoad, 'loadSubagentFromDir').mockImplementation(
+        async (...args) => {
+          const result = await readAgents(...args);
+          completed.push('agents');
+          return result;
+        },
+      );
+      vi.spyOn(workflowLoad, 'loadExtensionWorkflows').mockImplementation(
+        async (...args) => {
+          const result = await readWorkflows(...args);
+          completed.push('workflows');
+          return result;
+        },
+      );
+      const loading = createExtensionManager().loadExtension(
+        { extensionDir },
+        { throwOnError: true },
+      );
+
+      try {
+        await vi.waitFor(() =>
+          expect(completed).toEqual(
+            expect.arrayContaining(['agents', 'workflows']),
+          ),
+        );
+        gate.resolve();
+        const extension = await loading;
+
+        expect(extension?.commands).toEqual(['review']);
+        expect(extension?.contextFiles).toEqual([
+          path.join(extensionDir, 'QWEN.md'),
+        ]);
+        expect(extension?.skills?.map((skill) => skill.name)).toEqual([
+          'valid',
+        ]);
+        expect(extension?.skillsDiscoveryHasErrors).toBe(true);
+        expect(extension?.agents?.map((agent) => agent.name)).toEqual([
+          'helper',
+        ]);
+        expect(extension?.agentExecutorRefusals?.has('blocked')).toBe(true);
+        expect(extension?.workflows?.map((workflow) => workflow.name)).toEqual([
+          'parallel-suite:audit',
+        ]);
+      } finally {
+        gate.resolve();
+        await loading;
+      }
+    });
+
+    it.each([false, true])(
+      'drains resource reads before handling the first ordered error (throwOnError=%s)',
+      async (throwOnError) => {
+        const extensionDir = addExt({ name: 'failed-parallel-suite' });
+        const first = deferred();
+        const sibling = deferred();
+        const firstError = new Error('skills failed');
+        const laterError = new Error('agents failed earlier');
+        let firstRejected = false;
+        let settled = false;
+        vi.spyOn(skillLoad, 'loadSkillsFromDir').mockImplementation(
+          async () => {
+            await first.promise;
+            firstRejected = true;
+            throw firstError;
+          },
+        );
+        const agents = vi
+          .spyOn(subagentLoad, 'loadSubagentFromDir')
+          .mockRejectedValue(laterError);
+        vi.spyOn(workflowLoad, 'loadExtensionWorkflows').mockImplementation(
+          async () => {
+            await sibling.promise;
+            return [];
+          },
+        );
+        const outcome = createExtensionManager()
+          .loadExtension({ extensionDir }, { throwOnError })
+          .then(
+            (extension) => extension,
+            (error: unknown) => error,
+          );
+        void outcome.then(() => {
+          settled = true;
+        });
+
+        try {
+          await vi.waitFor(() => expect(agents).toHaveBeenCalledOnce());
+          first.resolve();
+          await vi.waitFor(() => expect(firstRejected).toBe(true));
+          expect(settled).toBe(false);
+          sibling.resolve();
+          expect(await outcome).toBe(throwOnError ? firstError : null);
+        } finally {
+          first.resolve();
+          sibling.resolve();
+          await outcome;
+        }
+      },
+    );
+
     it('uses the injected extension store root for discovery', async () => {
       const customExtensionsDir = path.join(tempHomeDir, 'custom-extensions');
       createExtension({
@@ -2690,23 +2821,39 @@ describe('extension tests', () => {
       expect(extensions[0].config.name).toBe('test-extension');
     });
 
-    it('should load context file path when QWEN.md is present', async () => {
+    it('should load each default context file when present', async () => {
       addExt({ name: 'ext1', addContextFile: true });
       addExt({ name: 'ext2', version: '2.0.0' });
+      const agentsOnly = addExt({ name: 'agents-only' });
+      writeTree(agentsOnly, { 'AGENTS.md': 'agents context' });
+      const both = addExt({ name: 'both', addContextFile: true });
+      writeTree(both, { 'AGENTS.md': 'agents context' });
 
       const { extensions } = await ready();
 
-      expect(extensions).toHaveLength(2);
+      expect(extensions).toHaveLength(4);
       const ext1 = extensions.find((e) => e.config.name === 'ext1');
       const ext2 = extensions.find((e) => e.config.name === 'ext2');
       expect(ext1?.contextFiles).toEqual([
         path.join(userExtensionsDir, 'ext1', 'QWEN.md'),
       ]);
       expect(ext2?.contextFiles).toEqual([]);
+      expect(
+        extensions.find((e) => e.name === 'agents-only')?.contextFiles,
+      ).toEqual([path.join(agentsOnly, 'AGENTS.md')]);
+      expect(extensions.find((e) => e.name === 'both')?.contextFiles).toEqual([
+        path.join(both, 'QWEN.md'),
+        path.join(both, 'AGENTS.md'),
+      ]);
     });
 
     it('should load context file path from the extension config', async () => {
-      addExt({ name: 'ext1', contextFileName: 'my-context-file.md' });
+      const dir = addExt({
+        name: 'ext1',
+        addContextFile: true,
+        contextFileName: 'my-context-file.md',
+      });
+      writeTree(dir, { 'AGENTS.md': 'agents context' });
 
       const { extensions } = await ready();
 
@@ -2717,7 +2864,7 @@ describe('extension tests', () => {
       ]);
     });
 
-    it('should use default QWEN.md when contextFileName is empty array', async () => {
+    it('should use default context files when contextFileName is an empty array', async () => {
       writeTree(path.join(userExtensionsDir, 'ext-empty-context'), {
         [EXTENSIONS_CONFIG_FILENAME]: {
           name: 'ext-empty-context',
@@ -2725,6 +2872,7 @@ describe('extension tests', () => {
           contextFileName: [],
         },
         'QWEN.md': 'context content',
+        'AGENTS.md': 'agents context',
       });
 
       const { extensions } = await ready();
@@ -2733,8 +2881,71 @@ describe('extension tests', () => {
       const ext = extensions.find((e) => e.config.name === 'ext-empty-context');
       expect(ext?.contextFiles).toEqual([
         path.join(userExtensionsDir, 'ext-empty-context', 'QWEN.md'),
+        path.join(userExtensionsDir, 'ext-empty-context', 'AGENTS.md'),
       ]);
     });
+
+    it('should use default context files when contextFileName is an empty string', async () => {
+      writeTree(path.join(userExtensionsDir, 'ext-empty-string-context'), {
+        [EXTENSIONS_CONFIG_FILENAME]: {
+          name: 'ext-empty-string-context',
+          version: '1.0.0',
+          contextFileName: '',
+        },
+        'QWEN.md': 'context content',
+        'AGENTS.md': 'agents context',
+      });
+
+      const { extensions } = await ready();
+
+      expect(extensions).toHaveLength(1);
+      const ext = extensions.find(
+        (e) => e.config.name === 'ext-empty-string-context',
+      );
+      expect(ext?.contextFiles).toEqual([
+        path.join(userExtensionsDir, 'ext-empty-string-context', 'QWEN.md'),
+        path.join(userExtensionsDir, 'ext-empty-string-context', 'AGENTS.md'),
+      ]);
+    });
+
+    it('should retain the existing default for converted plugins', async () => {
+      const dir = addExt({
+        name: 'converted',
+        addContextFile: true,
+        installMetadata: {
+          type: 'local',
+          source: '/source',
+          originSource: 'Qoder',
+        },
+      });
+      writeTree(dir, { 'AGENTS.md': 'plugin development instructions' });
+
+      const { extensions } = await ready();
+
+      expect(extensions[0]?.contextFiles).toEqual([path.join(dir, 'QWEN.md')]);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'should treat implicit AGENTS.md links the same as QWEN.md',
+      async () => {
+        const dir = addExt({ name: 'linked' });
+        const outside = path.join(userExtensionsDir, 'outside.md');
+        fs.writeFileSync(outside, 'context');
+        fs.symlinkSync(outside, path.join(dir, 'QWEN.md'));
+        fs.symlinkSync(outside, path.join(dir, 'AGENTS.md'));
+        const dangling = addExt({ name: 'dangling', addContextFile: true });
+        fs.symlinkSync('missing.md', path.join(dangling, 'AGENTS.md'));
+
+        const { extensions } = await ready();
+
+        expect(
+          extensions.find((e) => e.name === 'linked')?.contextFiles,
+        ).toEqual([path.join(dir, 'QWEN.md'), path.join(dir, 'AGENTS.md')]);
+        expect(
+          extensions.find((e) => e.name === 'dangling')?.contextFiles,
+        ).toEqual([path.join(dangling, 'QWEN.md')]);
+      },
+    );
 
     it.each([
       [
@@ -3838,6 +4049,19 @@ describe('extension tests', () => {
       expect(serverConfig.env!['MISSING_VAR']).toBe('$UNDEFINED_ENV_VAR');
       expect(serverConfig.env!['MISSING_VAR_BRACES']).toBe('${ALSO_UNDEFINED}');
     });
+
+    it('should load a manifest saved with a UTF-8 BOM', async () => {
+      writeTree(path.join(userExtensionsDir, 'test-extension'), {
+        [EXTENSIONS_CONFIG_FILENAME]:
+          '\uFEFF' +
+          JSON.stringify({ name: 'test-extension', version: '1.0.0' }),
+      });
+
+      const { extensions } = await ready();
+
+      expect(extensions).toHaveLength(1);
+      expect(extensions[0].config.name).toBe('test-extension');
+    });
     describe('refreshTools', () => {
       it('refreshTools should return early if config is not set', async () => {
         const manager = createExtensionManager();
@@ -4069,6 +4293,32 @@ describe('extension tests', () => {
       expectHook(extensions, 'PreToolUse', 'echo "hello"');
     });
 
+    it('preserves exec placeholders and the configured display args in inline hooks', async () => {
+      vi.stubEnv('QWEN_PROJECT_DIR', '/outer-project');
+      vi.stubEnv('EXTENSION_HOOK_TEST_ARG', 'fixture-value');
+      try {
+        const command = '${QWEN_PROJECT_DIR}/bin/check';
+        const arg = '${EXTENSION_HOOK_TEST_ARG}';
+        const extensions = await loadHooks('exec-hook-extension', {
+          hooks: {
+            PreToolUse: [
+              { hooks: [{ type: 'command', command, args: [arg] }] },
+            ],
+          },
+        });
+
+        expect(extensions[0].hooks?.['PreToolUse']?.[0].hooks[0]).toMatchObject(
+          {
+            command,
+            args: ['fixture-value'],
+            argsForDisplay: [arg],
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should load hooks from hooks/hooks.json when not in main config', async () => {
       const command = `echo "installed in ${dirOf('hooks-from-file-extension')}"`;
       const extensions = await loadHooks(
@@ -4082,6 +4332,22 @@ describe('extension tests', () => {
       );
 
       expectHook(extensions, 'PostToolUse', command);
+    });
+
+    it('should load hooks/hooks.json saved with a UTF-8 BOM', async () => {
+      const extensions = await loadHooks(
+        'hooks-bom-extension',
+        {},
+        {
+          'hooks/hooks.json':
+            '\uFEFF' +
+            JSON.stringify({
+              PostToolUse: [hookEntry('Run after install', 'echo "bom"')],
+            }),
+        },
+      );
+
+      expectHook(extensions, 'PostToolUse', 'echo "bom"');
     });
 
     it('should substitute ${CLAUDE_PLUGIN_ROOT} variable in hooks', async () => {

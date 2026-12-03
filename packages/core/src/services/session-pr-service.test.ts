@@ -20,6 +20,7 @@ import {
   readSessionPrs,
   readSessionPrsDetailed,
   replaceSessionPrs,
+  toSessionPrInfo,
   updateSessionPrStates,
   upsertSessionPr,
   upsertSessionPrs,
@@ -56,6 +57,32 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe('toSessionPrInfo', () => {
+  const base: SessionPr = {
+    number: 7,
+    url: 'https://github.com/o/r/pull/7',
+    createdAt: '2026-08-20T00:00:00.000Z',
+  };
+
+  it('forwards the binding provenance so consumers can exclude review bindings', () => {
+    const review: SessionPr = { ...base, source: 'review' };
+    expect(toSessionPrInfo(review)).toEqual({
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+      source: 'review',
+    });
+    const created: SessionPr = { ...base, source: 'create' };
+    expect(toSessionPrInfo(created).source).toBe('create');
+  });
+
+  it('projects only wire fields, dropping createdAt and absent optionals', () => {
+    expect(toSessionPrInfo(base)).toEqual({
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+    });
+  });
 });
 
 type StateUpdate =
@@ -169,6 +196,17 @@ describe('readSessionPrs', () => {
       { prs: [{ ...entry(1), url: `https://github.com/${'a'.repeat(2048)}` }] },
     ],
     ['entry missing createdAt', { prs: [{ number: 1, url: entry(1).url }] }],
+    [
+      'malformed activity',
+      {
+        prs: [
+          {
+            ...entry(1),
+            activity: { observedAt: 'not-a-time', checks: 'failing' },
+          },
+        ],
+      },
+    ],
   ])('returns null for a malformed sidecar: %s', async (_label, value) => {
     await fs.writeFile(filePath, JSON.stringify(value), 'utf-8');
     expect(await read()).toBeNull();
@@ -569,6 +607,47 @@ describe('upsertSessionPrs', () => {
     expect(persisted?.[0]).toEqual(entry(100));
   });
 
+  it('repairs a stateless same-URL binding with an explicit state, keeping position and createdAt', async () => {
+    // A manual re-bind resolves state through gh after a stateless degrade:
+    // the snapshot must land in place, not be dropped as "already bound".
+    await seed({ ...entry(100), state: undefined }, entry(101));
+    const result = await offer(cand(100, { state: 'merged' }));
+    expect(result.added).toEqual([]);
+    expect(result.alreadyBound).toEqual([100]);
+    const persisted = await read();
+    expect(numbers(persisted)).toEqual([100, 101]);
+    expect(persisted?.[0]?.state).toBe('merged');
+    expect(persisted?.[0]?.createdAt).toBe(entry(100).createdAt);
+  });
+
+  it('repairs a stale same-URL state in place, keeping position and createdAt', async () => {
+    // The other half of the in-place repair: a persisted state that has gone
+    // stale (open → merged) is refreshed, not left as-is.
+    await seed({ ...entry(100), state: 'open' }, entry(101));
+    const result = await offer(cand(100, { state: 'merged' }));
+    expect(result.added).toEqual([]);
+    expect(result.alreadyBound).toEqual([100]);
+    const persisted = await read();
+    expect(numbers(persisted)).toEqual([100, 101]);
+    expect(persisted?.[0]?.state).toBe('merged');
+    expect(persisted?.[0]?.createdAt).toBe(entry(100).createdAt);
+  });
+
+  it('preserves a terminal state when a same-URL re-bind offers no state', async () => {
+    // The candidate.state !== undefined half of the repair guard: /pr's
+    // degrade arm produces a stateless candidate, and re-binding an already
+    // merged PR while gh is down must NOT erase the known state. Dropping
+    // that clause makes upgraded.state = undefined and reds this test.
+    await seed({ ...entry(100), state: 'merged' }, entry(101));
+    const result = await offer(cand(100));
+    expect(result.added).toEqual([]);
+    expect(result.alreadyBound).toEqual([100]);
+    const persisted = await read();
+    expect(numbers(persisted)).toEqual([100, 101]);
+    expect(persisted?.[0]?.state).toBe('merged');
+    expect(persisted?.[0]?.createdAt).toBe(entry(100).createdAt);
+  });
+
   it('re-binds a number whose persisted entry points at another repository', async () => {
     // Same number, other repo = another PR: a gh-verified create colliding
     // with another repo's binding must replace it (fresh createdAt, source
@@ -790,6 +869,108 @@ describe('updateSessionPrStates', () => {
     await expectUntouched(async () => {
       expect(await update(stamp(100, 'merged'))).toBe(0);
     });
+  });
+
+  it('round-trips activity and treats an identical snapshot as unchanged', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      latestComment: {
+        id: 'IC_abc',
+        createdAt: '2026-12-01T09:55:00Z',
+        author: 'octocat',
+      },
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([100, { url: entry(100).url, state: 'open', activity }]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...activity } },
+        ]),
+      ).toBe(0);
+    });
+  });
+
+  it('preserves activity when a lifecycle-only refresh omits it', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+  });
+
+  it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {
+    await seed({ ...entry(100), state: 'open' });
+    const overlongParseableTs = `2026-12-01T10:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
+    const badActivity = {
+      observedAt: overlongParseableTs,
+      checks: 'failing' as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: badActivity },
+      ]),
+    ).toBe(0);
+    const overlongIdActivity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+      latestComment: {
+        id: 'x'.repeat(257),
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: overlongIdActivity },
+      ]),
+    ).toBe(0);
+    expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
+  });
+
+  it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'failing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    await bind(100, { url: entry(100).url });
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await bind(100, {
+      url: 'https://github.com/other/repo/pull/100',
+    });
+    expect((await read())?.[0]?.activity).toBeUndefined();
+  });
+
+  it('preserves existing activity when updateSessionPrStates updates state without an activity payload', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      reviewDecision: 'changes_requested' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    // Repeating the same state without an activity payload must be a no-op (0 writes),
+    // proving the `fetched.activity ?? entry.activity` fallback avoids churn.
+    expect(await update(stamp(100, 'open'))).toBe(0);
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect(await read()).toEqual([
+      { ...entry(100), state: 'merged', activity },
+    ]);
   });
 
   it('returns 0 when the sidecar is absent', async () => {

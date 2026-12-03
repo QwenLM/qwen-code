@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
@@ -131,6 +134,9 @@ public interface RuntimeBindingRepository {
         requireHookAdmission(scope, harnessSessionId, authority);
     }
 
+    /** Bindings isolated to one Harness Session ({@code isolation_class = 'session'}),
+     * in any state. Shared Workspace bindings never match; resolve those by
+     * request key ({@link #findActive}) or by id. See {@link HarnessOwnership}. */
     public List<RuntimeBindingRecord> findByHarnessSession(String tenantId, String harnessSessionId,
             String afterBindingId, int limit);
 
@@ -142,12 +148,35 @@ public interface RuntimeBindingRepository {
 
     public RuntimeBindingRecord findOrCreate(RuntimeProvisionRequest request);
 
+    /** Latest persisted generation for this request, including a released original. */
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request);
+
     public RuntimeBindingRecord findActive(RuntimeProvisionRequest request);
 
     public List<RuntimeBindingRecord> findActiveByIsolationKey(RuntimeScope scope,
             String isolationKey);
 
     public RuntimeBindingRecord findById(String bindingId);
+
+    /**
+     * Returns active {@code bindingId -> provisionRequestId} entries among
+     * {@code bindingIds} (excluding {@code RELEASED} and {@code FAILED}).
+     */
+    public default Map<String, String> findActiveProvisionRequests(
+            Collection<String> bindingIds) {
+        if (bindingIds == null || bindingIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> active = new HashMap<>();
+        for (String bindingId : bindingIds) {
+            RuntimeBindingRecord record = findById(bindingId);
+            if (record != null && record.isActive() && record.getProvisionSeed() != null) {
+                active.put(record.getBindingId(),
+                        record.getProvisionSeed().getProvisionRequestId());
+            }
+        }
+        return Map.copyOf(active);
+    }
 
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);

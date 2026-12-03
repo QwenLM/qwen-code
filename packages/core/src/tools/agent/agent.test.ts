@@ -66,12 +66,18 @@ import type {
 import { partToString } from '../../utils/partUtils.js';
 import { AuthType } from '../../core/contentGenerator.js';
 import type { HookSystem } from '../../hooks/hookSystem.js';
-import { PermissionMode } from '../../hooks/types.js';
+import {
+  PermissionMode,
+  StopHookOutput,
+  type HookOutput,
+} from '../../hooks/types.js';
 import {
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
+import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
 import {
   isTeammate,
   runWithTeammateIdentity,
@@ -206,6 +212,9 @@ const baseRegistry = () => ({
   get: vi.fn(),
   register: vi.fn(),
   unregisterForeground: vi.fn(),
+  // Foreground launches call the returned unsubscribe in their finally.
+  trackInlineApprovals: vi.fn().mockReturnValue(vi.fn()),
+  clearInlineApproval: vi.fn(),
   complete: vi.fn(),
   fail: vi.fn(),
   finalizeCancelled: vi.fn(),
@@ -215,6 +224,7 @@ const baseRegistry = () => ({
   queueExternalInput: vi.fn(),
   wakeExternalInputWaiters: vi.fn(),
   appendActivity: vi.fn(),
+  clearPendingToolActivity: vi.fn(),
   registerResidentAgent: vi.fn(),
   // Boolean; the GOAL completion path calls it right before complete().
   unregisterResidentAgent: vi.fn().mockReturnValue(true),
@@ -368,6 +378,10 @@ describe('AgentTool', () => {
     };
     config = {
       getProjectRoot: vi.fn().mockReturnValue('/test/project'),
+      getProjectMemoryOwner: () => ({
+        cwd: '/test/project',
+        memoryBaseDir: '/test/runtime',
+      }),
       getTargetDir: vi.fn().mockReturnValue('/test/project'),
       getCwd: vi.fn().mockReturnValue('/test/project'),
       getWorkingDir: vi.fn().mockReturnValue('/test/project'),
@@ -696,6 +710,15 @@ describe('AgentTool', () => {
       expect(config.getExecutionEnvironmentFactory()).not.toHaveBeenCalled();
       expect(childConfig().getExecutionEnvironment?.()).toBeUndefined();
     });
+
+    it.each([false, true])(
+      'inherits tool settlement=%s when rebasing an ordinary workspace',
+      async (required) => {
+        config.requiresAgentToolSettlement = () => required;
+        expect((await run()).error).toBeUndefined();
+        expect(childConfig().requiresAgentToolSettlement()).toBe(required);
+      },
+    );
 
     it('bounds the composition when a cleanup failure reports a long message', async () => {
       // `formatExecutionCleanupFailure` interpolates the child-process message
@@ -1028,6 +1051,7 @@ describe('AgentTool', () => {
               expect(text).toContain(`[worktree preserved: ${childPath}`);
             }
             if (mode === 'normal') {
+              expect(childConfig().requiresAgentToolSettlement()).toBe(true);
               expect(
                 fs.readFileSync(path.join(childPath, 'result.txt'), 'utf8'),
               ).toBe('last container write');
@@ -2384,6 +2408,7 @@ describe('AgentTool', () => {
       const registry = config.getBackgroundTaskRegistry() as unknown as {
         get: MockFn;
         bridgeApprovalEvents: MockFn;
+        trackInlineApprovals: MockFn;
       };
       registry.get.mockImplementation((id: string) =>
         id === 'fork-entry'
@@ -2510,6 +2535,8 @@ describe('AgentTool', () => {
       expect(opts).toEqual({ nestedSource: true });
       // Unbridged in the foreground finally — no listener leak.
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
+      // The ancestor's entry carries the prompt; nothing waits inline.
+      expect(registry.trackInlineApprovals).not.toHaveBeenCalled();
     });
 
     it.each(['success', 'throw', 'cancel', 'no-goal', 'nested'])(
@@ -2547,6 +2574,28 @@ describe('AgentTool', () => {
           );
       },
     );
+
+    it('records inline prompts of a top-level foreground launch on its entry', async () => {
+      // The prompt is answered inline in the parent session; the entry only
+      // mirrors it so the live panel can say the agent is waiting.
+      const registry = config.getBackgroundTaskRegistry() as unknown as {
+        register: MockFn;
+        trackInlineApprovals: MockFn;
+      };
+      const cleanupSpy = vi.fn();
+      registry.trackInlineApprovals.mockReturnValue(cleanupSpy);
+
+      const invocation = agentTool.build(fg());
+      await invocation.execute(new AbortController().signal);
+
+      expect(registry.trackInlineApprovals).toHaveBeenCalledTimes(1);
+      const [agentId, emitter] = registry.trackInlineApprovals.mock.calls[0];
+      expect(agentId).toBe(registry.register.mock.calls[0][0].agentId);
+      expect(emitter).toBe(
+        (invocation as unknown as { eventEmitter: unknown }).eventEmitter,
+      );
+      expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    });
 
     it('does not bridge approvals for a top-level foreground launch', async () => {
       // No frame → no backgrounded ancestor → inline confirmation applies.
@@ -3528,9 +3577,21 @@ describe('AgentTool', () => {
         .mockReturnValue(
           client as unknown as ReturnType<Config['getLlmClient']>,
         );
-    const chatWith = (generationConfig: object) => ({
+    const chatWith = (
+      generationConfig: object,
+      dispatchedConfig?: object,
+      dispatchedRequest?: object,
+    ) => ({
       getChat: vi.fn().mockReturnValue({
         getGenerationConfig: vi.fn().mockReturnValue(generationConfig),
+        ...(dispatchedConfig && {
+          getDispatchedGenerationConfig: vi
+            .fn()
+            .mockReturnValue(dispatchedConfig),
+        }),
+        ...(dispatchedRequest && {
+          getDispatchedRequest: vi.fn().mockReturnValue(dispatchedRequest),
+        }),
       }),
     });
     /** Parent declarations `[name, description][]` (+ registry names). */
@@ -3934,6 +3995,37 @@ describe('AgentTool', () => {
       await runFork(forkParams('some task', { fork_turns: '1' }));
       expect(getHistory).toHaveBeenCalledWith();
       expectSeed([h.startup, h.secondUser, h.secondModel]);
+    });
+
+    it('inherits the dispatched parent prompt instead of a later canonical variant', async () => {
+      const generationConfig = {
+        systemInstruction: 'dispatched parent instruction',
+      };
+      const runtimeView = {
+        contentGenerator: {
+          generateContent: vi.fn(),
+          generateContentStream: vi.fn(),
+          embedContent: vi.fn(),
+        },
+        contentGeneratorConfig: {
+          ...config.getContentGeneratorConfig(),
+          model: 'dispatched-parent-model',
+        },
+      };
+      llmClient({
+        getHistory: vi.fn().mockReturnValue([]),
+        ...chatWith(
+          { systemInstruction: 'canonical model instruction' },
+          generationConfig,
+          { model: 'dispatched-parent-model', generationConfig, runtimeView },
+        ),
+      });
+      await runFork(forkParams('some task'));
+      expect(createArgs()?.[2]).toMatchObject({
+        renderedSystemPrompt: 'dispatched parent instruction',
+      });
+      expect(createArgs()?.[3]).toEqual({ model: 'dispatched-parent-model' });
+      expect(createArgs()?.[8]).toBe(runtimeView);
     });
 
     it('caps fork turns and uses bubble approval mode', async () => {
@@ -4395,14 +4487,8 @@ describe('AgentTool', () => {
 
     const stopOutput = (
       reason: string,
-      isBlockingDecision = vi.fn().mockReturnValue(true),
-      shouldStopExecution = vi.fn().mockReturnValue(false),
-    ) =>
-      ({
-        isBlockingDecision,
-        shouldStopExecution,
-        getEffectiveReason: vi.fn().mockReturnValue(reason),
-      }) as never;
+      data: Partial<HookOutput> = { decision: 'block' },
+    ) => new StopHookOutput({ reason, ...data }) as never;
     /** fireSubagentStopEvent args; foreground runs pass a composed signal. */
     const stopArgs = (stopHookActive: boolean) => [
       expect.stringContaining('file-search-'),
@@ -4425,11 +4511,9 @@ describe('AgentTool', () => {
       Object.assign(mockAgent, {
         continuationBlockedReason: 'Codex agents are one-shot.',
       });
-      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue({
-        isBlockingDecision: () => true,
-        shouldStopExecution: () => false,
-        getEffectiveReason: () => 'Continue working',
-      } as never);
+      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue(
+        stopOutput('Continue working'),
+      );
       const result = await invoke(
         fg({ description: 'Inspect files', prompt: 'Inspect' }),
       ).execute();
@@ -4440,12 +4524,7 @@ describe('AgentTool', () => {
     it('should re-execute subagent when stop hook returns blocking decision', async () => {
       // First call blocks, second allows (no output).
       vi.mocked(mockHookSystem.fireSubagentStopEvent)
-        .mockResolvedValueOnce(
-          stopOutput(
-            'Continue working on the task',
-            vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false),
-          ),
-        )
+        .mockResolvedValueOnce(stopOutput('Continue working on the task'))
         .mockResolvedValueOnce(undefined as never);
       await runFg();
       // Run + re-run, each followed by the hook (the second stopHookActive).
@@ -4457,18 +4536,58 @@ describe('AgentTool', () => {
       );
     });
 
-    it('should re-execute subagent when stop hook returns shouldStopExecution', async () => {
+    it('lets the subagent stop when the stop hook returns continue: false without a block', async () => {
+      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValueOnce(
+        stopOutput('Output is incomplete', { continue: false }),
+      );
+      await runFg();
+      expect(mockAgent.execute).toHaveBeenCalledTimes(1);
+      expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-executes the subagent with a stop hook additionalContext', async () => {
       vi.mocked(mockHookSystem.fireSubagentStopEvent)
         .mockResolvedValueOnce(
-          stopOutput(
-            'Output is incomplete',
-            vi.fn().mockReturnValue(false),
-            vi.fn().mockReturnValueOnce(true),
-          ),
+          stopOutput('', {
+            hookSpecificOutput: {
+              hookEventName: 'SubagentStop',
+              additionalContext: 'Also list the test files.',
+            },
+          }),
         )
         .mockResolvedValueOnce(undefined as never);
+      const state = newContextState();
       await runFg();
       expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(state.set).toHaveBeenCalledWith(
+        'task_prompt',
+        'Also list the test files.',
+      );
+    });
+
+    it('does not restart a subagent stopped by a tool hook', async () => {
+      vi.mocked(mockAgent.getTerminateMode).mockImplementation(() =>
+        vi.mocked(mockAgent.execute).mock.calls.length === 1
+          ? AgentTerminateMode.HOOK_STOPPED
+          : AgentTerminateMode.GOAL,
+      );
+      vi.mocked(mockAgent.getFinalText).mockImplementation(() =>
+        vi.mocked(mockAgent.execute).mock.calls.length === 1
+          ? 'A hook stopped the agent: budget spent'
+          : 'Task completed after continuation',
+      );
+      vi.mocked(mockHookSystem.fireSubagentStopEvent)
+        .mockResolvedValueOnce(stopOutput('Keep going'))
+        .mockResolvedValueOnce(undefined as never);
+
+      const result = await runFg();
+
+      expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+      expect(mockAgent.execute).toHaveBeenCalledTimes(1);
+      expect(textOf(result)).toContain('terminate mode: HOOK_STOPPED');
+      expect(textOf(result)).toContain(
+        'A hook stopped the agent: budget spent',
+      );
     });
 
     it('uses the configured SubagentStop blocking cap', async () => {
@@ -4601,7 +4720,7 @@ describe('AgentTool', () => {
     });
   });
 
-  describe('IDE diff-tab confirmation clears pendingConfirmation', () => {
+  describe('foreground subagent tool events', () => {
     let mockAgent: AgentHeadless;
 
     // Captured so execute() can emit on the invocation's eventEmitter.
@@ -4630,6 +4749,35 @@ describe('AgentTool', () => {
 
       return capturedInvocation;
     }
+
+    it('clears task timeout activity when its tool settles', async () => {
+      const message = 'Tool write_file timed out. Waiting for it to stop.';
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'pending-write',
+          outputChunk: message,
+          pendingTimeout: { toolName: 'write_file', message },
+          timestamp: 42,
+        });
+        emitResult(emitter, 'pending-write', 'write_file', { success: false });
+      });
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(
+        config.getBackgroundTaskRegistry().appendActivity,
+      ).toHaveBeenCalledWith(expect.any(String), {
+        name: 'write_file',
+        description: message,
+        at: 42,
+        pendingToolCallId: 'pending-write',
+      });
+      expect(
+        config.getBackgroundTaskRegistry().clearPendingToolActivity,
+      ).toHaveBeenCalledWith(expect.any(String), 'pending-write');
+    });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.
     const emitCall = (
@@ -4878,6 +5026,54 @@ describe('AgentTool', () => {
     });
   });
 
+  describe('inline approval record on the registry entry', () => {
+    beforeEach(() => {
+      newContextState();
+      loadFirstSubagent();
+    });
+
+    it('clears the record when the prompt is answered, not when the call ends', async () => {
+      // The call's result arrives only after it has run; a long tool would
+      // keep "needs approval" on the panel row for its whole run otherwise.
+      const registry = config.getBackgroundTaskRegistry() as unknown as {
+        register: MockFn;
+        clearInlineApproval: MockFn;
+      };
+      const mockAgent = mockHeadless('Done', statsOf(1, 100, 1, [10, 5]));
+      const invocation = invoke(fg());
+      vi.mocked(mockAgent.execute).mockImplementation(async () => {
+        invocation.eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'call-slow-1',
+          name: 'run_shell_command',
+          description: 'wait 15s',
+          timestamp: Date.now(),
+          confirmationDetails: { type: 'exec', title: 'Shell' },
+          respond: vi.fn(),
+        } as unknown as AgentApprovalRequestEvent);
+      });
+      serveAgent(mockAgent);
+
+      let answered = false;
+      await invocation.execute(undefined, (output) => {
+        const display = output as AgentResultDisplay;
+        if (!answered && display.pendingConfirmation?.onConfirm) {
+          answered = true;
+          void display.pendingConfirmation.onConfirm(
+            ToolConfirmationOutcome.ProceedOnce,
+          );
+        }
+      });
+
+      expect(answered).toBe(true);
+      expect(registry.clearInlineApproval).toHaveBeenCalledExactlyOnceWith(
+        registry.register.mock.calls[0][0].agentId,
+        'call-slow-1',
+      );
+    });
+  });
+
   describe('Agent-level background: true', () => {
     let mockAgent: AgentHeadless;
     let mockContextState: ContextState;
@@ -5093,6 +5289,47 @@ describe('AgentTool', () => {
       },
     );
 
+    it('attributes foreground external execution and continuation without including hook latency', async () => {
+      loadAs({ executor: { kind: 'acp', command: 'external-agent' } });
+      const hooks = installHookSystem();
+      const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      vi.mocked(hooks.fireSubagentStartEvent).mockImplementation(async () => {
+        elapse(10);
+        return undefined;
+      });
+      vi.mocked(hooks.fireSubagentStopEvent)
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return new StopHookOutput({
+            decision: 'block',
+            reason: 'Continue working',
+          });
+        })
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return undefined;
+        });
+      vi.mocked(mockAgent.execute).mockImplementation(async () => {
+        elapse(40);
+      });
+      const invocation = invoke(
+        monitor({
+          description: 'External task',
+          prompt: 'Inspect',
+          run_in_background: false,
+        }),
+      );
+      const startedAt = Date.now();
+
+      expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
+      await invocation.execute();
+
+      expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(hooks.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
+      expect(Date.now() - startedAt).toBe(250);
+      expect(invocation.getAttributedDurationMs?.()).toBe(80);
+    });
+
     it.each([
       ['codex', DEFAULT, undefined, DEFAULT],
       ['codex', AUTO, undefined, AUTO],
@@ -5183,11 +5420,18 @@ describe('AgentTool', () => {
           background: false,
           executor: { kind: 'codex', command: 'codex' },
         });
-        const result = await launch({
-          description: 'Codex task',
-          prompt: 'Inspect',
-          run_in_background: background,
-        });
+        const invocation = invoke(
+          monitor({
+            description: 'Codex task',
+            prompt: 'Inspect',
+            run_in_background: background,
+          }),
+        );
+        expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
+        const result = await invocation.execute();
+        expect(invocation.getAttributedDurationMs?.()).toBe(
+          background ? undefined : 0,
+        );
         await vi.waitFor(() => expect(mockSubagentDispose).toHaveBeenCalled());
         expect(mockRegistry.register.mock.calls[0]?.[0]).toMatchObject({
           resumeBlockedReason: 'Codex agents are one-shot.',
@@ -5209,6 +5453,7 @@ describe('AgentTool', () => {
             [`Use ${ToolNames.SEND_MESSAGE} to continue`],
           );
           await untilCompleted();
+          expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
           expectText(
             mockRegistry.complete.mock.calls[0]?.[1],
             ['Monitor done', 'token usage and cost are unavailable'],
@@ -5727,6 +5972,29 @@ describe('AgentTool', () => {
         PermissionMode.AutoEdit,
         undefined,
       );
+      expect(mockAgent.execute).not.toHaveBeenCalled();
+    });
+
+    it('does not register a background agent after cancellation during SubagentStart', async () => {
+      const hookSystem = installHookSystem();
+      let releaseHook!: () => void;
+      vi.mocked(hookSystem.fireSubagentStartEvent).mockReturnValueOnce(
+        new Promise((resolve) => {
+          releaseHook = () => resolve(undefined);
+        }),
+      );
+      const controller = new AbortController();
+      const result = invoke(monitor()).execute(controller.signal);
+      await vi.waitFor(() =>
+        expect(hookSystem.fireSubagentStartEvent).toHaveBeenCalledOnce(),
+      );
+
+      controller.abort();
+      releaseHook();
+
+      expectDisplay(await result, { status: 'failed' });
+      expect(mockRegistry.releaseBackgroundSlot).toHaveBeenCalledOnce();
+      expect(mockRegistry.register).not.toHaveBeenCalled();
       expect(mockAgent.execute).not.toHaveBeenCalled();
     });
 
@@ -6693,6 +6961,27 @@ describe('AgentTool', () => {
         expect(meta.parentSessionId).toBe('test-session-id');
         expect(meta.toolUseId).toBe('nested-1');
       });
+
+      it.each([undefined, 'original-user-prompt'])(
+        'keeps the parent launch prompt %s when the nested tool has its own round ID',
+        async (rootPromptId) => {
+          const sessionId = config.getSessionId();
+          const invocation = invokeWithCallId('nested-owner');
+          await runWithAgentLaunchPromptId(sessionId, rootPromptId, () =>
+            runWithAgentContext('parent', () =>
+              runWithToolApiTiming(
+                sessionId,
+                [],
+                { prompt_id: 'parent-internal-round', call_id: 'nested-owner' },
+                () => invocation.execute(),
+              ),
+            ),
+          );
+          const meta = readSidecar('monitor-nested-owner');
+          expect(meta.parentAgentId).toBe('parent');
+          expect(meta.rootPromptId).toBe(rootPromptId);
+        },
+      );
     });
 
     // The sidecar stores exactly the caller's fork_tools (none when derived).

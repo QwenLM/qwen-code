@@ -5,6 +5,29 @@
  */
 
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+
+test('updates the current model badge when selecting from welcome settings', async ({
+  page,
+}, testInfo) => {
+  await openModelSettings(page, testInfo, true);
+  const select = page.getByRole('button', {
+    name: 'Set current Configured Test Model',
+    exact: true,
+  });
+  await select.click();
+  await expect(select).toHaveCount(0);
+  const row = page
+    .getByTestId('model-management')
+    .locator('[class*="modelRow"]')
+    .filter({
+      has: page.getByText('Configured Test Model', { exact: true }),
+    });
+  await expect(row.getByText('Current', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Set current Qwen Test', exact: true }),
+  ).toBeVisible();
+});
+
 import type {
   DaemonAuthProviderCatalog,
   DaemonAuthProviderInstallRequest,
@@ -16,7 +39,11 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-async function openModelSettings(page: Page, testInfo: TestInfo) {
+async function openModelSettings(
+  page: Page,
+  testInfo: TestInfo,
+  welcome = false,
+) {
   const scenario = createWebShellDaemonScenario({
     settings: {
       settings: (
@@ -179,17 +206,20 @@ async function openModelSettings(page: Page, testInfo: TestInfo) {
     if (changed)
       await daemon.sendEvent({ v: 1, type: 'settings_changed', data: changed });
   });
-  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
-  const connection = await daemon.sse.waitForConnection(scenario.sessionId);
-  await daemon.sendEvent(
-    replayCompleteEvent({ sessionId: connection.sessionId }),
+  await page.goto(
+    welcome ? '/' : `/session/${encodeURIComponent(scenario.sessionId)}`,
   );
+  if (!welcome) {
+    const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({ sessionId: connection.sessionId }),
+    );
+  }
   if ((page.viewportSize()?.width ?? 1440) < 768) {
     await page
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
   }
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()
@@ -762,11 +792,11 @@ test('reports a failed runtime sync after saving a context window', async ({
     });
   });
   const edit = page.getByRole('button', {
-    name: 'Edit context window Configured Test Model',
+    name: 'Provider window limit Configured Test Model',
     exact: true,
   });
   await edit.click();
-  await page.getByLabel('Context window', { exact: true }).fill('65536');
+  await page.getByLabel('Provider window limit', { exact: true }).fill('65536');
   await page
     .getByRole('button', { name: 'save Configured Test Model', exact: true })
     .click();
@@ -774,9 +804,9 @@ test('reports a failed runtime sync after saving a context window', async ({
     'The change was saved, but running sessions could not be refreshed. Restart qwen serve before using the updated model list.',
   );
   await edit.click();
-  await expect(page.getByLabel('Context window', { exact: true })).toHaveValue(
-    '65536',
-  );
+  await expect(
+    page.getByLabel('Provider window limit', { exact: true }),
+  ).toHaveValue('65536');
 });
 
 test('edits a persisted context window, retries a failure, and resets to automatic', async ({
@@ -827,11 +857,11 @@ test('edits a persisted context window, retries a failure, and resets to automat
     await route.fulfill({ json: { updated: true, requiresRestart: true } });
   });
   const edit = page.getByRole('button', {
-    name: 'Edit context window Configured Test Model',
+    name: 'Provider window limit Configured Test Model',
     exact: true,
   });
   await edit.click();
-  const context = page.getByLabel('Context window', { exact: true });
+  const context = page.getByLabel('Provider window limit', { exact: true });
   await expect(context).toHaveValue('131072');
   await context.fill('0');
   await expect(

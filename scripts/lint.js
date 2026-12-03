@@ -10,6 +10,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -249,6 +250,7 @@ export function getLinters() {
         -ignore 'SC2016:' \
         -ignore 'SC2129:' \
         -ignore 'unexpected key "deployment" for "environment" section' \
+        -ignore 'unexpected key "queue" for "concurrency" section' \
         -ignore 'label ".+" is unknown'
     `,
       },
@@ -539,20 +541,38 @@ async function main() {
   announceHistoryFallback(scope);
   if (args.length === 0 || args.includes('--setup')) setupLinters(scope);
   const lanes = {
-    eslint: () =>
-      scope.full
-        ? runESLint()
-        : runChangedFiles(
-            'eslint',
-            // `lint:ci` in package.json stays the source of truth for the
-            // policy: flat-config `--ext` is additive to the config's own
-            // `files` scope, and `lint-scope.js` selects the same file types.
-            // Keep the three in step — a flag added only there is not applied
-            // to this path, and `--no-warn-ignored` is required because
-            // eslint.config.js globally ignores tracked vendored trees.
-            ['--ext', '.ts,.tsx', '--max-warnings', '0', '--no-warn-ignored'],
-            scope.eslint,
-          ),
+    eslint: () => {
+      if (scope.full) {
+        runESLint();
+        return;
+      }
+      if (existsSync(join(process.cwd(), '.oxlintrc.json'))) {
+        runChangedFiles(
+          'oxlint',
+          ['--deny-warnings', '--no-error-on-unmatched-pattern'],
+          scope.eslint,
+        );
+      }
+      runChangedFiles(
+        'eslint',
+        // `lint:ci` in package.json stays the source of truth for the
+        // policy: flat-config `--ext` is additive to the config's own
+        // `files` scope, and `lint-scope.js` selects the same file types.
+        // Keep the three in step — a flag added only there is not applied
+        // to this path, and `--no-warn-ignored` is required because
+        // eslint.config.js globally ignores tracked vendored trees.
+        [
+          '--ext',
+          '.ts,.tsx',
+          '--max-warnings',
+          '0',
+          '--no-warn-ignored',
+          '--concurrency',
+          'auto',
+        ],
+        scope.eslint,
+      );
+    },
     actionlint: () => {
       if (scope.full || scope.actionlint) runActionlint();
       else console.log('Skipping actionlint: no workflow or action changes.');

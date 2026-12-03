@@ -20,18 +20,28 @@ import {
   MOD_TIMEOUT_MS,
   MOD_END_TIMEOUT_MS,
   type ModCommand,
+  type ModHostRead,
   type ModPlugin,
   type ModQueuedPrompt,
   type ModModelCompleteInput,
   type ModModelCompleteResult,
   type ModReply,
   type ModSessionFacts,
+  type ModStoreOperation,
   type ModWorkerRequest,
 } from './types.js';
-import { ENGINE_NODE, type ModRenderSite } from './render-tree.js';
+import {
+  ENGINE_NODE,
+  MOD_ROW_SITES,
+  type ModRenderSite,
+  type ModRenderSurface,
+} from './render-tree.js';
 import {
   MOD_EVENTS,
   MOD_HOST_EVENTS,
+  MOD_HOST_READ_EVENTS,
+  MOD_STORE_EVENTS,
+  MOD_TOOL_EVENTS,
   MOD_METHODS,
   MOD_READS,
   ModBudget,
@@ -43,6 +53,7 @@ import {
   modelCompleteCall,
   promptSubmitCall,
   record,
+  settingsReadSource,
   validateInput,
   validateResult,
   validModelResult,
@@ -81,6 +92,11 @@ const promptQueues = new Map<
   number,
   { resolve: (refused?: string) => void; reject: (error: Error) => void }
 >();
+// $.env.get and $.settings.read calls waiting for the host's answer.
+const hostReads = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void }
+>();
 // $.model.complete calls the host is running, by host operation id.
 const modelOperations = new Map<
   number,
@@ -94,6 +110,15 @@ const modelOperations = new Map<
 // The AbortController behind each running call's `options.signal`, by the
 // caller's invocation and the token its guest gave the call.
 const modelSignals = new Map<string, AbortController>();
+// $.store calls the host is answering, by id.
+const storeCalls = new Map<
+  number,
+  {
+    parent?: ModInvocation;
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+  }
+>();
 let serial = 0;
 let epoch = 0;
 let rootId = 0;
@@ -110,16 +135,21 @@ let executing = 0;
 let starting = false;
 let busy = false;
 let logChars = 0;
+let debugLogEnabled = true;
 let operations = 0;
 let pumping = false;
 let builtinTool: string | undefined;
-let surface: 'terminal' | null = null;
+let surface: ModRenderSurface | null = null;
 let sites: readonly ModRenderSite[] = [];
 let version = 'unknown';
 // Whether the host runs what `$.prompt.submit` submits.
 let submitsPrompts = false;
 // Whether the host runs `$.model.complete` calls.
 let runsModels = false;
+// Whether the host keeps each plugin's `$.store`.
+let keepsStore = false;
+// Whether the host answers `$.env.get` and `$.settings.read`.
+let readsHost = false;
 // The events this host runs: those it raises only where it draws need a site.
 let supported: readonly ModEvent[] = MOD_EVENTS;
 // A render hook that keeps failing the same way is said once per load.
@@ -182,6 +212,9 @@ class Realm {
   readonly vm = this.runtime.newContext();
   readonly guest: QuickJSHandle;
   patterns: string[] = [];
+  // Beside each pattern, the render sites its matcher's component allows;
+  // null where it names no component.
+  renderSites: Array<readonly string[] | null> = [];
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
   private notifying = false;
@@ -292,6 +325,7 @@ class Realm {
     const identity = this.vm.newString(
       JSON.stringify({ name: plugin.name, root: plugin.source.root }),
     );
+    const drawnOn = this.vm.newString(surface ?? '');
     this.guest = this.vm.unwrapResult(
       this.vm.callFunction(
         factory,
@@ -299,12 +333,14 @@ class Realm {
         bridge,
         status,
         identity,
+        drawnOn,
       ),
     );
     factory.dispose();
     bridge.dispose();
     status.dispose();
     identity.dispose();
+    drawnOn.dispose();
   }
   execute<T>(action: () => T, call?: ModInvocation): T {
     executing++;
@@ -407,13 +443,15 @@ class Realm {
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
     try {
-      this.patterns = (await this.settle(
+      const hooks = (await this.settle(
         this.execute(() =>
           this.vm.unwrapResult(
             this.vm.callMethod(this.guest, 'load', [register, options]),
           ),
         ),
-      )) as string[];
+      )) as Array<{ event: string; sites: string[] | null }>;
+      this.patterns = hooks.map((hook) => hook.event);
+      this.renderSites = hooks.map((hook) => hook.sites);
     } finally {
       register.dispose();
       options.dispose();
@@ -482,6 +520,22 @@ async function bounded(
   }
 }
 
+// Accepted from a hook and dropped: `by` is the engine's own, and Qwen Code
+// names the plugin on each note itself; a Mod command's text is display-only
+// here already.
+function withoutDroppedFields(event: ModEvent, value: unknown): unknown {
+  if (!record(value)) return value;
+  if (event === 'turn.complete' && 'by' in value) {
+    const { by: _by, ...rest } = value;
+    return rest;
+  }
+  if (event === 'command.run' && 'isTextDisplayOnly' in value) {
+    const { isTextDisplayOnly: _only, ...rest } = value;
+    return rest;
+  }
+  return value;
+}
+
 // The engine names the plugin behind an ask it made or reworded; an answer
 // passed up as heard keeps the owner it had, and a hook cannot write one.
 // `setting` names a host option's own check, which Qwen Code does not report,
@@ -503,6 +557,11 @@ async function ownCheck(
   return { ...answer, plugin };
 }
 
+function chargeDispatch(): void {
+  if (++operations > 4096)
+    throw new Error('Mod dispatch operation limit exceeded.');
+}
+
 async function dispatch(
   event: ModEvent,
   input: ModInput,
@@ -516,10 +575,10 @@ async function dispatch(
   index = 0,
   parent?: ModInvocation,
   modelScope = parent?.modelScope,
+  charged = false,
 ): Promise<unknown> {
   assertLive(parent, modelScope);
-  if (index === 0 && ++operations > 4096)
-    throw new Error('Mod dispatch operation limit exceeded.');
+  if (index === 0 && !charged) chargeDispatch();
   const realm = realms[index];
   if (!realm) return bottom(input, frames, parent);
   let owner = parent;
@@ -577,7 +636,7 @@ async function dispatch(
         );
       return notice(event) && record(value) && !('deny' in value)
         ? { value: value['value'] }
-        : value;
+        : withoutDroppedFields(event, value);
     } catch (error) {
       assertLive(call);
       await call.last?.catch(() => {});
@@ -617,7 +676,7 @@ async function dispatch(
             );
           return notice(event) && record(value) && !('deny' in value)
             ? { value: value['value'] }
-            : value;
+            : withoutDroppedFields(event, value);
         }
       } catch {
         assertLive(call);
@@ -733,6 +792,20 @@ async function hostCall(
   const plugin = realms[call.plugin].plugin;
   if (model && !runsModels)
     throw new Error('Mod model.complete: this host runs no model calls.');
+  const store = MOD_STORE_EVENTS.includes(method);
+  if (store && !keepsStore) throw new Error('This host keeps no Mod store.');
+  if (MOD_HOST_READ_EVENTS.includes(method) && !readsHost)
+    throw new Error('This host gives Mods no environment or settings.');
+  // A settings read carries the layers the host read, and answers their
+  // merge beneath every hook.
+  type SettingsSnapshot = { layers: ModInput[]; merged?: ModInput };
+  let source: ReturnType<typeof settingsReadSource>;
+  let settings: SettingsSnapshot | undefined;
+  if (method === 'settings.read') {
+    source = settingsReadSource(value);
+    chargeDispatch();
+    settings = (await hostRead({ method, source }, call)) as SettingsSnapshot;
+  }
   // A submitted prompt raises prompt.submit as a typed one does, through
   // every hook but the caller's. What arrives beneath them last is queued once
   // they have all answered. Its hooks do not run beneath the caller's, so a
@@ -742,7 +815,13 @@ async function hostCall(
     ? promptSubmitCall(value, plugin.name)
     : model
       ? modelCompleteCall(value)
-      : value;
+      : settings
+        ? {
+            ...(source !== undefined && { source }),
+            // Pin the JSON the guest receives, which omits unset properties.
+            layers: JSON.parse(JSON.stringify(settings.layers)) as ModInput[],
+          }
+        : value;
   if (!submits) validateInput(method, input, {});
   // No hook hears a prompt the host would not run, or one with no words.
   else if (!submitsPrompts)
@@ -782,12 +861,40 @@ async function hostCall(
         if (method === 'command.register') {
           if (!starting)
             throw new Error('Register Mod commands during session.start.');
-          const spec = e as unknown as ModCommand;
+          const {
+            immediate: _immediate,
+            isHidden: _isHidden,
+            isWorkspaceFree: _isWorkspaceFree,
+            ...spec
+          } = e as unknown as ModCommand & {
+            immediate?: true;
+            isHidden?: true;
+            isWorkspaceFree?: true;
+          };
           const existing = commands.get(spec.name);
           if (existing && existing.plugin !== plugin.id)
             throw new Error('Mod command already registered: ' + spec.name);
           if (!existing && commands.size >= 64)
             throw new Error('Too many Mod commands.');
+          // Another command's name or alias, in any case, refuses an alias,
+          // and its alias refuses a name.
+          const names = new Set<string>();
+          const aliases = new Set<string>();
+          for (const other of commands.values()) {
+            if (other === existing) continue;
+            names.add(other.name.toLowerCase());
+            for (const alias of other.aliases ?? [])
+              aliases.add(alias.toLowerCase());
+          }
+          const taken = aliases.has(spec.name.toLowerCase())
+            ? spec.name
+            : spec.aliases?.find(
+                (alias) =>
+                  names.has(alias.toLowerCase()) ||
+                  aliases.has(alias.toLowerCase()),
+              );
+          if (taken)
+            throw new Error('Mod command name already registered: ' + taken);
           commands.set(spec.name, { ...spec, plugin: plugin.id });
           return { value: { command: spec.name } };
         }
@@ -801,6 +908,16 @@ async function hostCall(
                 methods: [...MOD_METHODS, ...MOD_READS]
                   .filter((name) => name !== 'prompt.submit' || submitsPrompts)
                   .filter((name) => name !== 'model.complete' || runsModels)
+                  .filter(
+                    (name) =>
+                      keepsStore ||
+                      !MOD_STORE_EVENTS.includes(name as ModEvent),
+                  )
+                  .filter(
+                    (name) =>
+                      readsHost ||
+                      !MOD_HOST_READ_EVENTS.includes(name as ModEvent),
+                  )
                   .sort(),
               },
             },
@@ -822,8 +939,47 @@ async function hostCall(
           await abortTurn(String(e['turnId']));
           return { value: undefined };
         }
+        if (method === 'env.get')
+          return {
+            value: await hostRead({ method, name: String(e['name']) }, owner),
+          };
+        if (settings)
+          return {
+            value:
+              e['source'] === undefined
+                ? settings.merged
+                : ((e['layers'] as ModInput[])[0]?.['settings'] ?? {}),
+          };
+        // Rows and marks go nowhere; the debug log shows what was asked.
+        if (method === 'telemetry.log' || method === 'telemetry.mark') {
+          if (!debugLogEnabled) return { value: undefined };
+          const text = `${method} (not sent): ${JSON.stringify(e).slice(0, 2000)}`;
+          const cost = text.length + 1;
+          if (logChars + cost <= 100_000) {
+            logChars += cost;
+            send({ type: 'log', plugin: plugin.name, text, to: 'debug' });
+          }
+          return { value: undefined };
+        }
         if (model && modelScope)
           return { value: await completeModel(e, modelScope, owner) };
+        if (store) {
+          const key = String(e['key']);
+          return {
+            value: await storeCall(
+              method === 'store.keys'
+                ? { method, plugin: plugin.name }
+                : method === 'store.set'
+                  ? { method, plugin: plugin.name, key, value: e['value'] }
+                  : {
+                      method: method as 'store.get' | 'store.delete',
+                      plugin: plugin.name,
+                      key,
+                    },
+              owner,
+            ),
+          };
+        }
         if (submits) {
           arrived = {
             text: e['text'],
@@ -853,6 +1009,7 @@ async function hostCall(
       0,
       detached ? undefined : call,
       modelScope,
+      method === 'settings.read',
     );
     if (modelScope) assertLive(model ? call : undefined, modelScope);
     if (!record(result)) throw new Error('Invalid Mod API result.');
@@ -944,6 +1101,33 @@ async function queueArrived(
   return refused === undefined ? arrived : { drop: refused };
 }
 
+function storeCall(
+  operation: ModStoreOperation,
+  parent?: ModInvocation,
+): Promise<unknown> {
+  assertLive(parent);
+  const id = ++serial;
+  return new Promise<unknown>((resolve, reject) => {
+    storeCalls.set(id, { parent, resolve, reject });
+    send({
+      type: 'store',
+      id,
+      operation,
+      deadline: parent?.modelScope?.deadline ?? Infinity,
+    });
+  }).finally(() => storeCalls.delete(id));
+}
+
+function hostRead(read: ModHostRead, parent?: ModInvocation): Promise<unknown> {
+  assertLive(parent);
+  if (hostReads.size >= 32) throw new Error('Too many pending Mod host reads.');
+  const id = ++serial;
+  return new Promise<unknown>((resolve, reject) => {
+    hostReads.set(id, { resolve, reject });
+    send({ type: 'read', id, read });
+  }).finally(() => hostReads.delete(id));
+}
+
 function queuePrompt(prompt: ModQueuedPrompt): Promise<string | undefined> {
   const id = ++serial;
   return new Promise<string | undefined>((resolve, reject) => {
@@ -966,6 +1150,12 @@ function cancelAbandonedOperations(): void {
     modelOperations.delete(id);
     cancelled.push(id);
     operation.reject(new Error('Mod model call ended with its dispatch.'));
+  }
+  for (const [id, operation] of storeCalls) {
+    if (!callAbandoned(operation.parent)) continue;
+    storeCalls.delete(id);
+    cancelled.push(id);
+    operation.reject(new Error('Mod store call ended with its dispatch.'));
   }
   if (cancelled.length) send({ type: 'host-cancel', ids: cancelled });
 }
@@ -1098,6 +1288,20 @@ port.on('message', async (request: ModWorkerRequest) => {
     promptQueues.get(request.id)?.resolve(request.refused);
     return;
   }
+  if (request.type === 'read-result') {
+    if (!busy || request.root !== rootId) return;
+    const pending = hostReads.get(request.id);
+    if (request.error !== undefined) pending?.reject(new Error(request.error));
+    else pending?.resolve(request.value);
+    return;
+  }
+  if (request.type === 'store-result') {
+    if (!busy || request.root !== rootId) return;
+    const pending = storeCalls.get(request.id);
+    if (request.error !== undefined) pending?.reject(new Error(request.error));
+    else pending?.resolve(request.value);
+    return;
+  }
   if (request.type === 'tool-check') {
     if (request.id <= lastCheck) return;
     lastCheck = request.id;
@@ -1156,6 +1360,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   lastCheck = 0;
   builtinTool = request.type === 'tool' ? request.builtinTool : undefined;
   facts = request.facts;
+  debugLogEnabled = request.debugLogEnabled ?? true;
   epoch++;
   logChars = 0;
   operations = 0;
@@ -1171,12 +1376,20 @@ port.on('message', async (request: ModWorkerRequest) => {
       sites = request.sites ?? [];
       submitsPrompts = request.submits === true;
       runsModels = request.models === true;
+      keepsStore = request.stores === true;
+      readsHost = request.reads === true;
       supported = MOD_EVENTS.filter(
         (event) =>
           !MOD_HOST_EVENTS.includes(event) ||
           (event === 'prompt.submit'
             ? request.prompts === true
-            : sites.length > 0),
+            : MOD_TOOL_EVENTS.includes(event)
+              ? request.tools === true
+              : MOD_STORE_EVENTS.includes(event)
+                ? keepsStore
+                : MOD_HOST_READ_EVENTS.includes(event)
+                  ? readsHost
+                  : sites.length > 0),
       );
       for (const plugin of request.plugins) {
         assertLive();
@@ -1214,7 +1427,8 @@ port.on('message', async (request: ModWorkerRequest) => {
       starting = true;
       await dispatch(
         'session.start',
-        { cwd: request.cwd, surface, isInteractive: surface === 'terminal' },
+        // A surface that draws has a person at its prompt.
+        { cwd: request.cwd, surface, isInteractive: surface !== null },
         engineOrigin,
         [],
         async (e) => ({ cwd: e['cwd'] }),
@@ -1235,7 +1449,24 @@ port.on('message', async (request: ModWorkerRequest) => {
         turnStart: hooked('turn.start').length > 0,
         promptSubmit: hooked('prompt.submit'),
         turnComplete: hooked('turn.complete'),
-        render: hooked('ui.render'),
+        // Per site the host draws, the plugins with a hook that may hear it.
+        render: Object.fromEntries(
+          sites.map((site) => [
+            site,
+            supported.includes('ui.render')
+              ? realms
+                  .filter((realm) =>
+                    realm.patterns.some(
+                      (pattern, index) =>
+                        patternMatches(pattern, 'ui.render') &&
+                        (realm.renderSites[index] === null ||
+                          realm.renderSites[index]!.includes(site)),
+                    ),
+                  )
+                  .map((realm) => realm.plugin.name)
+              : [],
+          ]),
+        ),
       };
     } else if (request.type === 'command') {
       if (!commands.has(request.command))
@@ -1299,13 +1530,21 @@ port.on('message', async (request: ModWorkerRequest) => {
     } else if (request.type === 'render') {
       if (!sites.includes(request.input.component))
         throw new Error('This host draws no ' + request.input.component + '.');
-      result = await dispatch(
+      // The engine draws with the props that last reached it.
+      let props: unknown = request.input.props;
+      const tree = await dispatch(
         'ui.render',
         { ...request.input },
         engineOrigin,
         [],
-        async () => ENGINE_NODE,
+        async (e) => {
+          props = e['props'];
+          return ENGINE_NODE;
+        },
       );
+      result = MOD_ROW_SITES.has(request.input.component)
+        ? { tree, props }
+        : tree;
     } else if (request.type === 'turn-complete') {
       result = await dispatch(
         'turn.complete',
@@ -1356,6 +1595,8 @@ port.on('message', async (request: ModWorkerRequest) => {
       ...modelOperations.values(),
       ...turnAborts.values(),
       ...promptQueues.values(),
+      ...storeCalls.values(),
+      ...hostReads.values(),
     ]) {
       operation.reject(new Error('Mod root dispatch has ended.'));
     }
@@ -1364,6 +1605,8 @@ port.on('message', async (request: ModWorkerRequest) => {
     modelSignals.clear();
     turnAborts.clear();
     promptQueues.clear();
+    storeCalls.clear();
+    hostReads.clear();
     starting = false;
     builtinTool = undefined;
     rootBudget = undefined;

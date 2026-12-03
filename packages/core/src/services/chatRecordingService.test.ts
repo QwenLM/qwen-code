@@ -30,10 +30,11 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
-import { buildApiHistoryFromConversation } from './session-api-history.js';
-import { buildSyntheticToolResponseParts } from '../core/turn-interruption.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
+import * as storageUtils from '../utils/sessionStorageUtils.js';
+import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
+import { postProcessSummary } from './postCompactAttachments.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -51,6 +52,10 @@ import {
   SessionWriterUnavailableError,
   type SessionWriterLease,
 } from './session-writer-lease.js';
+import {
+  deleteSessionGoalSidecar,
+  writeSessionGoalSidecar,
+} from './session-goal-sidecar.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -153,6 +158,15 @@ const attributionSnapshot = {
 };
 
 vi.mock('node:path');
+vi.mock('./session-archive-write-fence.js', () => ({
+  acquireSessionArchiveWriteLock: vi.fn(async () => ({
+    assertHeld: vi.fn(),
+    release: vi.fn(async () => {}),
+  })),
+  assertSessionArchiveGeneration: vi.fn(),
+  readSessionArchiveGeneration: vi.fn(),
+  withSessionArchiveWriteLockSync: vi.fn((_path, run) => run()),
+}));
 vi.mock('node:child_process');
 vi.mock('node:crypto', () => ({
   randomUUID: vi.fn(),
@@ -163,6 +177,15 @@ vi.mock('node:crypto', () => ({
   })),
 }));
 vi.mock('../utils/jsonl-utils.js');
+// The goal sidecar does real fs/promises I/O; this suite mocks the sync fs
+// surface instead. Mock only the mutations (the projection stays real) so
+// the journal-hook cases can assert calls and inject failures.
+vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-goal-sidecar.js')>()),
+  // The original implementation survives the suite's restoreAllMocks.
+  writeSessionGoalSidecar: vi.fn(() => Promise.resolve()),
+  deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
+}));
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -266,6 +289,73 @@ describe('ChatRecordingService', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  describe('getExistingTranscriptPath', () => {
+    const transcript =
+      '/test/project/root/.gemini/projects/test-project/chats/test-session-id.jsonl';
+
+    beforeEach(() => {
+      vi.mocked(path.basename).mockImplementation(
+        (file) => file.split('/').at(-1)!,
+      );
+      vi.mocked(path.isAbsolute).mockImplementation((file) =>
+        file.startsWith('/'),
+      );
+    });
+
+    it('returns an existing local file and never creates it', async () => {
+      const legacyRecorder = new ChatRecordingService(
+        mockConfig,
+        undefined,
+        false,
+      );
+      const stat = vi.spyOn(fs, 'lstatSync').mockReturnValue({
+        isFile: () => true,
+        size: 100,
+      } as fs.Stats);
+      const managed = vi
+        .spyOn(storageUtils, 'readManagedExecutionEvidenceSync')
+        .mockReturnValue(false);
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBe(transcript);
+      expect(stat).toHaveBeenCalledWith(transcript);
+      managed.mockReturnValue(true);
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      managed.mockReturnValue(undefined);
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      managed.mockReturnValue(false);
+      stat.mockReturnValue({ isFile: () => true, size: 0 } as fs.Stats);
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      stat.mockReturnValue({ isFile: () => false, size: 100 } as fs.Stats);
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      stat.mockImplementation(() => {
+        throw new Error('ENOENT');
+      });
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      expect(fs.mkdirSync).not.toHaveBeenCalled();
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('does not broaden the lookup for a glob metacharacter in a session ID', async () => {
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('session-*');
+      const recorder = new ChatRecordingService(mockConfig, undefined, false);
+      const stat = vi.spyOn(fs, 'lstatSync');
+      expect(await recorder.getExistingTranscriptPath()).toBeUndefined();
+      expect(stat).not.toHaveBeenCalled();
+    });
+
+    it('does not point a rotated recorder at the new session', async () => {
+      const legacyRecorder = new ChatRecordingService(
+        mockConfig,
+        undefined,
+        false,
+      );
+      legacyRecorder.pinSessionIdentity('test-session-id');
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+      const stat = vi.spyOn(fs, 'lstatSync');
+      expect(await legacyRecorder.getExistingTranscriptPath()).toBeUndefined();
+      expect(stat).not.toHaveBeenCalled();
+    });
   });
 
   type UserArgs = Parameters<ChatRecordingService['recordUserMessage']>;
@@ -396,6 +486,19 @@ describe('ChatRecordingService', () => {
       user('persisted');
       await expect(svc.flush()).resolves.toBeUndefined();
     });
+  });
+
+  it('cancels work on the replaced branch after a rewind', async () => {
+    const branch = svc.getBranchAbortSignal();
+    turn('first', 'first answer');
+    user('second');
+    await svc.flush();
+    expect(svc.getBranchAbortSignal()).toBe(branch);
+    expect(branch.aborted).toBe(false);
+
+    svc.rewindRecording(1, { truncatedCount: 1 });
+    expect(branch.aborted).toBe(true);
+    expect(svc.getBranchAbortSignal().aborted).toBe(false);
   });
 
   describe('background execution recording ownership', () => {
@@ -643,6 +746,46 @@ describe('ChatRecordingService', () => {
 
       const record = await flushed();
       expect(record.systemPayload).toMatchObject({ promptIds: ['prompt-1'] });
+    });
+
+    it('persists the summary without its live transcript pointer', async () => {
+      vi.mocked(path.basename).mockReturnValue('session.jsonl');
+      const hint = buildCompactionTranscriptHint('/host/session.jsonl');
+      const liveSummary = postProcessSummary('Task summary', hint);
+      svc.recordChatCompression({
+        info: {
+          originalTokenCount: 10,
+          newTokenCount: 5,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+        compressedHistory: [
+          {
+            role: 'user',
+            parts: [{ text: 'Startup prelude' }, { text: liveSummary }],
+          },
+          {
+            role: 'model',
+            parts: [{ text: 'Got it. Thanks for the additional context!' }],
+          },
+        ],
+      });
+      const record = await flushed();
+      const checkpoint = JSON.stringify(record.systemPayload);
+      expect(checkpoint).not.toContain('<compaction-transcript-hint>');
+      expect(checkpoint).not.toContain('/host');
+      expect(checkpoint).not.toContain('session.jsonl');
+      expect(record.systemPayload).toMatchObject({
+        compressedHistory: [
+          {
+            parts: [
+              { text: 'Startup prelude' },
+              { text: postProcessSummary('Task summary') },
+            ],
+          },
+          {},
+        ],
+      });
+      expect(liveSummary).toContain(hint);
     });
 
     it('freezes compression snapshot containers against later live-history mutation', async () => {
@@ -944,6 +1087,37 @@ describe('ChatRecordingService', () => {
       expect(cold).toBeDefined();
       expect('deliveredTurn' in (cold as object)).toBe(false);
     });
+
+    it('persists teammateTurn only on a Teammate notification record (R17-1)', async () => {
+      // Producer guard for the teammateTurn stamp: the resume Prompts seed
+      // counts notification records bearing it, so the argument must survive
+      // recordNotification -> recordNotificationLike -> createNotificationRecord
+      // -> appendRecord. A cold background notification stays unmarked.
+      svc.recordNotification(
+        [{ text: 'teammate finished' }],
+        'Teammate finished',
+        undefined,
+        undefined,
+        /* deliveredTurn */ true,
+        /* teammateTurn */ true,
+      );
+      svc.recordNotification(
+        [{ text: 'background notification' }],
+        'Background',
+        undefined,
+        undefined,
+        /* deliveredTurn */ true,
+        /* teammateTurn */ false,
+      );
+
+      const [teammate, background] = await flushedAll();
+      expect(teammate).toMatchObject({
+        subtype: 'notification',
+        teammateTurn: true,
+      });
+      expect(background).toMatchObject({ subtype: 'notification' });
+      expect('teammateTurn' in (background as object)).toBe(false);
+    });
   });
 
   describe('recordBranchCheckpointTransaction', () => {
@@ -1241,6 +1415,102 @@ describe('ChatRecordingService', () => {
       expect(svc.getTranscriptCursor()).toEqual({ recordId: 'goal-record' });
     });
 
+    describe('goal sidecar projection', () => {
+      const sidecarPath =
+        '/test/project/root/.gemini/projects/test-project/chats/test-session-id.goal.json';
+      let emitSessionGoalChanged: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        vi.mocked(writeSessionGoalSidecar).mockClear();
+        vi.mocked(writeSessionGoalSidecar).mockResolvedValue(undefined);
+        vi.mocked(deleteSessionGoalSidecar).mockClear();
+        vi.mocked(deleteSessionGoalSidecar).mockResolvedValue(undefined);
+        emitSessionGoalChanged = vi.fn();
+        vi.mocked(mockConfig.getSessionService).mockReturnValue({
+          emitSessionGoalChanged,
+        } as unknown as ReturnType<Config['getSessionService']>);
+      });
+
+      const settle = async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      };
+
+      it('writes the projection after the journal append and marks the catalog', async () => {
+        await svc.recordGoalState('goal-record', goalPayload);
+        await settle();
+
+        expect(writeSessionGoalSidecar).toHaveBeenCalledWith(sidecarPath, {
+          v: 1,
+          goalId: 'goal-1',
+          status: 'active',
+          objective: 'ship it',
+          updatedAt: 100,
+        });
+        expect(deleteSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(emitSessionGoalChanged).toHaveBeenCalledWith('test-session-id');
+      });
+
+      it('deletes the projection when the goal is cleared', async () => {
+        await svc.recordGoalState('goal-record', {
+          ...goalPayload,
+          cause: 'clear',
+          snapshot: { ...goalPayload.snapshot, goal: null },
+        });
+        await settle();
+
+        expect(deleteSessionGoalSidecar).toHaveBeenCalledWith(sidecarPath);
+        expect(writeSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(emitSessionGoalChanged).toHaveBeenCalledWith('test-session-id');
+      });
+
+      it('a sidecar failure never fails the journal', async () => {
+        vi.mocked(writeSessionGoalSidecar).mockRejectedValueOnce(
+          new Error('disk full'),
+        );
+
+        const record = await svc.recordGoalState('goal-record', goalPayload);
+        await settle();
+
+        expect(record.uuid).toBe('goal-record');
+        expect(emitSessionGoalChanged).not.toHaveBeenCalled();
+      });
+
+      it('does not touch the projection when the journal append fails', async () => {
+        // The projection refresh runs only after the strict append resolves;
+        // a failed append must leave the sidecar and the catalog clock alone.
+        vi.mocked(jsonl.writeLine).mockRejectedValueOnce(
+          new Error('disk full'),
+        );
+
+        await expect(
+          svc.recordGoalState('goal-record', goalPayload),
+        ).rejects.toThrow('disk full');
+        await settle();
+
+        expect(writeSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(deleteSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(emitSessionGoalChanged).not.toHaveBeenCalled();
+      });
+
+      it('skips the projection for managed logs', async () => {
+        // Managed logs own their metadata; the guard must short-circuit
+        // before any sidecar mutation or catalog mark.
+        const managed = new ChatRecordingService(mockConfig, undefined, true);
+        managed.bindManagedSink({
+          logSize: () => 0,
+        } as unknown as Parameters<ChatRecordingService['bindManagedSink']>[0]);
+
+        managed.refreshGoalProjection(goalPayload.snapshot.goal);
+        await settle();
+
+        expect(writeSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(deleteSessionGoalSidecar).not.toHaveBeenCalled();
+        expect(emitSessionGoalChanged).not.toHaveBeenCalled();
+      });
+    });
+
     it('restores the persisted cursor when a queued append fails', async () => {
       user('persisted baseline');
       await svc.flush();
@@ -1503,6 +1773,58 @@ describe('ChatRecordingService', () => {
   });
 
   describe('rewindRecording', () => {
+    it.each(['live', 'full restore', 'selective restore'])(
+      'rewinds hooks recorded before the prompt through %s',
+      async (mode) => {
+        user('keep', undefined, undefined, 'p1');
+        reply('keep reply');
+        const before = (await flushedAll()).at(-1)!;
+        const hook = {
+          'event.name': 'hook_lifecycle' as const,
+          v: 1 as const,
+          kind: 'hook' as const,
+          executionId: 'pre-prompt-hook',
+          runtimeId: 'runtime',
+          sessionId: 'test-session-id',
+          promptId: 'p2',
+          agentId: null,
+          eventName: 'UserPromptExpansion',
+          hookType: 'command' as const,
+          source: 'project' as const,
+          name: 'safe',
+          startedAt: 100,
+          phase: 'started' as const,
+        };
+        svc.recordUiTelemetryEvent(hook);
+        user('remove', undefined, undefined, 'p2');
+        const records = await flushedAll();
+        if (mode === 'full restore') svc.rebuildTurnBoundaries(records);
+        if (mode === 'selective restore') {
+          svc = new ChatRecordingService(mockConfig, undefined, false, {
+            lastCompletedUuid: records.at(-1)!.uuid,
+            ...collectSessionTurnState(records, 'test-session-id'),
+          });
+        }
+        svc.rewindRecording(1, { truncatedCount: 1 });
+        await svc.flush();
+        expect(
+          writes().findLast((r) => r.subtype === 'rewind')?.parentUuid,
+        ).toBe(before.uuid);
+        if (mode !== 'selective restore') {
+          const count = writes().length;
+          svc.recordUiTelemetryEvent({
+            ...hook,
+            phase: 'ended',
+            endedAt: 120,
+            durationMs: 20,
+            outcome: 'success',
+          });
+          await svc.flush();
+          expect(writes()).toHaveLength(count);
+        }
+      },
+    );
+
     it('keeps recorded boundaries aligned after a rejected user message', async () => {
       const displayedTurn = (text: string) => {
         user(text, undefined, { displayText: text, hookContext: '' });
@@ -2293,369 +2615,6 @@ describe('ChatRecordingService', () => {
       svc.recordToolResult(...args);
       return flushed();
     }
-    describe('strict tool admission', () => {
-      const parts = () => [
-        fnResponse('read_file', { output: 'private body' }, 'read'),
-      ];
-
-      it('rejects a sticky failure even when the tool completion was dropped before matching', async () => {
-        const failure = new Error('earlier record failed');
-        vi.mocked(jsonl.writeLine).mockRejectedValueOnce(failure);
-        user('failed earlier record');
-        await expect(svc.flush()).rejects.toBe(failure);
-        const output = parts();
-        svc.recordToolResult(output);
-        await expect(svc.recordToolResultAdmission(output)).rejects.toBe(
-          failure,
-        );
-      });
-
-      it('rejects an inactive writer instead of reporting admission', async () => {
-        const output = parts();
-        await recordTool(output);
-        svc['acceptingWrites'] = false;
-        await expect(
-          Promise.resolve().then(() => svc.recordToolResultAdmission(output)),
-        ).rejects.toBeInstanceOf(SessionWriterUnavailableError);
-      });
-
-      it('rejects a Managed refusal instead of reporting admission', async () => {
-        const output = parts();
-        await recordTool(output);
-        vi.spyOn(
-          svc as unknown as {
-            refusesManagedRecord(record: ChatRecord): boolean;
-          },
-          'refusesManagedRecord',
-        ).mockReturnValue(true);
-        await expect(
-          Promise.resolve().then(() => svc.recordToolResultAdmission(output)),
-        ).rejects.toThrow('Managed session');
-      });
-
-      it('waits for the receipt write before reporting admission', async () => {
-        const output = parts();
-        await recordTool(output);
-        const write = deferred();
-        vi.mocked(jsonl.writeLine).mockReturnValueOnce(write.promise);
-        let settled = false;
-        const admission = Promise.resolve(
-          svc.recordToolResultAdmission(output),
-        );
-        void admission.then(
-          () => {
-            settled = true;
-          },
-          () => {},
-        );
-        try {
-          await vi.waitFor(() => expect(writes()).toHaveLength(2));
-          expect(settled).toBe(false);
-        } finally {
-          write.resolve();
-        }
-        await expect(admission).resolves.toEqual([
-          { parts: output, decision: 'admitted' },
-        ]);
-      });
-
-      it('rejects a failed receipt and a concurrent reuse of its first decision', async () => {
-        const output = parts();
-        await recordTool(output);
-        const write = deferred();
-        vi.mocked(jsonl.writeLine).mockReturnValueOnce(write.promise);
-        const first = svc.recordToolResultAdmission(output);
-        const reuse = svc.recordToolResultAdmission(output, 'cancelled');
-        const results = Promise.allSettled([first, reuse]);
-        await vi.waitFor(() => expect(writes()).toHaveLength(2));
-        const failure = new Error('receipt write failed');
-        write.reject(failure);
-        await expect(results).resolves.toEqual([
-          { status: 'rejected', reason: failure },
-          { status: 'rejected', reason: failure },
-        ]);
-      });
-
-      it('rejects when the completion itself is still behind the topology fence', async () => {
-        const fence: NonNullable<(typeof svc)['topologyFence']> = {
-          buffered: [],
-        };
-        svc['topologyFence'] = fence;
-        const output = parts();
-        svc.recordToolResult(output);
-        try {
-          await expect(
-            svc.recordToolResultAdmission(output),
-          ).rejects.toBeInstanceOf(SessionTranscriptChangedError);
-          expect(fence.buffered).toHaveLength(1);
-          expect(writes()).toEqual([]);
-        } finally {
-          svc['releaseTopologyFence'](fence);
-        }
-        await svc.flush();
-      });
-
-      it('rejects after closing even when the completion was dropped before matching', async () => {
-        await svc.close();
-        const output = parts();
-        svc.recordToolResult(output);
-        await expect(
-          svc.recordToolResultAdmission(output),
-        ).rejects.toBeInstanceOf(SessionWriterUnavailableError);
-      });
-
-      it('rejects a topology-fenced decision without buffering a receipt', async () => {
-        const output = parts();
-        await recordTool(output);
-        const fence: NonNullable<(typeof svc)['topologyFence']> = {
-          buffered: [],
-        };
-        svc['topologyFence'] = fence;
-        try {
-          await expect(
-            svc.recordToolResultAdmission(output),
-          ).rejects.toBeInstanceOf(SessionTranscriptChangedError);
-          await svc.flush();
-          expect(fence.buffered).toEqual([]);
-          expect(writes()).toHaveLength(1);
-        } finally {
-          svc['releaseTopologyFence'](fence);
-        }
-      });
-
-      it.each([undefined, 'hook blocked'])(
-        'keeps the first decision %s when a later user round arrives during its write',
-        async (firstReason) => {
-          const output = parts();
-          const result = await recordTool(output);
-          const write = deferred();
-          vi.mocked(jsonl.writeLine).mockReturnValueOnce(write.promise);
-          const first = svc.recordToolResultAdmission(output, firstReason);
-          const reuse = svc.recordToolResultAdmission(
-            output,
-            firstReason ? undefined : 'cancelled',
-          );
-          let settled = false;
-          const admissions = Promise.all([first, reuse]);
-          void admissions.then(
-            () => {
-              settled = true;
-            },
-            () => {},
-          );
-          try {
-            await vi.waitFor(() => expect(writes()).toHaveLength(2));
-            user('next round');
-            expect(settled).toBe(false);
-          } finally {
-            write.resolve();
-          }
-          const decision = firstReason ? { withheld: firstReason } : 'admitted';
-          await expect(admissions).resolves.toEqual([
-            [{ parts: output, decision }],
-            [{ parts: output, decision }],
-          ]);
-          expect(writes()[1].systemPayload).toEqual({
-            recordUuids: [result.uuid],
-            decision,
-          });
-          expect(
-            writes().filter((r) => r.subtype === 'tool_result_admission'),
-          ).toHaveLength(1);
-        },
-      );
-
-      it('binds reordered complete packets to the actual submitted instances', async () => {
-        const allowed = [
-          fnResponse('read_file', { output: 'allowed' }, 'allow'),
-          { text: 'same companion' },
-        ];
-        const blocked = [
-          fnResponse('read_file', { output: 'blocked' }, 'block'),
-          { text: 'same companion' },
-        ];
-        await recordTool(allowed);
-        await recordTool(blocked);
-        await svc.recordToolResultAdmission(blocked, 'hook blocked');
-        const sentAllowed = structuredClone(allowed);
-        const sentBlocked = structuredClone(blocked);
-        const admissions = await svc.recordToolResultAdmission([
-          ...sentBlocked,
-          ...sentAllowed,
-        ]);
-        expect(admissions).toEqual([
-          { parts: sentAllowed, decision: 'admitted' },
-          { parts: sentBlocked, decision: { withheld: 'hook blocked' } },
-        ]);
-        expect(admissions[0].parts[0]).toBe(sentAllowed[0]);
-        expect(admissions[0].parts[1]).toBe(sentAllowed[1]);
-        expect(admissions[1].parts[0]).toBe(sentBlocked[0]);
-        expect(admissions[1].parts[1]).toBe(sentBlocked[1]);
-      });
-
-      it.each(['duplicate packet', 'missing repeated companion'] as const)(
-        'rejects %s before committing any positive receipt',
-        async (mode) => {
-          const response = fnResponse(
-            'read_file',
-            { output: 'private' },
-            'read',
-          );
-          const companion = { text: 'same companion' };
-          const packet =
-            mode === 'duplicate packet'
-              ? [response, companion]
-              : [response, companion, { ...companion }];
-          await recordTool(packet);
-          const submitted =
-            mode === 'duplicate packet'
-              ? [...structuredClone(packet), ...structuredClone(packet)]
-              : [response, companion];
-          await expect(
-            svc.recordToolResultAdmission(submitted),
-          ).rejects.toBeInstanceOf(SessionTranscriptChangedError);
-          await svc.flush();
-          expect(
-            writes().filter(
-              (record) => record.subtype === 'tool_result_admission',
-            ),
-          ).toEqual([]);
-        },
-      );
-
-      it('keeps disabled or nonmatching recording a no-op', async () => {
-        const inactive = new ChatRecordingService(mockConfig);
-        await expect(
-          Promise.resolve(inactive.recordToolResultAdmission(parts())),
-        ).resolves.toEqual([]);
-        await expect(
-          Promise.resolve(
-            svc.recordToolResultAdmission([{ text: 'user input' }]),
-          ),
-        ).resolves.toEqual([]);
-        await expect(
-          Promise.resolve(svc.recordToolResultAdmission(parts())),
-        ).resolves.toEqual([]);
-      });
-    });
-
-    it('only admits a complete result of the current round, including its attachments', async () => {
-      const answer = fnResponse('read_file', { output: 'file body' }, 'read');
-      const attachment = { text: 'attachment body' };
-      const result = await recordTool([answer, attachment]);
-      expect(result.requiresToolResultAdmission).toBe(true);
-      await expect(
-        svc.recordToolResultAdmission([
-          fnResponse('read_file', { error: 'blocked' }, 'read'),
-          attachment,
-        ]),
-      ).resolves.toEqual([]);
-      await expect(
-        svc.recordToolResultAdmission(
-          buildSyntheticToolResponseParts(
-            [{ callId: 'read', name: 'read_file' }],
-            'cancelled before admission',
-          ),
-        ),
-      ).resolves.toEqual([]);
-      await expect(
-        svc.recordToolResultAdmission([answer]),
-      ).rejects.toBeInstanceOf(SessionTranscriptChangedError);
-      await svc.flush();
-      expect(writes()).toHaveLength(1);
-      await svc.recordToolResultAdmission([answer, attachment]);
-      expect(await flushed(-1)).toMatchObject({
-        subtype: 'tool_result_admission',
-        systemPayload: { decision: 'admitted', recordUuids: [result.uuid] },
-      });
-      await expect(
-        svc.recordToolResultAdmission([answer]),
-      ).rejects.toBeInstanceOf(SessionTranscriptChangedError);
-      await expect(
-        svc.recordToolResultAdmission([answer, attachment], 'cancelled'),
-      ).resolves.toEqual([
-        { parts: [answer, attachment], decision: 'admitted' },
-      ]);
-      reply('turn finished');
-      await svc.recordToolResultAdmission([answer, attachment]);
-      await svc.flush();
-      expect(
-        writes().filter((r) => r.subtype === 'tool_result_admission'),
-      ).toHaveLength(1);
-    });
-
-    it('keeps each completion first decision when a later setup failure withholds the batch', async () => {
-      const allowed = [fnResponse('read_file', { output: 'allowed' }, 'allow')];
-      const blocked = [fnResponse('read_file', { output: 'blocked' }, 'block')];
-      const undecided = [
-        fnResponse('read_file', { output: 'pending' }, 'pending'),
-      ];
-      await recordTool(allowed);
-      await recordTool(blocked);
-      await recordTool(undecided);
-      await svc.recordToolResultAdmission(allowed);
-      await svc.recordToolResultAdmission(blocked, 'hook blocked');
-      expect(
-        await svc.recordToolResultAdmission(
-          [...allowed, ...blocked, ...undecided],
-          'cancelled',
-        ),
-      ).toEqual([
-        { parts: allowed, decision: 'admitted' },
-        { parts: blocked, decision: { withheld: 'hook blocked' } },
-        { parts: undecided, decision: { withheld: 'cancelled' } },
-      ]);
-      await svc.flush();
-      const receipts = writes().filter(
-        (record) => record.subtype === 'tool_result_admission',
-      );
-      expect(receipts).toHaveLength(3);
-      expect(receipts.map((record) => record.systemPayload)).toEqual([
-        { recordUuids: [writes()[0].uuid], decision: 'admitted' },
-        {
-          recordUuids: [writes()[1].uuid],
-          decision: { withheld: 'hook blocked' },
-        },
-        {
-          recordUuids: [writes()[2].uuid],
-          decision: { withheld: 'cancelled' },
-        },
-      ]);
-    });
-
-    it.each([false, true])(
-      'retains an admitted pending input after a setup failure (compression checkpoint %s)',
-      async (compressed) => {
-        const parts = [
-          fnResponse('read_file', { output: 'allowed pending input' }, 'read'),
-        ];
-        const content: Content = { role: 'user', parts };
-        await recordTool(parts);
-        await svc.recordToolResultAdmission(parts);
-        if (compressed) {
-          svc.recordChatCompression({
-            info: {
-              originalTokenCount: 100,
-              newTokenCount: 20,
-              compressionStatus: CompressionStatus.COMPRESSED,
-            },
-            compressedHistory: [content],
-          });
-        }
-        expect(await svc.recordToolResultAdmission(parts, 'cancelled')).toEqual(
-          [{ parts, decision: 'admitted' }],
-        );
-        expect(
-          buildApiHistoryFromConversation({ messages: await flushedAll() }),
-        ).toEqual([content]);
-        expect(
-          writes().filter(
-            (record) => record.subtype === 'tool_result_admission',
-          ),
-        ).toHaveLength(1);
-      },
-    );
-
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
     // One call-1 response plus success metadata echoing it; the metadata
     // carries undefined `error`/`errorType` keys unless `bare`.
