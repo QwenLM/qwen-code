@@ -17,6 +17,7 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { registerRemoteSessionRoutes } from './remote-sessions.js';
 
 function createRuntime(options: {
@@ -125,16 +126,18 @@ describe('registerRemoteSessionRoutes', () => {
     const entry = registry.getEntryByWorkspaceId('ws-secondary')!;
     const gen = entry.current!.workspaceGeneration!;
 
-    await updateSessionAgents(
-      secondaryCwd,
-      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
-      (file) => {
-        file.bindings['agent-1'] = {
-          agentId: 'agent-1',
-          nativeSessionId,
-          program: 'qwen',
-        };
-      },
+    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, () =>
+      updateSessionAgents(
+        secondaryCwd,
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+        (file) => {
+          file.bindings['agent-1'] = {
+            agentId: 'agent-1',
+            nativeSessionId,
+            program: 'qwen',
+          };
+        },
+      ),
     );
 
     const res = await fetch(
@@ -279,16 +282,18 @@ describe('registerRemoteSessionRoutes', () => {
     const entry = registry.getEntryByWorkspaceId('ws-secondary')!;
     const gen = entry.current!.workspaceGeneration!;
 
-    await updateSessionAgents(
-      secondaryCwd,
-      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
-      (file) => {
-        file.bindings['agent-1'] = {
-          agentId: 'agent-1',
-          nativeSessionId,
-          program: 'qwen',
-        };
-      },
+    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, () =>
+      updateSessionAgents(
+        secondaryCwd,
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+        (file) => {
+          file.bindings['agent-1'] = {
+            agentId: 'agent-1',
+            nativeSessionId,
+            program: 'qwen',
+          };
+        },
+      ),
     );
 
     // Ensure storage directory exists cleanly even when JSONL is absent yet.

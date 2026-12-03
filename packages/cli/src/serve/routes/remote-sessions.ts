@@ -226,10 +226,6 @@ async function verifySessionOwnership(
           runtime.workspaceCwd,
           nativeSessionId,
         ),
-      )) ||
-      (await hasStoredQwenAgentSessionOwnership(
-        runtime.workspaceCwd,
-        nativeSessionId,
       ));
     if (!storedOwned) {
       return {
