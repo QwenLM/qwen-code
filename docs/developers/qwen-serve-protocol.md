@@ -2985,15 +2985,20 @@ optional and fall back to a flat list when they are absent.
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
-model's `create_sub_session`. Each is `{ kind: "session", id, sessionId,
+model's `create_sub_session`, and the model's `first-turn` launches. A
+`first-turn` record can stay `running` after the tool's five-minute wait,
+until the target's turn ends or the observation limit expires.
+Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
-permission request or question in the target. The daemon keeps at most 20
-records per caller in memory and refuses another send while all 20 slots are
-active. A restart forgets them. When one starts, settles, or starts or stops
+permission request or question in the target. The daemon keeps records in
+memory and refuses another reported send while 20 are active. `first-turn`
+records count apart and never refuse a launch: past 20 running, a
+`first-turn` launch runs unlisted. Settled records are dropped, oldest first,
+once a caller has more than 20. A restart forgets them. When one starts, settles, or starts or stops
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.

@@ -137,6 +137,7 @@ import {
 } from './history-replay-page.js';
 import type { DaemonTodoStopGuard } from './daemon-todo-stop-guard.js';
 import { AcpModSession } from './acp-mod-session.js';
+import * as sessionReferences from './session-references.js';
 
 const debugLoggerWarnSpy = vi.hoisted(() => vi.fn());
 const readActualSettingsSnapshot = settingsModule.readSettingsSnapshot;
@@ -718,6 +719,7 @@ describe('Session', () => {
     ensureTool: ReturnType<typeof vi.fn>;
     isDeferredAndHidden: ReturnType<typeof vi.fn>;
     registerTool: ReturnType<typeof vi.fn>;
+    unregisterTool: ReturnType<typeof vi.fn>;
     registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
     revealDeferredTool: ReturnType<typeof vi.fn>;
     unrevealDeferredTool: ReturnType<typeof vi.fn>;
@@ -1100,6 +1102,7 @@ describe('Session', () => {
       ensureTool: vi.fn(async (name: string) => mockToolRegistry.getTool(name)),
       isDeferredAndHidden: vi.fn().mockReturnValue(false),
       registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
@@ -19471,6 +19474,53 @@ describe('Session', () => {
         });
       });
 
+      it('records a superseded turn as cancelled while resolving a session reference', async () => {
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementationOnce(() => new Promise(() => {}));
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        const text = 'Compare @session:Prior';
+        const first = Promise.allSettled([
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text }],
+            },
+            trustedContext,
+          ),
+        ]);
+        await vi.waitFor(() =>
+          expect(resolveReference).toHaveBeenCalledTimes(1),
+        );
+
+        await expect(
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'second prompt' }],
+            },
+            { ...trustedContext, promptId: 'second-prompt-id' },
+          ),
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
+
+        expect(await first).toEqual([
+          { status: 'fulfilled', value: { stopReason: 'cancelled' } },
+        ]);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
+          expect.objectContaining({
+            promptId: trustedContext.promptId,
+            promptText: text,
+            state: 'cancelled',
+            stopReason: 'cancelled',
+          }),
+          expect.any(String),
+        );
+      });
+
       it('records a superseded turn as cancelled when its stream throws the abort', async () => {
         mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
         let rejectFirst!: (error: unknown) => void;
@@ -30650,7 +30700,24 @@ describe('Session', () => {
         );
       });
 
-      it('injects drained mid-turn user messages with tool responses', async () => {
+      it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
+        const text = '  please also check @session:Prior  ';
+        const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const references = [{ session_id: referenceId, title: 'Prior' }];
+        let startLookup!: () => void;
+        let finishLookup!: (value: typeof references) => void;
+        const lookupStarted = new Promise<void>((resolve) => {
+          startLookup = resolve;
+        });
+        const unfinishedLookup = new Promise<typeof references>((resolve) => {
+          finishLookup = resolve;
+        });
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementation(async () => {
+            startLookup();
+            return stop ? unfinishedLookup : references;
+          });
         const todoReminder =
           '<system-reminder>unfinished todo: check tests</system-reminder>';
         const activeTodoReminders = new Map<string, string>();
@@ -30684,10 +30751,18 @@ describe('Session', () => {
           }),
         };
 
-        mockToolRegistry.getTool.mockReturnValue(tool);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((value) => {
+          readSessionTool = value;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : tool,
+        );
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
-          messages: ['  please also check tests  '],
+          messages: [text],
         });
         mockChat.sendMessageStream = vi
           .fn()
@@ -30709,13 +30784,29 @@ describe('Session', () => {
           )
           .mockResolvedValueOnce(createEmptyStream());
 
-        await session.prompt(
+        const turn = session.prompt(
           {
             sessionId: 'test-session-id',
             prompt: [{ type: 'text', text: 'read file' }],
           },
           { version: 1, sessionId: 'test-session-id', promptId: 'rpc-drain' },
         );
+        const midTurnPart = {
+          text: `\n[User message received during tool execution]: ${text}`,
+        };
+        if (stop) {
+          await lookupStarted;
+          await session.cancelPendingPrompt();
+          expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+          finishLookup(references);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mockToolRegistry.registerTool).not.toHaveBeenCalled();
+          expect(
+            mockChatRecordingService.recordMidTurnUserMessage,
+          ).toHaveBeenCalledWith([midTurnPart], text);
+          return;
+        }
+        await turn;
 
         expect(mockClient.extMethod).toHaveBeenCalledWith(
           'craft/drainMidTurnQueue',
@@ -30725,9 +30816,6 @@ describe('Session', () => {
           },
         );
         const secondCall = vi.mocked(mockChat.sendMessageStream).mock.calls[1];
-        const midTurnPart = {
-          text: '\n[User message received during tool execution]:   please also check tests  ',
-        };
         const nextMessage = secondCall?.[1].message as Part[];
         const functionResponseIndex = nextMessage.findIndex(
           (part) => part.functionResponse !== undefined,
@@ -30741,9 +30829,21 @@ describe('Session', () => {
         expect(functionResponseIndex).toBeGreaterThanOrEqual(0);
         expect(reminderIndex).toBeGreaterThan(functionResponseIndex);
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
+        const reference = nextMessage[midTurnIndex + 1];
+        expect(reference).toEqual({
+          text: expect.stringContaining(JSON.stringify(references)),
+        });
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
+          'read_session',
+        );
+        expect(resolveReference).toHaveBeenCalledWith(
+          text,
+          mockConfig,
+          expect.any(AbortSignal),
+        );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage,
-        ).toHaveBeenCalledWith([midTurnPart], '  please also check tests  ');
+        ).toHaveBeenCalledWith([midTurnPart, reference], text);
       });
 
       it('injects drained structured mid-turn user messages with images', async () => {
@@ -45841,6 +45941,65 @@ describe('Session', () => {
       expect(sentText).toContain('- Resources: 1');
       expect(sentText).toContain('- Prompts: 1');
     });
+
+    it.each([
+      { channel: false, retry: false },
+      { channel: false, retry: true },
+      { channel: true, retry: false },
+    ])(
+      'keeps the submitted text and resolves only a user session reference (channel=$channel, retry=$retry)',
+      async ({ channel, retry }) => {
+        const id = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockResolvedValue([{ session_id: id, title: 'Prior' }]);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((tool) => {
+          readSessionTool = tool;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : undefined,
+        );
+        const text = 'Compare @session:Prior';
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text }],
+          _meta: {
+            ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+            ...(retry ? { 'qwen.daemon.retry': true } : {}),
+          },
+        });
+
+        expect(textParts(firstSentMessage())).toEqual(
+          channel ? [text] : [expect.stringContaining(id), text],
+        );
+        if (retry) {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).not.toHaveBeenCalled();
+        } else {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).toHaveBeenCalledWith(
+            text,
+            undefined,
+            undefined,
+            expect.any(String),
+            undefined,
+          );
+        }
+        expect(resolveReference).toHaveBeenCalledTimes(channel ? 0 : 1);
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledTimes(
+          channel ? 0 : 1,
+        );
+      },
+    );
 
     it('dedupes repeated extension mentions and skips unknown mentions', async () => {
       const extension = makeExtension();

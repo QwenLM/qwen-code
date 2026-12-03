@@ -489,6 +489,11 @@ describe('ToolRegistry', () => {
       const registered = toolRegistry.getTool(snapshot.name)!;
       const signal = new AbortController().signal;
       expect(registered).not.toBe(snapshot);
+      const declarations = () =>
+        toolRegistry
+          .getFunctionDeclarations({ includeDeferred: true })
+          .map((declaration) => declaration.name);
+      expect(declarations()).toContain(snapshot.name);
       const result = await registered.build({}).execute(signal);
       expect(result.returnDisplay).toMatchObject({
         type: 'mcp_app',
@@ -496,12 +501,18 @@ describe('ToolRegistry', () => {
       });
       const pending = registered.build({});
       enabled = false;
+      expect(declarations()).not.toContain(snapshot.name);
       await expect(pending.execute(signal)).rejects.toThrow(
         'Bundled Generated UI is unavailable',
       );
       expect(client.callTool).toHaveBeenCalledOnce();
       const unchanged = await snapshot.build({}).execute(signal);
       expect(unchanged.returnDisplay).not.toHaveProperty('requiredFeature');
+      toolRegistry.removeMcpToolsByServer('generated-ui');
+      toolRegistry.registerTool(snapshot);
+      expect(declarations()).not.toContain(snapshot.name);
+      enabled = true;
+      expect(declarations()).toContain(snapshot.name);
     });
 
     it('should register a new tool', () => {
