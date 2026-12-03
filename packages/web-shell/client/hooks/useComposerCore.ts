@@ -80,6 +80,7 @@ import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/i
 import {
   isBuiltinProviderEnabled,
   useAtMentionMenu,
+  type AtMentionEditor,
   type AtMentionMenuState,
   type AtMentionWorkspaceActions,
 } from './useAtMentionMenu';
@@ -2316,8 +2317,78 @@ export function useComposerCore(
   }, [shellModeEnabled]);
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
+  const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
+    () =>
+      persistFileReferences
+        ? (loadComposerDraftData(composerDraftStorageKey, isTouchComposer)
+            ?.tags ?? [])
+        : [],
+  );
+  const composerTagsRef = useRef<WebShellComposerTag[]>([]);
+  composerTagsRef.current = composerTags;
+  const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
+    markComposerDraftEdited(draftIdentityRef.current.storageKey);
+    const next =
+      typeof update === 'function' ? update(composerTagsRef.current) : update;
+    composerTagsRef.current = next;
+    setComposerTagsState(next);
+    publishDraftContentRef.current();
+  }, []);
+  const addTopTags = useCallback(
+    (tags: readonly WebShellComposerTag[]) => {
+      setComposerTags((current) => {
+        const next = [...current];
+        for (const tag of tags) {
+          const existingIndex = next.findIndex((item) => item.id === tag.id);
+          if (existingIndex >= 0) {
+            next[existingIndex] = tag;
+          } else {
+            next.push(tag);
+          }
+        }
+        return next;
+      });
+    },
+    [setComposerTags],
+  );
+  const getTouchAtEditor = useCallback((): AtMentionEditor | null => {
+    const textarea = mobileTextareaRef.current;
+    if (!isTouchComposer || !textarea) return null;
+    const { sessionId, draftStorageKey } = composerIdentityRef.current;
+    const scope = storageScopeRef.current;
+    const isCurrent = () =>
+      mobileTextareaRef.current === textarea &&
+      expandedTextareaRef.current === null &&
+      composerIdentityRef.current.sessionId === sessionId &&
+      composerIdentityRef.current.draftStorageKey === draftStorageKey &&
+      storageScopeRef.current === scope &&
+      !disabledRef.current &&
+      !shellModeRef.current;
+    if (!isCurrent()) return null;
+    return {
+      getText: () => mobileTextRef.current,
+      getRevision: () => mobileTextVersionRef.current,
+      isCurrent,
+      replace: ({ from, to = from, insert, tag, focus }) => {
+        const text = mobileTextRef.current;
+        const replacement = tag ? '' : insert;
+        const next = text.slice(0, from) + replacement + text.slice(to);
+        const caret = from + replacement.length;
+        historyBrowseActiveRef.current = false;
+        setMobileText(next);
+        mobileSelectionRef.current = [caret, caret];
+        pendingMobileCaretRef.current = textarea.value === next ? null : caret;
+        if (pendingMobileCaretRef.current === null) {
+          textarea.setSelectionRange(caret, caret);
+        }
+        if (tag) addTopTags([tag]);
+        if (focus) textarea.focus();
+      },
+    };
+  }, [addTopTags, isTouchComposer, setMobileText]);
   const atMenu = useAtMentionMenu({
     viewRef,
+    getTouchEditor: getTouchAtEditor,
     disabledRef,
     shellModeRef,
     workspaceActionsRef,
@@ -2334,6 +2405,9 @@ export function useComposerCore(
   });
   const closeAtMenuState = atMenu.close;
   const refreshAtMenuForView = atMenu.refreshForView;
+  const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
+  const moveAtSelection = atMenu.moveSelection;
+  const acceptAtSelection = atMenu.accept;
 
   useEffect(() => {
     const view = viewRef.current;
@@ -3020,23 +3094,6 @@ export function useComposerCore(
       resetImageIngestion(false);
     };
   }, [resetImageIngestion]);
-  const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () =>
-      persistFileReferences
-        ? (loadComposerDraftData(composerDraftStorageKey, isTouchComposer)
-            ?.tags ?? [])
-        : [],
-  );
-  const composerTagsRef = useRef<WebShellComposerTag[]>([]);
-  composerTagsRef.current = composerTags;
-  const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
-    markComposerDraftEdited(draftIdentityRef.current.storageKey);
-    const next =
-      typeof update === 'function' ? update(composerTagsRef.current) : update;
-    composerTagsRef.current = next;
-    setComposerTagsState(next);
-    publishDraftContentRef.current();
-  }, []);
   function referenceDraft(
     view: EditorView | null,
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
@@ -4288,9 +4345,18 @@ export function useComposerCore(
       const start = target.selectionStart ?? nextValue.length;
       const end = target.selectionEnd ?? start;
       mobileSelectionRef.current = [start, end];
-      refreshSlashMenuForMobile(nextValue, start, end);
+      if (refreshAtMenuForTextarea(nextValue, start, end)) {
+        setSlashMenu(null);
+      } else {
+        refreshSlashMenuForMobile(nextValue, start, end);
+      }
     },
-    [refreshSlashMenuForMobile, setMobileText, setSlashMenu],
+    [
+      refreshAtMenuForTextarea,
+      refreshSlashMenuForMobile,
+      setMobileText,
+      setSlashMenu,
+    ],
   );
 
   const handleMobileSelect = useCallback(
@@ -4302,9 +4368,13 @@ export function useComposerCore(
       const [prevStart, prevEnd] = mobileSelectionRef.current;
       mobileSelectionRef.current = [start, end];
       if (start === prevStart && end === prevEnd) return;
-      refreshSlashMenuForMobile(target.value, start, end);
+      if (refreshAtMenuForTextarea(target.value, start, end)) {
+        setSlashMenu(null);
+      } else {
+        refreshSlashMenuForMobile(target.value, start, end);
+      }
     },
-    [refreshSlashMenuForMobile],
+    [refreshAtMenuForTextarea, refreshSlashMenuForMobile, setSlashMenu],
   );
 
   const handleMobileKeyDown = useCallback(
@@ -4315,6 +4385,20 @@ export function useComposerCore(
         event.nativeEvent.isComposing ||
         event.keyCode === 229
       ) {
+        return;
+      }
+      if (
+        (event.key === 'Escape' && closeAtMenuIfOpen()) ||
+        (event.key === 'ArrowUp' && moveAtSelection('up')) ||
+        (event.key === 'ArrowDown' && moveAtSelection('down')) ||
+        ((event.key === 'Tab' || event.key === 'Enter') &&
+          !event.shiftKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          acceptAtSelection())
+      ) {
+        event.preventDefault();
         return;
       }
       const current = slashMenuRef.current;
@@ -4354,7 +4438,14 @@ export function useComposerCore(
         }
       }
     },
-    [acceptSlashCompletion, closeSlashMenu, moveSlashCompletionSelection],
+    [
+      acceptAtSelection,
+      acceptSlashCompletion,
+      closeAtMenuIfOpen,
+      closeSlashMenu,
+      moveAtSelection,
+      moveSlashCompletionSelection,
+    ],
   );
 
   const handleMobileBlur = useCallback(
@@ -4753,6 +4844,7 @@ export function useComposerCore(
         setMobileText('');
         mobileSelectionRef.current = [0, 0];
         pendingMobileCaretRef.current = null;
+        closeAtMenu();
       }
     };
     const accepted = onSubmitRef.current(
@@ -5975,8 +6067,9 @@ export function useComposerCore(
   useEffect(() => {
     if (disabled || shellMode) {
       closeSlashMenu();
+      if (isTouchComposer) closeAtMenu();
     }
-  }, [closeSlashMenu, disabled, shellMode]);
+  }, [closeAtMenu, closeSlashMenu, disabled, isTouchComposer, shellMode]);
 
   useEffect(() => {
     if (dialogOpen) {
@@ -6313,9 +6406,20 @@ export function useComposerCore(
           return;
         }
       }
-      if (key === 'slash' || key === 'at') {
+      if (key === 'at') {
+        insertText('@');
+        const [caret] = mobileSelectionRef.current;
+        if (
+          refreshAtMenuForTextarea(mobileTextRef.current, caret, caret, true)
+        ) {
+          closeSlashMenu();
+        }
+        return;
+      }
+      if (key === 'slash') {
         verticalColumnRef.current = null;
-        insertText(key === 'slash' ? '/' : '@');
+        closeAtMenu();
+        insertText('/');
         return;
       }
       const start = el.selectionStart ?? text.length;
@@ -6337,6 +6441,7 @@ export function useComposerCore(
         : historyActionsRef.current;
       const isBrowsingHistory =
         canRecallHistory && historyBrowseActiveRef.current;
+      if (!isBrowsingHistory && moveAtSelection(key)) return;
       if (!isBrowsingHistory && slashMenuRef.current) {
         moveSlashCompletionSelection(key);
         return;
@@ -6464,10 +6569,13 @@ export function useComposerCore(
     },
     [
       clearRestoredComposerTags,
+      closeAtMenu,
       closeSlashMenu,
       insertText,
       isTouchComposer,
+      moveAtSelection,
       moveSlashCompletionSelection,
+      refreshAtMenuForTextarea,
       rememberHistoryDraftTags,
       restoreHistoryDraftTags,
       setMobileText,
@@ -6528,6 +6636,7 @@ export function useComposerCore(
         mobileSelectionRef.current = [text.length, text.length];
         pendingMobileCaretRef.current = null;
         setMobileText(text);
+        closeAtMenu();
         refreshSlashMenuForMobile(text, text.length, text.length);
         return;
       }
@@ -6553,7 +6662,7 @@ export function useComposerCore(
       });
       view.focus();
     },
-    [isTouchComposer, refreshSlashMenuForMobile, setMobileText],
+    [closeAtMenu, isTouchComposer, refreshSlashMenuForMobile, setMobileText],
   );
 
   const removeInlineTags = useCallback(
@@ -6597,6 +6706,7 @@ export function useComposerCore(
         mobileSelectionRef.current = [0, 0];
         pendingMobileCaretRef.current = null;
         setSlashMenu(null);
+        closeAtMenu();
       }
       if (clearTextOpt) {
         restoredInputAnnotationsRef.current = [];
@@ -6613,6 +6723,7 @@ export function useComposerCore(
       }
     },
     [
+      closeAtMenu,
       forgetDraftAttachments,
       isTouchComposer,
       removeInlineTags,
@@ -6684,20 +6795,9 @@ export function useComposerCore(
         if (!appendToEnd || view.hasFocus) view.focus();
         return;
       }
-      setComposerTags((current) => {
-        const next = [...current];
-        for (const tag of tags) {
-          const existingIndex = next.findIndex((item) => item.id === tag.id);
-          if (existingIndex >= 0) {
-            next[existingIndex] = tag;
-          } else {
-            next.push(tag);
-          }
-        }
-        return next;
-      });
+      addTopTags(tags);
     },
-    [isTouchComposer, resolveComposerTagIcon, setComposerTags],
+    [addTopTags, isTouchComposer, resolveComposerTagIcon],
   );
 
   const removeTopTag = useCallback(

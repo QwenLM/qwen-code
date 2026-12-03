@@ -994,6 +994,10 @@
   line-height: 18px;
 }
 
+.atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
+  font-size: 16px;
+}
+
 .atSearchInput::placeholder {
   color: var(--muted-foreground);
 }
