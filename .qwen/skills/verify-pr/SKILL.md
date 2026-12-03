@@ -3515,24 +3515,27 @@ the report what the count holds.
    `reviewSha256` inside the host `pr.json` snapshot to reject cross-PR, stale
    empty, or pre-`reviewSha256` snapshots, and omitting `--review-threads` when
    host `pr.json` carries a `reviewSha256` digest also refuses `merge-ready`),
-   record every blocking review item (keyed 1-to-1 by canonical GitHub URL:
+   record every blocking review URL (keyed 1-to-1 by canonical GitHub URL:
    unresolved review threads, resolved maintainer blocking threads, standing
    change requests, and maintainer or trusted-bot formal review bodies or
    top-level comments carrying explicit `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
-   or non-zero line-leading severity labels outside code blocks, inline code,
-   and HTML comments) in `assertions.json` under `reviewCoverage` as an entry
-   carrying `url`, `status`, and `evidence` or `reason`, where `status` is one
-   of `reproduced`, `not-reproduced`, `not-measured`, or `no-defect-claimed`
-   (`evidence` required for `reproduced` and `not-reproduced`; `reason`
-   required for `not-measured` and `no-defect-claimed`). On every open blocking
-   item, `no-defect-claimed` is refused: only `not-reproduced` with evidence
-   and published URL/anchor citations at the verified head discharges it;
-   resolved maintainer blocking threads accept either `not-reproduced` or
-   `no-defect-claimed` with a resolving-commit OID matching host `context.json`
-   `commits` (or failing closed when host commits are unavailable) in `reason`
-   or a published citation in `report.md`. `verify-pr-check.mjs` refuses
-   `merge-ready` when any blocking item is omitted, marked `reproduced` or
-   `not-measured`, or lacks a matching URL/comment-ID reference in both
+   markers, non-zero line-leading severity labels, or standalone Markdown
+   table severity cells outside fenced/indented code blocks, inline code,
+   and HTML comments; when one URL carries multiple blockers, cover every
+   blocker in its `evidence` and report section) in `assertions.json` under
+   `reviewCoverage` as an entry carrying `url`, `status`, and `evidence` or
+   `reason`, where `status` is one of `reproduced`, `not-reproduced`,
+   `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
+   and `not-reproduced`; `reason` required for `not-measured` and
+   `no-defect-claimed`). On every open blocking item, `no-defect-claimed` is
+   refused: only `not-reproduced` with evidence and published URL/anchor
+   citations at the verified head discharges it; resolved maintainer blocking
+   threads accept either `not-reproduced` or `no-defect-claimed` with a
+   resolving-commit OID matching host `context.json` `commits` (or failing
+   closed when host commits are unavailable) in `reason` or a published
+   citation in `report.md`. `verify-pr-check.mjs` refuses `merge-ready` when
+   any blocking URL is omitted, marked `reproduced` or `not-measured`, or lacks
+   a matching URL/comment-ID reference in both
    `report.md` and `comment.md` (when present) when marked `not-reproduced`,
    and also refuses `merge-ready` when host `pr.json` recorded `reviewSha256`
    as `null` (review fetch failed), predates `reviewSha256`, or when a hard

@@ -173,15 +173,19 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     `checkReviewThreads(text, { coordinates })`, and
     `reportMentionsReviewUrl(reportText, url)`:
     - `hasBlockingSeverityTag` strips HTML comments, fenced code blocks
-      (tracking blockquote depth), and inline code spans, normalizes fullwidth
-      brackets/letters, and matches explicit `[P0]`/`[P1]`/`[Critical]`/
-      `[Blocker]` markers (excluding Markdown links `[Tag](url)`) or non-zero
-      line-leading severity labels (`Critical: ...`, `- **P1:** ...`, excluding
-      zero/none/empty tails such as `**Critical:** 0`, `**P0:** none`,
-      `Blocker: 无`). Clean `merge-ready` / `Sandboxed verification: ✅ passed`
-      (without findings) `/verify-pr` reports and bot-authored lifecycle headers
-      are skipped; `findings`/`blocked`/`inconclusive` verify reports and human
-      maintainers adopting a bot header remain in scope.
+      (tracking blockquote depth), CommonMark §4.4 indented code blocks, and
+      inline code spans, normalizes fullwidth brackets/letters, and matches
+      explicit `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` markers (excluding
+      Markdown links `[Tag](url)`), non-zero line-leading severity labels
+      (`Critical: ...`, `- **P1:** ...`, excluding zero/none/empty tails such as
+      `**Critical:** 0`, `**P0:** none`, `Blocker: 无`), or standalone Markdown
+      pipe-table severity cells (`| P1 | ... |`, excluding zero-count summary
+      rows such as `| Critical | 0 |`). Clean `merge-ready` /
+      `Sandboxed verification: ✅ passed` (without findings) `/verify-pr`
+      reports (using the CI `Sandboxed verification:` header line as sole
+      authority when present) and bot-authored lifecycle headers are skipped;
+      `findings`/`blocked`/`inconclusive` verify reports and human maintainers
+      adopting a bot header remain in scope.
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):
@@ -269,10 +273,17 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   100 formal reviews (`issueCommentCount` / `reviewCount` disclose truncation
   when `> 100`); items older than the 100-item GraphQL window are outside the
   mechanical check and must be disclosed via structured `notCovered`.
-- Under `1 canonical URL = 1 blocking item`, a single maintainer review comment
-  containing multiple `[P1]` items produces one `reviewCoverage` key; the
+- Under `1 canonical URL = 1 blocking item`, the gate mechanically enforces
+  coverage of **every blocking review URL**: a single maintainer review comment
+  containing multiple `[P1]` items produces one `reviewCoverage` key, and the
   verifier's `evidence` string and report prose are responsible for addressing
   each point inside that comment.
+- The fidelity probe verifies two distinct, non-overlapping directories across
+  all five axes (`file-type`, `inode-topology`, `metadata`, `content`,
+  `sparse-layout`), not the execution provenance of how the target directory
+  was produced (for example, copying a tree via `cp -a` instead of invoking an
+  extract-repack binary is outside what a post-hoc filesystem comparator can
+  distinguish).
 - `verify-pr-check.mjs` and `scripts/verify-pr-fidelity-probe.mjs` only import
   `scripts/lib/entry-point.js` (already materialized in the CI `publish-verify`
   `scripts/lib/` sparse checkout), with zero third-party or transitive repo

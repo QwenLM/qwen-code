@@ -19562,7 +19562,7 @@ describe('qwen-triage workflow-command containment', () => {
               pullRequest: {
                 latestOpinionatedReviews: { nodes: [] },
                 reviews: {
-                  totalCount: 4,
+                  totalCount: 5,
                   nodes: [
                     {
                       state: 'COMMENTED',
@@ -19600,6 +19600,17 @@ describe('qwen-triage workflow-command containment', () => {
                       submittedAt: '2026-12-01T00:03:00Z',
                       url: 'https://github.com/o/r/pull/1#pullrequestreview-4',
                       body: ' ',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // Verify-14 F7: U+00A0 (NBSP) is dropped identically by the
+                    // full jq + Node steps.pr canonicalization and reviewState().
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:04:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-5',
+                      body: '\u00a0',
                       author: { login: 'm' },
                       authorAssociation: 'MEMBER',
                       commit: { oid: 'c'.repeat(40) },

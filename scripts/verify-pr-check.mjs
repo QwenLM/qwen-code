@@ -206,20 +206,20 @@ missing --guard-sha256 fails closed. A guard-verdict.json planted inside the
 PR-writable artifact directory is always refused.
 
 With --review-threads <snapshot> (host-held review-threads.json prepared by
-verify-pr-prepare.mjs), the checker extracts blocking review items keyed 1-to-1
+verify-pr-prepare.mjs), the checker extracts blocking review URLs keyed 1-to-1
 by canonical GitHub URL (unresolved threads, resolved maintainer blocking
 threads, standing change requests, and non-DISMISSED maintainer or trusted-bot
 formal review bodies or top-level comments carrying explicit
-[P0]/[P1]/[Critical]/[Blocker] or non-zero line-leading severity tags outside
-code blocks, inline code, and HTML comments) and verifies that assertions.json
-reviewCoverage accounts for every item before allowing merge-ready, with
-deterministic URL/anchor citations in both report.md and comment.md (when
-present) for not-reproduced items. Pass --review-threads-sha256 <digest>
-(printed by prepare as review-sha256) to bind its bytes; when the bound host
---context snapshot carries reviewSha256, the checker enforces exact digest
-agreement to block cross-PR empty/stale snapshot substitution. A
-review-threads.json planted inside the PR-writable artifact directory is always
-refused.
+[P0]/[P1]/[Critical]/[Blocker] markers, non-zero line-leading severity labels,
+or standalone Markdown table severity cells outside fenced/indented code blocks,
+inline code, and HTML comments) and verifies that assertions.json reviewCoverage
+accounts for every blocking URL before allowing merge-ready, with deterministic
+URL/anchor citations in both report.md and comment.md (when present) for
+not-reproduced items. Pass --review-threads-sha256 <digest> (printed by prepare
+as review-sha256) to bind its bytes; when the bound host --context snapshot
+carries reviewSha256, the checker enforces exact digest agreement to block
+cross-PR empty/stale snapshot substitution. A review-threads.json planted inside
+the PR-writable artifact directory is always refused.
 
 With --fidelity-probe <probe> and --fidelity-probe-sha256 <digest> (host-held
 output of verify-pr-fidelity-probe.mjs), the checker binds extract-repack and
@@ -1945,10 +1945,18 @@ function stripHtmlComments(text) {
   return normalizeNewlines(text).replace(/<!--[\s\S]*?-->/g, ' ');
 }
 
+function indentWidth(prefix) {
+  let col = 0;
+  for (const ch of prefix) {
+    col = ch === '\t' ? col + (4 - (col % 4)) : col + 1;
+  }
+  return col;
+}
+
 /**
- * Strips HTML comments and fenced code blocks (tracking blockquote nesting
- * depth so a quoted fence closes when the blockquote ends) without attempting
- * full CommonMark/NLP prose analysis.
+ * Strips HTML comments, fenced code blocks (tracking blockquote nesting depth
+ * so a quoted fence closes when the blockquote ends), and CommonMark §4.4
+ * indented code blocks without attempting NLP prose analysis.
  */
 function scanMarkdownVisibility(body) {
   const rawLines = normalizeNewlines(
@@ -1960,6 +1968,11 @@ function scanMarkdownVisibility(body) {
   let fenceLen = 0;
   let fenceQuoteDepth = 0;
   let inHtmlComment = false;
+  // CommonMark §4.4 + §5.2 state for indented code blocks:
+  // 'block-end' | 'blank' | 'indented-code' | 'paragraph' | 'list'
+  let prevLineKind = 'block-end';
+  let listContentCol = 0;
+  let prevQuoteDepth = 0;
   const quoteDepthOf = (raw) =>
     (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
 
@@ -1976,9 +1989,11 @@ function scanMarkdownVisibility(body) {
         }
         lines.push(tail);
         fenced.push(false);
+        prevLineKind = tail.trim() === '' ? 'block-end' : 'paragraph';
       } else {
         lines.push('');
         fenced.push(false);
+        prevLineKind = 'block-end';
       }
       continue;
     }
@@ -1993,10 +2008,35 @@ function scanMarkdownVisibility(body) {
       fenceLen = 0;
       fenceQuoteDepth = 0;
     }
+    if (curQuoteDepth !== prevQuoteDepth) {
+      listContentCol = 0;
+      prevLineKind = 'block-end';
+    }
+    prevQuoteDepth = curQuoteDepth;
 
-    const unquoted = rawLine.replace(/^\s*(?:>\s*)+/, '');
-    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(unquoted);
-    if (fenceMatch) {
+    // CommonMark §5.1: each `>` blockquote marker consumes at most one optional
+    // space, preserving any further indentation (e.g. `>     code` -> 4 spaces).
+    const unquoted = rawLine.replace(/^ {0,3}>(?: {0,4}>)* ?/, '');
+    const unquotedIndent = indentWidth(/^([ \t]*)/.exec(unquoted)?.[1] ?? '');
+    const isUnquotedBlank = unquoted.trim() === '';
+
+    if (
+      fenceChar === null &&
+      !isUnquotedBlank &&
+      (prevLineKind === 'block-end' ||
+        prevLineKind === 'blank' ||
+        prevLineKind === 'indented-code') &&
+      unquotedIndent >= listContentCol + 4
+    ) {
+      lines.push('');
+      fenced.push(true);
+      prevLineKind = 'indented-code';
+      continue;
+    }
+
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(unquoted.trimStart());
+    const fenceIndentOk = unquotedIndent < listContentCol + 4;
+    if (fenceMatch && fenceIndentOk) {
       const [, marks, rest] = fenceMatch;
       if (fenceChar === null) {
         if (marks[0] !== '`' || !rest.includes('`')) {
@@ -2005,6 +2045,7 @@ function scanMarkdownVisibility(body) {
           fenceQuoteDepth = curQuoteDepth;
           lines.push('');
           fenced.push(true);
+          prevLineKind = 'block-end';
           continue;
         }
       } else if (
@@ -2017,6 +2058,7 @@ function scanMarkdownVisibility(body) {
         fenceQuoteDepth = 0;
         lines.push('');
         fenced.push(true);
+        prevLineKind = 'block-end';
         continue;
       }
     }
@@ -2035,6 +2077,27 @@ function scanMarkdownVisibility(body) {
     }
     lines.push(cleaned);
     fenced.push(false);
+
+    if (isUnquotedBlank) {
+      prevLineKind = 'blank';
+    } else {
+      const listMatch = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])([ \t]+|$)/.exec(
+        unquoted,
+      );
+      if (listMatch && unquotedIndent < listContentCol + 4) {
+        const markerEnd = indentWidth(listMatch[0]);
+        listContentCol = listMatch[2] ? markerEnd : unquotedIndent + 2;
+        prevLineKind = 'list';
+      } else if (/^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$)/.test(unquoted)) {
+        listContentCol = 0;
+        prevLineKind = 'block-end';
+      } else {
+        if (unquotedIndent < listContentCol) {
+          listContentCol = 0;
+        }
+        prevLineKind = 'paragraph';
+      }
+    }
   }
   return { lines, fenced };
 }
@@ -2128,10 +2191,82 @@ function isCleanVerifyReportComment(body, author = undefined) {
   return firstVerdict !== null && /^merge-ready$/i.test(firstVerdict[1]);
 }
 
+const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
+const STANDALONE_BLOCKING_CELL_RE =
+  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]+[)）])?$/i;
+const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
+
+function splitPipeCells(line) {
+  const stripped = line.replace(/^[ \t]*(?:>[ \t]*)+/, '').trim();
+  if (!stripped.includes('|')) return null;
+  const cells = [];
+  let current = '';
+  for (let i = 0; i < stripped.length; i++) {
+    if (stripped[i] === '\\' && stripped[i + 1] === '|') {
+      current += '|';
+      i++;
+      continue;
+    }
+    if (stripped[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += stripped[i];
+  }
+  cells.push(current.trim());
+  if (stripped.startsWith('|') && cells[0] === '') cells.shift();
+  if (stripped.endsWith('|') && cells[cells.length - 1] === '') cells.pop();
+  return cells.length > 0 ? cells : null;
+}
+
+function hasBlockingTableSeverityCell(prose) {
+  const lines = prose.split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const sepCells = splitPipeCells(lines[i]);
+    const headerCells = i > 0 ? splitPipeCells(lines[i - 1]) : null;
+    const isSep =
+      sepCells !== null &&
+      headerCells !== null &&
+      headerCells.length === sepCells.length &&
+      sepCells.every((c) => TABLE_SEPARATOR_CELL_RE.test(c));
+    if (!isSep) {
+      i++;
+      continue;
+    }
+    i++;
+    while (i < lines.length) {
+      const rowCells = splitPipeCells(lines[i]);
+      if (!rowCells) break;
+      const normalized = rowCells.map((cell) =>
+        cell
+          .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+/u, '')
+          .replace(/^[*_]+|[*_]+$/g, '')
+          .trim(),
+      );
+      if (normalized.some((c) => STANDALONE_BLOCKING_CELL_RE.test(c))) {
+        const isZeroSummaryRow =
+          normalized.some((c) => ZERO_COUNT_CELL_RE.test(c)) &&
+          normalized.every(
+            (c) =>
+              c === '' ||
+              STANDALONE_BLOCKING_CELL_RE.test(c) ||
+              ZERO_COUNT_CELL_RE.test(c),
+          );
+        if (!isZeroSummaryRow) return true;
+      }
+      i++;
+    }
+  }
+  return false;
+}
+
 /**
- * Pure structural severity tag check: runs on comment-, code-fence-, and
- * inline-code-stripped prose only, looking for explicit `[P0]` / `[P1]` /
- * `[Critical]` / `[Blocker]` markers or non-zero line-leading severity labels.
+ * Pure structural severity tag check: runs on comment-, fenced/indented-code-,
+ * and inline-code-stripped prose only, looking for explicit `[P0]` / `[P1]` /
+ * `[Critical]` / `[Blocker]` markers, non-zero line-leading severity labels, or
+ * standalone Markdown pipe-table severity cells (excluding zero-count rows).
  */
 export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return false;
@@ -2144,7 +2279,8 @@ export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   );
   return (
     BRACKET_BLOCKING_TAG_RE.test(prose) ||
-    LINE_LEADING_BLOCKING_TAG_RE.test(prose)
+    LINE_LEADING_BLOCKING_TAG_RE.test(prose) ||
+    hasBlockingTableSeverityCell(prose)
   );
 }
 

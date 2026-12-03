@@ -148,14 +148,16 @@
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
     `reportMentionsReviewUrl(reportText, url)`：
-    - `hasBlockingSeverityTag` 剥离 HTML 注释、围栏代码块（追踪引用块嵌套深度）与
-      行内代码跨度，归一化全角方括号与字母，匹配显式 `[P0]`/`[P1]`/`[Critical]`/
-      `[Blocker]` 标记（排除 Markdown 链接 `[Tag](url)`）或非零行首严重度标签
-      （`Critical: ...`、`- **P1:** ...`，排除 `**Critical:** 0`、`**P0:** none`、
-      `Blocker: 无` 等零/无/空尾）。跳过干净的 `merge-ready` /
-      `Sandboxed verification: ✅ passed`（不含 findings）`/verify-pr` 报告及 bot
-      账号发表的生命周期头；`findings`/`blocked`/`inconclusive` 报告与人类维护者
-      复用 bot 头的评论仍在校验范围内。
+    - `hasBlockingSeverityTag` 剥离 HTML 注释、围栏代码块（追踪引用块嵌套深度）、
+      CommonMark §4.4 缩进代码块与行内代码跨度，归一化全角方括号与字母，匹配显式
+      `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` 标记（排除 Markdown 链接 `[Tag](url)`）、
+      非零行首严重度标签（`Critical: ...`、`- **P1:** ...`，排除 `**Critical:** 0`、
+      `**P0:** none`、`Blocker: 无` 等零/无/空尾）或独立 Markdown 管道表格严重度单
+      元格（`| P1 | ... |`，排除 `| Critical | 0 |` 等零计数汇总行）。跳过干净的
+      `merge-ready` / `Sandboxed verification: ✅ passed`（不含 findings）`/verify-pr`
+      报告（存在 CI `Sandboxed verification:` 顶栏时仅以顶栏为唯一权威）及 bot 账
+      号发表的生命周期头；`findings`/`blocked`/`inconclusive` 报告与人类维护者复
+      用 bot 头的评论仍在校验范围内。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；
@@ -220,8 +222,13 @@
 - `review-threads.json` 抓取最新 100 条顶层评论与最新 100 条正式评审（超过 100 条时
   由 `issueCommentCount` / `reviewCount` 披露截断）；超出 100 条 GraphQL 窗口的历
   史记录不在机械校验范围内，必须经结构化 `notCovered` 显式披露。
-- 在 1 规范 URL = 1 阻塞项口径下，包含多条 `[P1]` 的单条维护者评论对应 1 条
-  `reviewCoverage` 键；验证方的 `evidence` 字段与报告正文须覆盖该评论内的全部要点。
+- 在 1 规范 URL = 1 阻塞项口径下，门禁机械强制覆盖的是**每条阻塞评审 URL**：包含
+  多条 `[P1]` 的单条维护者评论对应 1 条 `reviewCoverage` 键，验证方的 `evidence`
+  字段与报告正文须覆盖该评论内的全部要点。
+- 保真探针对两个互不重叠目录执行五轴对比（`file-type`、`inode-topology`、
+  `metadata`、`content`、`sparse-layout`），但不证明目标目录的生成来源（例如通过
+  `cp -a` 拷贝而非真正调用解包重打包工具生成目标目录，超出事后文件系统对比器的判
+  定边界）。
 - `verify-pr-check.mjs` 与 `scripts/verify-pr-fidelity-probe.mjs` 仅导入
   `scripts/lib/entry-point.js`（CI `publish-verify` 稀疏检出已包含
   `scripts/lib/`），不引入第三方或其余仓内传递依赖；

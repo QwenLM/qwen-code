@@ -7756,8 +7756,32 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         expect(runReal.stdout).toMatch(/probe ran as uid=0/);
       } else {
         expect(runReal.status).toBe(1);
-        expect(runReal.stdout).toMatch(/extended attributes/);
+        expect(runReal.stdout).toMatch(
+          /extended attributes|probe recorded passed=false/,
+        );
       }
+
+      // Simulated non-Linux (darwin) probe where metadata fails because xattrs are unsupported.
+      const darwinBundle = makeSyntheticProbe({
+        axesOverrides: {
+          metadata: {
+            passed: false,
+            xattrsSupported: false,
+            xattrsUnsupportedPlatform: true,
+            xattrsObservedCount: 0,
+          },
+        },
+      });
+      const resDarwin = checkArtifacts({
+        files: makeTransformFiles('extract-repack', darwinBundle),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: darwinBundle.probeText,
+      });
+      expect(resDarwin.errors.join('\n')).toMatch(
+        /fidelity-probe\.json binding failed for axis "metadata": probe recorded passed=false/,
+      );
 
       // Wrong --fidelity-probe-sha256 exits 1.
       const wrongSha = spawnSync(
@@ -7855,6 +7879,86 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         true,
       );
       expect(hasBlockingSeverityTag('> Blocker: still broken')).toBe(true);
+      // Standalone Markdown pipe-table severity cells (Verify-14 F1).
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| P1 | Retrying a declined payment charges the customer twice. |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| # | Level | Detail |\n| - | - | - |\n| 1 | **Critical** | Session leaks fd |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '> | Severity | Issue |\n> | --- | --- |\n> | 🔴 P0 | Data corruption |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| P1 (fail-open) | Skips guard |',
+        ),
+      ).toBe(true);
+      // Zero-count table summary rows, header-only tables, and inline-code/fenced table cells are not blocking.
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Count |\n| --- | --- |\n| Critical | 0 |\n| P1 | None |\n| Blocker | 无 |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Note |\n| --- | --- |\n| Critical (0) | All checks clear |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '| Critical | Notes |\n| --- | --- |\n| ok | clean |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| `P1` | discussing literal token |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '```md\n| Severity | Finding |\n| --- | --- |\n| P1 | example |\n```',
+        ),
+      ).toBe(false);
+
+      // CommonMark §4.4 indented code blocks (Verify-14 F3) are masked, while nested
+      // bullet items, list continuations, and paragraph continuations remain visible.
+      expect(
+        hasBlockingSeverityTag(
+          'Recommend holding merge.\n\n    [P1] ERROR pasted log line',
+        ),
+      ).toBe(false);
+      expect(hasBlockingSeverityTag('    [P1] ERROR pasted log line')).toBe(
+        false,
+      );
+      expect(
+        hasBlockingSeverityTag('Log output:\n\n\t[P1] ERROR tab-indented log'),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '> Log output:\n>\n>     [P1] ERROR quoted indented log',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          'Recommend holding merge.\n>     [P1] ERROR quoted indented after paragraph',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag('- parent item\n    - [P1] nested sub-item'),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag('- parent item\n\n  [P1] list continuation'),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag('Summary\n    [P1] paragraph continuation'),
+      ).toBe(true);
 
       // Negative: HTML comments, fenced blocks (including blockquote-nested fences), inline code, links, zero labels.
       expect(
