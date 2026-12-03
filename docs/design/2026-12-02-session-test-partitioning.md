@@ -45,12 +45,16 @@ file-level isolation and scheduling provide the execution boundary.
 
 ## Validation and acceptance
 
-Static comparison found the same 1,299 test registration statements before and
-after the move, with identical parameter tables, test bodies, and describe
-ancestry; local paired runs passed the same 1,669 expanded cases. All 21 hook
-bodies match.
-The 70,119-line file becomes 18 test files, the largest at 8,087 lines. These
-are structural measurements, not a proportional runtime improvement.
+Against main at `9d2587cfa`, the 18 Session test files preserve all 1,313
+registrations by title and describe ancestry, plus all 21 hook registrations.
+The three restored session-reference tests also match main's parameter tables
+and bodies, including the two-row replacement for the older mid-turn input
+test. The seven follow-up suggestion tests added by main are in the lifecycle
+suite.
+
+The earlier paired runs passed the same 1,669 expanded cases on the
+pre-merge baseline. That baseline had a 70,119-line source file and a largest
+partition of 8,087 lines.
 
 Actual focused tests and paired timing runs are authorized for this follow-up.
 Use static parsing to compare the complete multiset of test registrations,

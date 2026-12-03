@@ -38,6 +38,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
+import * as sessionReferences from './session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
@@ -50,6 +51,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 
 import { CAPTURE_SCREEN_CONTEXT_TOOL_NAME } from '../live/capture-screen-context.js';
+import { CHANNEL_PROMPT_META_KEY } from '@qwen-code/channel-base';
 
 describe('Session', () => {
   setupSessionTests();
@@ -998,6 +1000,65 @@ describe('Session', () => {
       expect(sentText).toContain('- Resources: 1');
       expect(sentText).toContain('- Prompts: 1');
     });
+
+    it.each([
+      { channel: false, retry: false },
+      { channel: false, retry: true },
+      { channel: true, retry: false },
+    ])(
+      'keeps the submitted text and resolves only a user session reference (channel=$channel, retry=$retry)',
+      async ({ channel, retry }) => {
+        const id = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockResolvedValue([{ session_id: id, title: 'Prior' }]);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((tool) => {
+          readSessionTool = tool;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : undefined,
+        );
+        const text = 'Compare @session:Prior';
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text }],
+          _meta: {
+            ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+            ...(retry ? { 'qwen.daemon.retry': true } : {}),
+          },
+        });
+
+        expect(textParts(firstSentMessage())).toEqual(
+          channel ? [text] : [expect.stringContaining(id), text],
+        );
+        if (retry) {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).not.toHaveBeenCalled();
+        } else {
+          expect(
+            mockChatRecordingService.recordUserMessage,
+          ).toHaveBeenCalledWith(
+            text,
+            undefined,
+            undefined,
+            expect.any(String),
+            undefined,
+          );
+        }
+        expect(resolveReference).toHaveBeenCalledTimes(channel ? 0 : 1);
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledTimes(
+          channel ? 0 : 1,
+        );
+      },
+    );
 
     it('dedupes repeated extension mentions and skips unknown mentions', async () => {
       const extension = makeExtension();

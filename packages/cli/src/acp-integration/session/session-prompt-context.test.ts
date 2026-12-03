@@ -36,6 +36,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
+import * as sessionReferences from './session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -1186,6 +1187,53 @@ describe('Session', () => {
           promptText: 'second prompt',
           resultText: 'second answer',
         });
+      });
+
+      it('records a superseded turn as cancelled while resolving a session reference', async () => {
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementationOnce(() => new Promise(() => {}));
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+
+        const text = 'Compare @session:Prior';
+        const first = Promise.allSettled([
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text }],
+            },
+            trustedContext,
+          ),
+        ]);
+        await vi.waitFor(() =>
+          expect(resolveReference).toHaveBeenCalledTimes(1),
+        );
+
+        await expect(
+          session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'second prompt' }],
+            },
+            { ...trustedContext, promptId: 'second-prompt-id' },
+          ),
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
+
+        expect(await first).toEqual([
+          { status: 'fulfilled', value: { stopReason: 'cancelled' } },
+        ]);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
+          expect.objectContaining({
+            promptId: trustedContext.promptId,
+            promptText: text,
+            state: 'cancelled',
+            stopReason: 'cancelled',
+          }),
+          expect.any(String),
+        );
       });
 
       it('records a superseded turn as cancelled when its stream throws the abort', async () => {

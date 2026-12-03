@@ -33,6 +33,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
+import * as sessionReferences from './session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -1454,7 +1455,24 @@ describe('Session', () => {
         );
       });
 
-      it('injects drained mid-turn user messages with tool responses', async () => {
+      it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
+        const text = '  please also check @session:Prior  ';
+        const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
+        const references = [{ session_id: referenceId, title: 'Prior' }];
+        let startLookup!: () => void;
+        let finishLookup!: (value: typeof references) => void;
+        const lookupStarted = new Promise<void>((resolve) => {
+          startLookup = resolve;
+        });
+        const unfinishedLookup = new Promise<typeof references>((resolve) => {
+          finishLookup = resolve;
+        });
+        const resolveReference = vi
+          .spyOn(sessionReferences, 'resolveSessionReferences')
+          .mockImplementation(async () => {
+            startLookup();
+            return stop ? unfinishedLookup : references;
+          });
         const todoReminder =
           '<system-reminder>unfinished todo: check tests</system-reminder>';
         const activeTodoReminders = new Map<string, string>();
@@ -1488,10 +1506,18 @@ describe('Session', () => {
           }),
         };
 
-        mockToolRegistry.getTool.mockReturnValue(tool);
+        let readSessionTool: sessionReferences.ReadSessionTool | undefined;
+        mockToolRegistry.registerTool.mockImplementation((value) => {
+          readSessionTool = value;
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === sessionReferences.READ_SESSION_TOOL_NAME
+            ? readSessionTool
+            : tool,
+        );
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockClient.extMethod = vi.fn().mockResolvedValue({
-          messages: ['  please also check tests  '],
+          messages: [text],
         });
         mockChat.sendMessageStream = vi
           .fn()
@@ -1513,13 +1539,29 @@ describe('Session', () => {
           )
           .mockResolvedValueOnce(createEmptyStream());
 
-        await session.prompt(
+        const turn = session.prompt(
           {
             sessionId: 'test-session-id',
             prompt: [{ type: 'text', text: 'read file' }],
           },
           { version: 1, sessionId: 'test-session-id', promptId: 'rpc-drain' },
         );
+        const midTurnPart = {
+          text: `\n[User message received during tool execution]: ${text}`,
+        };
+        if (stop) {
+          await lookupStarted;
+          await session.cancelPendingPrompt();
+          expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+          finishLookup(references);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mockToolRegistry.registerTool).not.toHaveBeenCalled();
+          expect(
+            mockChatRecordingService.recordMidTurnUserMessage,
+          ).toHaveBeenCalledWith([midTurnPart], text);
+          return;
+        }
+        await turn;
 
         expect(mockClient.extMethod).toHaveBeenCalledWith(
           'craft/drainMidTurnQueue',
@@ -1529,9 +1571,6 @@ describe('Session', () => {
           },
         );
         const secondCall = vi.mocked(mockChat.sendMessageStream).mock.calls[1];
-        const midTurnPart = {
-          text: '\n[User message received during tool execution]:   please also check tests  ',
-        };
         const nextMessage = secondCall?.[1].message as Part[];
         const functionResponseIndex = nextMessage.findIndex(
           (part) => part.functionResponse !== undefined,
@@ -1545,9 +1584,21 @@ describe('Session', () => {
         expect(functionResponseIndex).toBeGreaterThanOrEqual(0);
         expect(reminderIndex).toBeGreaterThan(functionResponseIndex);
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
+        const reference = nextMessage[midTurnIndex + 1];
+        expect(reference).toEqual({
+          text: expect.stringContaining(JSON.stringify(references)),
+        });
+        expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
+          'read_session',
+        );
+        expect(resolveReference).toHaveBeenCalledWith(
+          text,
+          mockConfig,
+          expect.any(AbortSignal),
+        );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage,
-        ).toHaveBeenCalledWith([midTurnPart], '  please also check tests  ');
+        ).toHaveBeenCalledWith([midTurnPart, reference], text);
       });
 
       it('injects drained structured mid-turn user messages with images', async () => {

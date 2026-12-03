@@ -469,6 +469,7 @@ let mockToolRegistry: {
   ensureTool: ReturnType<typeof vi.fn>;
   isDeferredAndHidden: ReturnType<typeof vi.fn>;
   registerTool: ReturnType<typeof vi.fn>;
+  unregisterTool: ReturnType<typeof vi.fn>;
   registerPermissionDeferredFactory: ReturnType<typeof vi.fn>;
   revealDeferredTool: ReturnType<typeof vi.fn>;
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
@@ -1033,6 +1034,7 @@ export function setupSessionTests() {
       ensureTool: vi.fn(async (name: string) => mockToolRegistry.getTool(name)),
       isDeferredAndHidden: vi.fn().mockReturnValue(false),
       registerTool: vi.fn(),
+      unregisterTool: vi.fn(),
       registerPermissionDeferredFactory: vi.fn(),
       revealDeferredTool: vi.fn(),
       unrevealDeferredTool: vi.fn(),
