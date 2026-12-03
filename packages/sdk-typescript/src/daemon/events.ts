@@ -2335,7 +2335,9 @@ export function reduceDaemonSessionEvent(
       const rawSuggestions = (event.data as { suggestions?: unknown })
         .suggestions;
       const sanitizedSuggestions = Array.isArray(rawSuggestions)
-        ? rawSuggestions.filter((item): item is string => isNonEmptyString(item))
+        ? rawSuggestions
+            .filter((item): item is string => isNonEmptyString(item))
+            .slice(0, 3)
         : [];
       const sanitizedData: DaemonFollowupSuggestionData = {
         ...event.data,

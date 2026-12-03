@@ -486,10 +486,12 @@ function filterSuggestions(raw: readonly string[], count: number): string[] {
   for (const item of raw) {
     const text = stripSuggestionFormatting(item.trim());
     if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
-    // Reject all C0/C1 control characters and Unicode format/bidi/TAG controls
+    // Reject all C0/C1 control characters, unpaired surrogates (\p{Cs}),
+    // Hangul fillers (U+3164/U+FFA0), and Unicode format/bidi/TAG controls
     // (including U+061C, bidi overrides/isolates, and U+E0000–U+E007F TAG
     // smuggling), allowing only ZWNJ/ZWJ (U+200C/D) for Persian/Urdu/emoji.
-    if (/(?:[\p{Cc}]|(?![\u200C\u200D])\p{Cf})/u.test(text)) continue;
+    if (/(?:[\p{Cc}\p{Cs}\u3164\uFFA0]|(?![\u200C\u200D])\p{Cf})/u.test(text))
+      continue;
     // Require at least one letter so bare punctuation/numbers ("...", "42")
     // never become clickable chips.
     if (!/\p{L}/u.test(text)) continue;

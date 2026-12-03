@@ -184,6 +184,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => daemonActions,
   useConnection: () => connectionState,
   useDaemonFollowupSuggestion: (options: any) => {
+    // `renderRealFollowup` is set before render() and reset in beforeEach, so a
+    // mounted tree never switches between the real hook and the stub.
+    // eslint-disable-next-line react-hooks/rules-of-hooks
     if (renderRealFollowup) return useRealFollowup(options);
     latestFollowupAccept = options?.onAccept;
     return {
