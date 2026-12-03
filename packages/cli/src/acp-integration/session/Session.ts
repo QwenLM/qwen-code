@@ -16,6 +16,7 @@ import {
   codeModeResultText,
   getCodeModeResultProjection,
   type ProjectCodeModeResult,
+  runWithCodeModeFields,
   runWithToolCallSource,
 } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
@@ -20160,7 +20161,9 @@ export class Session implements SessionContext {
                                 },
                                 execute,
                               )
-                            : execute();
+                            : tool.codeModeResultSignature
+                              ? runWithCodeModeFields(execute)
+                              : execute();
                         void execution.then(resolve, reject);
                       },
                     );

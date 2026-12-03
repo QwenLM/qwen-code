@@ -320,6 +320,7 @@ export abstract class DeclarativeTool<
   TResult extends ToolResult,
 > implements ToolBuilder<TParams, TResult>
 {
+  declare readonly codeModeResultSignature?: string;
   declare readonly codeModeResultKind?:
     | 'paths'
     | 'entries'

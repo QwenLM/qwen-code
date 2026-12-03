@@ -5,10 +5,19 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from './protocol.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
+import type { ProducerFields } from '../utils/tool-call-source.js';
 import type { ToolResult } from '../tools/tools.js';
 import type { ToolCallResponseInfo } from '../core/turn.js';
+
+export {
+  codeModeFields,
+  getCurrentToolCallSource,
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '../utils/tool-call-source.js';
 
 export class CodeModeTurnTerminated extends Error {}
 
@@ -23,6 +32,7 @@ export interface CodeModeShellFields {
   signal?: number;
   task_id?: string;
   output_file?: string;
+  status_file?: string;
   truncated?: boolean;
   notices?: string[];
 }
@@ -39,6 +49,7 @@ export interface CodeModeDirectoryEntry {
 }
 
 export type CodeModeData =
+  | { fields: ProducerFields }
   | { entries: CodeModeDirectoryEntry[]; truncated: boolean }
   | { paths: string[]; truncated: boolean }
   | { matches: CodeModeMatch[]; truncated: boolean }
@@ -71,7 +82,13 @@ export function shellReceipt(
 ): ProjectShellReceipt {
   return (settledText) => {
     if (!settledText.startsWith(receipt)) {
-      return { ...fields, output: '', truncated: true, notices: [settledText] };
+      return {
+        ...(fields.exit_code !== undefined && { exit_code: fields.exit_code }),
+        ...(fields.signal !== undefined && { signal: fields.signal }),
+        output: '',
+        truncated: true,
+        notices: [settledText],
+      };
     }
     const appended = settledText.slice(receipt.length).trim();
     return {
@@ -96,6 +113,27 @@ export function getCodeModeResultProjection(
     return (output) =>
       json !== undefined && output.includes(json)
         ? { output, ...data }
+        : { output, truncated: true };
+  }
+
+  if ('fields' in data) {
+    const parts = Array.isArray(result.llmContent)
+      ? result.llmContent
+      : [result.llmContent];
+    const textParts = parts.flatMap((part) =>
+      typeof part === 'string'
+        ? [part]
+        : typeof part.text === 'string'
+          ? [part.text]
+          : [],
+    );
+    const receipt = textParts.join('\n');
+    return (output) =>
+      textParts.length > 0 &&
+      (receipt ? output.startsWith(receipt) : output === '') &&
+      output.length + JSON.stringify(data.fields).length <=
+        CODE_MODE_MAX_OUTPUT_CHARS
+        ? { ...data.fields, output }
         : { output, truncated: true };
   }
 
@@ -182,22 +220,4 @@ export function runWithoutToolCallRuntime<T>(fn: () => T): T {
 
 export function getToolCallRuntime(): ToolCallRuntimeContext | undefined {
   return context.getStore();
-}
-
-interface ToolCallSource {
-  kind: 'code_mode';
-  signal?: AbortSignal;
-}
-
-const sourceStorage = new AsyncLocalStorage<ToolCallSource>();
-
-export function runWithToolCallSource<T>(
-  source: ToolCallSource,
-  callback: () => T,
-): T {
-  return sourceStorage.run(source, callback);
-}
-
-export function getCurrentToolCallSource(): ToolCallSource | undefined {
-  return sourceStorage.getStore();
 }
