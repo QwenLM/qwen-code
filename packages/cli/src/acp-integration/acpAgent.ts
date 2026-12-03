@@ -11882,15 +11882,19 @@ class QwenAgent implements Agent {
         const fhs = session.getConfig().getFileHistoryService();
         const snapshots = fhs.getSnapshots();
         const prefix = (sessionId as string) + '########';
+        const candidates = snapshots
+          .map((s, idx) => ({ s, idx }))
+          .filter(
+            ({ s }) =>
+              s.promptId.startsWith(prefix) &&
+              /^\d+$/.test(s.promptId.slice(prefix.length)),
+          );
+        const cutPoints = session.getRewindCutPoints(
+          candidates.map(({ s }) => s.promptId),
+        );
         const results = await Promise.all(
-          snapshots
-            .map((s, idx) => ({ s, idx }))
-            .filter(
-              ({ s }) =>
-                s.promptId.startsWith(prefix) &&
-                /^\d+$/.test(s.promptId.slice(prefix.length)),
-            )
-            .filter(({ s }) => session.getRewindCutPoint(s.promptId) >= 0)
+          candidates
+            .filter(({ s }) => cutPoints.has(s.promptId))
             .map(async ({ s, idx }) => {
               const stats = await fhs.getDiffStats(s.promptId);
               const daemonPromptId = session.getRewindDaemonPromptId(

@@ -2577,7 +2577,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         restoreHistory: ReturnType<typeof vi.fn>;
         rewindToTurn: ReturnType<typeof vi.fn>;
         beginHistoryMutation: ReturnType<typeof vi.fn>;
-        getRewindCutPoint: ReturnType<typeof vi.fn>;
+        getRewindCutPoints: ReturnType<typeof vi.fn>;
         getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
         clearActiveTodoPlanRevision: ReturnType<typeof vi.fn>;
         clearTodoStopGuardTrust: ReturnType<typeof vi.fn>;
@@ -6597,7 +6597,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             .fn()
             .mockReturnValue({ targetTurnIndex: 1, apiTruncateIndex: 2 }),
           beginHistoryMutation: vi.fn().mockImplementation(() => vi.fn()),
-          getRewindCutPoint: vi.fn().mockReturnValue(0),
+          getRewindCutPoints: vi.fn(
+            (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+          ),
           getRewindDaemonPromptId: vi.fn(),
           clearActiveTodoPlanRevision: vi.fn(),
           clearTodoStopGuardTrust: vi.fn(),
@@ -28964,8 +28966,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     }) as AgentLike;
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    lastSessionMock!.getRewindCutPoint.mockImplementation((promptId: string) =>
-      promptId === promptIds[1] ? 2 : -1,
+    lastSessionMock!.getRewindCutPoints.mockReturnValue(
+      new Map([[promptIds[1], 2]]),
     );
     lastSessionMock!.getRewindDaemonPromptId.mockImplementation(
       (promptId: string) =>
@@ -28989,6 +28991,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     expect(getDiffStats).toHaveBeenCalledOnce();
     expect(getDiffStats).toHaveBeenCalledWith(promptIds[1]);
+    expect(lastSessionMock!.getRewindCutPoints).toHaveBeenCalledExactlyOnceWith(
+      promptIds,
+    );
     mockConnectionState.resolve();
     await agentPromise;
   });

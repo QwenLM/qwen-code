@@ -5845,23 +5845,35 @@ export class Session implements SessionContext {
   }
 
   getRewindCutPoint(promptId: string): number {
+    return this.getRewindCutPoints([promptId]).get(promptId) ?? -1;
+  }
+
+  getRewindCutPoints(promptIds: readonly string[]): Map<string, number> {
+    const cutPoints = new Map<string, number>();
+    if (promptIds.length === 0) return cutPoints;
     const recorder = this.config.getChatRecordingService();
-    if (recorder && recorder.getRewindTurnIndex(promptId) < 0) return -1;
-    if (
-      this.config
-        .getFileHistoryService()
-        .getSnapshots()
-        .filter((snapshot) => snapshot.promptId === promptId).length > 1
-    )
-      return -1;
-    // Read-only resolve. The snapshot listing calls this once per row, and
-    // capturing here would overwrite the boundary `restoreHistory` compares.
-    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
-    return findApiHistoryPromptIndex(
-      history,
-      promptId,
-      getStartupContextLength(history, { includeCompressed: true }),
+    const candidates = new Set(
+      promptIds.filter(
+        (id) => !recorder || recorder.getRewindTurnIndex(id) >= 0,
+      ),
     );
+    if (candidates.size === 0) return cutPoints;
+    const seen = new Set<string>();
+    const snapshots = this.config.getFileHistoryService().getSnapshots();
+    for (const { promptId } of snapshots) {
+      if (seen.has(promptId)) candidates.delete(promptId);
+      seen.add(promptId);
+    }
+    if (candidates.size === 0) return cutPoints;
+    // Read once per listing. captureHistorySnapshot would overwrite the
+    // boundary used by restoreHistory.
+    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
+    const start = getStartupContextLength(history, { includeCompressed: true });
+    for (const id of candidates) {
+      const index = findApiHistoryPromptIndex(history, id, start);
+      if (index >= 0) cutPoints.set(id, index);
+    }
+    return cutPoints;
   }
 
   restoreHistory(history: Content[]): void {

@@ -14481,6 +14481,29 @@ describe('Session', () => {
       );
     }
 
+    it('reads model history once when resolving a list of rewind snapshots', () => {
+      const history: Content[] = ['one', 'two', 'three'].map((text) => ({
+        role: 'user',
+        parts: [{ text }],
+      }));
+      identifyPrompts(history, [0, 1, 2]);
+      const snapshots = mockFileHistoryService.getSnapshots();
+      vi.mocked(mockFileHistoryService.getSnapshots).mockReturnValue([
+        ...snapshots,
+        snapshots[2]!,
+      ]);
+      vi.mocked(mockChat.getHistoryShallow)
+        .mockReturnValue(history)
+        .mockClear();
+      expect(session.getRewindCutPoints(['p1', 'p2', 'p3', 'missing'])).toEqual(
+        new Map([
+          ['p1', 0],
+          ['p2', 1],
+        ]),
+      );
+      expect(mockChat.getHistoryShallow).toHaveBeenCalledOnce();
+    });
+
     it.each([false, true])(
       'keeps ACP rewind available with recording disabled (rewindFiles=%s)',
       (rewindFiles) => {
