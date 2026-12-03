@@ -137,21 +137,25 @@ npm start
 
 </details>
 
+<a name="adding-a-provider-preset"></a>
+
 ### Adding a Provider (Preset or Documentation)
 
 A built-in preset or a named third-party section in official documentation (such as `docs/users/configuration/model-providers.md`) is an **endorsement**, not just a convenience. Users route API keys, prompts, and private code through these endpoints, so both paths share the same bar.
 
-**Who is eligible for a named listing (Preset or Official Docs)**:
+**Eligibility for named setup guides in official documentation**
 
 - **First-party model vendors and major public cloud platforms** (for example OpenAI, Anthropic, Google / Vertex AI, Alibaba Cloud / QwenCloud, Oracle OCI, AWS, Azure, DeepSeek, MiniMax, Moonshot, Z.AI, xAI), or **mature aggregators with an approved Tier 1 built-in preset** (such as OpenRouter and Requesty).
-- **Non-trivial protocol or configuration specifics**: a standard OpenAI-compatible `/v1` + Bearer endpoint does not need its own vendor section.
+- A vendor-specific guide should explain protocol or configuration details beyond the generic setup. A standard OpenAI-compatible `/v1` endpoint with Bearer authentication is covered by the custom-provider guide.
 
 **Not eligible (rejected by default)**:
 
 - **Third-party API relays, proxy/reseller gateways, and model aggregators without an approved Tier 1 preset.** We do not accept named sections, example configs pointing to their endpoints, or signup/homepage links in official documentation.
 - **Unverified commercial or security claims** (for example "150+ models with one key" or "zero data retention") that Qwen Code cannot independently audit or endorse.
 
-**Tier 1 — Built-in Preset or Official Docs Listing** requires all of the following:
+**Shared vetting requirements**
+
+Maintainers apply the following criteria when considering a new Tier 1 preset or a named setup guide. An aggregator must have an approved Tier 1 preset before it can be listed in official docs. Proposals for a first preset are reviewed directly against these criteria.
 
 - **Affiliation Disclosure** — PR author must disclose any employment, commercial, or maintenance relationship with the provider.
 - **Operational Maturity** — publicly operational with an established domain and demonstrated uptime; a verifiable operating entity and public status page or SLA are preferred.

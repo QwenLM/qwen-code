@@ -303,17 +303,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
-- **Do not auto-approve named third-party provider additions as routine
-  `docs-only` changes.** Any PR adding a new third-party provider, API relay,
-  proxy/reseller gateway, or non-Tier-1 aggregator section or URL to `docs/`
-  (including `docs/users/configuration/model-providers.md`) is an endorsement
-  decision governed by `CONTRIBUTING.md` § Adding a Provider (Preset or
-  Documentation), not just a factual check of JSON syntax or `/v1/models`
-  output. Non-Tier-1 relays/aggregators and unverified marketing or security
-  claims (such as "zero data retention") are ineligible by default; escalate
-  any exception to a maintainer to verify eligibility, affiliation disclosure,
-  operational maturity, privacy/data-handling terms, and organic user demand
-  before approving.
+- **Defer new named third-party provider listings to a maintainer.** Treat
+  setup guides, endpoint examples, and signup links that recommend a provider
+  in official docs as endorsement decisions under the
+  [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
+  A maintainer must confirm eligibility and vetting before approval, including
+  for docs-only PRs. Generic protocol documentation can follow normal review.
 
 ## GitHub Operations
 

@@ -386,8 +386,8 @@ When pointing an entry at a hosted OpenAI-compatible gateway, set `baseUrl` to t
 
 Things to know when configuring custom OpenAI-compatible endpoints:
 
-- **Built-in model lookup uses only the segment after the last `/`.** A prefixed id such as `vendor/model-name` resolves as `model-name` when looking up default context windows, output limits, and input modalities. If the trailing segment is not recognized (or uses a non-slash prefix such as `vendor.model-name`), it falls back to generic defaults unless you set the fields explicitly.
-- **Override `contextWindowSize` and `modalities` when the endpoint differs from the built-in lookup.** Compare your endpoint's catalog against what Qwen Code assumes and pin `generationConfig.contextWindowSize` if the endpoint serves a smaller window. Set `generationConfig.modalities` explicitly when image support differs — for example, `{ "image": true }` to enable image input on a model the lookup treats as text-only, or `{}` to disable image input on a text-only endpoint whose model name the lookup treats as image-capable.
+- **Model defaults are looked up by normalized model ID.** For an ID such as `vendor/model-name`, Qwen Code strips the slash prefix before looking up the context window, output limit, and input modalities. When the lookup has no match, Qwen Code uses generic defaults.
+- **Match the configuration to your endpoint.** Pin `generationConfig.contextWindowSize` if the endpoint serves a smaller window. For most models, set `generationConfig.modalities` to override the inferred input support. For example, `{ "image": true }` enables image input, while `{}` selects text-only input. Models with enforced input modalities, such as IDs beginning with `MiniMax-M3`, keep their built-in values.
 
 ### Oracle Cloud Infrastructure (OCI) Generative AI
 
