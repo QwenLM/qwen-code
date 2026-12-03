@@ -248,9 +248,10 @@ class ManagedExtensionTransportTest {
         assertEquals("managed_extension_upload_too_large", html.getCode());
         assertFalse(html.isRetryable());
 
-        var unavailable = uploadFailure(directory, archive, digest, 503, "text/plain", "max-age=60",
+        // Use 502 (not 503) so this pins status preservation rather than a fixed 503.
+        var unavailable = uploadFailure(directory, archive, digest, 502, "text/plain", "max-age=60",
                 "gateway unavailable".getBytes(StandardCharsets.UTF_8));
-        assertEquals(503, unavailable.getStatusCode());
+        assertEquals(502, unavailable.getStatusCode());
         assertEquals("managed_runtime_unavailable", unavailable.getCode());
         assertTrue(unavailable.isRetryable());
 
