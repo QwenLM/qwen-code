@@ -1845,11 +1845,14 @@ function DaemonStatusDialogInner({
           tabIndex={0}
           className={styles.metricsPanel}
         >
+          {/* Same arbitrated source as the badge and the overload card, so a
+              fresher summary cannot leave this table showing the cached
+              rollup's hotspots (#19110 A1). */}
           {!showOverloadCard &&
-            (report.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
+            (overloadReport.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
               <Card title={overloadCopy.slowRoutesTitle}>
                 <SlowRoutesTable
-                  routes={report.runtime.metrics!.slowRoutes!}
+                  routes={overloadReport.runtime.metrics!.slowRoutes!}
                   copy={overloadCopy}
                 />
               </Card>

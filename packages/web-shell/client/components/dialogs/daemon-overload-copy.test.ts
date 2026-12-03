@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n';
+import { isRtlLanguage } from '../../i18n-language';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   formatOverloadDiagnosticsText,
@@ -35,23 +36,61 @@ describe('daemon-overload-copy', () => {
         }
       }
 
-      // Function formatters must produce non-empty localized strings.
+      // Function formatters must produce non-empty localized strings AND keep
+      // the interpolated arguments: length plus "differs from English" alone
+      // passes a translation that drops both thresholds (#19110 C1).
       const trig = copy.triggerRecover('>= 2.0', '< 1.0');
       const sust = copy.sustainSuffix(3, 6);
       expect(trig.length).toBeGreaterThan(0);
       expect(sust.length).toBeGreaterThan(0);
+      for (const arg of ['>= 2.0', '< 1.0']) {
+        expect(trig, `${language}.triggerRecover keeps ${arg}`).toContain(arg);
+      }
+      for (const arg of ['3', '6']) {
+        expect(sust, `${language}.sustainSuffix keeps ${arg}`).toContain(arg);
+      }
       if (language !== 'en') {
         expect(trig).not.toBe(enCopy.triggerRecover('>= 2.0', '< 1.0'));
         expect(sust).not.toBe(enCopy.sustainSuffix(3, 6));
       }
 
-      // Sweep every reason block (title, explanation, tip).
+      // #19110 B1/B2: in RTL copy an unisolated '>=' / '<' visually inverts.
+      // Both the interpolated thresholds and the cutoff baked into the
+      // slowRoutesEmpty literal must sit inside LRI…PDI. The cutoff token is
+      // derived from the English literal, which is its only source of truth,
+      // so the guard follows the value if it ever changes.
+      if (isRtlLanguage(language)) {
+        const LRI = '\u2066';
+        const PDI = '\u2069';
+        for (const arg of ['>= 2.0', '< 1.0']) {
+          expect(trig, `${language}.triggerRecover isolates ${arg}`).toContain(
+            `${LRI}${arg}${PDI}`,
+          );
+        }
+        const cutoff = />=\s*\d+/.exec(enCopy.slowRoutesEmpty)?.[0];
+        expect(cutoff, 'English slowRoutesEmpty states a cutoff').toBeTruthy();
+        expect(
+          copy.slowRoutesEmpty,
+          `${language}.slowRoutesEmpty isolates ${cutoff}`,
+        ).toContain(`${LRI}${cutoff}${PDI}`);
+      }
+
+      // Sweep every reason block, deriving the field list from the English
+      // block so a newly added field cannot ship unchecked (#19110 C2).
       for (const reasonKey of Object.keys(copy.reasons) as Array<
         keyof typeof copy.reasons
       >) {
         const block = copy.reasons[reasonKey];
         const enBlock = enCopy.reasons[reasonKey];
-        for (const field of ['title', 'explanation', 'tip'] as const) {
+        const fields = Object.keys(enBlock) as Array<keyof typeof enBlock>;
+        // Non-vacuity floor: an empty field list would make the sweep pass
+        // without checking anything.
+        expect(fields.length).toBeGreaterThanOrEqual(3);
+        expect(
+          Object.keys(block).sort(),
+          `${language}.reasons.${reasonKey} field set`,
+        ).toEqual([...fields].sort());
+        for (const field of fields) {
           expect(
             block[field].trim().length,
             `${language}.reasons.${reasonKey}.${field}`,
