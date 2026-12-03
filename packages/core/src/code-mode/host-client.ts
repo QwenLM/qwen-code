@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ToolNames } from '../tools/tool-names.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -107,9 +108,23 @@ function boundedToolResult(
   id: string,
   result: CodeModeToolResult,
 ): CodeModeToolResult {
+  let noticesTruncated = false;
+  let noticeBudget = CODE_MODE_MAX_OUTPUT_CHARS / 2;
+  const notices = result.notices?.map((notice) => {
+    const bounded = notice.slice(0, noticeBudget);
+    noticesTruncated ||= bounded.length !== notice.length;
+    noticeBudget -= bounded.length;
+    return bounded;
+  });
+  const outputBudget = CODE_MODE_MAX_OUTPUT_CHARS / 2 + noticeBudget;
   const bounded = {
     ...result,
-    output: result.output.slice(0, CODE_MODE_MAX_OUTPUT_CHARS),
+    output: result.output.slice(0, outputBudget),
+    ...(result.name === ToolNames.SHELL &&
+      (result.output.length > outputBudget || noticesTruncated) && {
+        truncated: true,
+      }),
+    ...(notices && { notices }),
   };
   try {
     encodeFrame({ type: 'tool_result', id, ok: true, result: bounded });

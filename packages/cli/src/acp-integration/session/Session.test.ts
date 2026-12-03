@@ -55590,6 +55590,41 @@ describe('Session', () => {
           .mockReturnValue(core.ToolMode.CodeModeOnly);
       });
 
+      it.each([0, 7])(
+        'returns nested shell process data for exit %i',
+        async (exitCode) => {
+          const receipt = `Command finished with exit code ${exitCode}`;
+          const shell = nestedTool(
+            core.ToolNames.SHELL,
+            core.Kind.Execute,
+            async () => ({
+              ...output(receipt),
+              ...(exitCode !== 0 && {
+                error: {
+                  type: core.ToolErrorType.SHELL_EXECUTE_ERROR,
+                  message: receipt,
+                },
+              }),
+              projectCodeModeShell: (text) => ({
+                output: text === receipt ? '{"count":42}' : '',
+                exit_code: exitCode,
+              }),
+            }),
+          );
+          const result = await runCode([shell], async (runtime, signal) => {
+            const shell = await runtime.dispatch(
+              core.ToolNames.SHELL,
+              { command: 'example' },
+              signal,
+            );
+            return [JSON.parse(shell.output).count, shell.exit_code];
+          });
+          expect(result.parts[0].functionResponse?.response?.['output']).toBe(
+            JSON.stringify([42, exitCode]),
+          );
+        },
+      );
+
       it.each(['success', 'error'] as const)(
         'records the union of overlapping Code Mode tool durations on %s',
         async (status) => {
@@ -55777,7 +55812,10 @@ describe('Session', () => {
             const command = String(args['command']);
             started.push(command);
             await release.promise;
-            return output(command);
+            return {
+              ...output(command),
+              projectCodeModeShell: () => ({ output: command, exit_code: 0 }),
+            };
           },
         );
         const running = runCode([shell], (runtime, signal) =>

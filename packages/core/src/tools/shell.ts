@@ -38,7 +38,10 @@ import {
 } from './tools.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { truncateToolOutput } from './truncation.js';
-import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  getCurrentToolCallSource,
+  shellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import {
   CommitAttributionService,
   type StagedFileInfo,
@@ -4352,6 +4355,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
+    let codeModeOutput = result.capturePreview?.output ?? result.output;
+    let truncationNotice: string | undefined;
     let persistedOutputFiles: string[] | undefined;
     let outputBudgetApplied = false;
 
@@ -4443,6 +4448,20 @@ export class ShellToolInvocation extends BaseToolInvocation<
         },
       );
 
+      if (
+        truncatedResult.content !== originalLlmContent &&
+        getCurrentToolCallSource()?.kind === 'code_mode'
+      ) {
+        const budget = Math.min(4000, bodyBudgetChars);
+        if (codeModeOutput.length > budget) {
+          const head = Math.floor(budget / 5);
+          codeModeOutput =
+            codeModeOutput.slice(0, head) +
+            codeModeOutput.slice(-(budget - head));
+        }
+        if (!truncatedResult.outputFile)
+          truncationNotice = truncatedResult.content;
+      }
       if (truncatedResult.outputFile) {
         persistedOutputFiles = [truncatedResult.outputFile];
         llmContent = truncatedResult.content;
@@ -4549,8 +4568,31 @@ export class ShellToolInvocation extends BaseToolInvocation<
       llmContent += `${APPENDED_METADATA_SEPARATOR}${recordArtifactReminder}`;
     }
 
+    const codeModeNotices = [...modelNotices];
+    if (result.capturePreview)
+      codeModeNotices.push(result.capturePreview.notice);
+    if (truncationNotice) codeModeNotices.push(truncationNotice);
+    if (wasPromoteRefused)
+      codeModeNotices.push(
+        'The command finished before it could move to the background.',
+      );
     return {
       llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        (!result.aborted || wasPromoteRefused) &&
+        !result.error && {
+          projectCodeModeShell: shellReceipt(llmContent, codeModeOutput, {
+            ...(result.exitCode !== null && { exit_code: result.exitCode }),
+            ...(isSignalTermination(result.signal) &&
+              result.signal !== null && { signal: result.signal }),
+            ...(persistedOutputFiles?.[0] && {
+              output_file: persistedOutputFiles[0],
+            }),
+            ...((persistedOutputFiles !== undefined ||
+              result.outputCaptureLimitExceeded) && { truncated: true }),
+            ...(codeModeNotices.length && { notices: codeModeNotices }),
+          }),
+        }),
       rawOutputSize,
       // `rawCapture` alone may still carry the complete output in its bounded
       // preview; only a capture-bound discard means the body was cut.
@@ -5409,6 +5451,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     return {
       llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+        projectCodeModeShell: shellReceipt(llmContent, '', {
+          task_id: shellId,
+          output_file: outputPath,
+          notices: [llmContent],
+        }),
+      }),
       returnDisplay: `Promoted to background: ${shellId}`,
       ...(promoteReason?.forUserMessage === true && {
         keptWhenCancelled: true,
@@ -5651,14 +5700,22 @@ export class ShellToolInvocation extends BaseToolInvocation<
     );
 
     const pidLine = pid !== undefined ? `pid: ${pid}\n` : '';
+    const llmContent =
+      `Background shell started.\n` +
+      `id: ${shellId}\n` +
+      pidLine +
+      `output file: ${outputPath}\n` +
+      `${statusFileGuidance(outputPath)}\n` +
+      `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
     return {
-      llmContent:
-        `Background shell started.\n` +
-        `id: ${shellId}\n` +
-        pidLine +
-        `output file: ${outputPath}\n` +
-        `${statusFileGuidance(outputPath)}\n` +
-        `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`,
+      llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+        projectCodeModeShell: shellReceipt(llmContent, '', {
+          task_id: shellId,
+          output_file: outputPath,
+          notices: [llmContent],
+        }),
+      }),
       returnDisplay: `Background shell ${shellId} started${pid !== undefined ? ` (pid ${pid})` : ''}.`,
     };
   }

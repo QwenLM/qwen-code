@@ -275,6 +275,7 @@ import {
 } from '../goals/goal-tool-result-provenance.js';
 import {
   extractCodeModeImageContent,
+  codeModeResultText,
   runWithoutToolCallRuntime,
   runWithToolCallRuntime,
   runWithToolCallSource,
@@ -2186,7 +2187,16 @@ export class CoreToolScheduler {
             resolver.reject(error);
             continue;
           }
-          if (call.status === 'success') {
+          const projectShell = call.response.projectCodeModeShell;
+          if (
+            call.status === 'success' ||
+            (call.status === 'error' &&
+              projectShell &&
+              call.response.errorType === ToolErrorType.SHELL_EXECUTE_ERROR)
+          ) {
+            const output = extractCodeModeToolOutput(
+              call.response.responseParts,
+            );
             const content = extractCodeModeImageContent(
               call.response.responseParts,
             );
@@ -2194,7 +2204,12 @@ export class CoreToolScheduler {
               callId: call.request.callId,
               name: call.request.name,
               status: 'success',
-              output: extractCodeModeToolOutput(call.response.responseParts),
+              ...codeModeResultText(
+                canonicalToolName(call.request.name),
+                output,
+                call.response.responseParts,
+                projectShell,
+              ),
               ...(content ? { content } : {}),
             });
           } else {
@@ -7883,6 +7898,9 @@ export class CoreToolScheduler {
           if (cancelIfFinished()) return;
         }
         const successResponse: CoreToolCallResponseInfo = {
+          ...(toolResult.projectCodeModeShell && {
+            projectCodeModeShell: toolResult.projectCodeModeShell,
+          }),
           callId,
           responseParts: response,
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
@@ -8350,6 +8368,12 @@ export class CoreToolScheduler {
           )
         ) {
           return;
+        }
+        if (
+          toolResult.projectCodeModeShell &&
+          executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+        ) {
+          errorResponse.projectCodeModeShell = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
         this.setStatusInternal(callId, 'error', errorResponse);

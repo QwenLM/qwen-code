@@ -5,6 +5,8 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { ToolNames } from '../tools/tool-names.js';
+import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
 import type { ToolCallResponseInfo } from '../core/turn.js';
 
@@ -16,12 +18,62 @@ export interface CodeModeImageContent {
   data: string;
 }
 
-export interface CodeModeToolResult {
+export interface CodeModeShellFields {
+  exit_code?: number;
+  signal?: number;
+  task_id?: string;
+  output_file?: string;
+  truncated?: boolean;
+  notices?: string[];
+}
+
+export interface CodeModeToolResult extends CodeModeShellFields {
   callId: string;
   name: string;
   status: 'success';
   output: string;
   content?: CodeModeImageContent[];
+}
+
+export type ProjectShellReceipt = (
+  settledText: string,
+) => CodeModeShellFields & { output: string };
+
+/** Only expose process data while its receipt survives scheduler hooks and budgets. */
+export function shellReceipt(
+  receipt: string,
+  output: string,
+  fields: CodeModeShellFields,
+): ProjectShellReceipt {
+  return (settledText) => {
+    if (!settledText.startsWith(receipt)) {
+      return { ...fields, output: '', truncated: true, notices: [settledText] };
+    }
+    const appended = settledText.slice(receipt.length).trim();
+    return {
+      ...fields,
+      output,
+      ...(appended && { notices: [...(fields.notices ?? []), appended] }),
+    };
+  };
+}
+
+export function codeModeResultText(
+  name: string,
+  output: string,
+  parts: Part[],
+  projectShell?: ProjectShellReceipt,
+): CodeModeShellFields & { output: string } {
+  if (!projectShell && name !== ToolNames.SHELL) return { output };
+  // Status-only shell operations, e.g. an intercepted sed edit, have no process output.
+  const shell = projectShell?.(output) ?? { output: '', notices: [output] };
+  if (shell.output_file) return shell;
+  const recoveryFile = parts
+    .map((part) => getToolOutputRecovery(part)?.persistedOutputFiles?.[0])
+    .find(Boolean);
+  return recoveryFile
+    ? { ...shell, truncated: true, output_file: recoveryFile }
+    : shell;
 }
 
 export function extractCodeModeImageContent(
