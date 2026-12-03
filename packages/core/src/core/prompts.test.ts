@@ -124,13 +124,14 @@ function mockOnlyFile(file: string, text: string) {
 
 const makeConfig = (opts: {
   customPrompt?: string;
+  model?: string;
   style?: OutputStyleDefinition;
   codeModeOnly?: boolean;
   interactive: boolean;
   acp: boolean;
 }) => ({
   getSystemPrompt: () => opts.customPrompt,
-  getModel: () => 'test-model',
+  getModel: () => opts.model ?? 'test-model',
   getOutputStyle: () => opts.style,
   getCodeModeOnly: () => opts.codeModeOnly ?? false,
   getExperimentalZedIntegration: () => opts.acp,
@@ -160,6 +161,54 @@ describe('Core System Prompt (prompts.ts)', () => {
 
   it('should return the base prompt when no userMemory is provided', () => {
     expectBasePrompt(unsandboxed(), '# Executing actions with care');
+  });
+
+  it.each([
+    ['interactive', 'qwen4-max'],
+    ['headless', 'qwen4-max'],
+    ['acp', 'Qwen4-Max'],
+  ] as const)(
+    'adds plain-language guidance for Qwen4 Max in %s mode',
+    (mode, model) => {
+      const prompt = getMainSessionBaseSystemPrompt(
+        makeConfig({
+          model,
+          interactive: mode === 'interactive',
+          acp: mode === 'acp',
+        }),
+      );
+
+      expect(prompt).toContain('Use plain, literal language');
+      expect(prompt).toContain('only when the user asks for them');
+    },
+  );
+
+  it.each(['qwen4-flash', 'qwen4-max-preview', 'gpt-4'])(
+    'omits Qwen4 Max style guidance for %s',
+    (model) => {
+      const config = makeConfig({ model, interactive: true, acp: false });
+      expect(getMainSessionBaseSystemPrompt(config)).not.toContain(
+        'Use plain, literal language',
+      );
+    },
+  );
+
+  it('omits plain-language guidance from standalone core prompts', () => {
+    expect(unsandboxed({ model: 'qwen4-max' })).not.toContain(
+      'Use plain, literal language',
+    );
+  });
+
+  it('respects a custom system prompt for Qwen4 Max', () => {
+    vi.stubEnv('QWEN_SYSTEM_MD', '1');
+    mockAnyFile();
+
+    const config = makeConfig({
+      model: 'qwen4-max',
+      interactive: true,
+      acp: false,
+    });
+    expect(getMainSessionBaseSystemPrompt(config)).toBe(CUSTOM);
   });
 
   it('keeps the merged verification and faithful-reporting rules', () => {
