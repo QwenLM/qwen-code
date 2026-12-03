@@ -119,6 +119,14 @@ final class JournalResourceWrites {
     ToolResultResourceRef publishToolResult(String tenantId, String sessionId,
             String writerToken, PublishToolResultRequest request,
             RuntimeLifecycleAuthority authority) {
+        return JournalFencing.normalizeDeadlock(
+                "Tool result publication transaction was selected as a deadlock victim.",
+                () -> doPublishToolResult(tenantId, sessionId, writerToken, request, authority));
+    }
+
+    private ToolResultResourceRef doPublishToolResult(String tenantId, String sessionId,
+            String writerToken, PublishToolResultRequest request,
+            RuntimeLifecycleAuthority authority) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
