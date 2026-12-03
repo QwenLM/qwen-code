@@ -4,7 +4,7 @@
 
 Status: proposal, not implemented (2026-12-02). It extends
 [sub-sessions in another workspace](2026-11-16-cross-workspace-sub-sessions.md)
-from one daemon to two. Step 0 is PR #18957, open. Statements about current
+from one daemon to two. Step 0 is PR #18974, merged. Statements about current
 code were read from `main` at `c2a77137e0` and have not been run unless marked
 otherwise.
 
@@ -125,8 +125,10 @@ ahead of these routes refuses a request by listener. So they are reachable on
 a primary listener bound to a network address and on the Remote Access
 listener. That listener has its own CORS allowlist, token and connection
 limit, and a request without an `Origin`, as a daemon-to-daemon request is,
-passes the CORS check. PR① verifies this with a request through the Remote
-Access listener.
+passes the CORS check. Run on 0.28.7: a request without a token reached the
+Agent Host enrollment route, which sits before the gate, through the Remote
+Access listener and through a primary listener bound to a network address,
+while a route behind the gate answered 401 on both.
 
 ### Trust model
 
@@ -148,12 +150,21 @@ Access listener.
 
 #### Link grants
 
-`qwen daemon link grant <label> [--workspace <path-or-id>]...` creates a random
-secret, prints it once, and stores only its SHA-256 hash with the label and the
-optional workspace list in `~/.qwen/daemon-link-grants.json` (mode 0600). The
-coordinator stores Agent Host secrets the same way, by hash only. Revoking a
-grant refuses its next request and ends its open streams. Their turns keep
-running.
+`qwen daemon link grant <label> [--port <port>] [--workspace <path-or-id>]...` creates a
+256-bit secret from a cryptographically secure random source and prints it
+once, alone on standard output, so a script can capture it. The command needs
+a local daemon discovery record. Pass `--port` to choose one when multiple
+daemons are registered. `list` and `revoke` select the daemon the same way.
+
+The store saves the secret as a SHA-256 hash alongside the label and optional
+workspace list (mode 0600). It lives under `daemon/link-grants/` in the
+selected daemon's runtime directory and is keyed by its primary listener and
+primary workspace. Use the same runtime directory as the daemon. Reissue any
+grant from the earlier shared file to select its intended daemon. Workspace
+paths are made canonical when issued. Omit `--workspace` to grant all trusted
+workspaces, or supply a non-empty selector each time it is used. Revoking a
+grant refuses new requests and pending prompts that have yet to be dispatched.
+It also ends open streams while already dispatched turns keep running.
 
 #### Routes
 
@@ -170,20 +181,23 @@ Both resolve through the daemon's existing workspace index: only registered,
 trusted workspaces, with no fallback to the primary runtime. Each state has
 one answer:
 
-| State                                                   | Resolve                     | Launch                                                                    |
-| ------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------- |
-| No secret, an unknown one, or a revoked grant           | 401                         | 401. On an open stream: an `error` event `revoked`, then the stream ends. |
-| The launch body fails v1 schema validation              | Not applicable              | 400 `invalid_launch_request`                                              |
-| The grant does not list the workspace                   | 403 `workspace_not_allowed` | Same                                                                      |
-| No registered workspace matches                         | 404 `workspace_not_found`   | Same                                                                      |
-| The workspace is not trusted                            | 403 `workspace_untrusted`   | Same                                                                      |
-| Workspaces not loaded yet, or the workspace is starting | 503 `not_ready`             | Same                                                                      |
-| The daemon or the workspace is draining                 | 503 `draining`              | Same. On an open stream: an `error` event `draining`.                     |
-| The workspace was re-registered since resolution        | Not applicable              | 409 `workspace_changed`: A must ask for approval again.                   |
-| The target uses `consensus` approvals                   | 409 `consensus_unsupported` | Same, before dispatch                                                     |
-| B cannot confirm durable parent lineage                 | Not applicable              | 503 `parent_not_persisted`, before dispatch                               |
-| A grant or workspace launch cap is reached              | Not applicable              | 429 `too_many`                                                            |
-| Shared stream admission is full                         | Not applicable              | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
+| State                                                   | Resolve                            | Launch                                                                    |
+| ------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------- |
+| No secret, an unknown one, or a revoked grant           | 401                                | 401. On an open stream: an `error` event `revoked`, then the stream ends. |
+| The protocol version is not 1                           | 400 `unsupported_protocol_version` | Same                                                                      |
+| The body fails v1 schema validation                     | 400 `invalid_resolve_request`      | 400 `invalid_launch_request`                                              |
+| The grant does not list the workspace                   | 403 `workspace_not_allowed`        | Same                                                                      |
+| No registered workspace matches                         | 404 `workspace_not_found`          | Same                                                                      |
+| The workspace is not trusted                            | 403 `workspace_untrusted`          | Same                                                                      |
+| Workspaces not loaded yet, or the workspace is starting | 503 `not_ready`                    | Same                                                                      |
+| The daemon or the workspace is draining                 | 503 `draining`                     | Same. On an open stream: an `error` event `draining`.                     |
+| The workspace was re-registered since resolution        | Not applicable                     | 409 `workspace_changed`: A must ask for approval again.                   |
+| The target uses `consensus` approvals                   | 409 `consensus_unsupported`        | Same, before dispatch                                                     |
+| The caller's approval mode cannot be combined with B's  | Not applicable                     | 400 `approval_mode_incompatible`, before dispatch                         |
+| B cannot confirm durable parent lineage                 | Not applicable                     | 503 `parent_not_persisted`, before dispatch                               |
+| A grant or workspace launch cap is reached              | Not applicable                     | 429 `too_many`                                                            |
+| Shared stream admission is full                         | Not applicable                     | 503 `sse_connection_limit_exceeded` with `Retry-After`                    |
+| The launch fails for any other reason                   | Not applicable                     | 500 `launch_failed`. On an open stream: an `error` event `launch_failed`. |
 
 Resolve also returns B's workspace id, path and `workspaceGeneration`, the
 random UUID assigned when B registers that launcher. A sends the approved
@@ -193,7 +207,9 @@ issued, so a browser opening the new child later cannot reliably vote. In v1
 B checks the target policy at resolve and again before dispatch.
 
 Refusals that name workspaces list the ones this grant can use, like the local
-refusal does.
+refusal does. A grant that lists workspaces learns nothing about the others:
+any selector it does not list gets `workspace_not_allowed`, whether or not such
+a workspace exists, and a refusal's message names only the selector.
 
 #### Running a launch
 
@@ -218,10 +234,12 @@ with a `RemoteSubSessionCaller`:
 - In both modes, B writes `settled` and closes the stream only after it has
   written the result and observed the actual turn end on its bridge. The
   `sent` launcher calls `report.settled()` before delivering its result.
-  Either the five-minute tool wait or the background drain can also time
-  out while the child is still running. In that case B writes the timeout
-  result once and continues reporting the turn until it ends. A terminal
-  `error` closes the stream if B cannot finish the protocol.
+  The five-minute tool wait can time out while the child is still running.
+  B then writes the timeout result once and keeps reporting the turn. B
+  follows a turn until it ends or until its observation budget runs out:
+  30 minutes, paused while the turn waits on a person, the budget a local
+  launch already uses. A `sent` launch's background drain is that budget. A
+  terminal `error` closes the stream if B cannot finish the protocol.
 - `source`: the declared caller session, workspace and title, under the
   grant's label.
 
@@ -231,10 +249,13 @@ Caps:
   per-caller cap (`serve.maxConcurrentSubSessionsPerCaller`, 16). The workspace
   total (`serve.maxConcurrentSubSessionsTotal`, 24) still applies. With the
   defaults, one grant takes at most 16 of a workspace's 24 slots. B reserves
-  both execution slots before spawning and releases them once, on a confirmed
-  pre-dispatch failure or when B observes the turn end (including session
-  teardown). B continues tracking dispatched turns through its own bridge
-  after a tool or drain timeout, stream close, or grant revocation.
+  both execution slots before spawning and releases them once: on a
+  confirmed pre-dispatch failure, when B observes the turn end (including
+  session teardown), or when the observation budget above runs out. B keeps
+  following dispatched turns through its own bridge after the tool wait times
+  out, the stream closes or the grant is revoked. Following past the budget
+  would need a new way to resubscribe to a turn, and the budget already
+  bounds how long a local launch holds its slot.
 - B holds at most 16 open launch streams per grant across all workspaces.
   Each stream counts toward the shared daemon and listener limits, which B
   checks before spawning. The Remote Access listener has a separate ceiling
@@ -303,7 +324,7 @@ it sends the launch, then maps B's stream:
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
   cancelled), the record keeps following B's turn. B follows a `first-turn`
-  turn past the tool's wait only with PR #18957.
+  turn past the tool's wait since PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. So v1 needs no idempotency key.
@@ -370,7 +391,7 @@ recognize only `qwen-session://` and cannot open a remote link locally.
 
 ## Steps
 
-0. **First-turn launches in the chip, same daemon:** #18943, PR #18957 (open).
+0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (merged).
    It is useful on its own, and steps 1 and 2 rely on it for `first-turn`
    records.
 1. **PR① B.** Grants and their commands, the two routes, caps by grant, the
@@ -444,8 +465,9 @@ Later, each when needed:
     tool wait and drop the stream while the child awaits approval. The next
     launch still gets 429. Ending the turn frees exactly one slot.
   - Force the result and turn end in both orders. In each mode the result
-    appears once before terminal `settled` and EOF. If the `sent` drain
-    times out while the turn is live, the stream stays open until the turn ends.
+    appears once before terminal `settled` and EOF. When the `first-turn`
+    wait times out while the turn is live, the stream stays open until the
+    turn ends.
   - Fail the parent write and verify rollback, no prompt and no `accepted`.
   - Change the target policy to `consensus` after resolve. Launch refuses
     before sending a prompt.

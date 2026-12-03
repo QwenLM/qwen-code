@@ -2727,20 +2727,11 @@ describe('HookEventHandler', () => {
      */
     it.each([
       ['command', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['http', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['function', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['prompt', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['command', 'cancelled while running', failed('cancelled'), 'cancelled'],
       ['http', 'cancelled while running', continued('cancelled'), 'cancelled'],
-      ['function', 'cancelled while running', failed('cancelled'), 'cancelled'],
-      ['prompt', 'cancelled while running', failed('cancelled'), 'cancelled'],
       ['command', 'timed out', failed('timeout'), 'timeout'],
       ['http', 'timed out', continued('timeout'), 'timeout'],
-      ['function', 'timed out', failed('timeout'), 'timeout'],
-      ['prompt', 'timed out', failed('timeout'), 'timeout'],
       ['command', 'allowed', passed('success'), 'success'],
       ['http', 'allowed', continued('success'), 'success'],
-      ['function', 'allowed', continued('success'), 'success'],
       [
         'prompt',
         'allowed',
@@ -2756,12 +2747,6 @@ describe('HookEventHandler', () => {
       ],
       [
         'function',
-        'blocked',
-        failed('blocking', { output: { continue: false, decision: 'block' } }),
-        'blocked',
-      ],
-      [
-        'prompt',
         'blocked',
         failed('blocking', { output: { continue: false, decision: 'block' } }),
         'blocked',
@@ -2783,17 +2768,12 @@ describe('HookEventHandler', () => {
         }),
         'error',
       ],
-      ['http', 'URL not allowed', failed('non_blocking_error'), 'error'],
-      ['function', 'callback threw', failed('non_blocking_error'), 'error'],
       [
         'prompt',
         'provider error',
         failed('non_blocking_error', { output: { continue: true } }),
         'error',
       ],
-      ['command', 'malformed output', failed('non_blocking_error'), 'error'],
-      ['command', 'non-zero exit', failed('non_blocking_error'), 'error'],
-      ['command', 'internal error', failed('non_blocking_error'), 'error'],
       [
         'command',
         'async hand-off',

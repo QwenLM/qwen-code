@@ -25,6 +25,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1295,6 +1296,8 @@ export const ZH: Messages = {
   'at.category.extensions.description': '引用已启用扩展',
   'at.category.files': '文件',
   'at.category.files.description': '引用工作区文件',
+  'at.category.sessions': '会话',
+  'at.category.sessions.description': '引用工作区历史会话',
   'at.files.upload': '上传文件',
   'at.files.upload.description': '上传文件到此文件夹',
   'composer.upload.pending': '等待中',
@@ -1508,6 +1511,7 @@ export const ZH: Messages = {
   'chat.promptNotConfirmed': '提示词未确认',
   'chat.promptNotAdmitted': '提示词未被接受',
   'chat.failedToSend': '发送消息失败',
+  'chat.followupSuggestions': '你还可以继续问',
   'chat.approvalNotAccepted': '审批未被接受',
   'chat.acknowledgeUnknown': '我已检查会话',
   'chat.stopNotConfirmed': '停止请求未确认',
@@ -2207,6 +2211,13 @@ export const ZH: Messages = {
   'scheduledTasks.group.nameRequired': '请输入新分组名称。',
   'scheduledTasks.routing.loading': '正在加载模型和分组…',
   'scheduledTasks.delivery.channel': '投递频道',
+  'scheduledTasks.delivery.addChannel': '添加投递频道',
+  'scheduledTasks.delivery.chooseChannel': '请选择频道',
+  'scheduledTasks.delivery.removeChannel': (v) => `移除 ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    '将成功完成的定时任务的最终回复发送到每个已选目标。',
+  'scheduledTasks.delivery.limit': (v) =>
+    `最多可选择 ${v?.count ?? 0} 个频道。`,
   'scheduledTasks.delivery.configuredGroupHint': '消息会发送到此频道配置的群。',
   'scheduledTasks.delivery.configuredEndpointHint':
     '消息会发送到此频道配置的端点。',
@@ -2857,6 +2868,19 @@ export const ZH: Messages = {
   'sidebar.selectSessions': '多选对话',
   'sidebar.exitSelection': '退出多选',
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
+  'sidebar.selectAll': '全选',
+  'sidebar.deselectAll': '全不选',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `删除 ${v?.count ?? 0} 个对话？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
   'sidebar.sessionGroup': '分组',
   'sidebar.moveToWorkspace': '移动到 workspace…',
@@ -5319,8 +5343,10 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.prompt': '你想构建什么？',
+  'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5340,4 +5366,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_FILTER_MESSAGES_ZH,
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
+  ...PR_ATTENTION_MESSAGES_ZH,
 };

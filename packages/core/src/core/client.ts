@@ -710,6 +710,7 @@ export function getMainSessionBaseSystemPrompt(
         config.isTodoWriteEnabled(),
         config.getCodeModeOnly(),
         {
+          mainSession: true,
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
           executionSandboxFilesystem:

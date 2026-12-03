@@ -107,7 +107,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
 // #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
 // byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
+// Two unrelated heads now measure 2,187,835 injected JS bytes (CSS 1,932,619)
+// on the same merged tree: PR #18747's `Native Linux CLI boundary` run and
+// PR #18992's `Build unit-test tree` run (2026-12-03T02:56Z and 03:05Z). That
+// is 41 bytes over the derived ceiling but identical across both trees, so the
+// baseline tracks the merged main measurement again instead of the older tree.
+// Merging bc5ca4a32e8 with sidebar multiselect bulk-delete and select-all i18n
+// keys (#18922, 8 keys; third-party input mix unchanged, component CSS
+// unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
+// 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
+// ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_651;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -1419,13 +1419,18 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
     .locator('[data-composer]')
     .first()
     .boundingBox();
+  const textareaBox = await page.locator(COMPOSER_TEXTAREA).boundingBox();
   const menuBox = await menu.boundingBox();
   expect(composerBox).not.toBeNull();
+  expect(textareaBox).not.toBeNull();
   expect(menuBox).not.toBeNull();
   const viewportWidth = page.viewportSize()!.width;
   expect(menuBox!.x).toBeGreaterThanOrEqual(0);
   expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
-  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(composerBox!.y + 2);
+  // The panel reaches into the composer to cover the editing-keys row, which
+  // is unreachable while the menu is open, but stops above the input itself.
+  expect(menuBox!.y + menuBox!.height).toBeGreaterThanOrEqual(composerBox!.y);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(textareaBox!.y + 2);
 
   await page.keyboard.type('ver');
   await expect(verifyOption).toBeVisible();

@@ -1153,7 +1153,7 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       observation.range = {
         start_line: startLine,
         returned_lines: lineCount,
-        end_line: startLine + lineCount - 1,
+        ...(lineCount > 0 && { end_line: startLine + lineCount - 1 }),
         returned_chars: content.length,
         ...(lineCount > 0 &&
           lineOffset + lineCount < totalLines && {
@@ -1172,27 +1172,29 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
 
     // Keep a completed default read unbounded in the baseline even after its
     // body is compacted; an implicit page must never look like a full read.
-    const fileStateCache = fileReadState;
-    fileStateCache.set(filePath, {
-      content,
-      timestamp: Math.floor(mtimeMs),
-      offset: startLine,
-      limit: isPartialView ? lineCount : limit,
-      ...(previousReadState &&
-        !notText && { readMtimeMs: Math.floor(mtimeMs) }),
-      ...(isPartialView && { isPartialView: true }),
-    });
+    const pastEof =
+      lineCount === 0 && lineOffset >= totalLines && lineOffset > 0;
+    if (!pastEof) {
+      fileReadState.set(filePath, {
+        content,
+        timestamp: Math.floor(mtimeMs),
+        offset: startLine,
+        limit: isPartialView ? lineCount : limit,
+        ...(previousReadState &&
+          !notText && { readMtimeMs: Math.floor(mtimeMs) }),
+        ...(isPartialView && { isPartialView: true }),
+      });
+    }
 
     // Build output
     let llmContent: PartListUnion;
 
-    if (totalLines <= 1 && content === '') {
+    if (pastEof) {
+      llmContent = `<system-reminder>Warning: the file exists but is shorter than the provided offset (${offset}). The file has ${totalLines} lines.</system-reminder>`;
+    } else if (totalLines <= 1 && content === '') {
       // Empty file
       llmContent =
         '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>';
-    } else if (lineCount === 0 && lineOffset >= totalLines) {
-      // Offset beyond file end
-      llmContent = `<system-reminder>Warning: the file exists but is shorter than the provided offset (${offset}). The file has ${totalLines} lines.</system-reminder>`;
     } else {
       // Normal content: add line numbers
       llmContent = addLineNumbers({
@@ -1239,8 +1241,9 @@ export class ReadFileToolInvocation extends BaseToolInvocation<
       }
     }
 
-    const returnDisplay =
-      lineOffset > 0 || lineOffset + lineCount < totalLines
+    const returnDisplay = pastEof
+      ? 'Read 0 lines'
+      : lineOffset > 0 || lineOffset + lineCount < totalLines
         ? `Read lines ${startLine}-${startLine + lineCount - 1} of ${totalLines}`
         : '';
 

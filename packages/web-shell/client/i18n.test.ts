@@ -25,6 +25,8 @@ import * as ruPart5Stub from './i18n-ru-part5.transcript-stub';
 import * as ruPart6Stub from './i18n-ru-part6.transcript-stub';
 import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
+import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -34,6 +36,8 @@ import * as archivedSessionsStub from './components/sidebar/archived-sessions-me
 const FOLLOWUP_SETTING_KEYS = [
   'settings.label.ui.enableFollowupSuggestions',
   'settings.description.ui.enableFollowupSuggestions',
+  'settings.label.ui.followupSuggestionCount',
+  'settings.description.ui.followupSuggestionCount',
 ] as const;
 
 // The panel's localization cases compare rendered text against the same
@@ -104,6 +108,11 @@ const BROWSER_NOTIFICATION_KEYS = [
 
 const SCHEDULED_TASK_DELIVERY_KEYS = [
   'channel',
+  'addChannel',
+  'chooseChannel',
+  'removeChannel',
+  'multiHint',
+  'limit',
   'off',
   'hint',
   'unavailable',
@@ -201,6 +210,16 @@ describe('web-shell i18n catalog', () => {
     ).toBe('再显示 3 个');
   });
 
+  it('translates the too-large preview notice wherever the activity row is localized', () => {
+    // The row renders previewFailed/previewRetry in zh-TW and ar; an untranslated
+    // previewTooLarge falls back to EN inside an otherwise translated sidebar.
+    const en = getTranslator('en')('activity.previewTooLarge');
+    expect(en).toBe('Preview unavailable: transcript too large');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(getTranslator(language)('activity.previewTooLarge')).not.toBe(en);
+    }
+  });
+
   it('localizes the scheduled-task workspace host-lock hint', () => {
     expect(getTranslator('en')('scheduledTasks.workspaceFixedByHost')).toBe(
       'Fixed by host',
@@ -293,18 +312,42 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it('keeps every scheduled-task delivery translation in both locales', () => {
-    const en = getTranslator('en');
-    const zh = getTranslator('zh-CN');
-    for (const key of SCHEDULED_TASK_DELIVERY_KEYS) {
-      expect(en(key)).not.toBe(key);
-      expect(zh(key)).not.toBe(key);
-      expect(zh(key)).not.toBe(en(key));
-    }
-    expect(zh('scheduledTasks.delivery.perRun')).toContain(
-      '每次新会话不支持频道投递',
-    );
-  });
+  it.each(WEB_SHELL_LANGUAGES)(
+    'keeps every scheduled-task delivery translation in %s',
+    async (language) => {
+      if (language !== 'en') {
+        // The test harness loads catalogs eagerly. Read the production lazy
+        // catalog's own keys to detect missing copy despite English fallback.
+        const { lazyCatalogs } =
+          await vi.importActual<typeof import('./i18n-catalogs.js')>(
+            './i18n-catalogs.js',
+          );
+        const catalog = await lazyCatalogs.get(language)?.();
+        expect(
+          SCHEDULED_TASK_DELIVERY_KEYS.filter(
+            (key) => !catalog || !Object.hasOwn(catalog, key),
+          ),
+        ).toEqual([]);
+      }
+
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      for (const key of SCHEDULED_TASK_DELIVERY_KEYS) {
+        const value = t(key);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key));
+      }
+      expect(
+        t('scheduledTasks.delivery.removeChannel', { channel: 'release-bot' }),
+      ).toContain('release-bot');
+      expect(t('scheduledTasks.delivery.limit', { count: 16 })).toContain('16');
+      if (language === 'zh-CN') {
+        expect(t('scheduledTasks.delivery.perRun')).toContain(
+          '每次新会话不支持频道投递',
+        );
+      }
+    },
+  );
 
   it('keeps the outbound Channel translations in both locales', () => {
     const en = getTranslator('en');
@@ -903,6 +946,61 @@ describe('web-shell ru locale', () => {
     }
   });
 
+  it('translates sidebar multiselect delete and select-all copy across every shipped language', () => {
+    const en = getTranslator('en');
+    const checks: Array<{
+      key: string;
+      vars?: Record<string, string | number>;
+      includes?: string;
+    }> = [
+      { key: 'sidebar.selectAll' },
+      { key: 'sidebar.deselectAll' },
+      {
+        key: 'sidebar.selectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.deselectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmTitle',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmDescription',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      { key: 'sidebar.bulkDeleteIncludesCurrent' },
+      {
+        key: 'sidebar.bulkDeleteSkippedNote',
+        vars: { count: 5 },
+        includes: '5',
+      },
+    ];
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      for (const { key, vars, includes } of checks) {
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') {
+          expect(value).not.toBe(en(key, vars));
+        }
+        if (includes !== undefined) {
+          expect(value).toContain(includes);
+        }
+      }
+    }
+    const ru = getTranslator('ru');
+    expect(ru('sidebar.bulkDeleteConfirmDescription', { count: 1 })).toContain(
+      '1 выбранная сессия',
+    );
+  });
+
   it('normalizes Arabic locale tags and settings without colliding with prefix neighbors', () => {
     for (const value of [
       'ar',
@@ -1400,6 +1498,9 @@ describe('archived conversations catalog parity', () => {
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_EN).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_ZH).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_RU).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);
@@ -1412,6 +1513,67 @@ describe('archived conversations catalog parity', () => {
         }
       }
     }
+  });
+});
+
+const PR_ATTENTION_KEYS = Object.keys(PR_ATTENTION_MESSAGES_EN) as Array<
+  keyof typeof PR_ATTENTION_MESSAGES_EN
+>;
+
+describe('PR attention catalog parity', () => {
+  it('carries every PR attention key in zh-CN, zh-TW, ru, and ar, preserves interpolation placeholders, and keeps transcript stub empty (R1-9, F2)', () => {
+    expect(PR_ATTENTION_KEYS.length).toBeGreaterThan(0);
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    const varsA = {
+      count: 42,
+      author: 'octocat',
+      sha: 'abc1234',
+      time: '5m ago',
+    };
+    const varsB = {
+      count: 99,
+      author: 'hubot',
+      sha: 'def5678',
+      time: '9m ago',
+    };
+    const paramNames = ['count', 'author', 'sha', 'time'] as const;
+    let interpolatedKeyCount = 0;
+
+    for (const key of PR_ATTENTION_KEYS) {
+      const enA = getTranslator('en')(key, varsA);
+      const enB = getTranslator('en')(key, varsB);
+      expect(enA).not.toBe(key);
+      // Detect interpolated parameters by comparing EN output across two
+      // distinct parameter bags — works for both string and function entries.
+      const activeParams = paramNames.filter(
+        (name) =>
+          enA.includes(String(varsA[name])) &&
+          enB.includes(String(varsB[name])) &&
+          enA !== enB,
+      );
+      if (activeParams.length > 0) {
+        interpolatedKeyCount += 1;
+      }
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translatedA = getTranslator(language)(key, varsA);
+        const translatedB = getTranslator(language)(key, varsB);
+        expect(translatedA).not.toBe(key);
+        expect(translatedA).not.toBe(enA);
+        for (const param of activeParams) {
+          expect(translatedA).toContain(String(varsA[param]));
+          expect(translatedB).toContain(String(varsB[param]));
+          expect(translatedA).not.toBe(translatedB);
+        }
+        expect(translatedA).not.toMatch(/\{(count|author|sha|time)\}/);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translatedA}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+    // Non-vacuity floor: all 8 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(8);
   });
 });
 

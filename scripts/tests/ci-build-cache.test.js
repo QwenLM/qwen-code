@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -107,6 +107,11 @@ describe('ci-build-cache', () => {
 // `builtPaths()` filter — the one both `pack` and the `rm -rf` purge use —
 // could take every shard down while the unit suite stayed green.
 const scriptPath = join(import.meta.dirname, '..', 'ci-build-cache.mjs');
+// The line patches/chokidar+4.0.3.patch adds to both handler copies. The
+// preflight in scripts/build.js looks for it; the fixture writes it, and
+// scripts/tests/package-scripts.test.js pins it to the patch file.
+const patchedChokidarHandler =
+  'if (closer && !initialAdd && !target && !tracked) {}\n';
 
 function makeFixture() {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'ci-build-cache-fixture-'));
@@ -151,7 +156,19 @@ function makeFixture() {
     writeFileSync(path, `#!/bin/sh\n${body}\n`);
     chmodSync(path, 0o755);
   };
-  shim('npm', 'printf \'npm %s\\n\' "$*" >> "$CALLS"');
+  // A postinstall stands in for patch-package reapplying the vendored patches.
+  // Only the self-heal case asks it to succeed: elsewhere the patch stays
+  // unapplied so the preflight reports the failure.
+  shim(
+    'npm',
+    'printf \'npm %s\\n\' "$*" >> "$CALLS"\n' +
+      'if [ "$1 $2" = "run postinstall" ] && [ -n "$REPAIR_PATCH" ]; then\n' +
+      '  mkdir -p node_modules/chokidar/esm\n' +
+      '  for f in handler.js esm/handler.js; do\n' +
+      `    printf '%s' '${patchedChokidarHandler}' > "node_modules/chokidar/$f"\n` +
+      '  done\n' +
+      'fi',
+  );
   shim('node', 'printf \'node %s\\n\' "$*" >> "$CALLS"');
   shim(
     'corepack',
@@ -300,6 +317,15 @@ describe('ci-build-cache CLI', () => {
         join(fixture.repo, 'node_modules/ink/build/frame-controller.d.ts'),
         'export {};\n',
       );
+      mkdirSync(join(fixture.repo, 'node_modules/chokidar/esm'), {
+        recursive: true,
+      });
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        writeFileSync(
+          join(fixture.repo, 'node_modules/chokidar', file),
+          patchedChokidarHandler,
+        );
+      }
       writeFileSync(fixture.calls, '');
 
       // The cached branch of ci-build-cache.mjs depends on this exact
@@ -312,6 +338,54 @@ describe('ci-build-cache CLI', () => {
         { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
       );
       expect(readFileSync(fixture.calls, 'utf8')).toBe('');
+      const preflight = (env = fixture.env) =>
+        spawnSync(
+          process.execPath,
+          [join(fixture.repo, 'scripts', 'build.js'), '--preflight'],
+          { cwd: fixture.repo, env, encoding: 'utf8' },
+        );
+      // An install that skipped lifecycle scripts leaves chokidar 4.0.3
+      // present but unpatched. Only the content check catches it, and both
+      // module copies have to decide the outcome: patch-package patches them
+      // independently.
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        const handler = join(fixture.repo, 'node_modules/chokidar', file);
+        writeFileSync(handler, 'const untouched = true;\n');
+        const unpatched = preflight();
+        expect(unpatched.status).toBe(1);
+        expect(unpatched.stderr).toContain('patches/chokidar+4.0.3.patch');
+        writeFileSync(handler, patchedChokidarHandler);
+      }
+      rmSync(join(fixture.repo, 'node_modules/chokidar/esm/handler.js'));
+      const missingPatch = preflight();
+      expect(missingPatch.status).toBe(1);
+      expect(missingPatch.stderr).toContain('patches/chokidar+4.0.3.patch');
+      // Three preflights ran above (one per chokidar copy, then the removed
+      // copy) and the fixture's npm shim APPENDS, so the budget is exactly one
+      // line per preflight: nothing here reached generate, the workspace build
+      // or the schema step.
+      expect(readFileSync(fixture.calls, 'utf8')).toBe(
+        'npm run postinstall\n'.repeat(3),
+      );
+
+      // The repair this preflight exists for: postinstall restores the patch
+      // and the re-check after it must observe the repaired files. Reusing the
+      // pre-execSync evaluation instead exits 1 on a tree npm just fixed.
+      writeFileSync(
+        join(fixture.repo, 'node_modules/chokidar/esm/handler.js'),
+        patchedChokidarHandler,
+      );
+      writeFileSync(
+        join(fixture.repo, 'node_modules/chokidar/handler.js'),
+        'const untouched = true;\n',
+      );
+      // From here the shim's postinstall restores the patch, as patch-package
+      // would, so the re-check after it has to observe the repaired files.
+      writeFileSync(fixture.calls, '');
+      const healed = preflight({ ...fixture.env, REPAIR_PATCH: '1' });
+      expect(healed.status).toBe(0);
+      expect(healed.stderr).toBe('');
+      expect(readFileSync(fixture.calls, 'utf8')).toBe('npm run postinstall\n');
     } finally {
       fixture.cleanup();
     }

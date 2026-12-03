@@ -6,6 +6,10 @@ import {
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import type { ActivityEntry } from './activity-model';
+import {
+  ActivityPreviewTooLargeError,
+  isTranscriptTooLargeError,
+} from './activity-preview';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
 
@@ -257,6 +261,12 @@ export function useActivityCatalog({
         if (page.partial || page.replayError)
           throw new Error('Session preview is temporarily unavailable.');
         return activityPreview(page.events);
+      } catch (error) {
+        // A size cap is static and the transcript is append-only, so a retry
+        // cannot succeed while the file stays over the limit.
+        if (isTranscriptTooLargeError(error))
+          throw new ActivityPreviewTooLargeError();
+        throw error;
       } finally {
         const next = previewQueue.waiting.shift();
         if (next) next();
