@@ -230,6 +230,7 @@ Then follow the instructions inside to install, authenticate, and use Qwen Code 
 ## Privacy
 
 See the [Terms of Service and Privacy Notice](./docs/users/support/tos-privacy.md), including [Chrome extension and Browser Use data handling](./docs/users/support/tos-privacy.md#chrome-extension-and-browser-use).
+- [**Giky API for Qwen Code**](https://github.com/shisan12323/giky-api-qwen-code) — Read-only media model discovery and input schema lookup through the hosted Giky API MCP server.
 
 ## Contributing
 
