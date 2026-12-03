@@ -107,7 +107,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
 // #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
 // byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
+// Rebuilding the transcript entry on the merged tree at 880296ef1f measures
+// 2,188,037 JS bytes and 1,932,619 CSS bytes. Retain the margins above.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_188_037;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
