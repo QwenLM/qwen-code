@@ -731,7 +731,10 @@ class ManagedTurnCommandOperationTest {
         store.recordAdmission(TENANT, sessionId, turn.turnId(), OWNER, "epoch-observe", 0);
         assertThat(store.markTurnRecoveryBlocked(TENANT, sessionId, turn.turnId(), OWNER,
                 TurnExecutionStore.HARNESS_RECOVERY_BLOCKED, "Awaiting original journal")).isTrue();
-        now.set(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().retryAfter());
+        // The recheck is due on the database clock, because retry_after is written
+        // from SQL_NOW; the simulated arrival of that time must move the column.
+        jdbc.update("UPDATE ma_turn SET retry_after = 0 WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, sessionId, turn.turnId());
 
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1))).isEmpty();
         var target = new HarnessObservationTarget(
