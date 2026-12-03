@@ -586,6 +586,49 @@ Things to know about this endpoint:
 - **The built-in model lookup sees only the segment after the last `/`.** `deepseek/deepseek-v4-1-flash` resolves as `deepseek-v4-1-flash`. For any other id, compare what the lookup gives with the catalog and set the fields that differ.
 - **Set `modalities` for `deepseek/deepseek-v4-1-flash`.** The lookup gives it a 1,000,000-token window and a 384,000-token output limit (Straitly's catalog lists 1,048,576 tokens for both), and the default output request stays below that output limit, but the lookup treats it as text-only while the catalog lists text and image input. The example turns image input on.
 
+### UncensoredLabs
+
+[UncensoredLabs](https://uncensoredlabs.dev) serves standard and abliterated open-weight models (DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Kimi K3.1 Pro, and GLM-5.3) through an OpenAI-compatible endpoint at `https://uncensoredlabs.dev/v1` with Bearer token authentication, so it works with the `openai` protocol and no extra code. Every model in the catalog runs with zero prompt/response retention and a 1,048,576-token context window. Create an API key in the [UncensoredLabs dashboard](https://uncensoredlabs.dev/dashboard/keys) (new accounts include a $0.10 trial credit, no card required). Model IDs are unprefixed (e.g. `deepseek-v4.1-flash-fast`, `deepseek-v4.1-flash-1017-abliterated`, `kimi-k3.1-pro-abliterated`, `glm-5.3-abliterated`). The public catalog at `GET https://uncensoredlabs.dev/v1/models` needs no key and reports each model's `context_length`, `max_output_tokens`, `capabilities`, and `pricing`; see the [docs](https://uncensoredlabs.dev/docs) for full details.
+
+```json
+{
+  "env": {
+    "UNCENSOREDLABS_API_KEY": "<your UncensoredLabs API key>"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "deepseek-v4.1-flash-fast",
+        "name": "DeepSeek V4.1 Flash Fast (UncensoredLabs)",
+        "envKey": "UNCENSOREDLABS_API_KEY",
+        "baseUrl": "https://uncensoredlabs.dev/v1",
+        "generationConfig": {
+          "contextWindowSize": 1048576,
+          "modalities": { "image": true }
+        }
+      },
+      {
+        "id": "deepseek-v4.1-flash-1017-abliterated",
+        "name": "DeepSeek V4.1 Flash 1017 Abliterated (UncensoredLabs)",
+        "envKey": "UNCENSOREDLABS_API_KEY",
+        "baseUrl": "https://uncensoredlabs.dev/v1",
+        "generationConfig": {
+          "contextWindowSize": 1048576,
+          "modalities": { "image": true }
+        }
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "deepseek-v4.1-flash-fast" }
+}
+```
+
+Things to know about this endpoint:
+
+- **Set `contextWindowSize` and `modalities` explicitly for abliterated or variant IDs.** Model IDs such as `deepseek-v4.1-flash-1017-abliterated` and `kimi-k3.1-pro-abliterated` are not in the built-in model lookup, so setting `contextWindowSize: 1048576` ensures Qwen Code uses the full 1M context window. All catalog models accept image inputs except `glm-5.3-abliterated`, which is text-only (`"modalities": {}`).
+- **Responses API is also supported on the same base URL.** You can set `"wireApi": "responses"` if you prefer OpenAI's `/v1/responses` protocol.
+
 ### OpenAI Responses API (`openai-responses`)
 
 Use `openai` with `wireApi: "responses"` to target OpenAI's `/v1/responses` endpoint. When the endpoint returns encrypted reasoning with visible thought text, it replays prior-turn reasoning across turns and `--resume` via `reasoning.encrypted_content`. Compatible endpoints that stream `response.reasoning_text.delta` also display their reasoning, but endpoints without `encrypted_content` cannot replay the opaque reasoning state. Use `reasoning.effort` (not `extra_body.enable_thinking`, which the Chat Completions wires use) to control reasoning intensity.
