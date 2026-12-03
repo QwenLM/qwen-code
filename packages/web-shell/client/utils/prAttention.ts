@@ -1,0 +1,608 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrReviewDecision,
+} from '@qwen-code/sdk/daemon';
+
+const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
+const MAX_ENTRIES = 500;
+
+interface PrAttentionAck {
+  headSha?: string;
+  /** Activity `observedAt` timestamp of the acknowledged `headSha`, used to prevent stale tabs from regressing a newer head on cross-tab merge. */
+  headObservedAt?: string;
+  commentId?: string;
+  commentCreatedAt?: string;
+  /**
+   * False while no fresh comment baseline watermark has been established (either
+   * the initial read was stale/failed, or recovery only saw post-view comments
+   * without establishing a pre-view watermark yet).
+   */
+  commentBaselined?: boolean;
+  /** Immutable timestamp of first sight, decoupled from LRU `updatedAt`. */
+  firstSightAt?: number;
+  updatedAt: number;
+}
+
+export interface PrAttentionState {
+  hasConflict: boolean;
+  hasFailingCi: boolean;
+  failingChecksCount: number;
+  failingChecks: string[];
+  reviewDecision?: DaemonSessionPrReviewDecision;
+  hasNewComment: boolean;
+  latestComment?: DaemonSessionPrCommentActivity;
+  hasRemoteUpdate: boolean;
+  headSha?: string;
+  observedAt?: string;
+  commentsObservedAt?: string;
+  /** True when comment activity has never succeeded or is older than `observedAt`. */
+  commentsStale: boolean;
+}
+
+const listeners = new Set<() => void>();
+let ackVersion = 0;
+let memoryFallbackStore: Record<string, PrAttentionAck> = {};
+let storageBroken = false;
+let cachedStore: Record<string, PrAttentionAck> | null = null;
+let cachedVersion = -1;
+let pendingFlushStore: Record<string, PrAttentionAck> | null = null;
+let flushGeneration = 0;
+
+function notify(): void {
+  ackVersion += 1;
+  if (cachedStore !== null) cachedVersion = ackVersion;
+  for (const listener of listeners) listener();
+}
+
+function invalidateCache(): void {
+  cachedStore = null;
+  cachedVersion = -1;
+}
+
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('storage', (event: Event) => {
+    const key = (event as { key?: string | null }).key;
+    if (key === null || key === undefined || key === STORAGE_KEY) {
+      pendingFlushStore = null;
+      flushGeneration += 1;
+      invalidateCache();
+      notify();
+    }
+  });
+}
+
+export function resetPrAttentionAckForTests(): void {
+  memoryFallbackStore = {};
+  storageBroken = false;
+  pendingFlushStore = null;
+  flushGeneration += 1;
+  invalidateCache();
+  try {
+    const storage = globalThis.localStorage;
+    if (storage && typeof storage.removeItem === 'function') {
+      storage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // Ignore restricted storage in tests.
+  }
+  notify();
+}
+
+export function subscribePrAttentionAck(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPrAttentionAckVersion(): number {
+  return ackVersion;
+}
+
+const GITHUB_PR_SUBPATH =
+  /^(\/[^/]+\/[^/]+\/pull\/\d+)(?:\/.*|\.(?:diff|patch))?$/i;
+
+export function canonicalPrAckKey(sessionId: string, url: string): string {
+  let normalizedUrl = url.trim();
+  try {
+    const parsed = new URL(normalizedUrl);
+    const host = parsed.host.toLowerCase().replace(/^www\./, '');
+    const rawPath = parsed.pathname.replace(/\/+$/, '');
+    const prMatch = GITHUB_PR_SUBPATH.exec(rawPath);
+    const path = (prMatch ? prMatch[1]! : rawPath).toLowerCase();
+    normalizedUrl = `${host}${path}`;
+  } catch {
+    normalizedUrl = normalizedUrl.toLowerCase();
+  }
+  return `${sessionId}|${normalizedUrl}`;
+}
+
+function parseRawStore(raw: string | null): Record<string, PrAttentionAck> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed)
+    ) {
+      return {};
+    }
+    const result: Record<string, PrAttentionAck> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === null || typeof value !== 'object') continue;
+      const v = value as Record<string, unknown>;
+      const validCommentAt =
+        typeof v['commentCreatedAt'] === 'string' &&
+        Number.isFinite(Date.parse(v['commentCreatedAt']))
+          ? v['commentCreatedAt']
+          : undefined;
+      const validHeadObservedAt =
+        typeof v['headObservedAt'] === 'string' &&
+        Number.isFinite(Date.parse(v['headObservedAt']))
+          ? v['headObservedAt']
+          : undefined;
+      result[key] = {
+        ...(typeof v['headSha'] === 'string' && v['headSha'].length > 0
+          ? {
+              headSha: v['headSha'],
+              ...(validHeadObservedAt
+                ? { headObservedAt: validHeadObservedAt }
+                : {}),
+            }
+          : {}),
+        ...(typeof v['commentId'] === 'string' &&
+        v['commentId'].length > 0 &&
+        validCommentAt
+          ? { commentId: v['commentId'], commentCreatedAt: validCommentAt }
+          : {}),
+        ...(typeof v['commentBaselined'] === 'boolean'
+          ? { commentBaselined: v['commentBaselined'] }
+          : {}),
+        ...(typeof v['firstSightAt'] === 'number' &&
+        Number.isFinite(v['firstSightAt'])
+          ? { firstSightAt: v['firstSightAt'] }
+          : {}),
+        updatedAt: typeof v['updatedAt'] === 'number' ? v['updatedAt'] : 0,
+      };
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function selectNewerHead(
+  newer: PrAttentionAck,
+  older: PrAttentionAck,
+): { headSha?: string; headObservedAt?: string } {
+  if (!newer.headSha && !older.headSha) return {};
+  if (!newer.headSha) {
+    return {
+      headSha: older.headSha,
+      ...(older.headObservedAt ? { headObservedAt: older.headObservedAt } : {}),
+    };
+  }
+  if (!older.headSha) {
+    return {
+      headSha: newer.headSha,
+      ...(newer.headObservedAt ? { headObservedAt: newer.headObservedAt } : {}),
+    };
+  }
+  const newerObs = newer.headObservedAt
+    ? Date.parse(newer.headObservedAt)
+    : NaN;
+  const olderObs = older.headObservedAt
+    ? Date.parse(older.headObservedAt)
+    : NaN;
+  if (
+    Number.isFinite(olderObs) &&
+    (!Number.isFinite(newerObs) || olderObs > newerObs)
+  ) {
+    return { headSha: older.headSha, headObservedAt: older.headObservedAt };
+  }
+  return {
+    headSha: newer.headSha,
+    ...(newer.headObservedAt ? { headObservedAt: newer.headObservedAt } : {}),
+  };
+}
+
+function mergeAckRecord(
+  disk: PrAttentionAck,
+  local: PrAttentionAck,
+): PrAttentionAck {
+  const newer = local.updatedAt >= disk.updatedAt ? local : disk;
+  const older = newer === local ? disk : local;
+  // Preserve the earliest positive firstSightAt, the latest observed headSha,
+  // and the highest comment watermark across concurrent tabs so a stale or
+  // malformed tab write never regresses another tab's ack.
+  const diskCutoff = firstSightCutoff(disk);
+  const localCutoff = firstSightCutoff(local);
+  const firstSightAt =
+    diskCutoff > 0 && localCutoff > 0
+      ? Math.min(diskCutoff, localCutoff)
+      : Math.max(diskCutoff, localCutoff);
+  let commentId = newer.commentId;
+  let commentCreatedAt = newer.commentCreatedAt;
+  if (
+    older.commentId &&
+    older.commentCreatedAt &&
+    (!commentId ||
+      !commentCreatedAt ||
+      commentOrder(
+        older.commentCreatedAt,
+        older.commentId,
+        commentCreatedAt,
+        commentId,
+      ) > 0)
+  ) {
+    commentId = older.commentId;
+    commentCreatedAt = older.commentCreatedAt;
+  }
+  const commentBaselined =
+    disk.commentBaselined === true || local.commentBaselined === true;
+  const head = selectNewerHead(newer, older);
+  return {
+    ...(head.headSha ? { headSha: head.headSha } : {}),
+    ...(head.headObservedAt ? { headObservedAt: head.headObservedAt } : {}),
+    ...(commentId && commentCreatedAt ? { commentId, commentCreatedAt } : {}),
+    commentBaselined,
+    firstSightAt,
+    updatedAt: newer.updatedAt,
+  };
+}
+
+function readStore(): Record<string, PrAttentionAck> {
+  if (cachedStore !== null && cachedVersion === ackVersion) {
+    return cachedStore;
+  }
+  if (storageBroken) {
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+    return cachedStore;
+  }
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage || typeof storage.getItem !== 'function') {
+      cachedStore = { ...memoryFallbackStore };
+      cachedVersion = ackVersion;
+      return cachedStore;
+    }
+    const result = parseRawStore(storage.getItem(STORAGE_KEY));
+    cachedStore = result;
+    cachedVersion = ackVersion;
+    return cachedStore;
+  } catch {
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+    return cachedStore;
+  }
+}
+
+function evictOverflow(
+  store: Record<string, PrAttentionAck>,
+): Record<string, PrAttentionAck> {
+  const entries = Object.entries(store);
+  if (entries.length <= MAX_ENTRIES) return store;
+  return Object.fromEntries(
+    entries
+      .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
+      .slice(0, MAX_ENTRIES),
+  );
+}
+
+function flushStoreSync(store: Record<string, PrAttentionAck>): void {
+  pendingFlushStore = null;
+  flushGeneration += 1;
+  let merged = store;
+  if (!storageBroken) {
+    try {
+      const storage = globalThis.localStorage;
+      if (storage && typeof storage.getItem === 'function') {
+        const onDisk = parseRawStore(storage.getItem(STORAGE_KEY));
+        if (Object.keys(onDisk).length > 0) {
+          const combined: Record<string, PrAttentionAck> = { ...onDisk };
+          for (const [key, localEntry] of Object.entries(store)) {
+            const diskEntry = combined[key];
+            combined[key] = diskEntry
+              ? mergeAckRecord(diskEntry, localEntry)
+              : localEntry;
+          }
+          merged = combined;
+        }
+      }
+    } catch {
+      // Ignore read failures before attempting the write below.
+    }
+  }
+  const bounded = evictOverflow(merged);
+  memoryFallbackStore = { ...bounded };
+  cachedStore = { ...bounded };
+  cachedVersion = ackVersion;
+  if (storageBroken) return;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage || typeof storage.setItem !== 'function') return;
+    storage.setItem(STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // QuotaExceededError / privacy restrictions may still allow getItem() to
+    // return null; switch this tab to the in-memory store so acks persist.
+    storageBroken = true;
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+  }
+}
+
+/**
+ * Coalesce per-badge baseline writes across one render commit into a single
+ * microtask `JSON.stringify` + `localStorage.setItem` while updating the
+ * in-memory cache immediately so synchronous reads stay consistent.
+ */
+function writeStoreCoalesced(store: Record<string, PrAttentionAck>): void {
+  const bounded = evictOverflow(store);
+  memoryFallbackStore = { ...bounded };
+  cachedStore = { ...bounded };
+  cachedVersion = ackVersion;
+  if (storageBroken) return;
+  const shouldSchedule = pendingFlushStore === null;
+  pendingFlushStore = bounded;
+  if (shouldSchedule) {
+    const gen = flushGeneration;
+    queueMicrotask(() => {
+      if (gen !== flushGeneration || pendingFlushStore === null) return;
+      flushStoreSync(pendingFlushStore);
+    });
+  }
+}
+
+function commentOrder(
+  createdAt: string,
+  id: string,
+  baselineCreatedAt: string,
+  baselineId: string,
+): number {
+  return (
+    Date.parse(createdAt) - Date.parse(baselineCreatedAt) ||
+    id.localeCompare(baselineId)
+  );
+}
+
+function isCommentActivityFresh(activity: DaemonSessionPrActivity): boolean {
+  if (activity.commentsObservedAt !== undefined) {
+    return (
+      Date.parse(activity.commentsObservedAt) >= Date.parse(activity.observedAt)
+    );
+  }
+  return activity.latestComment !== undefined;
+}
+
+function firstSightCutoff(ack: PrAttentionAck): number {
+  return ack.firstSightAt ?? ack.updatedAt;
+}
+
+/**
+ * First sight of a session/PR activity establishes the acknowledgement baseline
+ * silently so historical heads and comment backlogs do not alert on load.
+ * If the first observation lacked `headSha` or a fresh comment observation,
+ * later snapshots back-fill the missing half silently for pre-existing items.
+ */
+export function ensurePrAttentionBaseline(
+  sessionId: string | undefined,
+  pr: DaemonSessionPrInfo,
+): void {
+  if (!sessionId || !pr.activity) return;
+  if (pr.state === 'merged' || pr.state === 'closed') return;
+  const key = canonicalPrAckKey(sessionId, pr.url);
+  const store = { ...readStore() };
+  const existing = store[key];
+  if (existing) {
+    let next: PrAttentionAck = existing;
+    let changed = false;
+    if (existing.headSha === undefined && pr.activity.headSha !== undefined) {
+      next = {
+        ...next,
+        headSha: pr.activity.headSha,
+        ...(Number.isFinite(Date.parse(pr.activity.observedAt))
+          ? { headObservedAt: pr.activity.observedAt }
+          : {}),
+        firstSightAt: firstSightCutoff(existing),
+        updatedAt: Date.now(),
+      };
+      changed = true;
+    }
+    if (
+      existing.commentBaselined === false &&
+      isCommentActivityFresh(pr.activity)
+    ) {
+      const latest = pr.activity.latestComment;
+      const isBacklog =
+        latest !== undefined &&
+        Date.parse(latest.createdAt) <= firstSightCutoff(existing);
+      const advancesWatermark =
+        isBacklog &&
+        latest !== undefined &&
+        (!next.commentId ||
+          !next.commentCreatedAt ||
+          commentOrder(
+            latest.createdAt,
+            latest.id,
+            next.commentCreatedAt,
+            next.commentId,
+          ) > 0);
+      if (advancesWatermark && latest) {
+        next = {
+          ...next,
+          commentId: latest.id,
+          commentCreatedAt: latest.createdAt,
+          commentBaselined: true,
+          firstSightAt: firstSightCutoff(existing),
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      store[key] = next;
+      writeStoreCoalesced(store);
+      notify();
+    }
+    return;
+  }
+  store[key] = buildAck(pr.activity, undefined);
+  writeStoreCoalesced(store);
+}
+
+function buildAck(
+  activity: DaemonSessionPrActivity,
+  previous: PrAttentionAck | undefined,
+): PrAttentionAck {
+  let commentId = previous?.commentId;
+  let commentCreatedAt = previous?.commentCreatedAt;
+  if (activity.latestComment) {
+    if (
+      !commentId ||
+      !commentCreatedAt ||
+      commentOrder(
+        activity.latestComment.createdAt,
+        activity.latestComment.id,
+        commentCreatedAt,
+        commentId,
+      ) > 0
+    ) {
+      commentId = activity.latestComment.id;
+      commentCreatedAt = activity.latestComment.createdAt;
+    }
+  }
+  const commentBaselined =
+    previous?.commentBaselined === true || isCommentActivityFresh(activity);
+  const now = Date.now();
+  const candidateHead: PrAttentionAck = {
+    ...(activity.headSha
+      ? {
+          headSha: activity.headSha,
+          ...(Number.isFinite(Date.parse(activity.observedAt))
+            ? { headObservedAt: activity.observedAt }
+            : {}),
+        }
+      : {}),
+    updatedAt: now,
+  };
+  const head = previous
+    ? selectNewerHead(candidateHead, previous)
+    : candidateHead;
+  return {
+    ...(head.headSha ? { headSha: head.headSha } : {}),
+    ...(head.headObservedAt ? { headObservedAt: head.headObservedAt } : {}),
+    ...(commentId ? { commentId } : {}),
+    ...(commentCreatedAt ? { commentCreatedAt } : {}),
+    commentBaselined,
+    firstSightAt: previous ? firstSightCutoff(previous) : now,
+    updatedAt: now,
+  };
+}
+
+export function acknowledgePrAttention(
+  sessionId: string | undefined,
+  pr: DaemonSessionPrInfo,
+): void {
+  if (!sessionId || !pr.activity) return;
+  const key = canonicalPrAckKey(sessionId, pr.url);
+  const store = { ...readStore() };
+  store[key] = buildAck(pr.activity, store[key]);
+  // Explicit user clicks flush synchronously so navigating or closing the tab
+  // immediately after clicking never drops the acknowledgement.
+  flushStoreSync(store);
+  notify();
+}
+
+export function derivePrAttention(
+  sessionId: string | undefined,
+  pr: DaemonSessionPrInfo,
+): PrAttentionState {
+  const activity = pr.activity;
+  if (!activity || pr.state === 'merged' || pr.state === 'closed') {
+    return {
+      hasConflict: false,
+      hasFailingCi: false,
+      failingChecksCount: 0,
+      failingChecks: [],
+      hasNewComment: false,
+      hasRemoteUpdate: false,
+      commentsStale: false,
+    };
+  }
+  const ack = sessionId
+    ? readStore()[canonicalPrAckKey(sessionId, pr.url)]
+    : undefined;
+  // Inequality alone would alert on a snapshot OLDER than the acknowledged
+  // head (a stale projection after a watch-dir switch), and that badge could
+  // never be cleared: `selectNewerHead` refuses to move the ack backwards.
+  // Only a strictly OLDER snapshot is a stale projection. `>=`, not `>`: the
+  // head can change within the same observation timestamp, and that is still
+  // a real update. Without timestamps, fall back to inequality.
+  const ackHeadAt = ack?.headObservedAt ? Date.parse(ack.headObservedAt) : NaN;
+  const snapshotAt = Date.parse(activity.observedAt);
+  const headIsNewer =
+    Number.isFinite(ackHeadAt) && Number.isFinite(snapshotAt)
+      ? snapshotAt >= ackHeadAt
+      : true;
+  const hasRemoteUpdate = Boolean(
+    sessionId &&
+      ack &&
+      activity.headSha &&
+      ack.headSha !== undefined &&
+      ack.headSha !== activity.headSha &&
+      headIsNewer,
+  );
+  const latestComment = activity.latestComment;
+  // When the first observation had no fresh comment read (`commentBaselined === false`),
+  // require both: strictly after `firstSightCutoff(ack)` (filters pre-view backlog)
+  // AND strictly newer than any explicitly acknowledged comment (so clicking clears it).
+  const newerThanAck =
+    !ack?.commentCreatedAt ||
+    !ack.commentId ||
+    (latestComment !== undefined &&
+      commentOrder(
+        latestComment.createdAt,
+        latestComment.id,
+        ack.commentCreatedAt,
+        ack.commentId,
+      ) > 0);
+  const commentIsNew = Boolean(
+    sessionId &&
+      ack &&
+      latestComment &&
+      newerThanAck &&
+      (ack.commentBaselined !== false ||
+        Date.parse(latestComment.createdAt) > firstSightCutoff(ack)),
+  );
+  const failingChecks = activity.failingChecks ?? [];
+  const failingChecksCount = Math.max(
+    activity.failingChecksTotal ?? 0,
+    failingChecks.length,
+  );
+  const commentsStale = !isCommentActivityFresh(activity);
+  return {
+    hasConflict: activity.mergeable === 'conflicting',
+    hasFailingCi: activity.checks === 'failing',
+    failingChecksCount,
+    failingChecks,
+    ...(activity.reviewDecision
+      ? { reviewDecision: activity.reviewDecision }
+      : {}),
+    hasNewComment: commentIsNew,
+    ...(latestComment ? { latestComment } : {}),
+    hasRemoteUpdate,
+    ...(activity.headSha ? { headSha: activity.headSha } : {}),
+    observedAt: activity.observedAt,
+    ...(activity.commentsObservedAt
+      ? { commentsObservedAt: activity.commentsObservedAt }
+      : {}),
+    commentsStale,
+  };
+}

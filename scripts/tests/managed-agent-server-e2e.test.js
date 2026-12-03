@@ -3153,8 +3153,7 @@ describe('managed-agent-server e2e runner', () => {
     // of stranding the README's spelling.
     const readme = read('packages/managed-agent-server/README.md');
     const fencedBlocks = fencedShellBlocks(readme);
-    const command =
-      'qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web';
+    const command = 'qwen serve --profile hosted-harness --no-web';
     const launchBlocks = fencedBlocks.filter((block) =>
       block.includes(command),
     );
@@ -3171,12 +3170,6 @@ describe('managed-agent-server e2e runner', () => {
         command,
       ].join('\n') + '\n',
     );
-    // A `$VAR` reference defers to a name the reader was told to export in
-    // the Prerequisites section; a renamed or dropped export there expands
-    // to empty in the reader's shell and the launch dies at startup, so
-    // every name the launch block references must be assigned inside that
-    // section — an assignment in a fence anywhere else in the README never
-    // reaches the reader's shell.
     const prereqStart = readme.indexOf('## Prerequisites');
     const prereqEnd = readme.indexOf('## Public Session lifecycle');
     expect(prereqStart).toBeGreaterThan(-1);
@@ -3199,24 +3192,36 @@ describe('managed-agent-server e2e runner', () => {
         `the launch block references $${match[1]}, which the Prerequisites section does not assign`,
       ).toBe(true);
     }
-    // The validator's input is parsed from the pinned block so the fixture
-    // cannot drift from the documented launch: an edit that drops --no-web
-    // or widens --hostname must redden this oracle, not only the exact-text
-    // pin above. mode stays the constant serve.ts hardcodes — the launch
-    // carries no flag for it — and the deferred `$VAR` credentials stand in
-    // as conforming values so the validator judges the launch's shape rather
-    // than the placeholder spelling.
-    expect(() =>
-      validateHostedHarnessProfile({
-        profile: 'hosted-harness',
-        hostname: /--hostname\s+(\S+)/.exec(launchBlocks[0])[1],
-        port: Number(/--port\s+(\d+)/.exec(launchBlocks[0])[1]),
-        mode: 'http-bridge',
-        token: 'documented-value',
-        serveWebShell: !launchBlocks[0].includes('--no-web'),
-        hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
-      }),
-    ).not.toThrow();
+    expect(launchBlocks[0]).not.toContain('--hostname');
+    expect(launchBlocks[0]).not.toContain('--port');
+    const previousWorkUrl = process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+    const previousInstanceId = process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+    process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = 'http://127.0.0.1:8080';
+    process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = 'local-harness';
+    try {
+      expect(() =>
+        validateHostedHarnessProfile({
+          profile: 'hosted-harness',
+          hostname: '127.0.0.1',
+          port: 0,
+          mode: 'http-bridge',
+          token: 'documented-value',
+          serveWebShell: !launchBlocks[0].includes('--no-web'),
+          hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        }),
+      ).not.toThrow();
+    } finally {
+      if (previousWorkUrl === undefined) {
+        delete process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+      } else {
+        process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = previousWorkUrl;
+      }
+      if (previousInstanceId === undefined) {
+        delete process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+      } else {
+        process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = previousInstanceId;
+      }
+    }
   });
 
   it('pairs the 4171 base-url export with a startup-order note in the dual-path entry', () => {

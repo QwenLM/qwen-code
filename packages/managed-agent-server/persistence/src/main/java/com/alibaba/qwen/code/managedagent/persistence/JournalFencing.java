@@ -140,6 +140,26 @@ final class JournalFencing {
         return false;
     }
 
+    /**
+     * Normalizes MySQL deadlock victims (1213 / SQLState 40001) to
+     * {@link DeadlockLoserDataAccessException} regardless of which Spring JDBC
+     * exception translator ran, so callers outside the transaction can retry
+     * without depending on {@code java.sql}.
+     */
+    static <T> T normalizeDeadlock(String message, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (PessimisticLockingFailureException error) {
+            if (error instanceof DeadlockLoserDataAccessException) {
+                throw error;
+            }
+            if (deadlockVictim(error)) {
+                throw new DeadlockLoserDataAccessException(message, error);
+            }
+            throw error;
+        }
+    }
+
     void lockPlacementBounded(String tenantId) {
         // Placement is the tenant-wide row migration admission shares; on
         // these per-turn paths it stays bounded with the shared named-failure

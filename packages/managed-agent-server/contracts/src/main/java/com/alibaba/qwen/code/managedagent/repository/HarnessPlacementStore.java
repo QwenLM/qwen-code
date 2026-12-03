@@ -85,6 +85,13 @@ public interface HarnessPlacementStore {
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
 
+    /**
+     * Current placement epochs of the given Sessions that still have unreleased ownership on {@code (instance, boot)}.
+     * Sessions omitted from the returned map, or whose epoch differs, are stale on that holder channel.
+     */
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions);
+
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId);
 
     /** Records claim demand once and returns its age in database milliseconds. */

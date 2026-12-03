@@ -304,6 +304,7 @@ export function registerHostedPackagePreparation(
   readonly close: () => Promise<void>;
   /** How many more preparations would be admitted now. */
   readonly freeSlots: () => number;
+  readonly activeCount: () => number;
 } {
   const artifacts = new Map<string, Artifact>();
   const controllers = new Set<AbortController>();
@@ -597,5 +598,5 @@ export function registerHostedPackagePreparation(
     await Promise.all(readers.map((reader) => reader.closed));
     await expire();
   };
-  return { close, freeSlots };
+  return { close, freeSlots, activeCount: () => controllers.size };
 }
