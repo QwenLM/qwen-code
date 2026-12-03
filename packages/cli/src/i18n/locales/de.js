@@ -1366,10 +1366,6 @@ export default {
     'Drücken Sie eine beliebige Taste, um zur Authentifizierungstypauswahl zurückzukehren.',
   'Waiting for Qwen OAuth authentication...':
     'Warten auf Qwen OAuth-Authentifizierung...',
-  'Authentication timed out. Please try again.':
-    'Authentifizierung abgelaufen. Bitte versuchen Sie es erneut.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Warten auf Authentifizierung... (ESC oder CTRL+C zum Abbrechen drücken)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'API Key für OpenAI-kompatible Authentifizierung fehlt. Setzen Sie settings.security.auth.apiKey oder die Umgebungsvariable {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
