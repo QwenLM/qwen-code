@@ -1557,7 +1557,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .PUT(body).build();
         var exchange = client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
         var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
-            if (response.statusCode() != 200 || response.body().overflow()
+            if (response.statusCode() != 200) {
+                throw extensionPackageUploadFailure(response.statusCode());
+            }
+            if (response.body().overflow()
                     || !"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
                     || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
                     || response.headers().firstValue("Content-Encoding").isPresent()) {
@@ -1570,6 +1573,15 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 throw protocol("Extension package installation digest conflicts.");
             }
             return receipt;
+        }).handle((value, error) -> {
+            if (error == null) {
+                return value;
+            }
+            Throwable cause = unwrap(error);
+            if (cause instanceof RuntimeBrokerException failure) {
+                throw failure;
+            }
+            throw unavailable(cause);
         });
         result.whenCompleteAsync((value, error) -> {
             if (error != null || result.isCancelled()) {
@@ -2369,6 +2381,19 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return error(502, "managed_runtime_incompatible",
                 "Managed Runtime attestation endpoint is incompatible.",
                 false);
+    }
+
+    private static RuntimeBrokerException extensionPackageUploadFailure(
+            int status) {
+        if (status == 413) {
+            return error(413, "managed_extension_package_too_large",
+                    "Managed Runtime extension package upload exceeds the size limit.",
+                    false);
+        }
+        RuntimeBrokerException classified = failure(status);
+        return error(classified.getStatusCode(), classified.getCode(),
+                "Managed Runtime extension package upload failed (HTTP "
+                        + status + ").", classified.isRetryable());
     }
 
     private static RuntimeBrokerException tooLarge() {

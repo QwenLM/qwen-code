@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManagedExtensionTransportTest {
     private static final String OPERATION = "550e8400-e29b-41d4-a716-446655440000";
@@ -221,6 +224,107 @@ class ManagedExtensionTransportTest {
             transport.extensionStop(lease, "retirement").toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals("/internal/managed-runtime/v3/extensions/retire", path.get());
             assertEquals(Map.of("protocolVersion", 1, "retirementId", "retirement"), JSON.readValue(requestBytes.get(), Map.class));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void mapsExtensionPackageUpload413WithoutLeakingGatewayBodyAndKeepsReceiptControls(@TempDir Path directory)
+            throws Exception {
+        byte[] binary = "extension-archive-bytes".getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(binary);
+        Path archive = directory.resolve("extension.tar.gz");
+        Files.write(archive, binary);
+
+        record StubResponse(int status, String contentType, String cacheControl, byte[] body) { }
+        AtomicReference<StubResponse> reply = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/managed-runtime/v3/extensions/packages/" + digest, exchange -> {
+            assertEquals("PUT", exchange.getRequestMethod());
+            exchange.getRequestBody().readAllBytes();
+            StubResponse current = reply.get();
+            if (current.cacheControl() != null) {
+                exchange.getResponseHeaders().set("Cache-Control", current.cacheControl());
+            }
+            if (current.contentType() != null) {
+                exchange.getResponseHeaders().set("Content-Type", current.contentType());
+            }
+            exchange.sendResponseHeaders(current.status(), current.body().length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(current.body());
+            }
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                    "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            var transport = new HttpRuntimeTransport();
+
+            for (StubResponse oversized : List.of(
+                    new StubResponse(413, "text/plain; charset=utf-8", null,
+                            "gateway secret: 413 Request Entity Too Large".getBytes(StandardCharsets.UTF_8)),
+                    new StubResponse(413, "text/html", null,
+                            ("<html><body>nginx 413 payload " + "x".repeat(20_000) + "</body></html>")
+                                    .getBytes(StandardCharsets.UTF_8)))) {
+                reply.set(oversized);
+                var thrown = assertThrows(ExecutionException.class,
+                        () -> transport.installExtensionPackage(binding, digest, archive)
+                                .toCompletableFuture().get(5, TimeUnit.SECONDS));
+                var failure = (RuntimeBrokerException) thrown.getCause();
+                assertEquals(413, failure.getStatusCode());
+                assertEquals("managed_extension_package_too_large", failure.getCode());
+                assertFalse(failure.isRetryable());
+                assertFalse(failure.getMessage().contains("gateway secret"));
+                assertFalse(failure.getMessage().contains("nginx"));
+                assertTrue(failure.getMessage().toLowerCase().contains("extension package"));
+            }
+
+            reply.set(new StubResponse(200, "application/json", "no-store",
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", digest))));
+            Map<String, Object> receipt = transport.installExtensionPackage(binding, digest, archive)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(digest, receipt.get("packageDigest"));
+
+            for (StubResponse invalid : List.of(
+                    new StubResponse(200, "text/plain", "no-store",
+                            JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", digest))),
+                    new StubResponse(200, "application/json", "max-age=60",
+                            JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", digest))),
+                    new StubResponse(200, "application/json", "no-store",
+                            "{bad-json".getBytes(StandardCharsets.UTF_8)),
+                    new StubResponse(200, "application/json", "no-store",
+                            JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", "0".repeat(64)))))) {
+                reply.set(invalid);
+                var thrown = assertThrows(ExecutionException.class,
+                        () -> transport.installExtensionPackage(binding, digest, archive)
+                                .toCompletableFuture().get(5, TimeUnit.SECONDS));
+                var failure = (RuntimeBrokerException) thrown.getCause();
+                assertEquals(400, failure.getStatusCode());
+                assertFalse(failure.isRetryable());
+            }
+
+            reply.set(new StubResponse(503, "text/plain", null,
+                    "backend unavailable".getBytes(StandardCharsets.UTF_8)));
+            var unavailableThrown = assertThrows(ExecutionException.class,
+                    () -> transport.installExtensionPackage(binding, digest, archive)
+                            .toCompletableFuture().get(5, TimeUnit.SECONDS));
+            var unavailable = (RuntimeBrokerException) unavailableThrown.getCause();
+            assertEquals(503, unavailable.getStatusCode());
+            assertEquals("managed_runtime_unavailable", unavailable.getCode());
+            assertTrue(unavailable.isRetryable());
+
+            reply.set(new StubResponse(401, "application/json", "no-store",
+                    "{\"code\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8)));
+            var unauthorizedThrown = assertThrows(ExecutionException.class,
+                    () -> transport.installExtensionPackage(binding, digest, archive)
+                            .toCompletableFuture().get(5, TimeUnit.SECONDS));
+            var unauthorized = (RuntimeBrokerException) unauthorizedThrown.getCause();
+            assertEquals(401, unauthorized.getStatusCode());
+            assertEquals("managed_runtime_unauthorized", unauthorized.getCode());
+            assertFalse(unauthorized.isRetryable());
         } finally {
             server.stop(0);
         }
