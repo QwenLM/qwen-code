@@ -303,6 +303,12 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             description: 'The shell to use for command execution.',
             enum: ['bash', 'powershell'],
           },
+          onFailure: {
+            type: 'string',
+            description:
+              'For synchronous command and HTTP hooks, "block" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default "continue" behavior.',
+            enum: ['continue', 'block'],
+          },
         },
       },
     },
