@@ -2161,9 +2161,16 @@ jobs:
       # versions entries by literal path, and scripts/lint.js relocates the
       # cached absolute file paths across runner workspace roots before ESLint
       # opens `.eslint-cache/cache`.
+      #
+      # Only the full scan opens that cache: `LINT_BASE_SHA` is set on every
+      # `pull_request`, so those runs take the incremental lane whose ESLint
+      # spawn has no cache flags. Restoring there downloaded a cache nothing
+      # read, and a restore miss made the save arm target a directory the
+      # incremental lane never created. Every other event leaves
+      # `LINT_BASE_SHA` empty, which is exactly the full-scope condition.
       - name: 'Restore the ESLint cache'
         id: 'eslint_cache'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && github.event_name != 'pull_request' }}"
         timeout-minutes: 5
         continue-on-error: true
         uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
@@ -2188,8 +2195,12 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
         run: 'node scripts/lint.js --eslint'
 
+      # A push used to save unconditionally, so every merge wrote an entry
+      # under the same restore prefix while all but the newest stayed
+      # unreachable. Save only when the restore missed; the content hash in the
+      # key re-lints changed files anyway.
       - name: 'Save the ESLint cache'
-        if: "${{ steps.eslint_lint.outcome == 'success' && (github.event_name == 'push' || steps.eslint_cache.outputs.cache-matched-key == '') }}"
+        if: "${{ steps.eslint_lint.outcome == 'success' && github.event_name != 'pull_request' && steps.eslint_cache.outputs.cache-matched-key == '' }}"
         timeout-minutes: 5
         continue-on-error: true
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0

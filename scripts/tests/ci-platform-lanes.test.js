@@ -1645,6 +1645,21 @@ describe('post-merge push lane', () => {
     ).toEqual(FULL_PAYLOAD);
     const restoreEslintCache = stepByName.get('Restore the ESLint cache');
     const saveEslintCache = stepByName.get('Save the ESLint cache');
+    // The cache only pays off on the full scan, and the save arm must not
+    // re-upload on every push. Pin both gates whole: the exhaustive
+    // `ci_profile == 'full'` filter below exempts the restore step, so before
+    // these literals an edit that dropped a lane or the miss arm stayed green.
+    const ESLINT_CACHE_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && github.event_name != 'pull_request' }}";
+    const SAVE_ESLINT_CACHE_GATE =
+      "${{ steps.eslint_lint.outcome == 'success' && github.event_name != 'pull_request' && steps.eslint_cache.outputs.cache-matched-key == '' }}";
+    expect(restoreEslintCache?.id).toBe('eslint_cache');
+    expect(String(restoreEslintCache?.if)).toBe(ESLINT_CACHE_GATE);
+    expect(stepByName.get('Run ESLint')?.id).toBe('eslint_lint');
+    expect(String(saveEslintCache?.if)).toBe(SAVE_ESLINT_CACHE_GATE);
+    // Restore resolves by prefix, save names the entry; both must hash the same
+    // inputs or a save lands under a prefix no restore can reach.
+    expect(saveEslintCache?.with?.key).toBe(restoreEslintCache?.with?.key);
     expect(restoreEslintCache?.uses).toBe(
       'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
     );
