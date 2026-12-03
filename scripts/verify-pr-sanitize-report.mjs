@@ -10,46 +10,50 @@ import MarkdownIt from './lib/vendor/markdown-it.esm.min.mjs';
 
 const FOOTNOTE_LABEL_RE = /^[^\s[\]<>@`\\|*~:;&"]+$/;
 const FOOTNOTE_DEF_HEAD_RE = /^\[\^([^\s[\]<>@`\\|*~:;&"]+)\]:/;
-const FOOTNOTE_NON_LAZY_LEAF_RE =
-  /^(?:#{1,6}(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\?|<![A-Z]|<!\[CDATA\[|<\/?[A-Za-z])/i;
-const FOOTNOTE_LAZY_INTERRUPT_RE =
-  /^(?:```|~~~|#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|-[ \t-]*$|=[ \t=]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--|<\/?[A-Za-z])/i;
+const FENCE_MARKER_RE = /(?:`{3,}|~{3,})/;
 
-function matchFootnoteFenceOpener(text) {
-  const m = text.match(/^(`{3,}|~{3,})(.*)$/);
-  if (!m) return null;
-  if (m[1][0] === '`' && m[2].includes('`')) return null;
-  return { ch: m[1][0], len: m[1].length };
-}
+// Plain CommonMark/GFM parser (no footnote plugin) used as a non-recursive
+// oracle for whether a footnote's accumulated body ends in an open paragraph
+// that accepts an unindented lazy continuation line.
+const mdBlockProbe = new MarkdownIt({ html: true, linkify: false });
+mdBlockProbe.disable('reference');
 
-function isFootnoteFenceCloser(text, fence) {
-  if (!fence) return false;
-  const trimmed = text.trimEnd();
-  if (trimmed.length < fence.len) return false;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    if (trimmed[i] !== fence.ch) return false;
+function isLazyContinuationOf(
+  bodyLines,
+  hasFenceMarker,
+  lastBlankIdx,
+  nextLineText,
+) {
+  if (bodyLines.length === 0) return false;
+  if (FOOTNOTE_DEF_HEAD_RE.test(nextLineText)) return false;
+  const slice =
+    !hasFenceMarker && lastBlankIdx >= 0
+      ? bodyLines.slice(lastBlankIdx + 1)
+      : bodyLines;
+  if (slice.length === 0) return false;
+  const beforeSrc = `${slice.join('\n')}\n`;
+  const before = mdBlockProbe.parse(beforeSrc, {});
+  if (before.length === 0) return false;
+
+  let leafIdx = before.length - 1;
+  while (
+    leafIdx >= 0 &&
+    (before[leafIdx].type === 'blockquote_close' ||
+      before[leafIdx].type === 'list_item_close' ||
+      before[leafIdx].type === 'bullet_list_close' ||
+      before[leafIdx].type === 'ordered_list_close')
+  ) {
+    leafIdx -= 1;
   }
-  return true;
-}
-
-function stripLeadingContainerMarkers(text) {
-  let rest = text;
-  while (rest) {
-    const m = rest.match(
-      /^(?:>[ \t]?|[-+*](?:[ \t]+|$)|\d{1,9}[.)](?:[ \t]+|$))/,
-    );
-    if (!m) break;
-    rest = rest.slice(m[0].length);
+  if (leafIdx < 0 || before[leafIdx].type !== 'paragraph_close') {
+    return false;
   }
-  return rest;
-}
 
-function lineAllowsLazyContinuation(text) {
-  const leaf = stripLeadingContainerMarkers(text.trimStart());
-  if (!leaf) return false;
-  if (FOOTNOTE_DEF_HEAD_RE.test(leaf)) return false;
-  if (matchFootnoteFenceOpener(leaf)) return false;
-  if (FOOTNOTE_NON_LAZY_LEAF_RE.test(leaf)) return false;
+  const after = mdBlockProbe.parse(`${beforeSrc}${nextLineText}\n`, {});
+  if (after.length !== before.length) return false;
+  for (let i = 0; i < before.length; i += 1) {
+    if (after[i].type !== before[i].type) return false;
+  }
   return true;
 }
 
@@ -81,19 +85,17 @@ function registerGfmFootnotes(parser) {
       const hasFirstLineContent = firstBody.length > 0;
       const bodyIndent = state.blkIndent + 4;
 
+      const bodyLines = hasFirstLineContent ? [firstBody] : [];
+      let hasFenceMarker =
+        hasFirstLineContent && FENCE_MARKER_RE.test(firstBody);
+      let lastBlankIdx = -1;
       let nextLine = startLine + 1;
       let sawBlank = false;
-      let inFence = hasFirstLineContent
-        ? matchFootnoteFenceOpener(stripLeadingContainerMarkers(firstBody))
-        : null;
-      let canLazyContinue =
-        hasFirstLineContent &&
-        !inFence &&
-        lineAllowsLazyContinuation(firstBody);
       while (nextLine < endLine) {
         if (state.isEmpty(nextLine)) {
           sawBlank = true;
-          canLazyContinue = false;
+          lastBlankIdx = bodyLines.length;
+          bodyLines.push('');
           nextLine += 1;
           continue;
         }
@@ -102,36 +104,25 @@ function registerGfmFootnotes(parser) {
         const lm = state.eMarks[nextLine];
         const lt = state.src.slice(lp, lm);
         if (lineIndent >= 4) {
-          const innerIndent = lineIndent - 4;
-          if (inFence) {
-            if (innerIndent < 4 && isFootnoteFenceCloser(lt, inFence)) {
-              inFence = null;
-            }
-            canLazyContinue = false;
-          } else if (innerIndent >= 4) {
-            // Indented code block (4+ spaces inside the footnote body).
-            canLazyContinue = sawBlank ? false : canLazyContinue;
-          } else {
-            const leaf = stripLeadingContainerMarkers(lt);
-            const opened = matchFootnoteFenceOpener(leaf);
-            if (opened) {
-              inFence = opened;
-              canLazyContinue = false;
-            } else {
-              canLazyContinue = lineAllowsLazyContinuation(lt);
-            }
+          const dedented = ' '.repeat(lineIndent - 4) + lt;
+          if (!hasFenceMarker && FENCE_MARKER_RE.test(dedented)) {
+            hasFenceMarker = true;
           }
+          bodyLines.push(dedented);
           sawBlank = false;
           nextLine += 1;
           continue;
         }
-        if (sawBlank || !canLazyContinue) break;
         if (
-          FOOTNOTE_DEF_HEAD_RE.test(lt) ||
-          FOOTNOTE_LAZY_INTERRUPT_RE.test(lt)
+          sawBlank ||
+          !isLazyContinuationOf(bodyLines, hasFenceMarker, lastBlankIdx, lt)
         ) {
           break;
         }
+        if (!hasFenceMarker && FENCE_MARKER_RE.test(lt)) {
+          hasFenceMarker = true;
+        }
+        bodyLines.push(lt);
         nextLine += 1;
       }
       while (nextLine > startLine + 1 && state.isEmpty(nextLine - 1)) {
@@ -1331,20 +1322,21 @@ function normalizeFootnoteLabel(label) {
 }
 
 // Match GitHub cmark-gfm footnote visibility: case-insensitive labels,
-// first-definition-wins when duplicates exist, and transitive reachability
-// when one visible footnote cites another.
+// first-definition-wins for duplicates, and any parsed footnote reference
+// anywhere in the AST activates the first definition for that label (matching
+// cmark-gfm's S_process_footnotes, which counts references before pruning
+// duplicate/unreferenced definitions).
 function collectVisibleFootnoteDefIndices(tokens, limit) {
-  const rootRefs = new Set();
+  const allRefs = new Set();
   const firstDefByLabel = new Map();
-  const activeDefStack = [];
 
-  const collectRefs = (children, targetSet) => {
+  const collectRefs = (children) => {
     if (!children) return;
     for (const c of children) {
       if (c.type === 'gfm_footnote_ref' && c.meta?.label) {
-        targetSet.add(normalizeFootnoteLabel(c.meta.label));
+        allRefs.add(normalizeFootnoteLabel(c.meta.label));
       }
-      if (c.children) collectRefs(c.children, targetSet);
+      if (c.children) collectRefs(c.children);
     }
   };
 
@@ -1353,42 +1345,19 @@ function collectVisibleFootnoteDefIndices(tokens, limit) {
     if (t.type === 'gfm_footnote_def_open') {
       const norm = normalizeFootnoteLabel(t.meta?.label);
       if (norm && !firstDefByLabel.has(norm)) {
-        const entry = { openIdx: i, refs: new Set() };
-        firstDefByLabel.set(norm, entry);
-        activeDefStack.push(entry);
-      } else {
-        activeDefStack.push(null);
+        firstDefByLabel.set(norm, i);
       }
-      continue;
-    }
-    if (t.type === 'gfm_footnote_def_close') {
-      activeDefStack.pop();
       continue;
     }
     if (t.type === 'inline') {
-      if (activeDefStack.length === 0) {
-        collectRefs(t.children, rootRefs);
-      } else {
-        const curDef = activeDefStack[activeDefStack.length - 1];
-        if (curDef) collectRefs(t.children, curDef.refs);
-      }
+      collectRefs(t.children);
     }
   }
 
   const visibleDefIndices = new Set();
-  const queue = [...rootRefs];
-  const visited = new Set(rootRefs);
-  while (queue.length > 0) {
-    const norm = queue.shift();
-    const def = firstDefByLabel.get(norm);
-    if (!def) continue;
-    visibleDefIndices.add(def.openIdx);
-    for (const childRef of def.refs) {
-      if (!visited.has(childRef)) {
-        visited.add(childRef);
-        queue.push(childRef);
-      }
-    }
+  for (const norm of allRefs) {
+    const openIdx = firstDefByLabel.get(norm);
+    if (openIdx !== undefined) visibleDefIndices.add(openIdx);
   }
   return visibleDefIndices;
 }

@@ -5813,27 +5813,74 @@ describe('qwen-triage verify hardening', () => {
         .ok,
     ).toBe(false);
 
-    // Review #7366138793 (1): a footnote whose first line is a non-paragraph
-    // block (ATX heading, thematic break, closed fence, or HTML block) must not
-    // absorb a following unindented line into the footnote body.
+    // Review #7366138793 (1) + #7366660153 (1): a footnote whose accumulated
+    // body ends in a closed non-paragraph block (ATX heading, setext heading,
+    // GFM table, thematic break, closed fence, or HTML block) must NOT absorb
+    // a following unindented line into the footnote body.
     for (const [fname, fsrc] of [
       ['heading-then-fail', '[^env]: # Environment\nBuild: FAIL\n'],
+      ['setext-eq-then-fail', '[^env]: Environment\n    ===\nBuild: FAIL\n'],
+      ['setext-dash-then-fail', '[^env]: Environment\n    ---\nBuild: FAIL\n'],
+      [
+        'table-then-fail',
+        '[^env]: | a | b |\n    | --- | --- |\n    | 1 | 2 |\nBuild: FAIL\n',
+      ],
       ['hr-then-fail', '[^env]: ---\nBuild: FAIL\n'],
       [
         'fence-then-fail',
         '[^env]: ```bash\n    echo hi\n    ```\nBuild: FAIL\n',
       ],
       ['html-then-fail', '[^env]: <div>x</div>\nBuild: FAIL\n'],
+      [
+        'type7-html-then-fail',
+        '[^env]: <a href="https://e.com">\nBuild: FAIL\n',
+      ],
     ]) {
       const fr = sanitizeVerifyReport(fsrc, '');
       expect(fr.ok, fname).toBe(true);
       expect(fr.output, fname).toMatch(/\n\nBuild: FAIL\n$/);
       expect(fr.output, fname).not.toContain('    Build: FAIL');
     }
+    const paraInterrupt = sanitizeVerifyReport(
+      '[^env]: intro\n# Build FAIL\n',
+      '',
+    );
+    expect(paraInterrupt.ok).toBe(true);
+    expect(paraInterrupt.output).toMatch(/\n\n# Build FAIL\n$/);
 
-    // Review #7366138793 (2): footnote image visibility follows GitHub
-    // cmark-gfm semantics — first-definition-wins for duplicates, case-folded
-    // label matching, and transitive reachability through visible footnotes.
+    // Review #7366660153 (2): a footnote starting with an autolink or inline
+    // HTML (`<https://...>`, `<mailto:...>`, `<em>Linux</em> run`,
+    // `<a href="...">x</a>`) IS a paragraph, so an unindented lazy continuation
+    // line stays inside the footnote instead of leaking into top-level prose.
+    for (const [lname, lsrc] of [
+      [
+        'autolink-lazy',
+        'Build: PASS\n\n[^old]: <https://example.org/log>\nHistorical run: FAIL\n',
+      ],
+      [
+        'mailto-lazy',
+        'Build: PASS\n\n[^old]: <mailto:a@b.com>\nHistorical run: FAIL\n',
+      ],
+      [
+        'inline-em-lazy',
+        'Build: PASS\n\n[^old]: <em>Linux</em> run\nHistorical run: FAIL\n',
+      ],
+      [
+        'inline-a-lazy',
+        'Build: PASS\n\n[^old]: <a href="https://e.com">x</a>\nHistorical run: FAIL\n',
+      ],
+    ]) {
+      const lr = sanitizeVerifyReport(lsrc, '');
+      expect(lr.ok, lname).toBe(true);
+      expect(lr.output, lname).toContain('\n    Historical run: FAIL\n');
+      expect(lr.output, lname).not.toMatch(/\n\nHistorical run: FAIL\n$/);
+    }
+
+    // Review #7366138793 (2) + #7366660153 (P3): footnote image visibility
+    // matches GitHub cmark-gfm's S_process_footnotes — first-definition-wins
+    // for duplicates, case-folded labels, and any AST footnote ref (even inside
+    // another/shadowed footnote) activates that label's first definition so the
+    // final comment renders the capture once with no gallery duplication.
     expect(
       sanitizeVerifyReport(
         'See[^img].\n\n[^img]: ![cap](evidence/ui.png)\n',
@@ -5881,7 +5928,13 @@ describe('qwen-triage verify hardening', () => {
         'See[^a].\n\n[^a]: plain\n\n[^a]: Check[^b].\n\n[^b]: ![cap](evidence/ui.png)\n',
         manifest,
       ).placed,
-    ).toEqual([]);
+    ).toEqual(['ui.png']);
+    expect(
+      sanitizeVerifyReport(
+        'No ref.\n\n[^a]: Check[^b].\n\n[^b]: ![cap](evidence/ui.png)\n',
+        manifest,
+      ).placed,
+    ).toEqual(['ui.png']);
 
     // Review #7366138793 (3): single-word footnotes defined inside list items
     // or blockquotes stay footnotes instead of turning into `[^r](Linux)`.
