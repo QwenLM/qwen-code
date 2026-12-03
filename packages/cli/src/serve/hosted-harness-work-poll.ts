@@ -26,6 +26,9 @@ const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
 // resumes in time once the control plane is reachable again.
 const RETRY_CAP_MS = 5_000;
+// Work poll starts during app construction before the runtime replaces the
+// bootstrap listener, so retry local /capabilities quickly before backing off.
+const CAPABILITIES_RETRY_MS = 50;
 // More than twice the long-poll wait: past it, requests for the Sessions this
 // process holds can no longer arrive, so their writer leases must lapse.
 const STALL_MS = 45_000;
@@ -169,6 +172,18 @@ async function localWithoutHeaderTimeout(
 function reason(cause: unknown): string {
   const inner = cause instanceof Error ? (cause.cause ?? cause) : cause;
   return inner instanceof Error ? inner.message : String(inner);
+}
+
+function errorCode(body: {
+  readonly code?: unknown;
+  readonly error?: unknown;
+}): string {
+  if (typeof body.code === 'string') return body.code;
+  if (typeof body.error === 'object' && body.error !== null) {
+    const nested = (body.error as { readonly code?: unknown }).code;
+    if (typeof nested === 'string') return nested;
+  }
+  return '';
 }
 
 /**
@@ -421,19 +436,32 @@ export function startHostedHarnessWorkPoll(options: {
   };
 
   // The control plane answers a channel client's capability negotiation from
-  // this document, so it can build a claim for this Harness before any
-  // request could reach it. Polls go without it until it is read.
-  let capabilities: unknown;
-  const ownCapabilities = async (): Promise<unknown> => {
+  // this document and refuses polls without it, so polling waits until our
+  // own listener serves a capabilities object.
+  let capabilities: Record<string, unknown> | undefined;
+  const ownCapabilities = async (): Promise<
+    Record<string, unknown> | undefined
+  > => {
     if (capabilities !== undefined) return capabilities;
     try {
       const response = await fetch(`${options.selfUrl()}/capabilities`, {
         headers: { authorization: `Bearer ${token}` },
         signal: stopping.signal,
       });
-      if (response.ok) capabilities = await response.json();
+      if (!response.ok) {
+        await response.arrayBuffer().catch(() => undefined);
+        return undefined;
+      }
+      const parsed: unknown = await response.json();
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed)
+      ) {
+        capabilities = parsed as Record<string, unknown>;
+      }
     } catch {
-      // The next poll tries again.
+      // Retried before the first poll.
     }
     return capabilities;
   };
@@ -441,9 +469,9 @@ export function startHostedHarnessWorkPoll(options: {
   const poll = async (
     freeSlots: number,
     preparationSlots: number,
+    document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
     try {
-      const document = await ownCapabilities();
       const response = await fetch(pollUrl, {
         method: 'POST',
         headers: {
@@ -458,19 +486,21 @@ export function startHostedHarnessWorkPoll(options: {
           freeSlots,
           preparationSlots,
           waitMillis: WAIT_MILLIS,
-          ...(document === undefined ? {} : { capabilities: document }),
+          capabilities: document,
         }),
         signal: AbortSignal.any([
           stopping.signal,
           AbortSignal.timeout(WAIT_MILLIS + 10_000),
         ]),
       });
-      const body = (await response.json().catch(() => ({}))) as {
+      const raw: unknown = await response.json().catch(() => ({}));
+      const body = (typeof raw === 'object' && raw !== null ? raw : {}) as {
         claims?: unknown;
         requests?: unknown;
         code?: unknown;
+        error?: unknown;
       };
-      const status = `${response.status} ${String(body.code ?? '')}`.trim();
+      const status = `${response.status} ${errorCode(body)}`.trim();
       if (response.status === 403) return { refused: status };
       if (!response.ok) return { failed: status };
       const requests = body.requests ?? [];
@@ -489,6 +519,7 @@ export function startHostedHarnessWorkPoll(options: {
 
   const run = async (): Promise<void> => {
     let retryMs = pauseMs;
+    let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
       const preparationSlots =
@@ -503,7 +534,14 @@ export function startHostedHarnessWorkPoll(options: {
           continue;
         }
       }
-      const outcome = await poll(freeSlots, preparationSlots);
+      const document = await ownCapabilities();
+      if (stopping.signal.aborted) return;
+      if (document === undefined) {
+        await pause(capabilitiesRetryMs);
+        capabilitiesRetryMs = Math.min(capabilitiesRetryMs * 2, pauseMs);
+        continue;
+      }
+      const outcome = await poll(freeSlots, preparationSlots, document);
       if (stopping.signal.aborted) return;
       if ('refused' in outcome) {
         // The Harness and the control plane disagree on the contract.
