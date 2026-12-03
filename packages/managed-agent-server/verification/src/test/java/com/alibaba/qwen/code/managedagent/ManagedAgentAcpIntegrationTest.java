@@ -249,7 +249,7 @@ class ManagedAgentAcpIntegrationTest {
     void resumesDetachedSessionStreamWithinGraceUsingLastEventId() throws Exception {
         stubApproval();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "After resume"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -316,7 +316,7 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new WebShellPage<>(List.of(pendingAction), null, false));
         when(actions.get(TENANT, ACTOR, SESSION, ACTION, true)).thenReturn(pendingAction);
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Resumed!"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -353,7 +353,7 @@ class ManagedAgentAcpIntegrationTest {
             close(connection);
         }
         verify(actions, times(1)).respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq("allow"));
+                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq("allow"), isNull(), eq(false));
     }
 
     @Test
@@ -513,7 +513,7 @@ class ManagedAgentAcpIntegrationTest {
                 .thenAnswer(ignored -> new WebShellPage<>(listed.get(), null, false));
         when(actions.get(TENANT, ACTOR, SESSION, "act-0", true)).thenReturn(a0);
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-0"), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(ignored -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(ignored -> {
                     events.add(event(3, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
                 });
