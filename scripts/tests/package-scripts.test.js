@@ -1148,16 +1148,14 @@ describe('package scripts', () => {
     expect(pkg.devDependencies?.typescript).toBeUndefined();
     expect(pkg.dependencies?.typescript).toBeUndefined();
 
-    const tscBin = path.join(
-      root,
-      'node_modules',
-      '.bin',
-      process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
-    );
+    const isWindows = process.platform === 'win32';
+    const tscBin = isWindows
+      ? '.\\node_modules\\.bin\\tsc.cmd'
+      : path.join(root, 'node_modules', '.bin', 'tsc');
     const result = spawnSync(tscBin, ['--version'], {
       cwd: root,
       encoding: 'utf8',
-      shell: process.platform === 'win32',
+      shell: isWindows,
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toMatch(/^Version 7\./);
