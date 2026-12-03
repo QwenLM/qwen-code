@@ -218,12 +218,21 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 
 ## `qwen.managed-agent.internal-server`
 
-可选的独立 Spring 监听器，用于承载内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker 路由），使其不与公共监听器共用。主连接器绑定非回环地址时，启用 Broker 必须配置此监听器；远端 Harness 通过 TLS 保护的内部入口访问。
+可选的独立 Spring 监听器，用于承载内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker 路由），使其不与公共监听器共用。主连接器绑定非回环地址时，启用 Broker 必须配置此监听器；可配置 `qwen.managed-agent.internal-server.ssl.bundle` 启用原生 TLS，或由内部入口终结 TLS。
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `address` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 设置 `qwen.managed-agent.internal-server.port` 时，独立内部监听器绑定的地址；为空表示 `127.0.0.1`。该监听器承载 Session Store，以及启用后的 Runtime Broker Spring 路由。无法解析的地址，以及未配置 `qwen.managed-agent.session-store.binding-key` 时的非回环地址（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`），均启动时拒绝。该监听器始终为明文，因此远端 Harness 必须通过 TLS 保护的内部入口访问；离开回环地址时服务会发出警告。`managed-local` profile 要求回环地址。 |
-| `port` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT` | 整数 | `0` | 内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker）独立监听器的端口；`0` 或更小的值表示这些路由由公共监听器提供。设置后，两个监听器对彼此的路由都返回 404。与 `server.port` 相同时启动时拒绝；Broker 启用且 `server.address` 为非回环地址时必须配置独立内部监听器；`qwen.managed-agent.channels.enabled` 也需要设置此端口。该监听器不会继承 `server.ssl`。 |
+| `address` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS` | 字符串 | `127.0.0.1` | 设置 `qwen.managed-agent.internal-server.port` 时，独立内部监听器绑定的地址；为空表示 `127.0.0.1`。该监听器承载 Session Store，以及启用后的 Runtime Broker Spring 路由。无法解析的地址，以及未配置 `qwen.managed-agent.session-store.binding-key` 时的非回环地址（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`），均启动时拒绝。未配置 `qwen.managed-agent.internal-server.ssl.bundle` 时，该监听器以明文运行并在离开回环地址时发出警告，因此远端 Harness 调用需要启用原生内部 TLS 或通过 TLS 保护的内部入口访问。`managed-local` profile 要求回环地址。 |
+| `port` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT` | 整数 | `0` | 内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker）独立监听器的端口；`0` 或更小的值表示这些路由由公共监听器提供。设置后，两个监听器对彼此的路由都返回 404。与 `server.port` 相同时启动时拒绝；Broker 启用且 `server.address` 为非回环地址时必须配置独立内部监听器；`qwen.managed-agent.channels.enabled` 也需要设置此端口。该监听器不会继承 `server.ssl`，如需 TLS 请配置 `qwen.managed-agent.internal-server.ssl.bundle`。 |
+
+## `qwen.managed-agent.internal-server.ssl`
+
+独立内部监听器的原生 TLS 设置，基于 Spring Boot SSL bundle（`spring.ssl.bundle.*`），与 `server.ssl` 相互独立。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `bundle` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE` | 字符串 | *（空）* | 用于为独立内部监听器提供 HTTPS 的 Spring Boot SSL bundle 名称（`spring.ssl.bundle.pem.*` 或 `spring.ssl.bundle.jks.*`）。为空时内部监听器保持明文。未设置 `qwen.managed-agent.internal-server.port`、bundle 不存在或 bundle 未配置 keystore 时启动时拒绝。若 bundle 启用了热重载（`reload-on-update=true`），证书更新会自动刷新内部连接器。 |
+| `client-auth` | `QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_CLIENT_AUTH` | 字符串 | `none` | TLS 内部监听器的客户端证书要求：`none`、`want` 或 `need`（大小写不敏感，空值视为 `none`）。其他值启动时拒绝；未配置 `qwen.managed-agent.internal-server.ssl.bundle` 或所选 bundle 未配置 truststore 时设置 `want` 或 `need` 均启动时拒绝。 |
 
 ## `qwen.managed-agent.managed-extensions`
 
@@ -367,7 +376,7 @@ SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `allow-insecure-http` | `QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP` | 布尔 | `false` | 是否接受指向非回环主机的明文 `http` `qwen.managed-agent.session-store.base-url`。未开启时此类 URL 启动时拒绝（所有 Harness 都会拒绝它）；开启后该标志会随每个 Session 的 Store 描述发送给 Harness，使其客户端接受该 URL。 |
-| `base-url` | `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL` | 字符串 | *（空）* | Hosted Harness 访问本服务 Session Store 路由所用的 URL。为空时，若提供这些路由的监听器（设置了 `qwen.managed-agent.internal-server.port` 时为内部监听器）在固定端口上绑定空、通配、`127.0.0.1` 或 `::1` 地址且未启用 TLS，则自动推导为其回环 `http` URL；否则必须显式设置。指向非回环主机的明文 `http`（除非开启 `qwen.managed-agent.session-store.allow-insecure-http`），以及未指向内部端口的回环 URL，均启动时拒绝。`managed-local` profile 要求回环 `http` URL。 |
+| `base-url` | `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL` | 字符串 | *（空）* | Hosted Harness 访问本服务 Session Store 路由所用的 URL。为空时，若提供这些路由的监听器（设置了 `qwen.managed-agent.internal-server.port` 时为内部监听器）在固定端口上绑定空、通配、`127.0.0.1` 或 `::1` 地址且未启用 TLS，则自动推导为其回环 `http` URL；否则必须显式设置。指向非回环主机的明文 `http`（除非开启 `qwen.managed-agent.session-store.allow-insecure-http`）、未指向内部端口的回环 URL，以及指向 TLS 内部端口的回环明文 `http` URL，均启动时拒绝。`managed-local` profile 要求回环 `http` URL。 |
 | `binding-key` | `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY` | 字符串 | *（空）* | 机密 HMAC 密钥，控制面据此为每个 Session 向 Harness 签发 Store 写入凭据；配置后 Store 拒绝其他任何 token，未配置时由 Harness 自行生成（先写者获胜）。至少 32 字节。Harness 池需要它；内部接口离开回环地址前也需要它（除非开启 `qwen.managed-agent.auth.allow-insecure-bind`）；必须与 `qwen.managed-agent.auth.signing-key` 不同。 |
 | `enabled` | `QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED` | 布尔 | 同 `qwen.managed-agent.harness.enabled` | 本服务是否提供 `/internal/managed-session-store/v1/` 下的私有 Session Store 路由，并为 Hosted Session 下发 Store 描述。`qwen.managed-agent.harness.enabled` 为 true 时必须开启，否则启动时拒绝；Workspace 文件功能和 Harness 池也依赖它。开启后会暴露内部接口，因此离开回环地址需要 `qwen.managed-agent.session-store.binding-key`，除非 `qwen.managed-agent.auth.allow-insecure-bind` 为 true。未显式设置时，打包配置跟随 `qwen.managed-agent.harness.enabled`。 |
 | `workspace-id` | `QWEN_MANAGED_AGENT_WORKSPACE_ID` | 字符串 | *（空）* | 未绑定 Workspace 的 Session 在 Store 中使用的 workspace ID 作用域；绑定 Workspace 的 Session 使用其自身的 Workspace ID。为空时取 `qwen.managed-agent.runtime-broker.workspace-id`，否则取 `local-process` Broker 从 `qwen.managed-agent.runtime-broker.workspace-cwd` 推导出的 ID。Harness 使用 Store 时为空，或与已设置的 Runtime Broker ID 不同，均启动时拒绝。已有部署不要修改此值。 |
