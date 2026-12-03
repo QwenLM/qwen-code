@@ -18,4 +18,6 @@ The snapshot includes the selected execution policy. Changing that policy inside
 
 ## Validation
 
+Agent and worktree wrappers delegate the selected policy to their approval-state owner, including after exits and re-entry. The shared permission manager tracks root and child Auto owners separately and restores dangerous rules only after the last owner releases them. Plan-required confirmation takes precedence over Auto-Edit's edit-shaped approval. PermissionRequest hooks continue to report the session mode (`plan`) consistently in CLI and ACP.
+
 Reproduce through the public ACP interface with a controlled model, selecting YOLO/Auto before Plan. Cover CLI scheduler and ACP routing: YOLO executes an unknown investigation command without a dialog; Auto reaches its classifier and respects allow, block and fallback outcomes; Default still asks. State-modifying commands and explicit denies stay blocked. Questions and final plan approval still wait. Verify mode changes during classification and execution-policy changes while Plan stays active. Run affected unit tests, build, bundle, typecheck, lint and formatting checks. Controlled-model evidence does not imply real-provider or Desktop acceptance.

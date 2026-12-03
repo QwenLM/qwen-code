@@ -46748,7 +46748,12 @@ describe('Session', () => {
           kind: core.Kind.Execute,
           build: () => invocation,
         });
-        mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
+        let mode = ApprovalMode.PLAN;
+        mockConfig.getApprovalMode = vi.fn(() => mode);
+        mockConfig.setApprovalMode = vi.fn((next) => {
+          mode = next;
+        });
+        mockConfig.setPlanMode = vi.fn();
         mockConfig.getPlanExecutionMode = vi.fn(() => policy);
         mockConfig.getApprovalModeRevision = vi.fn(() => 1);
         mockConfig.getPermissionManager = vi.fn(() => null);
@@ -46793,10 +46798,92 @@ describe('Session', () => {
         expect(execute).toHaveBeenCalledTimes(block ? 0 : 1);
         if (!block) expect(confirmation).not.toHaveBeenCalled();
         expect(mockClient.requestPermission).not.toHaveBeenCalled();
-        expect(mockConfig.getApprovalMode()).toBe(ApprovalMode.PLAN);
+        expect(mode).toBe(ApprovalMode.PLAN);
+        expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
+        expect(mockConfig.setPlanMode).not.toHaveBeenCalled();
         expect(generateJson).toHaveBeenCalledTimes(
           policy === ApprovalMode.YOLO ? 0 : block ? 2 : 1,
         );
+      },
+    );
+
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+      'requires Plan confirmation for edit-shaped shell with %s and reports plan to hooks',
+      async (policy) => {
+        const command = "bash -c 'sed -i s/a/b/ file.txt'";
+        const execute = vi
+          .fn()
+          .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
+        const invocation = {
+          params: { command },
+          getDefaultPermission: async () => 'ask',
+          getConfirmationDetails: async () => ({
+            type: 'edit',
+            title: 'Confirm sed',
+            fileName: 'file.txt',
+            filePath: '/tmp/file.txt',
+            fileDiff: 'diff',
+            originalContent: 'a',
+            newContent: 'b',
+            onConfirm: async () => undefined,
+          }),
+          getDescription: () => command,
+          toolLocations: () => [],
+          execute,
+        };
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.SHELL,
+          kind: core.Kind.Execute,
+          build: () => invocation,
+        });
+        mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => 1);
+        mockConfig.getPermissionManager = vi.fn(() => null);
+        mockConfig.getDisableAllHooks = vi.fn(() => false);
+        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+        const hook = vi
+          .spyOn(core, 'firePermissionRequestHook')
+          .mockResolvedValue({ hasDecision: false });
+        vi.mocked(mockClient.requestPermission).mockImplementationOnce(
+          async () => {
+            expect(execute).not.toHaveBeenCalled();
+            return {
+              outcome: {
+                outcome: 'selected',
+                optionId: core.ToolConfirmationOutcome.ProceedOnce,
+              },
+            };
+          },
+        );
+        mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'plan-edit-shell',
+                    name: core.ToolNames.SHELL,
+                    args: { command },
+                  },
+                ],
+              },
+            },
+          ]),
+        );
+        try {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'investigate' }],
+          });
+          expect(hook).toHaveBeenCalled();
+          expect(hook.mock.calls[0][3]).toBe(ApprovalMode.PLAN);
+          expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+          expect(execute).toHaveBeenCalledOnce();
+        } finally {
+          hook.mockRestore();
+        }
       },
     );
 

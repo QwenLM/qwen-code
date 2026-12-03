@@ -2661,6 +2661,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getToolRegistry'
     | 'getPermissionManager'
     | 'getApprovalMode'
+    | 'getPlanExecutionMode'
     | 'getShouldAvoidPermissionPrompts'
     | 'getMcpServers'
     | 'getBareMode'
@@ -2724,34 +2725,33 @@ export function deriveApprovalModeConfig(
   const baseApprovalMode = base.getApprovalMode();
   const initialMode = getTrustedDerivedApprovalMode(base, mode);
   let autoOverrideAcquired = false;
+  const autoOverrideOwner = {};
   const acquireAutoOverride = () => {
-    if (
-      autoOverrideAcquired ||
-      getToolApprovalMode(base, ToolNames.SHELL) === ApprovalMode.AUTO
-    ) {
+    if (autoOverrideAcquired) {
       return;
     }
     if (options.hooks) {
       autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
       return;
     }
-    base.getPermissionManager?.()?.stripDangerousRulesForAutoMode();
+    base
+      .getPermissionManager?.()
+      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
     autoOverrideAcquired = true;
   };
   const releaseAutoOverride = () => {
     if (!autoOverrideAcquired) return;
     if (options.hooks) {
       options.hooks.releaseAutoApprovalOverride();
-    } else if (
-      getToolApprovalMode(base, ToolNames.SHELL) !== ApprovalMode.AUTO
-    ) {
-      base.getPermissionManager?.()?.restoreDangerousRules();
+    } else {
+      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
     }
     autoOverrideAcquired = false;
   };
 
   const derived = deriveConfig(base, {
     getApprovalMode: Config.prototype.getApprovalMode,
+    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
   });
   const state = derived as unknown as {
     approvalMode: ApprovalMode;
@@ -2823,10 +2823,7 @@ export function deriveApprovalModeConfig(
     enumerable: true,
   });
 
-  if (
-    getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO &&
-    getToolApprovalMode(base, ToolNames.SHELL) !== ApprovalMode.AUTO
-  ) {
+  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
     acquireAutoOverride();
   }
 
@@ -2852,6 +2849,7 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
     requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
@@ -2917,6 +2915,7 @@ export function deriveWorktreeConfig(
       requiresAgentToolSettlement: () => true,
     }),
     getProjectMemoryOwner: () => memoryOwner,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });

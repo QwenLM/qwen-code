@@ -11212,6 +11212,8 @@ describe('CoreToolScheduler Plan shell routing', () => {
     tools: MockTool[];
     executionMode?: ApprovalMode;
     mode?: () => ApprovalMode;
+    setMode?: (mode: ApprovalMode) => void;
+    setPlanMode?: Config['setPlanMode'];
     revision?: () => number;
     interactive?: boolean;
     ideMode?: boolean;
@@ -11240,6 +11242,8 @@ describe('CoreToolScheduler Plan shell routing', () => {
         {
           getSessionId: () => 'plan-shell-session',
           getApprovalMode: options.mode ?? (() => ApprovalMode.PLAN),
+          setApprovalMode: options.setMode ?? vi.fn(),
+          setPlanMode: options.setPlanMode ?? vi.fn(),
           getPlanExecutionMode: () => options.executionMode,
           getApprovalModeRevision: options.revision ?? (() => 0),
           getSdkMode: () => false,
@@ -11408,13 +11412,19 @@ describe('CoreToolScheduler Plan shell routing', () => {
     async (name) => {
       const execute = vi.fn().mockResolvedValue(textResult('ok'));
       const confirmation = vi.fn();
-      const mode = vi.fn(() => ApprovalMode.PLAN);
+      let mode = ApprovalMode.PLAN;
+      const setMode = vi.fn((next: ApprovalMode) => {
+        mode = next;
+      });
+      const setPlanMode = vi.fn();
       const { completed } = await runPlanShell(
         {
           tools: [
             shellTool({ name, permission: 'ask', execute, confirmation }),
           ],
-          mode,
+          mode: () => mode,
+          setMode,
+          setPlanMode,
           executionMode: ApprovalMode.YOLO,
         },
         request('plan-yolo', PYTHON, name),
@@ -11422,7 +11432,9 @@ describe('CoreToolScheduler Plan shell routing', () => {
       expect(execute).toHaveBeenCalledOnce();
       expect(confirmation).not.toHaveBeenCalled();
       expect(completed[0].status).toBe('success');
-      expect(mode()).toBe(ApprovalMode.PLAN);
+      expect(mode).toBe(ApprovalMode.PLAN);
+      expect(setMode).not.toHaveBeenCalled();
+      expect(setPlanMode).not.toHaveBeenCalled();
     },
   );
 
@@ -11862,40 +11874,44 @@ describe('CoreToolScheduler Plan shell routing', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('keeps wrapped sed warnings and bypasses IDE auto-diff acceptance', async () => {
-    vi.mocked(IdeClient.getInstance).mockClear();
-    const rawCommand = "bash -c 'sed -i s/a/b/ file.txt'";
-    const { waiting } = await awaitPlanShellApproval(
-      {
-        tools: [
-          shellTool({
-            confirmation: async () => ({
-              type: 'edit',
-              title: 'Confirm sed edit',
-              fileName: 'file.txt',
-              filePath: '/tmp/file.txt',
-              fileDiff: 'diff',
-              originalContent: 'a',
-              newContent: 'b',
-              onConfirm: async () => undefined,
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+    'keeps wrapped sed warnings and bypasses IDE auto-diff acceptance in %s',
+    async (executionMode) => {
+      vi.mocked(IdeClient.getInstance).mockClear();
+      const rawCommand = "bash -c 'sed -i s/a/b/ file.txt'";
+      const { waiting } = await awaitPlanShellApproval(
+        {
+          tools: [
+            shellTool({
+              confirmation: async () => ({
+                type: 'edit',
+                title: 'Confirm sed edit',
+                fileName: 'file.txt',
+                filePath: '/tmp/file.txt',
+                fileDiff: 'diff',
+                originalContent: 'a',
+                newContent: 'b',
+                onConfirm: async () => undefined,
+              }),
             }),
-          }),
-        ],
-        ideMode: true,
-      },
-      request('wrapped-sed', rawCommand),
-    );
+          ],
+          ideMode: true,
+          executionMode,
+        },
+        request('wrapped-sed', rawCommand),
+      );
 
-    expect(waiting.confirmationDetails).toMatchObject({
-      type: 'edit',
-      hideAlwaysAllow: true,
-      hideModify: true,
-      skipIdeDiff: true,
-      warnings: [unknownWarning, `Exact shell command: \`${rawCommand}\``],
-    });
-    expect(IdeClient.getInstance).not.toHaveBeenCalled();
-    await waiting.confirmationDetails.onConfirm(Cancel);
-  });
+      expect(waiting.confirmationDetails).toMatchObject({
+        type: 'edit',
+        hideAlwaysAllow: true,
+        hideModify: true,
+        skipIdeDiff: true,
+        warnings: [unknownWarning, `Exact shell command: \`${rawCommand}\``],
+      });
+      expect(IdeClient.getInstance).not.toHaveBeenCalled();
+      await waiting.confirmationDetails.onConfirm(Cancel);
+    },
+  );
 
   it('rejects PermissionRequest hook parameter rewrites', async () => {
     const onConfirm = vi.fn().mockResolvedValue(undefined);

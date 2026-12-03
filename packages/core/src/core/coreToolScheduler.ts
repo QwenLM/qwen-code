@@ -4917,6 +4917,7 @@ export class CoreToolScheduler {
               !requiresUserInteraction &&
               !preToolUseAsk &&
               !pmForcedAsk &&
+              !planShellRequiresConfirmation &&
               isAutoEditApproved(approvalMode, confirmationDetails)
             ) {
               this.setToolCallOutcome(

@@ -12875,6 +12875,52 @@ describe('setApprovalMode with folder trust', () => {
   });
 
   describe('DAC plan workflow', () => {
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'retains %s through agent and worktree wrappers and mode changes',
+      (policy) => {
+        const root = trustedConfig();
+        root.setApprovalMode(ApprovalMode.YOLO);
+        root.setPlanMode(true, policy);
+        const child = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+        const agent = deriveAgentConfig(
+          child.config,
+          root.getTargetDir(),
+        ).config;
+        const worktree = deriveWorktreeConfig(agent, root.getTargetDir());
+        expect(worktree.getPlanExecutionMode()).toBe(policy);
+        const nested = deriveApprovalModeConfig(worktree, ApprovalMode.DEFAULT);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.config.setApprovalMode(ApprovalMode.PLAN);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.cleanup();
+        agent.setApprovalMode(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        agent.setApprovalMode(ApprovalMode.PLAN);
+        expect(worktree.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        child.cleanup();
+      },
+    );
+
+    it('retains stripped rules until all Auto owners release them', () => {
+      const root = trustedConfig();
+      root.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(root, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(root);
+      manager.initialize();
+      internals(root).permissionManager = manager;
+      root.setPlanMode(true, ApprovalMode.AUTO);
+      const first = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      const second = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      root.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      first.cleanup();
+      first.cleanup();
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      second.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
     it('copies the currently selected policy into a derived Plan config', () => {
       const config = trustedConfig();
       config.setApprovalMode(ApprovalMode.YOLO);
