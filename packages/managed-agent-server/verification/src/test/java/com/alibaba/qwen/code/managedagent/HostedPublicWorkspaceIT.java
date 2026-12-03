@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,6 +80,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -3622,7 +3624,7 @@ class HostedPublicWorkspaceIT {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @EnabledOnOs(OS.LINUX)
-    @Timeout(150)
+    @Timeout(300)
     void durableCloseStopsOriginalWorkersAndRetainsHistoryAndFiles(boolean crash) throws Exception {
         filesLifecycleV2 = true;
         runDurableClose(crash);
@@ -3661,13 +3663,28 @@ class HostedPublicWorkspaceIT {
                 worker.destroyForcibly();
                 worker.onExit().get(5, TimeUnit.SECONDS);
                 if (index == 1) {
-                    jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                            + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
+                    // Re-attesting the killed worker is the deterministic fence that
+                    // leaves this binding LOST before the close; bound the refusal so a
+                    // stalled provisioning chain fails the case instead of hanging it.
+                    var broker = spring.getBean(EmbeddedRuntimeBroker.class);
+                    assertThatThrownBy(() -> broker.warm(session).toCompletableFuture().get(30, TimeUnit.SECONDS))
+                            .isInstanceOf(ExecutionException.class)
+                            .hasCauseInstanceOf(RuntimeBrokerException.class)
+                            .satisfies(error -> assertThat(((RuntimeBrokerException) error.getCause()).getCode())
+                                    .isEqualTo("runtime_provision_failed"));
+                    // The lost generation must still settle a Turn posted to it FAILED on
+                    // the bounded pre-admission retry budget, never leave it non-terminal
+                    // (docs/design/2026-11-20-managed-lost-runtime-turn-settlement.md §4).
                     String failedTurn = request("POST", "/v1/agents/sessions/" + session + "/events",
                             Map.of("type", "agent.session.input.message", "input",
                                     List.of(Map.of("type", "input_text", "text", "G0_AGAIN"))),
                             "after-crash", "actor", 202).path("turn_id").asText();
-                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    // The lost generation settles this Turn on the ordinary bounded
+                    // pre-admission retry budget (5 retries, 1s doubling backoff capped
+                    // at 1m = 31s of backoff plus the attempts and scan ticks), not on
+                    // the Harness load timeout; 180s leaves room over that budget
+                    // (docs/design/2026-11-20-managed-lost-runtime-turn-settlement.md §4).
+                    await().atMost(Duration.ofSeconds(180)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                             "SELECT status FROM ma_turn WHERE session_id = ? AND turn_id = ?",
                             String.class, session, failedTurn)).isEqualTo("FAILED"));
                 }
@@ -3706,8 +3723,6 @@ class HostedPublicWorkspaceIT {
             assertThat(request("POST", route, body, "close", "actor", 202)
                     .path(webShell ? "operationId" : "id").asText()).isEqualTo(operation);
             if (crash) {
-                jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?"
-                        + " AND workspace_id = ?", WorkspaceExecutionProfile.CONFIG_REF, tenant, "workspace-" + index);
                 String nextSession = request("POST", "/v1/agents/sessions",
                         Map.of("agent_id", "qwen-code", "input", List.of(Map.of("type", "input_text", "text", "G0_FILES")),
                                 "workspace", Map.of("workspace_id", "workspace-" + index, "cwd_relative", "child")),
@@ -4222,6 +4237,11 @@ class HostedPublicWorkspaceIT {
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR' WHERE tenant_id = ?", tenant);
         jdbc.update("UPDATE ma_workspace SET config_ref = 'unsupported' WHERE tenant_id = ?", tenant);
         assertUnavailable(request("POST", "/v1/agents/sessions", denied, "unsupported", "actor", 409));
+        // Restore what the registration left behind: the negative control above
+        // deliberately breaks config_ref, and a later admission in the same fixture
+        // must see the Workspace as `register()` installed it.
+        jdbc.update("UPDATE ma_workspace SET config_ref = ? WHERE tenant_id = ?",
+                WorkspaceExecutionProfile.CONFIG_REF, tenant);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?",
                 Integer.class, tenant)).isEqualTo(2);
         assertThat(modelRequests).hasSize(approvals ? 16 : 30);
