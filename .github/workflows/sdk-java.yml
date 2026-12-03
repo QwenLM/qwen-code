@@ -681,7 +681,7 @@ jobs:
         run: 'node scripts/check-flyway-migrations.js packages/managed-agent-server packages/sdk-java/qwencode'
 
   mysql-integration:
-    name: 'Runtime Broker and Managed Agent MySQL / Java 21'
+    name: "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}"
     if: "${{ inputs.tier != 'fast' }}"
     # Pool routing per the flyway job (#13245): hosted queue starvation fails
     # a zero-step job outright (#13623), the pool does not. The job is
@@ -699,6 +699,10 @@ jobs:
     # Hosted lanes never take the lock and inherit this ceiling as a bound,
     # not as an expected duration.
     timeout-minutes: 310
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ['unit', 'integration']
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
@@ -827,14 +831,29 @@ jobs:
         with:
           ref: '${{ inputs.ref || github.sha }}'
 
+      - name: 'Select the Managed Agent validation phase'
+        id: 'managed_validation'
+        env:
+          MANAGED_VALIDATION_SUITE: '${{ matrix.suite }}'
+        run: |-
+          if grep -Fq '<id>ci-mysql-integration-only</id>' packages/managed-agent-server/verification/pom.xml; then
+            mode="${MANAGED_VALIDATION_SUITE}"
+          elif [[ "${MANAGED_VALIDATION_SUITE}" == 'integration' ]]; then
+            mode=combined
+          else
+            # An immutable release ref can predate the CI split.
+            mode=skip
+          fi
+          printf 'mode=%s\n' "${mode}" >> "${GITHUB_OUTPUT}"
+
       # Fail on a saturated pool host before the two Maven suites and the
       # per-leg MySQL container fill the shared disk (#16003).
       - name: 'Disk floor gate (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Restore runner-local Java tool cache'
-        if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
         run: |-
           if [ -f .github/scripts/restore-java-tool-cache.sh ]; then
             bash .github/scripts/restore-java-tool-cache.sh
@@ -843,6 +862,7 @@ jobs:
           fi
 
       - name: 'Set up Java'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
         with:
           distribution: 'temurin'
@@ -854,13 +874,12 @@ jobs:
           settings-path: '${{ runner.temp }}/setup-java-m2'
 
       - name: 'Point Maven at the pool mirror'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - &sdk_java_setup_pool_maven
-        name: 'Set up Maven (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
+      - name: 'Set up Maven (self-hosted)'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
+        run: &sdk_java_setup_pool_maven_run |-
           archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
           # Maven Central rate-limits the pool's shared egress for minutes at a
           # time: 429 killed a lane before any test (run 40191430799), and a 2 s
@@ -905,6 +924,7 @@ jobs:
       # Each fork needs its own instance: lock tests assert server-wide
       # InnoDB deadlock counters, which separate schemas cannot isolate.
       - name: 'Start the database without native AIO'
+        if: "${{ matrix.suite == 'integration' }}"
         shell: 'bash'
         run: |-
           set -euo pipefail
@@ -938,6 +958,7 @@ jobs:
             echo "MYSQL_PORT_${fork}=${port}" >> "${GITHUB_ENV}"
           done
       - name: 'Configure the database packet budget and the managed OSS test database'
+        if: "${{ matrix.suite == 'integration' }}"
         run: |-
           # Connector/J hex-encodes the 32 MiB LONGBLOB fixture into a ~67 MiB
           # query, so the budget must sit above it: the inventory's byte-limit
@@ -946,19 +967,22 @@ jobs:
           for fork in 1 2; do
             docker exec "${MYSQL_CONTAINER}-${fork}" sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql --user=root --execute="SET GLOBAL max_allowed_packet=134217728; SELECT @@GLOBAL.max_allowed_packet"'
           done
-          # SessionOssStorageMySqlIT takes a dedicated qwen_o4_ database from
-          # qwen.o4.mysql.url; its validator rejects createDatabaseIfNotExist,
-          # so create the database before Maven connects.
+          # Pre-provisioned for #17471, which moves SessionOssStorageMySqlIT
+          # from the isolated schema helper onto the O4 settings. That class
+          # validates qwen.o4.mysql.url and rejects createDatabaseIfNotExist,
+          # so the database must exist before Maven connects. No *MySqlIT on
+          # main reads the O4 settings yet; the -Po4-mysql-gates lane keeps
+          # its own copy of this database.
           docker exec "${MYSQL_CONTAINER}-1" sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql --user=root --execute="CREATE DATABASE IF NOT EXISTS qwen_o4_ci"'
       - name: 'Set up Node.js 22 (hosted)'
-        if: "${{ runner.environment == 'github-hosted' }}"
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22'
           package-manager-cache: false
 
       - name: 'Use pre-installed Node.js (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
         run: |-
           if ! command -v node >/dev/null 2>&1; then
             echo "::error::Node.js is not on PATH for this self-hosted runner. Provision Node 22.x or set MAINTAINER_ECS_RUNNER_DISABLED=true."
@@ -967,6 +991,7 @@ jobs:
           echo "Using pre-installed Node $(node -v) / npm $(npm -v)"
 
       - name: 'Build native producer prerequisites'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
         run: |-
           for attempt in 1 2 3; do
             if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
@@ -982,15 +1007,17 @@ jobs:
           done
 
       - name: 'Install and verify Managed Agent dependencies, tests, Checkstyle, and MySQL integration'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
         env:
           # Job-local repo: the host-shared ~/.m2 can already hold another
           # run's same-coordinate fixed release jars, so both Maven runs
           # resolve from this job's seeded copy (pinned in
           # scripts/tests/sdk-java-workflow.test.js).
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
-          # SessionOssStorageMySqlIT takes its own database from the O4 settings
-          # and reads the password from the environment.
+          # Password for the -Dqwen.o4.mysql.url below, read from the
+          # environment by the O4 helper that #17471 moves the OSS IT onto.
           QWEN_O4_MYSQL_PASSWORD: 'runtime-broker'
+          MYSQL_VALIDATION_MODE: '${{ steps.managed_validation.outputs.mode }}'
         run: |-
           set -o pipefail
           # Seed from the host-shared repo (cache-restored on hosted runners)
@@ -1035,22 +1062,31 @@ jobs:
           if [ "${mvn_status}" -eq 0 ]; then
             cd packages/managed-agent-server || mvn_status=$?
             if [ "${mvn_status}" -eq 0 ]; then
-              # Keep mysql.url for release runs that check out an older tag.
-              mvn_stage='mysql integration suite'
-              # SessionOssStorageMySqlIT is a non-Hosted *MySqlIT, so the split
-              # roster expects it here; it takes its own database from the
-              # O4 settings and reads the password from the environment.
-              # The Linux Java 21 matrix already runs the Broker Surefire suite.
-              # Keep the two classes that need the built Node producers here.
-              mvn --batch-mode --no-transfer-progress -Pmysql-integration \
-                -Dqwen.ci.deduplicate-broker-tests=true \
-                -Dmysql.integration.forks=2 \
-                -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
-                -Dmysql.url.1="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
-                -Dmysql.url.2="jdbc:mysql://127.0.0.1:${MYSQL_PORT_2}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
-                -Dmysql.user=root -Dmysql.password=runtime-broker \
-                -Dqwen.o4.mysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false" \
-                -Dqwen.o4.mysql.user=root clean verify checkstyle:check || mvn_status=$?
+              if [[ "${MYSQL_VALIDATION_MODE:-combined}" == 'unit' ]]; then
+                mvn_stage='managed agent unit and H2 suite'
+                mvn --batch-mode --no-transfer-progress -Dqwen.ci.deduplicate-broker-tests=true clean test || mvn_status=$?
+              else
+                # Keep mysql.url for release runs that check out an older tag.
+                mvn_stage='mysql integration suite'
+                # #17471 moves SessionOssStorageMySqlIT onto these O4 settings,
+                # which the O4 URL validator only accepts against an existing
+                # database; until then no *MySqlIT here reads them.
+                # SessionOssStorageMySqlIT is a non-Hosted *MySqlIT, so the split
+                # roster expects it in this lane.
+                integration_flags=(-Dqwen.ci.deduplicate-broker-tests=true)
+                if [[ "${MYSQL_VALIDATION_MODE:-combined}" == 'integration' ]]; then
+                  integration_flags=(-Dqwen.ci.mysql-integration-only=true)
+                fi
+                mvn --batch-mode --no-transfer-progress -Pmysql-integration \
+                  "${integration_flags[@]}" \
+                  -Dmysql.integration.forks=2 \
+                  -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
+                  -Dmysql.url.1="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
+                  -Dmysql.url.2="jdbc:mysql://127.0.0.1:${MYSQL_PORT_2}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
+                  -Dmysql.user=root -Dmysql.password=runtime-broker \
+                  -Dqwen.o4.mysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false" \
+                  -Dqwen.o4.mysql.user=root clean verify checkstyle:check || mvn_status=$?
+              fi
             fi
           fi
           # Only the write-back mutates host-shared state, so only it takes
@@ -1198,9 +1234,11 @@ jobs:
       # Maven passes a selection narrowed by a profile, MAVEN_ARGS or
       # .mvn/maven.config, so compare what ran with the source tree.
       - name: 'Check that every non-Hosted integration test class ran'
+        if: "${{ matrix.suite == 'integration' }}"
         run: 'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server'
 
       - name: 'Verify ordinary and enabled embedding hosts'
+        if: "${{ matrix.suite == 'integration' }}"
         working-directory: 'packages/managed-agent-server'
         env:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
@@ -1210,7 +1248,7 @@ jobs:
         if: 'failure() || cancelled()'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
-          name: 'sdk-java-test-reports-mysql-integration-java-21'
+          name: "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || 'sdk-java-test-reports-mysql-integration-java-21' }}"
           path: |
             packages/managed-agent-server/verification/src/test/embedding-host/target/surefire-reports/*
             packages/managed-agent-server/verification/target/surefire-reports/*.txt
@@ -1224,7 +1262,7 @@ jobs:
       # containers only past a strict 24h age gate, so a cancelled job can strand
       # a running database server on the shared pool for up to ~48h.
       - name: 'Remove the database containers'
-        if: '${{ always() }}'
+        if: "${{ always() && matrix.suite == 'integration' }}"
         shell: 'bash'
         run: |-
           set -uo pipefail
@@ -1237,7 +1275,7 @@ jobs:
           done
 
   hosted-harness-mysql:
-    name: 'Hosted process fault gates / MySQL 8.4 / Java 21'
+    name: 'Hosted process fault gates (${{ matrix.shard }}) / MySQL 8.4 / Java 21'
     if: "${{ inputs.tier != 'fast' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The step ceilings today (216 + 20 + 50 + 20 = 306 — the FG8 letters
@@ -1338,10 +1376,14 @@ jobs:
     # allowance leaves time for slow setup and CLI install retries.
     # The failover arms run in hosted-failover-e2e.
     timeout-minutes: 339
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['workspace', 'runtime-relay', 'workflow-extensions']
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
-      MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
-      QWEN_MANAGED_HOOK_CGROUP_ROOT: '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}'
+      MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}'
+      QWEN_MANAGED_HOOK_CGROUP_ROOT: '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}'
     steps:
       - *sdk_java_restore_workspace
 
@@ -1361,12 +1403,29 @@ jobs:
         with:
           ref: '${{ inputs.ref || github.sha }}'
 
+      - name: 'Detect the Hosted shard layout'
+        id: 'hosted_shard'
+        env:
+          HOSTED_SHARD: '${{ matrix.shard }}'
+        run: |-
+          if [[ -f scripts/hosted-failsafe-shards.json ]]; then
+            printf 'active=true\nsharded=true\n' >> "${GITHUB_OUTPUT}"
+          else
+            # An immutable release ref can predate the shard manifest.
+            if [[ "${HOSTED_SHARD}" == 'workspace' ]]; then
+              active=true
+            else
+              active=false
+            fi
+            printf 'active=%s\nsharded=false\n' "${active}" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: 'Disk floor gate (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Restore runner-local Java tool cache'
-        if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
         run: |-
           if [ -f .github/scripts/restore-java-tool-cache.sh ]; then
             bash .github/scripts/restore-java-tool-cache.sh
@@ -1375,6 +1434,7 @@ jobs:
           fi
 
       - name: 'Set up Java'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         uses: 'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654' # v5.2.0
         with:
           distribution: 'temurin'
@@ -1386,26 +1446,27 @@ jobs:
           settings-path: '${{ runner.temp }}/setup-java-m2'
 
       - name: 'Point Maven at the pool mirror'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - *sdk_java_setup_pool_maven
+      - name: 'Set up Maven (self-hosted)'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' }}"
+        run: *sdk_java_setup_pool_maven_run
 
       - name: 'Set up Node.js 22 (hosted)'
-        if: "${{ runner.environment == 'github-hosted' }}"
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22'
           package-manager-cache: false
 
       - name: 'Use pre-installed Node.js (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      - &sdk_java_seed_hosted_maven_cache
-        name: 'Seed the job-local Maven repository (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
+      - name: 'Seed the job-local Maven repository (self-hosted)'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && runner.environment == 'self-hosted' }}"
+        run: &sdk_java_seed_hosted_maven_cache |-
           set -o pipefail
           repo="${RUNNER_TEMP}/m2-repo"
           seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
@@ -1426,9 +1487,19 @@ jobs:
           fi
           source "${seed_helper}"
 
+      - name: 'Select the Hosted test classes'
+        id: 'hosted_selector'
+        if: "${{ steps.hosted_shard.outputs.sharded == 'true' }}"
+        env:
+          HOSTED_SHARD: '${{ matrix.shard }}'
+        run: |-
+          selector="$(node scripts/check-failsafe-reports.js hosted-shard-selector "${HOSTED_SHARD}" packages/managed-agent-server)"
+          printf 'selector=%s\n' "${selector}" >> "${GITHUB_OUTPUT}"
+
       # A shared pool host has one fs.aio-nr budget; disable native AIO and
       # keep the disposable database, host port and datadir private to this job.
       - name: 'Start MySQL without native AIO'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         shell: 'bash'
         run: |-
           set -euo pipefail
@@ -1451,9 +1522,9 @@ jobs:
           done
           MYSQL_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}' "${MYSQL_CONTAINER}")"
           echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"
-      - &sdk_java_enable_hosted_corepack
-        name: 'Enable Corepack'
-        run: |-
+      - name: 'Enable Corepack'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
+        run: &sdk_java_enable_hosted_corepack |-
           if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
             tools="$(mktemp -d "${RUNNER_TEMP}/hosted-java-tools.XXXXXX")"
             echo "HOSTED_JAVA_TOOLS=${tools}" >> "${GITHUB_ENV}"
@@ -1463,6 +1534,7 @@ jobs:
             corepack enable
           fi
       - name: 'Install, build and bundle CLI'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         run: |-
           for attempt in 1 2 3; do
             if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
@@ -1478,6 +1550,7 @@ jobs:
           done
       - name: 'Install Managed Agent dependencies'
         id: 'managed_dependencies'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: |-
@@ -1485,6 +1558,7 @@ jobs:
       # The drivers' proxy header filter only shows up in the gates below as
       # an intermittent socket-reuse failure, so pin it directly first.
       - name: 'Check Hosted proxy header relay'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         run: |-
           cd integration-tests
           npx vitest run helpers/hosted-relay-headers.test.ts
@@ -1498,6 +1572,7 @@ jobs:
       # that ancestor is root-owned here — so the Verify step's shell first
       # moves itself in through the privileged write this step smoke-tests.
       - name: 'Delegate a cgroup v2 root for the process gates'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         run: |-
           sudo mkdir -p "${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
           sudo chown -R "$(id -u):$(id -g)" "${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
@@ -1517,6 +1592,7 @@ jobs:
           wait "$smoke" || true
           rmdir "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke"
       - name: 'Verify Hosted Java, Spring and MySQL processes'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
         # Must outlive the hosted-harness-mysql failsafe fork timeout
         # (3600 s — 900→1200 for the FG7 channel classes, 1200→1800 for the
         # L4 recovery class after its #14125 per-commit kill, 1800→2100
@@ -1532,17 +1608,32 @@ jobs:
         timeout-minutes: 216
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
-        run: >-
+          HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'
+        run: |-
+          selection=()
+          if [[ -n "${HOSTED_SELECTOR}" ]]; then
+            selection+=("-Dit.test=${HOSTED_SELECTOR}")
+          fi
           echo $$ | sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs" &&
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
-          -Phosted-harness-mysql
-          -Dnode.executable="$(command -v node)"
-          -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js"
-          -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT}/hosted_harness_test?allowPublicKeyRetrieval=true&useSSL=false"
-          -Dmysql.user=root -Dmysql.password=hosted-fixture clean verify checkstyle:check
+          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
+            -Phosted-harness-mysql "${selection[@]}" \
+            -Dnode.executable="$(command -v node)" \
+            -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" \
+            -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT}/hosted_harness_test?allowPublicKeyRetrieval=true&useSSL=false" \
+            -Dmysql.user=root -Dmysql.password=hosted-fixture clean verify checkstyle:check
       - name: 'Check that every Hosted integration test class ran'
-        run: 'node scripts/check-failsafe-reports.js hosted packages/managed-agent-server'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
+        env:
+          HOSTED_SHARD: '${{ matrix.shard }}'
+          HOSTED_SHARDED: '${{ steps.hosted_shard.outputs.sharded }}'
+        run: |-
+          if [[ "${HOSTED_SHARDED}" == 'true' ]]; then
+            node scripts/check-failsafe-reports.js hosted-shard "${HOSTED_SHARD}" packages/managed-agent-server
+          else
+            node scripts/check-failsafe-reports.js hosted packages/managed-agent-server
+          fi
       - name: 'Check Hosted latency measurements'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' && matrix.shard == 'workspace' }}"
         run: |-
           test -s packages/managed-agent-server/verification/target/hosted-latency-baseline.json
           cd integration-tests
@@ -1552,7 +1643,7 @@ jobs:
         # Hosted verify above must not skip them: without this it did on 10
         # of the 14 nights to 10-27. The run cancelled on an 11th night still
         # skips them through !cancelled(), and so does a failed setup step.
-        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}"
+        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && (matrix.shard == 'runtime-relay' || steps.hosted_shard.outputs.sharded == 'false') }}"
         # Outlive the 600 s surefire fork plus compilation and report teardown.
         timeout-minutes: 20
         env:
@@ -1561,10 +1652,10 @@ jobs:
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -Pfault-gates -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" test
       - name: 'Upload Hosted process reports'
-        if: 'always()'
+        if: "${{ always() && steps.hosted_shard.outputs.active == 'true' }}"
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
-          name: 'hosted-harness-mysql-reports'
+          name: "${{ steps.hosted_shard.outputs.sharded == 'false' && 'hosted-harness-mysql-reports' || format('hosted-harness-mysql-reports-{0}', matrix.shard) }}"
           path: |
             packages/managed-agent-server/verification/target/failsafe-reports/
             packages/managed-agent-server/verification/target/hosted-latency-baseline.json
@@ -1594,7 +1685,7 @@ jobs:
         # It boots on a fresh database, as O4 does: schema validation refuses
         # any table outside the managed set, and a Hosted IT killed before
         # its cleanup can leave its fg*_fire table behind.
-        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}"
+        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && (matrix.shard == 'workflow-extensions' || steps.hosted_shard.outputs.sharded == 'false') }}"
         timeout-minutes: 50
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
@@ -1615,7 +1706,7 @@ jobs:
 
       - name: 'Verify O4 filesystem process and capacity gates'
         id: 'o4_mysql'
-        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}"
+        if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && matrix.shard == 'workspace' }}"
         # Must outlive the o4-mysql-gates failsafe fork timeout (600 s) plus
         # the wrapped compile/spotbugs/checkstyle work — the same
         # ordering the Hosted verify step needed at #13503: killed at 12
@@ -1635,7 +1726,7 @@ jobs:
             node scripts/check-failsafe-reports.js o4-mysql packages/managed-agent-server
 
       - name: 'Upload O4 gate reports'
-        if: "${{ always() && steps.o4_mysql.outcome != 'skipped' }}"
+        if: "${{ always() && steps.o4_mysql.outcome != 'skipped' && matrix.shard == 'workspace' }}"
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'o4-mysql-gate-reports'
@@ -1734,7 +1825,9 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - *sdk_java_setup_pool_maven
+      - name: 'Set up Maven (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: *sdk_java_setup_pool_maven_run
 
       - name: 'Set up Node.js 22 (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
@@ -1747,8 +1840,11 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      - *sdk_java_seed_hosted_maven_cache
-      - *sdk_java_enable_hosted_corepack
+      - name: 'Seed the job-local Maven repository (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: *sdk_java_seed_hosted_maven_cache
+      - name: 'Enable Corepack'
+        run: *sdk_java_enable_hosted_corepack
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do

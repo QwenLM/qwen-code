@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -60,9 +61,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     private static final long CONTRACT_RENEW_INTERVAL_MILLIS = 15_000;
     private static final long CONTRACT_PROMOTE_PROBE_MILLIS = 5_000;
     private static final long AWAITS_SYNC_INTERVAL_MILLIS = 1_000;
+    private static final int CONTRACT_FAILURE_WARN_THRESHOLD = 3;
 
     private final ManagedAgentSettings properties;
     private final String capabilityDigest;
+    private final long contractLeaseMillis;
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
     private final WriterCredentialPolicy credentials;
@@ -77,6 +80,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     private final ScheduledExecutorService maintenance;
     private final LongSupplier nanoClock;
     private final Object awaitsSyncLock = new Object();
+    private final AtomicInteger contractSyncFailures = new AtomicInteger();
+    private final AtomicInteger contractObserveFailures = new AtomicInteger();
     private volatile ContractSyncState contractState = ContractSyncState.EMPTY;
     private boolean awaitsSynced;
     private long lastAwaitsSyncAtNanos;
@@ -97,7 +102,8 @@ public class HarnessPoolConnector implements HarnessConnector {
         private static final ContractSyncState EMPTY = new ContractSyncState(null, 0, false, 0, false, 0);
     }
 
-    private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport) {
+    private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport,
+            HarnessContract contract) {
     }
 
     private record Selected(Placement placement, Channel channel, QwenHostedHarnessConnector.PoolCall call) {
@@ -136,6 +142,10 @@ public class HarnessPoolConnector implements HarnessConnector {
             throw new IllegalStateException("Hosted Harness requires a token and capability digest");
         }
         this.capabilityDigest = settings.getCapabilityDigest();
+        long writerLeaseMillis = properties.getSessionStore().getWriterLeaseDuration().toMillis();
+        // Keep the shared contract live past both a draining holder's writer lease and one renewal interval.
+        this.contractLeaseMillis = Math.max(CONTRACT_LEASE_MILLIS,
+                writerLeaseMillis + CONTRACT_RENEW_INTERVAL_MILLIS);
         // A leaf that never contacts a Harness reads each Session's client-files profile.
         this.sessionProfiles = connectors.get();
         this.waits = new HolderWaits(placements, () -> requests);
@@ -256,7 +266,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         Owner owner = new Owner(placement.instanceId(), placement.bootId());
         Channel existing = channels.get(owner);
         if (existing != null) {
-            return existing;
+            return verifiedChannel(existing);
         }
         synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
             if (closed) {
@@ -264,7 +274,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
             existing = channels.get(owner);
             if (existing != null) {
-                return existing;
+                return verifiedChannel(existing);
             }
             var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
                     () -> demandListener.run(), () -> polledCapabilities(owner));
@@ -274,20 +284,21 @@ public class HarnessPoolConnector implements HarnessConnector {
                         () -> channelClient(transport));
                 unownedClient = client;
                 var capabilities = client.capabilities();
+                HarnessContract negotiated = contractOf(capabilities);
                 if (!owner.instanceId().equals(capabilities.getInstanceId())
                         || !owner.bootId().equals(capabilities.getBootId())
-                        || !agrees(contractOf(capabilities))) {
+                        || !agrees(negotiated)) {
                     throw unavailable();
                 }
                 var leaf = connectors.get();
                 leaf.configureHolder(owner.instanceId(), client, skills);
                 unownedClient = null;
-                Channel created = new Channel(owner, leaf, transport);
+                Channel created = new Channel(owner, leaf, transport, negotiated);
                 Channel raced = channels.putIfAbsent(owner, created);
                 if (raced != null) {
                     created.connector().close();
                     created.transport().close();
-                    return raced;
+                    return verifiedChannel(raced);
                 }
                 if (closed) {
                     if (channels.remove(owner, created)) {
@@ -304,6 +315,13 @@ public class HarnessPoolConnector implements HarnessConnector {
                 throw failure;
             }
         }
+    }
+
+    private Channel verifiedChannel(Channel channel) {
+        if (!agrees(channel.contract())) {
+            throw unavailable();
+        }
+        return channel;
     }
 
     private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
@@ -337,11 +355,12 @@ public class HarnessPoolConnector implements HarnessConnector {
         }
         try {
             SharedContract shared = placements.findContract(capabilityDigest);
+            contractSyncFailures.set(0);
             if (shared != null) {
                 applySharedContract(shared, null, nanoClock.getAsLong());
             }
         } catch (RuntimeException failure) {
-            LOG.debug("Hosted Harness contract sync failed: {}", failure.getMessage(), failure);
+            logContractFailure("sync", contractSyncFailures, failure);
         }
     }
 
@@ -365,14 +384,27 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
         }
         try {
-            SharedContract observed = placements.observeContract(capabilityDigest, offered, CONTRACT_LEASE_MILLIS);
+            SharedContract observed = placements.observeContract(capabilityDigest, offered, contractLeaseMillis);
+            contractObserveFailures.set(0);
             if (observed != null) {
                 return applySharedContract(observed, offered, nowNanos);
             }
         } catch (RuntimeException failure) {
-            LOG.debug("Hosted Harness contract observation failed: {}", failure.getMessage(), failure);
+            logContractFailure("observation", contractObserveFailures, failure);
         }
         return activeContract();
+    }
+
+    private static void logContractFailure(String operation, AtomicInteger consecutive, RuntimeException failure) {
+        int count = consecutive.incrementAndGet();
+        if (failure instanceof IllegalStateException
+                || count == CONTRACT_FAILURE_WARN_THRESHOLD
+                || count > CONTRACT_FAILURE_WARN_THRESHOLD && count % 10 == 0) {
+            LOG.warn("Hosted Harness contract {} failed (consecutiveFailures={}): {}",
+                    operation, count, failure.getMessage(), failure);
+        } else {
+            LOG.debug("Hosted Harness contract {} failed: {}", operation, failure.getMessage(), failure);
+        }
     }
 
     private synchronized HarnessContract applySharedContract(
@@ -469,11 +501,12 @@ public class HarnessPoolConnector implements HarnessConnector {
     public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
         Owner owner = new Owner(instanceId, bootId);
         PolledCapabilities previous = holderPollers.get(owner);
-        boolean changed = previous == null || !Arrays.equals(previous.document(), capabilities);
-        HarnessContract polled = changed ? negotiate(owner, capabilities) : previous.contract();
+        boolean documentChanged = previous == null || !Arrays.equals(previous.document(), capabilities);
+        boolean renegotiate = documentChanged || previous.contract() == null;
+        HarnessContract polled = renegotiate ? negotiate(owner, capabilities) : previous.contract();
         if (polled != null) {
             HarnessContract active = observeSharedContract(polled, false);
-            if (changed) {
+            if (renegotiate) {
                 if (active == null || !polled.satisfies(active)) {
                     LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
                             + " do not satisfy the active feature contract (lacks={} adds={})",
@@ -486,7 +519,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                             instanceId, bootId, beyond(polled, active));
                 }
             }
-        } else if (changed) {
+        } else if (documentChanged) {
             LOG.warn("Hosted Harness poller instance={} boot={} receives no claims: its capabilities"
                     + " did not negotiate", instanceId, bootId);
         }
@@ -714,6 +747,26 @@ public class HarnessPoolConnector implements HarnessConnector {
                 target.close();
             }
         };
+    }
+
+    @Override
+    public void cancelSideQuery(String tenant, String session, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (closed || !supportsSideQueries()) {
+            return;
+        }
+        Holder holder = placements.holder(tenant, session);
+        Placement placement = holder.placement();
+        if (!pullHeld(holder) || !holder.live()
+                || !Objects.equals(instanceId, placement.instanceId())
+                || !Objects.equals(bootId, placement.bootId())) {
+            return;
+        }
+        Selected selected = new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+        call(selected, leaf -> {
+            leaf.cancelSideQuery(tenant, session, queryId, instanceId, bootId, claim);
+            return null;
+        });
     }
 
     @Override

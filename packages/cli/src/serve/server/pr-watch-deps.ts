@@ -5,9 +5,10 @@
  */
 
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
+import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
-import { defaultPrWatchDir } from './pr-watch-store.js';
+import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
   normalizeWatchHost,
@@ -74,9 +75,7 @@ export interface PrWatchDepsSources {
   /**
    * The effective subscription (master §6): the operator's explicit setting,
    * or the deprecated per-host channel alias when none was set. `anyEvents`
-   * is the single enablement gate: this constructor returns undefined when it
-   * is false, and deps presence is what both the tick and the on-demand drain
-   * read, so the two entries cannot disagree.
+   * gates prompt drain only; UI observation also runs with an empty set.
    */
   subscription: PrWatchSubscription;
   /** Applies to both the setting and the alias. */
@@ -125,6 +124,8 @@ export interface PrWatchDepsSources {
 export interface PrWatchDeps {
   watch: PrWatchObservationTickDeps;
   drain: PrWatchDrainDeps;
+  /** UI observation is always on; prompt drain still requires a subscription. */
+  drainEnabled: boolean;
 }
 
 /**
@@ -172,12 +173,16 @@ export function resolveGithubChannelWatchHost(
  * `gh` configuration cannot be read — never to an empty set, which would
  * silently disable every view.
  */
-export function createPrWatchDeps(
-  sources: PrWatchDepsSources,
-): PrWatchDeps | undefined {
-  if (!sources.subscription.anyEvents) return undefined;
+export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   const log = sources.log ?? (() => {});
-  const watchDir = defaultPrWatchDir();
+  const allWorkspaces = sources.workspaceRegistry.listAll();
+  const primaryWorkspaceKey =
+    allWorkspaces.find((runtime) => runtime.primary)?.workspaceCwd ??
+    allWorkspaces[0]?.workspaceCwd ??
+    'default';
+  const watchDir = sources.subscription.anyEvents
+    ? defaultPrWatchDir()
+    : defaultPrWatchUiDir(primaryWorkspaceKey);
   const locks = sources.locks ?? new PathMutexRegistry();
   const allowedHosts = new Set<string>(['github.com']);
   for (const host of readGhConfiguredHosts(process.env, log)) {
@@ -241,7 +246,9 @@ export function createPrWatchDeps(
     watchDir,
     locks,
     allowedHosts,
+    drainEnabled: sources.subscription.anyEvents,
     eventsForHost: sources.subscription.eventsForHost,
+    viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
@@ -402,5 +409,9 @@ export function createPrWatchDeps(
     log,
   };
 
-  return { watch, drain };
+  return {
+    watch,
+    drain,
+    drainEnabled: sources.subscription.anyEvents,
+  };
 }

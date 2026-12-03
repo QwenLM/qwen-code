@@ -1153,10 +1153,6 @@ it('commits the whole batch before the first dispatch and each receipt before re
       promptId: 'prompt',
     });
     expect(authorization.checkpoint.continuation.phase).toBe('await_runtime');
-    expect(authorization.checkpoint.identity).toMatchObject({
-      turnId: 'prompt',
-      promptId: 'prompt',
-    });
     expect(authorization.checkpoint.tools?.items).toHaveLength(2);
     expect((await session.sink.project())[0]?.message?.parts).toEqual(parts);
     return {

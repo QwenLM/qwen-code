@@ -77,7 +77,9 @@ final class AgentTurnExecution {
 
     Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner,
             Duration leaseDuration, HarnessObservationTarget observation) {
-        return turnDispatch.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, observation);
+        return JournalFencing.normalizeDeadlock(
+                "Turn claim transaction was selected as a deadlock victim.",
+                () -> turnDispatch.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, observation));
     }
 
     boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {

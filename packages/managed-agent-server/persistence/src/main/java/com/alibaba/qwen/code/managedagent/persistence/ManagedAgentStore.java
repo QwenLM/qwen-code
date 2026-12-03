@@ -741,18 +741,18 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
         return messageProjection.materializeNextBatch(tenantId, sessionId, limit);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deferMaterializationTarget(String tenantId, String sessionId) {
         messageProjection.deferMaterializationTarget(tenantId, sessionId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, null);
     }
@@ -765,12 +765,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 owner, leaseDuration, target);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }

@@ -8033,6 +8033,9 @@ async function runQwenServeImpl(
           let createPrWatchDeps:
             | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
             | undefined;
+          let releaseOwnedPrWatchSync:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatchSync
+            | undefined;
           let readHostedGithubChannels:
             | (() => ReadonlyArray<
                 import('./server/pr-watch-config.js').HostedGithubChannel
@@ -8069,15 +8072,14 @@ async function runQwenServeImpl(
             }
             prWatchBuildResolved = true;
             prWatchHostsSignature = signature;
-            // createPrWatchDeps returns undefined when the subscription has
-            // no event; deps presence is the single gate both the tick and
-            // the on-demand drain read, so an operator who configures nothing
-            // gets no view, no watch file and no ownership claim.
+            // Observation backs the Web Shell badge even with no prompt
+            // subscription; drainEnabled independently gates prompt delivery.
             const subscription = resolvePrWatchSubscription(
               sessionPrWatchConfig,
               channels,
               (message) => daemonLog.warn(message),
             );
+            const previousWatchDir = prWatchDeps?.watch.watchDir;
             prWatchDeps = createPrWatchDeps({
               ...prWatchSources,
               subscription,
@@ -8087,19 +8089,32 @@ async function runQwenServeImpl(
               // them different locks for the same files.
               ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
             });
+            if (
+              previousWatchDir &&
+              previousWatchDir !== prWatchDeps.watch.watchDir
+            ) {
+              releaseOwnedPrWatchSync?.(previousWatchDir);
+            }
             return prWatchDeps;
           };
           void (async () => {
             try {
-              const [depsMod, webhookRuntime, settingsRuntime, configMod] =
-                await Promise.all([
-                  import('./server/pr-watch-deps.js'),
-                  loadChannelWebhookConfigRuntime(),
-                  loadSettingsRuntimeModules(),
-                  import('./server/pr-watch-config.js'),
-                ]);
+              const [
+                depsMod,
+                storeMod,
+                webhookRuntime,
+                settingsRuntime,
+                configMod,
+              ] = await Promise.all([
+                import('./server/pr-watch-deps.js'),
+                import('./server/pr-watch-store.js'),
+                loadChannelWebhookConfigRuntime(),
+                loadSettingsRuntimeModules(),
+                import('./server/pr-watch-config.js'),
+              ]);
               if (refreshGeneration !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
+              releaseOwnedPrWatchSync = storeMod.releaseOwnedPrWatchSync;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               const resolveChannelWatchHost =
@@ -8257,8 +8272,8 @@ async function runQwenServeImpl(
                   warnPrWatchWithoutTimer = undefined;
                   return;
                 }
-                if (!deps) {
-                  // No subscription yet. The alias needs the worker's
+                if (!deps?.drainEnabled) {
+                  // No prompt subscription yet. The alias needs the worker's
                   // committed groups, which land after listen; keep the check
                   // armed for that callback instead of consuming it here.
                   if ((channelWorkspaceGroups?.length ?? 0) > 0) {
@@ -8296,7 +8311,10 @@ async function runQwenServeImpl(
                 }
               ).sessionArchiveCoordinator,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
-            getPrDrainDeps: () => resolvePrWatchDeps()?.drain,
+            getPrDrainDeps: () => {
+              const watchDeps = resolvePrWatchDeps();
+              return watchDeps?.drainEnabled ? watchDeps.drain : undefined;
+            },
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
@@ -9470,6 +9488,7 @@ async function runQwenServeImpl(
       serveAppLifecycle,
       liveDiscoveryStableBaseDir,
       workspaceRegistry,
+      subSessionWorkspaces,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
       ...(workspaceTrustHotReloadAvailable

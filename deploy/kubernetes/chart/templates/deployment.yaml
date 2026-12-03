@@ -1,12 +1,13 @@
+{{- $internalTlsEnabled := include "managed-agent.internalTlsEnabled" . -}}
 {{- $internalOrigin := include "managed-agent.internalOrigin" . -}}
 {{- $secret := include "managed-agent.secret" . -}}
 {{- $rawReplicas := .Values.server.replicas -}}
 {{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
-{{- fail "Set server.replicas to a positive integer." -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 {{- $replicas := int $rawReplicas -}}
-{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) -}}
-{{- fail "Set server.replicas to a positive integer." -}}
+{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
 {{- if and .Values.runtime.enabled (ne $replicas 1) -}}
 {{- fail "runtime.enabled requires server.replicas=1 (LOCAL Runtime is pinned to one node and RWO PVCs)." -}}
@@ -103,6 +104,7 @@ spec:
               value: '0.0.0.0'
             - name: QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT
               value: '8081'
+            {{- if $internalTlsEnabled }}
             - name: QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE
               value: internal
             - name: SPRING_SSL_BUNDLE_PEM_INTERNAL_KEYSTORE_CERTIFICATE
@@ -111,6 +113,10 @@ spec:
               value: file:/run/qwen-internal-tls/tls.key
             - name: SPRING_SSL_BUNDLE_PEM_INTERNAL_RELOAD_ON_UPDATE
               value: 'true'
+            {{- else }}
+            - name: QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP
+              value: 'true'
+            {{- end }}
             - name: QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL
               value: {{ $internalOrigin | quote }}
             - name: QWEN_MANAGED_AGENT_WORKSPACE_ID
@@ -193,9 +199,11 @@ spec:
               mountPath: /workspace
             - name: server-tmp
               mountPath: /tmp
+            {{- if $internalTlsEnabled }}
             - name: internal-tls
               mountPath: /run/qwen-internal-tls
               readOnly: true
+            {{- end }}
             {{- if .Values.runtime.enabled }}
             - name: workspaces
               mountPath: /workspaces
@@ -281,6 +289,7 @@ spec:
           emptyDir: {}
         - name: server-tmp
           emptyDir: {}
+        {{- if $internalTlsEnabled }}
         - name: internal-tls
           secret:
             secretName: {{ include "managed-agent.internalTlsSecret" . }}
@@ -290,6 +299,7 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- end }}
         {{- if .Values.runtime.enabled }}
         - name: workspaces
           persistentVolumeClaim:

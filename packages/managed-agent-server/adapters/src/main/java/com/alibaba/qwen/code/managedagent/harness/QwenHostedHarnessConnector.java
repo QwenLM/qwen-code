@@ -58,6 +58,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1137,6 +1138,22 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             }
             @Override public void close() { }
         };
+    }
+
+    @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (!supportsSideQueries()) {
+            return;
+        }
+        var selected = client();
+        var capabilities = selected.capabilities();
+        String targetInstance = capabilities.getInstanceId() == null
+                ? capabilities.getBootId() : capabilities.getInstanceId();
+        if (!Objects.equals(instanceId, targetInstance) || !Objects.equals(bootId, capabilities.getBootId())) {
+            return;
+        }
+        selected.cancelSideQuery(queryId, claim);
     }
 
     @Override
