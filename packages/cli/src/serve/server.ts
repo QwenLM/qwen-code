@@ -12,6 +12,7 @@ import type { Application } from 'express';
 import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { TLSSocket } from 'node:tls';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -243,6 +244,12 @@ import {
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import {
+  HostedHarnessHealthReporter,
+  resolveHostedHarnessHealthFile,
+} from './hosted-harness-health.js';
+import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import {
+  hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
@@ -2819,6 +2826,7 @@ export function createServeApp(
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
+  let drainHostedHarness: (() => Promise<void>) | undefined;
   if (hostedHarness) {
     const { instanceId } = hostedHarness;
     const configuredWorkUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
@@ -2857,17 +2865,56 @@ export function createServeApp(
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     if (workUrl !== undefined && instanceId !== undefined) {
       const host = formatHostForAuthority(opts.hostname);
+      const health = new HostedHarnessHealthReporter(
+        resolveHostedHarnessHealthFile(),
+        instanceId,
+        hostedHarness.bootId,
+        ordinary.instanceState,
+      );
+      const dispatch = createHostedHarnessLocalDispatch(app, {
+        token: opts.token!,
+        host: () => `${host}:${getPort()}`,
+      });
       const stop = startHostedHarnessWorkPoll({
         workUrl,
-        selfUrl: () => `http://${host}:${getPort()}`,
+        dispatch,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
         preparationSlots: preparation.freeSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
+        health,
       });
       stopHostedWorkPoll = stop;
+      let hostedHarnessDrain: Promise<void> | undefined;
+      drainHostedHarness = () => {
+        hostedHarnessDrain ??= (async () => {
+          ordinary.beginDrain();
+          health.record();
+          const deadline = Date.now() + hostedHarnessDrainTimeoutMs();
+          while (
+            (!ordinary.isDrained() ||
+              preparation.activeCount() > 0 ||
+              stop.inFlightCount() > 0) &&
+            Date.now() < deadline
+          ) {
+            await delay(Math.min(100, Math.max(1, deadline - Date.now())));
+          }
+          await preparation.close();
+          await stop();
+          (
+            app.locals as { stopHostedMountHandbacks?: () => void }
+          ).stopHostedMountHandbacks?.();
+        })();
+        return hostedHarnessDrain;
+      };
+      (
+        app.locals as {
+          drainHostedHarness?: () => Promise<void>;
+          stopHostedWorkPoll?: () => void;
+        }
+      ).drainHostedHarness = drainHostedHarness;
       // A runtime app disposed without its app drain stops here.
       (app.locals as { stopHostedWorkPoll?: () => void }).stopHostedWorkPoll =
         () => void stop();
@@ -4860,9 +4907,13 @@ export function createServeApp(
       monitor.dispose();
     });
   }
-  if (stopHostedPackagePreparation)
-    serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
-  if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
+  if (drainHostedHarness) {
+    serveAppLifecycle.addAppDrain(drainHostedHarness);
+  } else {
+    if (stopHostedPackagePreparation)
+      serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+    if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
+  }
   serveAppLifecycle.addAppDrain(async () => {
     (
       app.locals as { stopScheduledTaskKeepalive?: () => void }
@@ -4921,7 +4972,7 @@ export function createServeApp(
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
-      stopAppResource(locals.stopHostedMountHandbacks);
+      if (!drainHostedHarness) stopAppResource(locals.stopHostedMountHandbacks);
       stopAppResource(stopSubscriptionAuth);
       stopAppResource(stopWeixinAuth);
       stopAppResource(() => deviceFlowRegistry.dispose());
