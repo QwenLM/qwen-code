@@ -124,19 +124,38 @@ Runtime credential key ID 固定为 `kubernetes-v1`；存在保留的 binding �
 MySQL 初始化时授予应用用户数据库权限，以及 Flyway 启动探针所需的
 `performance_schema.user_variables_by_thread` SELECT 权限。
 
-### 内部 HTTPS 与拓扑
+### 内部 HTTPS（默认）与可选明文 HTTP 拓扑
 
-首次安装（或首次从拆分前的单 Pod 版本升级）时，chart 还会创建并保留内部 TLS
-Secret `<release>-internal-tls`（`type: kubernetes.io/tls`，
-`helm.sh/resource-policy: keep`），内含自签内部 CA（`ca.crt`）和服务端证书
-（`tls.crt`、`tls.key`），SAN 覆盖 `<release>-internal`、
-`<release>-internal.<namespace>`、`<release>-internal.<namespace>.svc` 和
+默认（`internalTls.enabled: true`）在首次安装（或首次在线从拆分前的单 Pod 版本
+升级）时，chart 会创建并保留内部 TLS Secret `<release>-internal-tls`
+（`type: kubernetes.io/tls`，`helm.sh/resource-policy: keep`），内含自签 10 年
+内部 CA（`ca.crt`）和 365 天服务端叶证书（`tls.crt`、`tls.key`），SAN 覆盖
+`<release>-internal`、`<release>-internal.<namespace>`、
+`<release>-internal.<namespace>.svc` 和
 `<release>-internal.<namespace>.svc.cluster.local`。后续升级会原样保留该
-Secret。若要由外部管理内部证书（例如 cert-manager），可将
-`internalTls.existingSecret` 指向同 namespace 下包含匹配上述 DNS SAN 的 `ca.crt`、
-`tls.crt` 和 `tls.key` 的 Secret。服务端 Pod 仅挂载 `tls.crt` 与 `tls.key` 并通过
-Spring Boot PEM SSL bundle 加载（开启 `reload-on-update=true`）；Harness Pod 仅通过
-`NODE_EXTRA_CA_CERTS` 挂载 `ca.crt`，不会接触 TLS 私钥或服务端数据库/签名密钥。
+Secret；若在已拆分的部署或离线 GitOps 渲染中无法读取 `<release>-internal-tls`，
+升级将 fail-closed 拒绝继续，防止意外轮换 CA。生产部署与离线 GitOps 流水线建议
+设置 `internalTls.existingSecret` 指向由外部（例如 cert-manager）管理的同
+namespace Secret，包含匹配上述 DNS SAN 的 `ca.crt`、`tls.crt` 和 `tls.key`。
+服务端 Pod 仅挂载 `tls.crt` 与 `tls.key` 并通过 Spring Boot PEM SSL bundle 加载
+（开启 `reload-on-update=true`）；Harness Pod 仅通过 `NODE_EXTRA_CA_CERTS`
+挂载 `ca.crt`，在连集群升级时通过 `checksum/internal-tls-ca` Pod 注解随 `ca.crt`
+变化自动触发滚动，且不会接触 TLS 私钥或服务端数据库/签名密钥。
+
+如果集群已通过 Service Mesh 提供传输加密，或在受信私有内网中仅使用纯文本模式
+（未启用 LOCAL Runtime 工具），可设置 `internalTls.enabled: false` 显式启用内部
+明文 HTTP。关闭后 chart 不会创建或挂载任何内部 TLS Secret，将内部地址切为
+`http://<release>-internal:8081`，并在服务端 Pod 注入
+`QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP=true`、在 Harness Pod 注入
+`QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP=true`。若将
+`internalTls.enabled: false` 与 `internalTls.existingSecret` 或
+`runtime.enabled: true` 同时配置，chart 会 fail-closed 拒绝渲染（Managed Runtime
+Broker 客户端在非回环地址上要求 HTTPS）。
+
+默认启用的内部路由均校验 token 或 HMAC；若手动开启可选的渠道适配内部路由
+（`/internal/managed-channels/v1/**`，默认关闭且未暴露在 chart values 中），
+由于 `<release>-internal:8081` 集群内可达，启用前须先配置 Kubernetes
+`NetworkPolicy` 隔离或内部 mTLS。
 
 - 公开 ClusterIP Service `<release>` 仅在 `8080` 暴露签名认证的公开 API（启用
   `web.enabled` 时额外暴露 `4171`），且仅路由到就绪的服务端 Pod。

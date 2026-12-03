@@ -4444,6 +4444,27 @@ describe('CoreToolScheduler', () => {
     expect(outputOfTool(calls, 'defaultTool')).toBe('a'.repeat(8000));
   });
 
+  it('does not report blank output normalization as a budget cut', async () => {
+    const { calls } = await runLoneTool(
+      toolReturning('blankTool', {
+        llmContent: [{ text: ' '.repeat(128) }],
+        returnDisplay: '',
+      }),
+      'blank-call',
+      'blank-prompt',
+      { waitForCompletion: true },
+    );
+    expect(outputOfTool(calls, 'blankTool')).toBe(
+      '(blankTool completed with no output)',
+    );
+    expect(
+      getToolOutputProvenance(calls[0].response.responseParts[0]),
+    ).toMatchObject({
+      truncated: false,
+      rawSize: { chars: 128 },
+    });
+  });
+
   it('does not measure a self-bounded producer body as its own raw size', async () => {
     // grep/ripGrep shorten their own render and then declare the raw size
     // unknown: the pre-reduction size is no longer recoverable, and the

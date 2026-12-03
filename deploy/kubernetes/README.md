@@ -139,22 +139,44 @@ existing volume. Coordinate database password rotation separately. MySQL's
 initialization grants the application user its database privileges and SELECT on
 `performance_schema.user_variables_by_thread`, required by Flyway's boot probe.
 
-### Internal HTTPS and topology
+### Internal HTTPS (default) and optional HTTP topology
 
-On first install (or first upgrade from a pre-split single-Pod release), the
-chart also creates and retains `<release>-internal-tls`
+By default (`internalTls.enabled: true`), on first install (or first live upgrade
+from a pre-split single-Pod release), the chart creates and retains
+`<release>-internal-tls`
 (`type: kubernetes.io/tls`, `helm.sh/resource-policy: keep`) containing a
-self-signed internal CA (`ca.crt`) and leaf server certificate (`tls.crt`,
-`tls.key`) valid for `<release>-internal`, `<release>-internal.<namespace>`,
-`<release>-internal.<namespace>.svc`, and
+self-signed 10-year internal CA (`ca.crt`) and a 365-day leaf server certificate
+(`tls.crt`, `tls.key`) valid for `<release>-internal`,
+`<release>-internal.<namespace>`, `<release>-internal.<namespace>.svc`, and
 `<release>-internal.<namespace>.svc.cluster.local`. Subsequent upgrades preserve
-that Secret verbatim. To manage internal certificates externally (for example,
-with cert-manager), set `internalTls.existingSecret` to a Secret in the release
-namespace containing `ca.crt`, `tls.crt`, and `tls.key` matching those DNS SANs.
-Server Pods mount only `tls.crt` and `tls.key` and load them via Spring Boot's
-PEM SSL bundle (`reload-on-update=true`); Harness Pods mount only `ca.crt` via
-`NODE_EXTRA_CA_CERTS` and never see the TLS private key or server database/auth
-secrets.
+that Secret verbatim and fail closed if `<release>-internal-tls` cannot be read
+on an already-split release or during offline GitOps rendering, preventing
+accidental CA rotation. For production deployments and offline GitOps pipelines,
+set `internalTls.existingSecret` to a Secret managed externally (for example, by
+cert-manager) in the release namespace containing `ca.crt`, `tls.crt`, and
+`tls.key` matching those DNS SANs. Server Pods mount only `tls.crt` and
+`tls.key` and load them via Spring Boot's PEM SSL bundle
+(`reload-on-update=true`); Harness Pods mount only `ca.crt` via
+`NODE_EXTRA_CA_CERTS`, record a `checksum/internal-tls-ca` Pod annotation on
+cluster-connected upgrades so CA updates roll `<release>-harness` automatically,
+and never see the TLS private key or server database/auth secrets.
+
+If your cluster already terminates transport security on a service mesh or runs
+on a trusted private network without LOCAL Runtime tools, you may opt into
+internal plaintext HTTP by setting `internalTls.enabled: false`. That skips
+creating or mounting any internal TLS Secret, switches `<release>-internal:8081`
+to `http://<release>-internal:8081`, and injects
+`QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP=true` on server Pods and
+`QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP=true` on Harness Pods. The chart
+fails closed if `internalTls.enabled: false` is combined with
+`internalTls.existingSecret` or with `runtime.enabled: true` (the Managed
+Runtime Broker client requires HTTPS outside loopback).
+
+All default-enabled internal routes require token or HMAC authentication; if you
+manually enable optional channel adapter internal routes
+(`/internal/managed-channels/v1/**`, disabled by default and not exposed in
+chart values), enforce Kubernetes `NetworkPolicy` isolation or internal mTLS
+first because `<release>-internal:8081` is cluster-reachable.
 
 - Public ClusterIP Service `<release>` exposes only the signed public API on
   port `8080` (plus `4171` when `web.enabled` is true) and routes only to ready

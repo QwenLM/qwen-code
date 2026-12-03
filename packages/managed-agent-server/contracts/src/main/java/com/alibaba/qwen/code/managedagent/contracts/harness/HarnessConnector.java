@@ -135,6 +135,11 @@ public interface HarnessConnector extends AutoCloseable {
         throw new UnsupportedOperationException("Side queries are unavailable");
     }
 
+    /** Sends a best-effort cancellation to the exact Harness process currently holding this side-query claim. */
+    public default void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+    }
+
     public interface SideQueryTarget extends AutoCloseable {
         public String instanceId();
         public String bootId();
