@@ -30,7 +30,10 @@ import {
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
+import {
+  SessionNotFoundError,
+  type AcpSessionBridge,
+} from '../acp-session-bridge.js';
 import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
@@ -456,6 +459,70 @@ export async function withSessionWorkflowWriteLock<T>(
   }
 }
 
+interface GeneratedUiRuntime {
+  bridge: Pick<
+    AcpSessionBridge,
+    | 'invokeWorkspaceCommand'
+    | 'sessionCount'
+    | 'getWorkspaceRuntimeLifecycleSnapshot'
+  >;
+  workspaceCwd: string;
+}
+
+/**
+ * Applies a written `experimental.generatedUi` to the live sessions of each
+ * runtime before observers hear of the change, so their re-read sees the new
+ * status. Returns whether a session must be recreated for the value to take
+ * effect: one that started without the feature, or one on a runtime that
+ * could not apply it (logged). A runtime with no live sessions has nothing
+ * to apply.
+ */
+async function reloadLiveGeneratedUi(
+  runtimes: readonly GeneratedUiRuntime[],
+  listAllRuntimes?: () => readonly GeneratedUiRuntime[],
+): Promise<{
+  requiresRestart: boolean;
+  restartCheckCoversAllWorkspaces?: boolean;
+}> {
+  const restart = await Promise.all(
+    runtimes.map(async ({ bridge, workspaceCwd }) => {
+      try {
+        const result = await bridge.invokeWorkspaceCommand<{
+          restartRequired?: unknown;
+        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: workspaceCwd,
+          generatedUiOnly: true,
+        });
+        return result?.restartRequired === true;
+      } catch (err) {
+        if (err instanceof SessionNotFoundError) return false;
+        writeStderrLine(
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return true;
+      }
+    }),
+  );
+  const requiresRestart = restart.includes(true);
+  const restartCheckCoversAllWorkspaces =
+    !requiresRestart &&
+    listAllRuntimes?.().every(
+      (runtime) =>
+        runtimes.some(
+          (target) =>
+            target.bridge === runtime.bridge &&
+            target.workspaceCwd === runtime.workspaceCwd,
+        ) ||
+        (runtime.bridge.sessionCount === 0 &&
+          runtime.bridge.getWorkspaceRuntimeLifecycleSnapshot?.().activeWork !==
+            true),
+    );
+  return {
+    requiresRestart,
+    ...(restartCheckCoversAllWorkspaces && { restartCheckCoversAllWorkspaces }),
+  };
+}
+
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
@@ -482,6 +549,8 @@ export interface WorkspaceSettingsRouteDeps {
    * implementations must not throw for an unreachable sibling.
    */
   updateSiblingSessionWorkflows?: () => Promise<void>;
+  /** The runtimes a Generated UI setting write reaches; none over SSH. */
+  generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
@@ -806,6 +875,17 @@ export function registerWorkspaceSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // Once pushed to live sessions, their answer replaces the schema's
+      // restart flag, which still applies to writes from other clients.
+      const { generatedUiRuntimes } = deps;
+      const userScope = settingScope === SettingScope.User;
+      const generatedUiReload =
+        key === 'experimental.generatedUi' && generatedUiRuntimes
+          ? await reloadLiveGeneratedUi(
+              generatedUiRuntimes(userScope),
+              userScope ? undefined : () => generatedUiRuntimes(true),
+            )
+          : undefined;
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -842,7 +922,11 @@ export function registerWorkspaceSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
       });
     },
   );
@@ -1099,6 +1183,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // SSH workspaces never run Generated UI.
+      const generatedUiReload =
+        key === 'experimental.generatedUi'
+          ? await reloadLiveGeneratedUi(
+              runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
+              () =>
+                deps.workspaceRegistry
+                  .listAll()
+                  .filter(
+                    (entry) => !entry.routeFileSystemFactory?.sshWorkspace,
+                  ),
+            )
+          : undefined;
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.
@@ -1134,7 +1231,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
       });
     },
   );

@@ -90,14 +90,6 @@ spec:
               value: /workspace
             - name: QWEN_MANAGED_AGENT_HARNESS_ENABLED
               value: 'true'
-            - name: SPRING_APPLICATION_JSON
-              value: {{ dict "qwen" (dict "managed-agent" (dict "harness" (dict "pool" (dict "enabled" true)))) | toJson | quote }}
-            - name: QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED
-              value: 'true'
-            - name: QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED
-              value: 'true'
-            - name: QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED
-              value: 'true'
             - name: QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED
               value: 'true'
             - name: QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED

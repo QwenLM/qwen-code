@@ -362,9 +362,9 @@ export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'
 export SPRING_DATASOURCE_USERNAME='qwen'
 export SPRING_DATASOURCE_PASSWORD='replace-me'
 export QWEN_MANAGED_AGENT_HARNESS_ENABLED='true'
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4170'
 export QWEN_MANAGED_AGENT_HARNESS_TOKEN='replace-me'
 export QWEN_MANAGED_AGENT_CAPABILITY_DIGEST='sha256:replace-with-64-hex-characters'
+export QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY='replace-with-a-private-random-key'
 export QWEN_MANAGED_AGENT_WORKSPACE_ID='local-dev-workspace'
 
 mvn -pl server -am -DskipTests install
@@ -747,15 +747,14 @@ stops new such suspensions; heads already stamped are still delivered when due.
 See the [English design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.md)
 and [Chinese design](../../docs/design/2026-11-19-managed-control-plane-wake-seal-stamp.zh-CN.md).
 
-### Pull-only Harness pool
+### Pull-only Harness scheduling
 
-An enabled Harness pool with no `instances` is pull-only: Java configures no
-Push member, and every Hosted Harness reaches it over the work poll. Startup
-requires `qwen.managed-agent.harness-pull.enabled`,
-`qwen.managed-agent.event-ingest.enabled`,
-`qwen.managed-agent.harness-pull.first-placement.enabled`, the Session Store
-and its binding key. Each Harness sets `QWEN_MANAGED_HARNESS_WORK_URL` to the
-server's internal origin.
+When `qwen.managed-agent.harness.enabled=true`, Java configures no Push
+members or direct Harness URL: every Hosted Harness reaches the control plane
+over `/internal/managed-harness-work/v1/poll`. Startup requires the Session
+Store, its `binding-key`, and the shared Harness token and `sha256:`
+capability digest. Each Harness sets `QWEN_HOSTED_HARNESS_INSTANCE_ID` and
+`QWEN_MANAGED_HARNESS_WORK_URL` to the server's internal origin.
 
 The feature contract comes from the first poller whose capabilities
 negotiate; a later poller with a different contract receives no claims. Until
@@ -764,32 +763,32 @@ reports down, so include it in the readiness group, for example
 `management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
 
 Every Session without a live pull holder records claim demand and waits for a
-claim; there is no 30-second fallback to a member. A Turn that has not been
-submitted fails with `hosted_harness_capacity_unavailable` once its wait
-exceeds `qwen.managed-agent.harness-pull.claim-deadline` (120 seconds by
-default), counted from the later of its acceptance and the Session's demand.
-Lifecycle operations, side queries and client-files registration still select
-a member, so they are unavailable in pull-only mode until later P5 slices move
-them onto claims and the holder channel.
+claim. A Turn that has not been submitted fails with
+`hosted_harness_capacity_unavailable` once its wait exceeds
+`qwen.managed-agent.harness.claim-deadline` (120 seconds by default), counted
+from the later of its acceptance and the Session's demand. Lifecycle
+operations, side queries, client-files registration, MCP management,
+extensions, automations, and channels all route over claims and the holder
+channel.
 
 Package preparation, inspection and preview need object storage
-(`qwen.managed-agent.object-storage.enabled`) in pull-only mode; without it
-they are reported unsupported. Java stages the input in the tool publication
-bucket under `extension-preparation/`, and any Harness that advertises
+(`qwen.managed-agent.object-storage.enabled`); without it they are reported
+unsupported. Java stages the input in the tool publication bucket under
+`extension-preparation/`, and any Harness that advertises
 `managed-package-preparation-link/1` with a free preparation slot takes the
 job through its poll, reading the input and writing the archive through
 signed links, so a custom `ToolPublicationObjectStore` must implement
 `presign`. Each Harness needs direct egress to that bucket's endpoint, without
-an HTTP proxy. Java deletes both objects when the call ends;
-add an expiry lifecycle rule on `extension-preparation/`, for example one day,
-for what a crash leaves. A job that no such poller receives within the claim
-deadline fails with `package_preparation_unavailable`. See the
+an HTTP proxy. Java deletes both objects when the call ends; add an expiry
+lifecycle rule on `extension-preparation/`, for example one day, for what a
+crash leaves. A job that no such poller receives within the claim deadline
+fails with `package_preparation_unavailable`. See the
 [English design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.md)
 and [Chinese design](../../docs/design/2026-12-01-managed-harness-pull-package-preparation.zh-CN.md).
 
-With work pull enabled, two Micrometer gauges report the demand waiting for a
-claim, so a deployment can scale on it: `managed.harness.claim.demand` counts
-active Sessions with recorded demand and no live claim reservation, and
+Two Micrometer gauges report the demand waiting for a claim, so a deployment
+can scale on it: `managed.harness.claim.demand` counts active Sessions with
+recorded demand and no live claim reservation, and
 `managed.harness.claim.oldest_age` is the age of the oldest such demand in
 database time, 0 when there is none. One database-wide query serves both and is
 cached for 5 seconds, so every Java instance reports the same values; aggregate
@@ -797,8 +796,8 @@ them across instances with `max`, not `sum` (`sum` multiplies the signal by the
 replica count). They need Micrometer, which the actuator brings. The default web
 exposure (`health,info`) does not publish them; expose them through a management
 endpoint that is not public. See the
-[English design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.md)
-and [Chinese design](../../docs/design/2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md).
+[English design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md)
+and [Chinese design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
 
 ## Managed automation (H6)
 
@@ -881,22 +880,16 @@ capability digest as `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus
 ```bash
 QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
+QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \
+QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
 qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web
 ```
 
-— and Spring must point at it with the matching base URL. The Hosted
-Harness rejects every attach without a store descriptor; the HTTP Session
-Store follows the Harness, defaults to this server's loopback listener and is
-scoped by the workspace ID exported in Prerequisites, so only the Harness URL
-changes:
-
-```bash
-export QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:4171'
-```
-
-It is read once at JVM startup, so if `mvn spring-boot:run` is already up
-on the 4170 value exported in Prerequisites, restart it with the override in
-place.
+The Harness polls Spring's internal work route on `http://127.0.0.1:8080`, so
+Spring needs no Harness base URL. The Hosted Harness rejects every attach
+without a store descriptor; the HTTP Session Store follows the Harness,
+defaults to this server's loopback listener, uses the binding key, and is
+scoped by the workspace ID exported in Prerequisites.
 
 The ordinary daemon treats `--port` as a request and moves to the next free
 port on a collision, and 4171 is exactly where a daemon displaced from 4170
