@@ -598,42 +598,25 @@ export async function searchSessionsWithRust(options: {
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
   let timedOut = false;
+  let helperExited = false;
   let rl: readline.Interface | undefined;
-
-  const exitPromise = new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    child.once('error', (err) => {
-      spawnError = err as NodeJS.ErrnoException;
-      rl?.close();
-      child.stdout?.destroy();
-      finish();
-    });
-    child.once('close', (code, sig) => {
-      exitCode = code;
-      exitSignal = sig;
-      finish();
-    });
-  });
-
-  const onAbort = () => {
-    killHelperChild(child);
-    rl?.close();
-    child.stdout?.destroy();
-    child.stdin?.destroy();
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  // No-progress inactivity guard: resets on every parsed stream event so slow
-  // disks or large histories that keep streaming results are not prematurely
-  // killed only to re-run the slower JS scan.
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-  const resetInactivityTimer = () => {
-    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+  let finishExit: (() => void) | undefined;
+
+  const clearInactivityTimer = () => {
+    if (timeoutTimer !== undefined) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = undefined;
+    }
+  };
+
+  // Helper-only inactivity guard: only armed while awaiting helper stdout or
+  // helper process exit. Paused during TS confirmation/ownership I/O and
+  // disarmed once the helper exits so slow TS disk I/O never discards valid
+  // helper results or triggers a duplicate JS scan.
+  const armInactivityTimer = () => {
+    clearInactivityTimer();
+    if (helperExited || signal?.aborted) return;
     timeoutTimer = setTimeout(() => {
       timedOut = true;
       debugLogger.warn(
@@ -642,10 +625,47 @@ export async function searchSessionsWithRust(options: {
       killHelperChild(child);
       rl?.close();
       child.stdout?.destroy();
+      finishExit?.();
     }, SEARCH_TIMEOUT_MS);
     timeoutTimer.unref?.();
   };
-  resetInactivityTimer();
+
+  const exitPromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    finishExit = finish;
+    child.once('error', (err) => {
+      helperExited = true;
+      clearInactivityTimer();
+      spawnError = err as NodeJS.ErrnoException;
+      rl?.close();
+      child.stdout?.destroy();
+      finish();
+    });
+    child.once('close', (code, sig) => {
+      helperExited = true;
+      clearInactivityTimer();
+      exitCode = code;
+      exitSignal = sig;
+      finish();
+    });
+  });
+
+  const onAbort = () => {
+    clearInactivityTimer();
+    killHelperChild(child);
+    rl?.close();
+    child.stdout?.destroy();
+    child.stdin?.destroy();
+    finishExit?.();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  armInactivityTimer();
 
   child.stdin?.on('error', () => {
     // Ignore EPIPE when the helper exits before consuming stdin.
@@ -675,16 +695,18 @@ export async function searchSessionsWithRust(options: {
       if (!rawLine) continue;
       const event = parseRustSearchStreamLine(rawLine);
       if (!event) {
+        clearInactivityTimer();
         protocolInvalid = true;
         break;
       }
-      resetInactivityTimer();
+      clearInactivityTimer();
       if (!sawHeader) {
         if (event.type !== 'header') {
           protocolInvalid = true;
           break;
         }
         sawHeader = true;
+        armInactivityTimer();
         continue;
       }
       if (event.type === 'done') {
@@ -709,9 +731,11 @@ export async function searchSessionsWithRust(options: {
             break;
           }
         }
+        armInactivityTimer();
         continue;
       }
       if (!(await belongsToProject(event.sessionId, event.cwd, signal))) {
+        armInactivityTimer();
         continue;
       }
       const filePath = path.join(chatsDir, event.name);
@@ -722,6 +746,7 @@ export async function searchSessionsWithRust(options: {
         signal,
       );
       if (result.kind === 'refused') {
+        armInactivityTimer();
         continue;
       }
       const confirmed =
@@ -740,8 +765,10 @@ export async function searchSessionsWithRust(options: {
           break;
         }
       }
+      armInactivityTimer();
     }
 
+    clearInactivityTimer();
     signal?.throwIfAborted();
     if (stoppedEarly) {
       killHelperChild(child);
@@ -752,8 +779,16 @@ export async function searchSessionsWithRust(options: {
       return undefined;
     }
 
+    if (!helperExited) {
+      armInactivityTimer();
+    }
     await exitPromise;
+    clearInactivityTimer();
     signal?.throwIfAborted();
+    if (timedOut) {
+      killHelperChild(child);
+      return undefined;
+    }
 
     if (spawnError) {
       const code = spawnError.code;

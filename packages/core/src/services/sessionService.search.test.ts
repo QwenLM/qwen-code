@@ -39,7 +39,23 @@ import {
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 
-const hasLocalScanner = resolveSessionScanner() !== undefined;
+function detectLocalScannerIgnoringDisableEnv(): boolean {
+  const prevScan = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+  delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+  resetSessionScannerCacheForTesting();
+  try {
+    return resolveSessionScanner() !== undefined;
+  } finally {
+    if (prevScan === undefined) {
+      delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    } else {
+      process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevScan;
+    }
+    resetSessionScannerCacheForTesting();
+  }
+}
+
+const hasLocalScanner = detectLocalScannerIgnoringDisableEnv();
 
 let tmpRoot: string;
 let runtimeBaseDir: string;

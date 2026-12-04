@@ -42,7 +42,23 @@ import {
   type SessionContentSearchHit,
 } from './sessionService.js';
 
-const hasLocalScanner = resolveSessionScanner() !== undefined;
+function detectLocalScannerIgnoringDisableEnv(): boolean {
+  const prevScan = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+  delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+  resetSessionScannerCacheForTesting();
+  try {
+    return resolveSessionScanner() !== undefined;
+  } finally {
+    if (prevScan === undefined) {
+      delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    } else {
+      process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevScan;
+    }
+    resetSessionScannerCacheForTesting();
+  }
+}
+
+const hasLocalScanner = detectLocalScannerIgnoringDisableEnv();
 
 describe('session-search-scanner env controls', () => {
   afterEach(() => {
@@ -1806,6 +1822,223 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         SESSION_1,
         SESSION_2,
       ]);
+
+      // 3. Helper exits 0 immediately after header->match->done while TS confirmation I/O takes 31s:
+      // must NOT trip the helper inactivity timeout and must open the matched file only once (not rescan all 16 files).
+      const extraBase = new Date('2026-12-04T00:30:00Z');
+      for (let i = 0; i < 14; i++) {
+        const padId = `910e8400-e29b-41d4-a716-4466554400${String(i).padStart(2, '0')}`;
+        writeRawSession(
+          padId,
+          JSON.stringify(
+            makeRecord(padId, {
+              uuid: `slow-pad-${i}`,
+              message: { role: 'user', parts: [{ text: 'no hit here' }] },
+            }),
+          ) + '\n',
+          new Date(extraBase.getTime() - i * 1000),
+        );
+      }
+
+      let slowIoKillCalled = false;
+      const fastExitSpawn = (() => {
+        const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+        const stdout = new PassThrough();
+        const stdin = new PassThrough();
+        Object.assign(child, {
+          stdout,
+          stdin,
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            slowIoKillCalled = true;
+            Object.assign(child, { killed: true });
+            stdout.end();
+            child.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        setImmediate(() => {
+          stdout.write('{"version":1,"type":"header"}\n');
+          stdout.write(
+            JSON.stringify({
+              type: 'match',
+              name: `${SESSION_1}.jsonl`,
+              sessionId: SESSION_1,
+              cwd,
+              lineOffset: 0,
+              lineLength: Number(stat1.size) - 1,
+              fileSize: Number(stat1.size),
+              dev: String(stat1.dev),
+              ino: String(stat1.ino),
+            }) + '\n',
+          );
+          stdout.write('{"type":"done"}\n');
+          stdout.end();
+          Object.assign(child, { exitCode: 0 });
+          child.emit('close', 0, null);
+        });
+        return child;
+      }) as unknown as SessionSearchSpawn;
+
+      const origOpen = fs.promises.open;
+      let delayedOnce = false;
+      const slowOpenSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation((async (
+          p: fs.PathLike,
+          flags?: string | number,
+          mode?: fs.Mode,
+        ) => {
+          if (!delayedOnce && String(p) === file1) {
+            delayedOnce = true;
+            await new Promise<void>((resolve) => setTimeout(resolve, 31_000));
+          }
+          return origOpen(p, flags, mode);
+        }) as typeof fs.promises.open);
+
+      try {
+        setSessionSearchSpawnForTesting(fastExitSpawn);
+        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '');
+        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '');
+        const slowIoPromise = searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: 'progress-needle one',
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        });
+        await flushIo();
+        await vi.advanceTimersByTimeAsync(31_000);
+        const slowIoHits = await slowIoPromise;
+        const slowOpenCount = slowOpenSpy.mock.calls.length;
+        expect(slowIoKillCalled).toBe(false);
+        expect(slowIoHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
+        // Only 1 open total (for confirming SESSION_1); zero fallback rescan across the 16 sessions.
+        expect(slowOpenCount).toBe(1);
+      } finally {
+        slowOpenSpy.mockRestore();
+      }
+
+      // 3b. Helper stays alive (scanning remaining files) while TS confirmation takes 31s,
+      // then helper emits done 5s later -> timer must stay paused during TS I/O and succeed with 1 open.
+      let aliveSlowKillCalled = false;
+      let stdoutAlive!: PassThrough;
+      let childAlive!: EventEmitter;
+      const aliveSlowSpawn = (() => {
+        childAlive = new EventEmitter();
+        stdoutAlive = new PassThrough();
+        const stdin = new PassThrough();
+        Object.assign(childAlive, {
+          stdout: stdoutAlive,
+          stdin,
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            aliveSlowKillCalled = true;
+            Object.assign(childAlive, { killed: true });
+            stdoutAlive.end();
+            childAlive.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        return childAlive;
+      }) as unknown as SessionSearchSpawn;
+
+      let delayedAliveOnce = false;
+      const aliveOpenSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation((async (
+          p: fs.PathLike,
+          flags?: string | number,
+          mode?: fs.Mode,
+        ) => {
+          if (!delayedAliveOnce && String(p) === file1) {
+            delayedAliveOnce = true;
+            await new Promise<void>((resolve) => setTimeout(resolve, 31_000));
+          }
+          return origOpen(p, flags, mode);
+        }) as typeof fs.promises.open);
+
+      try {
+        setSessionSearchSpawnForTesting(aliveSlowSpawn);
+        const aliveSlowPromise = searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: 'progress-needle one',
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        });
+        stdoutAlive.write('{"version":1,"type":"header"}\n');
+        stdoutAlive.write(
+          JSON.stringify({
+            type: 'match',
+            name: `${SESSION_1}.jsonl`,
+            sessionId: SESSION_1,
+            cwd,
+            lineOffset: 0,
+            lineLength: Number(stat1.size) - 1,
+            fileSize: Number(stat1.size),
+            dev: String(stat1.dev),
+            ino: String(stat1.ino),
+          }) + '\n',
+        );
+        await flushIo();
+        await vi.advanceTimersByTimeAsync(31_000);
+        await flushIo();
+        await vi.advanceTimersByTimeAsync(5_000);
+        stdoutAlive.write('{"type":"done"}\n');
+        stdoutAlive.end();
+        Object.assign(childAlive, { exitCode: 0 });
+        childAlive.emit('close', 0, null);
+
+        const aliveSlowHits = await aliveSlowPromise;
+        const aliveOpenCount = aliveOpenSpy.mock.calls.length;
+        expect(aliveSlowKillCalled).toBe(false);
+        expect(aliveSlowHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
+        expect(aliveOpenCount).toBe(1);
+      } finally {
+        aliveOpenSpy.mockRestore();
+      }
+
+      // 4. Helper emits done but hangs without exiting for 30s -> must be killed and fall back to JS.
+      let hangExitKillCalled = false;
+      let stdoutHang!: PassThrough;
+      const hangExitSpawn = (() => {
+        const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+        stdoutHang = new PassThrough();
+        const stdin = new PassThrough();
+        Object.assign(child, {
+          stdout: stdoutHang,
+          stdin,
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            hangExitKillCalled = true;
+            Object.assign(child, { killed: true });
+            return true;
+          },
+        });
+        return child;
+      }) as unknown as SessionSearchSpawn;
+
+      setSessionSearchSpawnForTesting(hangExitSpawn);
+      const hangExitPromise = searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'progress-needle one',
+        maxFiles: 20,
+        maxResults: 5,
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+      stdoutHang.write('{"version":1,"type":"header"}\n');
+      stdoutHang.write('{"type":"done"}\n');
+      stdoutHang.end();
+      await flushIo();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await hangExitPromise).toBeUndefined();
+      expect(hangExitKillCalled).toBe(true);
     } finally {
       vi.useRealTimers();
     }

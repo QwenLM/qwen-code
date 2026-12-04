@@ -81,7 +81,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
   - 属于当前项目的命中行由 TS 经 `openNoFollow` 打开文件（遇到 `EUNVERIFIABLE` / `ELOOP` / 非常规文件时严格 fail-closed 跳过，不按路径二次普通打开），校验 `dev`/`ino`（可验证时）与 `size >= lineOffset + lineLength`，读取精确物理行及前后各 1 字节换行边界哨兵，再执行权威的 `jsonl.parseLineTolerant` → `extractRecordSearchText` → 空白折叠 → `indexOfCaseInsensitive` → `buildSearchSnippet`。
   - 凡边界校验失败、文件并发截断/重写、解析或复核未命中，或 Rust 返回 `"fallback"` 的单文件，均对该单文件无缝回退至 `searchSessionFileForQuery`。
   - 一旦确认 `hits.length >= maxResults`，TS 立刻终止 Rust 子进程并返回 `hits`。
-  - 若 Rust 进程异常退出、在收到 `{"type":"done"}` 之前流被截断（且尚未凑满 `maxResults`）、输出非法协议行，或连续 `30 s` 无任何流进展（无进展守卫在每条有效流事件到达时重置，触发时通过 `debugLogger.warn` 记录），TS 无缝回退至纯 JS 路径重新扫描。对返回用法退出码 `2`（或 `126`/`127`、永久派生错误 `ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`）的不兼容二进制，进程内永久淘汰并输出一条 `debugLogger.warn` 日志，避免重复派生；I/O 退出码 `1` 保持瞬时语义。
+  - 若 Rust 进程异常退出、在收到 `{"type":"done"}` 之前流被截断（且尚未凑满 `maxResults`）、输出非法协议行，或在等待下一条 helper 输出/等待 helper 退出期间连续停滞 `30 s`（仅面向 helper 的无进展守卫：TS 执行归属/命中确认 I/O 期间暂停、helper 退出即永久撤防，触发时通过 `debugLogger.warn` 记录），TS 无缝回退至纯 JS 路径重新扫描。对返回用法退出码 `2`（或 `126`/`127`、永久派生错误 `ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`）的不兼容二进制，进程内永久淘汰并输出一条 `debugLogger.warn` 日志，避免重复派生；I/O 退出码 `1` 保持瞬时语义。
 - **启用阈值与紧急开关**：
   - `QWEN_DISABLE_RUST_SESSION_SEARCH=1`（或全局 `QWEN_DISABLE_RUST_SESSION_SCAN=1`）强制走纯 JS 路径。
   - 查询词含孤立 UTF-16 代理对时直接走 JS 路径（UTF-8 标准输入无法无损编码孤立代理对）。
@@ -101,7 +101,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 ## 约束与风险
 
 - **多平台预编译二进制**：`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台预编译二进制均已同步至当前源码摘要，并由 `.github/workflows/verify-session-scan-helper.yml` 校验（未覆盖或过期平台自动回退 JS 轨，不兼容的退出码 2 二进制经一条告警日志后永久淘汰）。
-- **无进展超时回退**：30 秒无进展守卫在每条有效流事件到达时重置，避免 NFS/CIFS 慢盘或超大历史持续流式产出结果时被误杀并触发更慢的 JS 重扫；仅当静默卡住满 30 秒时才终止子进程、输出 debug 告警并回退 JS。
+- **无进展超时回退**：30 秒无进展守卫仅在等待下一条有效 helper 流事件或等待 helper 退出时运行（TS 执行确认/归属 I/O 期间暂停、helper 一旦退出即永久撤防），既不会误杀持续产出结果的慢盘扫描，也不会把 TS 侧慢确认 I/O 误算为 helper 卡死；仅当 helper 本身静默停滞满 30 秒时才终止子进程、输出 debug 告警并回退 JS。
 - **与并发 PR #19163 协同**：两者共享 `qwen-session-scan.rs`、`verify-session-scan-helper.yml`、`.github/workflows/.size-baseline` 及预编译二进制；`search-sessions` 独立成块放置在 `qwen-session-scan.rs` 内，合并时仅需合并 `main()` 1 行分派并重编一次二进制。
 - **符号链接与 FIFO 安全**：Rust 与 JS 双轨统一使用 `O_NOFOLLOW | O_NONBLOCK` + `isFile()` 拒绝软链、非常规文件与 `EUNVERIFIABLE` 文件身份（fail-closed，不按路径二次打开）。
 
