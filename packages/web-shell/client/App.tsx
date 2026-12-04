@@ -1692,6 +1692,12 @@ export interface WebShellProps {
   chatMaxWidth?: number;
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
+  /**
+   * Channel type IDs offered for new connections on the Channels page.
+   * Omit to show all supported types, or pass [] to show only configured
+   * connections. Existing connections retain their management actions.
+   */
+  channelSetupTypes?: readonly string[];
   /** Persistent chat header options. */
   header?: WebShellChatHeaderOptions;
   /** Right extension panel options. */
@@ -4100,6 +4106,7 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
+  channelSetupTypes,
   activeCustomSidebarItemId,
   onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
@@ -29073,6 +29080,7 @@ export function App({
                       />
                     ) : activePanel === 'channels' ? (
                       <ChannelsManagerPage
+                        channelSetupTypes={channelSetupTypes}
                         onClose={
                           channelSidebarEnabled && navigationRailVisible
                             ? undefined

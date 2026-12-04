@@ -2816,8 +2816,10 @@ describe('App session callbacks', () => {
     });
   });
 
-  it('opens Channel management from the sidebar', async () => {
-    const { container } = renderApp();
+  it('opens Channel management from the sidebar with the host setup types', async () => {
+    const { container } = renderApp({
+      channelSetupTypes: ['dingtalk-webhook'],
+    });
     await flush();
 
     await act(async () => {
@@ -2832,6 +2834,9 @@ describe('App session callbacks', () => {
     expect(
       panel?.querySelector('[data-testid="channels-manager-page"]'),
     ).not.toBeNull();
+    expect(testState.latestChannelsManagerProps).toMatchObject({
+      channelSetupTypes: ['dingtalk-webhook'],
+    });
   });
 
   it("attributes channel QR logins to the live session's tab", async () => {
