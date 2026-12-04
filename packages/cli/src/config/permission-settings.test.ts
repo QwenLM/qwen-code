@@ -61,4 +61,27 @@ describe('permission-settings', () => {
     expect([...(providers.allow ?? [])]).toEqual(['Agent(review)']);
     expect([...(providers.deny ?? [])]).toEqual(['Bash(curl *)']);
   });
+
+  it('readNonPermissionRuleProviders trims padded entries to match parseRule(raw).raw', () => {
+    const providers = readNonPermissionRuleProviders(
+      {
+        tools: {
+          allowed: [' Bash(python:*) ', '   '],
+          exclude: ['\tBash(rm -rf:*)\n'],
+        },
+      },
+      {
+        argvAllowedTools: [' Bash(node:*) '],
+        argvExcludeTools: [' Bash(curl:*) '],
+      },
+    );
+    expect([...(providers.allow ?? [])]).toEqual([
+      'Bash(python:*)',
+      'Bash(node:*)',
+    ]);
+    expect([...(providers.deny ?? [])]).toEqual([
+      'Bash(rm -rf:*)',
+      'Bash(curl:*)',
+    ]);
+  });
 });

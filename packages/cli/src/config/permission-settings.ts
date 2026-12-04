@@ -182,20 +182,21 @@ export function readNonPermissionRuleProviders(
           }
         ).tools
       : undefined;
-  const toStrings = (value: unknown): string[] =>
+  const toNormalizedRules = (value: unknown): string[] =>
     Array.isArray(value)
-      ? value.filter(
-          (item): item is string => typeof item === 'string' && item.length > 0,
-        )
+      ? value
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
       : [];
   return {
     allow: new Set([
-      ...toStrings(tools?.allowed),
-      ...toStrings(options?.argvAllowedTools),
+      ...toNormalizedRules(tools?.allowed),
+      ...toNormalizedRules(options?.argvAllowedTools),
     ]),
     deny: new Set([
-      ...toStrings(tools?.exclude),
-      ...toStrings(options?.argvExcludeTools),
+      ...toNormalizedRules(tools?.exclude),
+      ...toNormalizedRules(options?.argvExcludeTools),
     ]),
   };
 }

@@ -8347,6 +8347,9 @@ class QwenAgent implements Agent {
     strict = false,
     mergedSettings: unknown = this.settings.merged,
   ): void {
+    const canonicalSettingsCwd = this.canonicalWorkspacePath(settingsCwd);
+    const foreignMergedByWorkspace = new Map<string, unknown>();
+
     for (const ruleType of PERMISSION_RULE_TYPES) {
       const oldRules = new Set(before[ruleType]);
       const newRules = new Set(after[ruleType]);
@@ -8357,30 +8360,63 @@ class QwenAgent implements Agent {
 
       for (const session of this.sessions.values()) {
         const sessionConfig = session.getConfig();
-        if (settingScope === SettingScope.Workspace) {
+        const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
+        const canonicalSessionWorkspace =
+          this.canonicalWorkspacePath(sessionWorkspace);
+        if (
+          settingScope === SettingScope.Workspace &&
+          canonicalSessionWorkspace !== canonicalSettingsCwd
+        ) {
           // Workspace writes apply only to sessions bound to `settingsCwd`.
-          const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
-          if (
-            this.canonicalWorkspacePath(sessionWorkspace) !==
-            this.canonicalWorkspacePath(settingsCwd)
-          ) {
-            continue;
-          }
+          continue;
         }
         const pm = sessionConfig.getPermissionManager?.();
         if (!pm) continue;
-        const retained = readNonPermissionRuleProviders(mergedSettings, {
-          bareOrSafeMode: Boolean(
-            sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
-          ),
-          argvAllowedTools: this.argv.allowedTools,
-          argvExcludeTools: this.argv.excludeTools,
-        })[ruleType];
         // Isolate per-session failures so a broken manager does not abort sync.
         try {
-          for (const rule of removed) {
-            if (retained?.has(rule)) continue;
-            pm.removePersistentRule(rule, ruleType);
+          if (removed.length > 0) {
+            let sessionMergedSettings = mergedSettings;
+            if (canonicalSessionWorkspace !== canonicalSettingsCwd) {
+              if (!foreignMergedByWorkspace.has(canonicalSessionWorkspace)) {
+                foreignMergedByWorkspace.set(
+                  canonicalSessionWorkspace,
+                  this.loadRequestSettings(sessionWorkspace).merged,
+                );
+              }
+              sessionMergedSettings = foreignMergedByWorkspace.get(
+                canonicalSessionWorkspace,
+              );
+            }
+            const bareOrSafeMode = Boolean(
+              sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
+            );
+            const nonPermissionRetained = readNonPermissionRuleProviders(
+              sessionMergedSettings,
+              {
+                bareOrSafeMode,
+                argvAllowedTools: this.argv.allowedTools,
+                argvExcludeTools: this.argv.excludeTools,
+              },
+            )[ruleType];
+            const foreignPermissionRetained =
+              !bareOrSafeMode &&
+              canonicalSessionWorkspace !== canonicalSettingsCwd
+                ? new Set(
+                    readPermissionRuleSet(sessionMergedSettings)
+                      [ruleType].map((r) => r.trim())
+                      .filter((r) => r.length > 0),
+                  )
+                : undefined;
+            for (const rule of removed) {
+              const normalized = rule.trim();
+              if (
+                nonPermissionRetained?.has(normalized) ||
+                foreignPermissionRetained?.has(normalized)
+              ) {
+                continue;
+              }
+              pm.removePersistentRule(rule, ruleType);
+            }
           }
           for (const rule of added) {
             pm.addPersistentRule(rule, ruleType);
