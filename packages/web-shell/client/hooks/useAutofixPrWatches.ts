@@ -99,14 +99,12 @@ export function useAutofixPrWatches(
       if (!activeRef.current || isDocumentHidden() || inFlightRef.current) {
         return;
       }
+      const elapsed = Math.max(0, Date.now() - lastCompletedAtRef.current);
       const wait =
         delayMs !== undefined
           ? Math.max(0, delayMs)
           : lastCompletedAtRef.current > 0
-            ? Math.max(
-                0,
-                pollMsRef.current - (Date.now() - lastCompletedAtRef.current),
-              )
+            ? Math.max(0, pollMsRef.current - elapsed)
             : pollMsRef.current;
       if (wait === 0) {
         void reloadRef.current();

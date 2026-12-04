@@ -58,6 +58,9 @@ export const MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES = 100;
 const autofixPrWatchesBatchRequestSchema = z
   .object({
     workspaces: z
+      // Shares `MAX_SELECTOR_CHARS` with the sibling `/sessions/catalog` and
+      // `/sessions/live-state` batch routes so workspace selectors accept the
+      // same path/ID length across all batch endpoints.
       .array(z.string().min(1).max(MAX_SELECTOR_CHARS))
       .min(1)
       .max(MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES),
@@ -704,6 +707,19 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
             return;
           }
 
+          const stillLive: BatchActiveTarget[] = [];
+          for (const member of live) {
+            if (!member.isCurrent()) {
+              results[member.index] = unavailable(
+                member.workspace,
+                member.entry,
+              );
+            } else {
+              stillLive.push(member);
+            }
+          }
+          if (stillLive.length === 0) return;
+
           const realWorktrees = (
             await Promise.all(
               worktrees.map((wt) => realpath(wt).catch(() => undefined)),
@@ -712,7 +728,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
           const verified: BatchActiveTarget[] = [];
           const unverified: BatchActiveTarget[] = [];
-          for (const member of live) {
+          for (const member of stillLive) {
             if (
               member.realCwd &&
               realWorktrees.some((wt) =>

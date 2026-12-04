@@ -219,4 +219,59 @@ describe('autofix-pr watch workspace actions', () => {
       error: 'Missing workspace in autofix-pr watches batch response',
     });
   });
+
+  it('fails closed when a batch member claims available without a matching clone entry', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        clones: {},
+        workspaces: [
+          {
+            workspace: 'ws-broken',
+            workspaceId: 'ws-broken',
+            cwd: '/repo/broken',
+            available: true,
+            cloneKey: '/repo/missing',
+          },
+        ],
+      }),
+    });
+
+    const result = await makeActions().listAutofixPrWatchesBatch!([
+      'ws-broken',
+    ]);
+    expect(result.get('ws-broken')).toEqual({
+      ok: false,
+      error: 'Malformed autofix-pr watches batch response',
+    });
+
+    // Array `clones` and out-of-chunk workspace entries are rejected/ignored.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        clones: [{ available: true, root: '/repo/a', watches: [] }],
+        workspaces: [
+          {
+            workspace: 'ws-arr',
+            available: true,
+            cloneKey: '0',
+          },
+          {
+            workspace: 'ws-unexpected',
+            available: false,
+          },
+        ],
+      }),
+    });
+    const result2 = await makeActions().listAutofixPrWatchesBatch!(['ws-arr']);
+    expect(result2.get('ws-arr')).toEqual({
+      ok: false,
+      error: 'Malformed autofix-pr watches batch response',
+    });
+    expect(result2.has('ws-unexpected')).toBe(false);
+  });
 });

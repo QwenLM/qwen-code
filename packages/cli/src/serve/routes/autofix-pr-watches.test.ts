@@ -8,12 +8,14 @@ import express from 'express';
 import request from 'supertest';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -846,13 +848,20 @@ describe('autofix-pr watch routes', () => {
         'invalid_autofix_pr_watches_batch_request',
       );
 
+      expect(MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES).toBe(100);
+      const exactLimit = await request(app)
+        .post('/autofix-pr/watches')
+        .send({
+          workspaces: Array.from({ length: 100 }, () => 'primary'),
+        });
+      expect(exactLimit.status).toBe(200);
+      expect(exactLimit.body.workspaces).toHaveLength(100);
+      expect(Object.keys(exactLimit.body.clones)).toHaveLength(1);
+
       const badOverLimit = await request(app)
         .post('/autofix-pr/watches')
         .send({
-          workspaces: Array.from(
-            { length: MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES + 1 },
-            (_, i) => `ws-${i}`,
-          ),
+          workspaces: Array.from({ length: 101 }, (_, i) => `ws-${i}`),
         });
       expect(badOverLimit.status).toBe(400);
 
@@ -908,4 +917,242 @@ describe('autofix-pr watch routes', () => {
       rmSync(linked, { recursive: true, force: true });
     }
   });
+
+  it('rejects symlinked or oversized .git pointers in resolveGitCommonDirAsync and falls back safely for bare repos', async () => {
+    const linked = join(dirname(root), 'linked-hardening');
+    const symDotGitDir = mkdtempSync(join(tmpdir(), 'autofix-sym-dotgit-'));
+    const symCommonDir = mkdtempSync(join(tmpdir(), 'autofix-sym-commondir-'));
+    const fakeAdmin = join(symCommonDir, 'admin');
+    const oversizedDir = mkdtempSync(join(tmpdir(), 'autofix-oversized-'));
+    const bareRepo = mkdtempSync(join(tmpdir(), 'autofix-bare-'));
+    mkdirSync(fakeAdmin, { recursive: true });
+    git(root, 'worktree', 'add', '--detach', linked);
+    git(bareRepo, 'init', '--bare');
+
+    try {
+      // Symlinked .git file → refused (commonDir undefined).
+      symlinkSync(join(linked, '.git'), join(symDotGitDir, '.git'));
+      const symDotGitRes = await resolveGitCommonDirAsync(symDotGitDir);
+      expect(symDotGitRes?.commonDir).toBeUndefined();
+
+      // Regular .git pointer targeting an admin dir whose commondir is a
+      // symlink → refused by O_NOFOLLOW (commonDir undefined).
+      symlinkSync(join(root, '.git'), join(fakeAdmin, 'commondir'));
+      writeFileSync(join(symCommonDir, '.git'), `gitdir: ${fakeAdmin}\n`);
+      const symCommonRes = await resolveGitCommonDirAsync(symCommonDir);
+      expect(symCommonRes?.commonDir).toBeUndefined();
+
+      // Oversized (>4 KiB) .git pointer → refused (commonDir undefined).
+      writeFileSync(
+        join(oversizedDir, '.git'),
+        `gitdir: ${join(root, '.git')}${' '.repeat(4200)}\n`,
+      );
+      const oversizedRes = await resolveGitCommonDirAsync(oversizedDir);
+      expect(oversizedRes?.commonDir).toBeUndefined();
+
+      // Bare repo has no `.git` entry → commonDir undefined, falls back cleanly
+      // in POST /autofix-pr/watches without throwing.
+      const bareRes = await resolveGitCommonDirAsync(bareRepo);
+      expect(bareRes?.commonDir).toBeUndefined();
+
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('bare', bareRepo, true),
+          runtime('oversized', oversizedDir, true),
+        ]),
+      });
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary', 'bare', 'oversized'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces[0]).toMatchObject({
+        workspace: 'primary',
+        available: true,
+        cloneKey: realpathSync(root),
+      });
+      expect(res.body.workspaces[1].workspace).toBe('bare');
+      expect(res.body.workspaces[1].error).toBeUndefined();
+      expect(res.body.workspaces[2]).toMatchObject({
+        workspace: 'oversized',
+        available: false,
+      });
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(symDotGitDir, { recursive: true, force: true });
+      rmSync(symCommonDir, { recursive: true, force: true });
+      rmSync(oversizedDir, { recursive: true, force: true });
+      rmSync(bareRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /autofix-pr/watches skips git and scan work when members close before or after cloneWorktreesOf, and distinguishes 503 vs 500 on scan error', async () => {
+    // 1. Pre-cloneWorktreesOf closure: 5 independent repos fill the 4 workers;
+    // the 1st repo's parse closes the 5th repo's guard before its worker starts,
+    // so git is only invoked 4 times (not 5).
+    const extraRepos = Array.from({ length: 4 }, (_, i) => {
+      const dir = mkdtempSync(join(tmpdir(), `autofix-preclose-${i}-`));
+      git(dir, 'init', '-b', 'main');
+      git(dir, 'config', 'user.email', 'test@example.com');
+      git(dir, 'config', 'user.name', 'Test');
+      git(dir, 'commit', '--allow-empty', '-m', 'init');
+      return dir;
+    });
+    const linked = join(dirname(root), 'linked-catch-path');
+    git(root, 'worktree', 'add', '--detach', linked);
+
+    try {
+      const queuedGuard = createWorkspaceGenerationGuard();
+      const origParse = autofixPrState.parseWorktreePaths;
+      const parseSpy = vi
+        .spyOn(autofixPrState, 'parseWorktreePaths')
+        .mockImplementation((raw) => {
+          queuedGuard.close();
+          return origParse(raw);
+        });
+      try {
+        const app = express();
+        app.use(express.json());
+        registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+          workspaceRegistry: createWorkspaceRegistry([
+            runtime('primary', root, true),
+            runtime('r1', extraRepos[0]!, true),
+            runtime('r2', extraRepos[1]!, true),
+            runtime('r3', extraRepos[2]!, true),
+            {
+              ...runtime('r4-queued', extraRepos[3]!, true),
+              generationGuard: queuedGuard,
+            },
+          ]),
+        });
+        const res = await request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary', 'r1', 'r2', 'r3', 'r4-queued'] });
+        expect(res.status).toBe(200);
+        expect(parseSpy).toHaveBeenCalledTimes(4);
+        expect(res.body.workspaces[4]).toMatchObject({
+          workspace: 'r4-queued',
+          error: { code: 'workspace_runtime_unavailable', status: 503 },
+        });
+      } finally {
+        parseSpy.mockRestore();
+      }
+
+      // 2. Post-cloneWorktreesOf closure: guard closes while git runs → skips
+      // vouchedScanRootsAsync completely (0 scan calls).
+      const postGitGuard = createWorkspaceGenerationGuard();
+      const vouchSpy2 = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+      const parseSpy2 = vi
+        .spyOn(autofixPrState, 'parseWorktreePaths')
+        .mockImplementationOnce((raw) => {
+          postGitGuard.close();
+          return origParse(raw);
+        });
+      try {
+        const app = express();
+        app.use(express.json());
+        registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+          workspaceRegistry: createWorkspaceRegistry([
+            {
+              ...runtime('primary', root, true),
+              generationGuard: postGitGuard,
+            },
+          ]),
+        });
+        const res = await request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary'] });
+        expect(res.status).toBe(200);
+        expect(vouchSpy2).not.toHaveBeenCalled();
+        expect(res.body.clones).toEqual({});
+        expect(res.body.workspaces[0]).toMatchObject({
+          workspace: 'primary',
+          error: { code: 'workspace_runtime_unavailable', status: 503 },
+        });
+      } finally {
+        parseSpy2.mockRestore();
+        vouchSpy2.mockRestore();
+      }
+
+      // 3. Shared scan rejection: closed sibling gets 503 while still-open
+      // sibling gets 500 autofix_pr_watches_failed.
+      const openGuard = createWorkspaceGenerationGuard();
+      const closedOnErrGuard = createWorkspaceGenerationGuard();
+      const vouchSpy3 = vi
+        .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+        .mockImplementationOnce(async () => {
+          closedOnErrGuard.close();
+          throw new Error('synthetic scan failure');
+        });
+      try {
+        const app = express();
+        app.use(express.json());
+        registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+          workspaceRegistry: createWorkspaceRegistry([
+            { ...runtime('primary', root, true), generationGuard: openGuard },
+            {
+              ...runtime('closing', linked, true),
+              generationGuard: closedOnErrGuard,
+            },
+          ]),
+        });
+        const res = await request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary', 'closing'] });
+        expect(res.status).toBe(200);
+        expect(res.body.workspaces[0]).toMatchObject({
+          workspace: 'primary',
+          error: { code: 'autofix_pr_watches_failed', status: 500 },
+        });
+        expect(res.body.workspaces[1]).toMatchObject({
+          workspace: 'closing',
+          error: { code: 'workspace_runtime_unavailable', status: 503 },
+        });
+      } finally {
+        vouchSpy3.mockRestore();
+      }
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      for (const dir of extraRepos)
+        rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'skips the fallback git worktree retry when git reports not a git repository',
+    async () => {
+      const shimDir = mkdtempSync(join(tmpdir(), 'autofix-git-shim-'));
+      const plainDir = mkdtempSync(join(tmpdir(), 'autofix-plain-count-'));
+      const logFile = join(shimDir, 'calls.log');
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const shimGit = join(shimDir, 'git');
+      writeFileSync(
+        shimGit,
+        `#!/bin/sh\necho "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+      );
+      chmodSync(shimGit, 0o755);
+      const origPath = process.env['PATH'] ?? '';
+      process.env['PATH'] = `${shimDir}:${origPath}`;
+      try {
+        const view = await listAutofixPrWatches(plainDir);
+        expect(view).toEqual({ v: 1, available: false, watches: [] });
+        const calls = readFileSync(logFile, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toContain('-z');
+      } finally {
+        process.env['PATH'] = origPath;
+        rmSync(shimDir, { recursive: true, force: true });
+        rmSync(plainDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

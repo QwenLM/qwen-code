@@ -236,6 +236,8 @@ describe('useAutofixPrWatches', () => {
   });
 
   it('polls every 60s when activeView is false and tightens to 15s when activeView becomes true', async () => {
+    expect(AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS).toBe(60_000);
+    expect(AUTOFIX_PR_WATCHES_RELOAD_MS).toBe(15_000);
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
       watches: [],
@@ -248,9 +250,9 @@ describe('useAutofixPrWatches', () => {
     });
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(1);
 
-    // Does not fire at 15s or 59.9s in background mode.
+    // Does not fire at 15s or 59.999s in background mode (literal ms pins).
     await act(async () => {
-      vi.advanceTimersByTime(AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS - 1);
+      vi.advanceTimersByTime(59_999);
     });
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(1);
 
@@ -271,7 +273,7 @@ describe('useAutofixPrWatches', () => {
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      vi.advanceTimersByTime(AUTOFIX_PR_WATCHES_RELOAD_MS - 5_000 - 1);
+      vi.advanceTimersByTime(9_999);
     });
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
 
@@ -282,8 +284,55 @@ describe('useAutofixPrWatches', () => {
 
     // Subsequent ticks continue at 15s while activeView stays true.
     await act(async () => {
-      vi.advanceTimersByTime(AUTOFIX_PR_WATCHES_RELOAD_MS);
+      vi.advanceTimersByTime(15_000);
     });
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(4);
+  });
+
+  it('recovers after a transient batch failure and does not stall on backward clock jumps', async () => {
+    const recoveredList: DaemonAutofixPrWatchList = {
+      available: true,
+      root: '/repo/main',
+      watches: [],
+    };
+    actions.listAutofixPrWatchesBatch
+      .mockRejectedValueOnce(new Error('transient 503'))
+      .mockResolvedValueOnce(
+        new Map<string, DaemonAutofixPrWatchBatchEntry>([
+          ['ws-primary', { ok: true, list: recoveredList }],
+          ['ws-linked', { ok: true, list: recoveredList }],
+        ]),
+      );
+
+    await mount({
+      enabled: true,
+      workspaceIds: [undefined, 'ws-linked'],
+      activeView: true,
+      batchAvailable: true,
+      primaryWorkspaceId: 'ws-primary',
+    });
+    expect(latest?.error).toBe('transient 503');
+    expect(latest?.loaded).toBe(true);
+
+    // Next 15s tick recovers cleanly.
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(2);
+    expect(latest?.error).toBeNull();
+    expect(latest?.lists.get('')).toBe(recoveredList);
+
+    // Simulate system clock jumping backward by 1 hour while hidden; returning
+    // visible must schedule at most 15s (not 1h + 15s).
+    const nowBefore = Date.now();
+    await act(async () => {
+      setDocumentHidden(true);
+      vi.setSystemTime(nowBefore - 3_600_000);
+      setDocumentHidden(false);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(3);
   });
 });

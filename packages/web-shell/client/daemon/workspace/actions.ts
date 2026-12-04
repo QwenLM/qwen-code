@@ -1093,7 +1093,10 @@ export function createDaemonWorkspaceActions({
             await readDaemonError(res, 'POST /autofix-pr/watches'),
           );
         }
-        const payload = (await res.json()) as {
+        const rawPayload = await res.json();
+        const payload = (
+          rawPayload && typeof rawPayload === 'object' ? rawPayload : {}
+        ) as {
           clones?: Record<string, unknown>;
           workspaces?: Array<{
             workspace?: unknown;
@@ -1102,8 +1105,13 @@ export function createDaemonWorkspaceActions({
             error?: { message?: unknown };
           }>;
         };
+        const chunkSet = new Set(chunk);
         const normalizedClones = new Map<string, DaemonAutofixPrWatchList>();
-        if (payload.clones && typeof payload.clones === 'object') {
+        if (
+          payload.clones &&
+          typeof payload.clones === 'object' &&
+          !Array.isArray(payload.clones)
+        ) {
           for (const [cloneKey, rawList] of Object.entries(payload.clones)) {
             normalizedClones.set(
               cloneKey,
@@ -1115,7 +1123,12 @@ export function createDaemonWorkspaceActions({
           ? payload.workspaces
           : [];
         for (const member of members) {
-          if (typeof member?.workspace !== 'string') continue;
+          if (
+            typeof member?.workspace !== 'string' ||
+            !chunkSet.has(member.workspace)
+          ) {
+            continue;
+          }
           if (member.error && typeof member.error === 'object') {
             const msg =
               typeof member.error.message === 'string' &&
@@ -1136,9 +1149,16 @@ export function createDaemonWorkspaceActions({
             });
             continue;
           }
+          if (member.available === false) {
+            out.set(member.workspace, {
+              ok: true,
+              list: { available: false, watches: [] },
+            });
+            continue;
+          }
           out.set(member.workspace, {
-            ok: true,
-            list: { available: false, watches: [] },
+            ok: false,
+            error: 'Malformed autofix-pr watches batch response',
           });
         }
         for (const requestedId of chunk) {
