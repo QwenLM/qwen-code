@@ -1,8 +1,8 @@
 # Hosted Shell Unicode E2E
 
 This guide covers the real-process gate for the fix described in the
-[English design](docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.md)
-and the [Chinese design](docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.zh-CN.md).
+[English design](/docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.md)
+and the [Chinese design](/docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.zh-CN.md).
 It covers one behavior: a Hosted Shell call that carries an unpaired UTF-16
 surrogate is refused before Workspace admission, the refusal is durable, and the
 model can correct the call in the same turn.
@@ -100,18 +100,6 @@ BUILD SUCCESS
 
 The Druid `testWhileIdle is true, validationQuery not set` line is expected and
 does not indicate a failure.
-
-## Recorded result
-
-Measured on macOS arm64 with Node.js 22.23.3, JDK 21.0.13, and Maven 3.9.9, on
-the merge of `main` `ce8a94706b` into the PR branch:
-
-```text
-HOSTED_SHELL_UNICODE_OK: local, 9 refusals per capture, durable reload, Unicode correction, second Session
-HOSTED_SHELL_UNICODE_OK: o2, 9 refusals per capture, durable reload, Unicode correction, second Session
-[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.79 s -- in com.alibaba.qwen.code.managedagent.HostedWorkspaceToolTurnIT
-[INFO] BUILD SUCCESS
-```
 
 ## Test environment
 

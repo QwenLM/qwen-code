@@ -333,7 +333,7 @@ mutations (original admission, permission rewrite preparation, `PreToolUse`
 rewrite, live/cold sequential stop, callback suppression, Unicode flag) each fail
 their witness. Source was restored verbatim before the final regression.
 
-Exact commands, environment, success conditions, results, and troubleshooting are
-in the [local E2E guide](../../../HOSTED_SHELL_UNICODE_E2E.md). The local
-implementation code review has no Critical and two E2E Suggestions, both accepted
-and fixed.
+Exact commands, environment, success conditions, and troubleshooting are in the
+[local E2E guide](../../../.qwen/e2e-tests/2026-10-08-hosted-shell-unicode-admission.md).
+The local implementation code review has no Critical and two E2E Suggestions,
+both accepted and fixed.
