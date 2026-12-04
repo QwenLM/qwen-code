@@ -496,7 +496,7 @@ try {
       return matches;
     });
     assert(current.restorePages.some((page) => page.length > 0));
-    assert.equal(restored.length > 0, Boolean(current.receipt));
+    assert.equal(restored.length, current.receipt ? 1 : 0);
     for (const transaction of restored) {
       assert.equal(
         transaction.journalRevision,

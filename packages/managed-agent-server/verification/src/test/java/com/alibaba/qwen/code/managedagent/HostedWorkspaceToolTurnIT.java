@@ -828,7 +828,7 @@ class HostedWorkspaceToolTurnIT {
                 + " AND (r.resource_id IS NULL OR t.transaction_id IS NULL)",
                 Integer.class, tenant, sessionId)).as(fault + " dangling resource references").isZero();
         assertThat(report.path("restorePages").isArray()).isTrue();
-        boolean restored = false;
+        int restored = 0;
         for (JsonNode page : report.path("restorePages")) {
             int matches = 0;
             for (JsonNode transaction : page) {
@@ -840,9 +840,9 @@ class HostedWorkspaceToolTurnIT {
                 }
             }
             assertThat(matches).as(fault + " duplicate target in one restore page").isLessThanOrEqualTo(1);
-            restored |= matches > 0;
+            restored += matches;
         }
-        assertThat(restored).as(fault + " committed target present on restore").isEqualTo(applied);
+        assertThat(restored).as(fault + " committed target restored exactly once").isEqualTo(applied ? 1 : 0);
 
         ObjectMapper mapper = new ObjectMapper();
         List<Map<String, Object>> journal = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? ORDER BY journal_revision", tenant, sessionId);
