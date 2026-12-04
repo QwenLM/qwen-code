@@ -9,6 +9,7 @@ import type { ManagedExtensionPin } from '@qwen-code/qwen-code-core/managed-runt
 import { isValidManagedPermissionRule } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
+  MANAGED_SKILL_MAX_ACTIVATIONS,
   managedSkillActivationKey,
   parseManagedSkillActivationRecord,
   type ManagedSessionSkillGrantAuthorization,
@@ -522,16 +523,38 @@ export function createHostedSkillGrantRuntime(options: {
         grantedRules: decision.grantedRules,
         refusedGrants: decision.refusedGrants,
       });
+      const activePinKeys = options.activePins
+        ? new Set(
+            options.activePins.map((pin) =>
+              JSON.stringify([
+                pin.extensionId,
+                pin.packageRevision,
+                pin.packageDigest,
+              ]),
+            ),
+          )
+        : undefined;
+      const retained = state.activations.filter(
+        (item) =>
+          managedSkillActivationKey(
+            item.extensionId,
+            item.packageRevision,
+            item.packageDigest,
+            item.skillName,
+          ) !== key &&
+          (!activePinKeys ||
+            activePinKeys.has(
+              JSON.stringify([
+                item.extensionId,
+                item.packageRevision,
+                item.packageDigest,
+              ]),
+            )),
+      );
       const nextActivations = [
-        ...state.activations.filter(
-          (item) =>
-            managedSkillActivationKey(
-              item.extensionId,
-              item.packageRevision,
-              item.packageDigest,
-              item.skillName,
-            ) !== key,
-        ),
+        ...(retained.length >= MANAGED_SKILL_MAX_ACTIVATIONS
+          ? retained.slice(retained.length - MANAGED_SKILL_MAX_ACTIVATIONS + 1)
+          : retained),
         entry,
       ];
       const nextContent: ManagedSkillActivationContent = Object.freeze({

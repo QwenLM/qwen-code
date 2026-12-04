@@ -1583,7 +1583,7 @@ class ManagedSessionStoreHttpClient {
       if (
         error instanceof ManagedSessionStoreHttpError &&
         error.status === 404 &&
-        error.remoteCode !== 'session_not_found'
+        error.remoteCode === 'not_found'
       ) {
         return undefined;
       }

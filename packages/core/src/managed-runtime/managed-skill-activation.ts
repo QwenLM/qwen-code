@@ -94,7 +94,7 @@ const REASONS = new Set<string>(MANAGED_SKILL_GRANT_REFUSAL_REASONS);
 const MCP_TRUST_REASONS = new Set<string>(MANAGED_MCP_TRUST_REFUSAL_REASONS);
 const EXTENSION_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
-const MAX_ACTIVATIONS = 256;
+export const MANAGED_SKILL_MAX_ACTIVATIONS = 256;
 export const MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
 export const MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
 const MAX_RULES = 32;
@@ -279,7 +279,7 @@ export function parseManagedSkillActivationContent(
     content['kind'] !== 'hosted-skill-activations' ||
     content['formatVersion'] !== 1 ||
     !Array.isArray(content['activations']) ||
-    content['activations'].length > MAX_ACTIVATIONS
+    content['activations'].length > MANAGED_SKILL_MAX_ACTIVATIONS
   )
     invalid('skill activation content');
   const activations = content['activations'].map(parseActivationEntry);
