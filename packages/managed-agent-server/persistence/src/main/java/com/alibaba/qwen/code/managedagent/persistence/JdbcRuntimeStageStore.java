@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore;
-import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -165,13 +164,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     ownerBytes, candidate.claim().leaseUntil().toEpochMilli(),
                     candidate.claim().pullerGeneration(), bindingId, runtimeGeneration,
                     candidate.currentGen(), ownerBytes, nowMs);
-            if (updated == 1
-                    || (candidate.claim().pullerGeneration() == candidate.currentGen()
-                            && confirmMatchingPullerLease(bindingId, runtimeGeneration, ownerBytes,
-                                    candidate.currentGen(), leaseUntilMs))) {
-                return candidate.claim();
-            }
-            return null;
+            return updated == 1 ? candidate.claim() : null;
         });
     }
 
@@ -180,31 +173,18 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         return transactions.execute(status -> {
             long nowMs = databaseNowMillis();
             long leaseUntilMs = nowMs + Math.max(1_000L, leaseDuration.toMillis());
-            byte[] ownerBytes = bytes(claim.ownerId());
             int updated = jdbc.update(
                     "UPDATE ma_runtime_binding SET observation_lease_until = ?"
                             + " WHERE binding_id = ? AND runtime_generation = ? AND binding_state = 'READY'"
                             + " AND observation_owner = ? AND observation_generation = ?",
                     leaseUntilMs, claim.bindingId(), claim.runtimeGeneration(),
-                    ownerBytes, claim.pullerGeneration());
-            if (updated == 0 && !confirmMatchingPullerLease(claim.bindingId(), claim.runtimeGeneration(),
-                    ownerBytes, claim.pullerGeneration(), leaseUntilMs)) {
+                    bytes(claim.ownerId()), claim.pullerGeneration());
+            if (updated == 0) {
                 return null;
             }
             return new PullerClaim(claim.bindingId(), claim.runtimeGeneration(),
                     claim.ownerId(), claim.pullerGeneration(), Instant.ofEpochMilli(leaseUntilMs));
         });
-    }
-
-    private boolean confirmMatchingPullerLease(String bindingId, long runtimeGeneration,
-            byte[] ownerBytes, long pullerGeneration, long leaseUntilMs) {
-        return !jdbc.queryForList(
-                "SELECT 1 FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ?"
-                        + " AND binding_state = 'READY' AND observation_owner = ?"
-                        + " AND observation_generation = ? AND observation_lease_until = ?"
-                        + JdbcLockClauses.share(jdbc),
-                Integer.class, bindingId, runtimeGeneration,
-                ownerBytes, pullerGeneration, leaseUntilMs).isEmpty();
     }
 
     @Override

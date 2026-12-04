@@ -94,7 +94,8 @@ class StorageRowLockOrderMySqlIT {
         // fence, and admission goes on only after the locker is waiting.
         var admissionJdbc = new PausingJdbc(database.source(), " FROM ma_storage ",
                 () -> transactions.executeWithoutResult(status ->
-                        JdbcWorkspaceExecutionStore.storageKey(jdbc, TENANT, STORAGE, LockMode.UPDATE)));
+                        assertThat(JdbcWorkspaceExecutionStore.storageKey(jdbc, TENANT, STORAGE, LockMode.UPDATE))
+                                .isEqualTo(PHYSICAL)));
         Future<?> admission = threads.submit(() -> transactions.executeWithoutResult(status -> admit(admissionJdbc, shared)));
 
         admission.get(30, TimeUnit.SECONDS);
