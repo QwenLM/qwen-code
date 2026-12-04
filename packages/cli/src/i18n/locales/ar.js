@@ -280,6 +280,10 @@ export default {
   // ============================================================================
   // Tool display names (chat-stream badge labels)
   // ============================================================================
+  'toolDisplayName.SessionNotes': 'ملاحظات الجلسة',
+  'toolDisplayName.SessionHistory': 'سجل الجلسة',
+  'toolDisplayName.GetContextRemaining': 'المساحة المتبقية في السياق',
+  'toolDisplayName.NewContext': 'سياق جديد',
   'toolDisplayName.Exec': 'تنفيذ',
   'toolDisplayName.Edit': 'تعديل',
   'toolDisplayName.WriteFile': 'كتابة ملف',
@@ -1726,6 +1730,13 @@ export default {
   'Already compressing, wait for previous request to complete':
     'الضغط قيد التنفيذ بالفعل، انتظر اكتمال الطلب السابق',
   'Failed to compress chat history.': 'فشل ضغط سجل المحادثة.',
+  'Chat Compression Strategy': 'استراتيجية ضغط المحادثة',
+  Summary: 'ملخص',
+  'Notes and History': 'الملاحظات والسجل',
+  'Choose summary compression or local notes with history recovery. Restart Qwen Code to apply.':
+    'اختر الضغط بالتلخيص أو الملاحظات المحلية مع استرجاع السجل. أعد تشغيل Qwen Code لتطبيق التغيير.',
+  'Started a new context from local notes: {{originalTokens}} to {{newTokens}} tokens.':
+    'بدأ سياق جديد من الملاحظات المحلية: انخفض عدد الرموز من {{originalTokens}} إلى {{newTokens}}.',
   'Failed to compress chat history: {{error}}':
     'فشل ضغط سجل المحادثة: {{error}}',
   'Compressing chat history': 'جارٍ ضغط سجل المحادثة',

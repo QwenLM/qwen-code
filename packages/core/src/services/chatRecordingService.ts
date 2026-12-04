@@ -27,6 +27,14 @@ import {
   getAgentLaunchPromptId,
   getCurrentAgentId,
 } from '../agents/runtime/agent-context.js';
+import {
+  applySessionNotesRecord,
+  SESSION_CONTEXT_TOOL_NAMES,
+  isSubstantiveSessionRecord,
+  type SessionNotesPayload,
+  type SessionNotesRevision,
+  type SessionNotesState,
+} from './session-notes-state.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -484,6 +492,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
   type: 'user' | 'assistant' | 'tool_result' | 'system';
   /** Optional subtype for distinguishing non-standard records */
   subtype?:
+    | 'session_notes'
     | 'chat_compression'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
@@ -620,6 +629,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    * mutating the original UI list.
    */
   systemPayload?:
+    | SessionNotesPayload
     | ChatCompressionRecordPayload
     | SlashCommandRecordPayload
     | UiTelemetryRecordPayload
@@ -1278,6 +1288,7 @@ export interface BranchCheckpointCursor {
 }
 
 export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
+  sessionNotes?: SessionNotesState;
   lastCompletedUuid: string;
   turnParentUuids: Array<string | null>;
   turnPromptIds?: Array<string | undefined>;
@@ -1317,6 +1328,10 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
  * For session management (list, load, remove), use SessionService.
  */
 export class ChatRecordingService {
+  private sessionNotesState: SessionNotesState = {};
+  private baseSessionNotesState: SessionNotesState = {};
+  private notesStateDirty = false;
+  private unobservedNotesInputs: Array<{ uuid: string; parts: Part[] }> = [];
   /** UUID of the active logical tail, including records queued for writing. */
   private lastRecordUuid: string | null = null;
   /** Bumped whenever the active branch is replaced (rewind, reset). */
@@ -1572,7 +1587,7 @@ export class ChatRecordingService {
    * Returns the session ID.
    * @returns The session ID.
    */
-  private getSessionId(): string {
+  getSessionId(): string {
     return (
       this.binding?.sessionId ??
       this.pinnedSessionId ??
@@ -2563,6 +2578,9 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
     this.activeBranchRecords = [];
+    this.sessionNotesState = {};
+    this.baseSessionNotesState = {};
+    this.unobservedNotesInputs = [];
     this.activeBranchBaseUuid = null;
     this.advanceBranch();
     this.pendingBranchToolCalls = [];
@@ -2659,6 +2677,10 @@ export class ChatRecordingService {
   }
 
   private restoreProjectedState(state: ChatRecordingRestoreState): void {
+    this.notesStateDirty = false;
+    this.sessionNotesState = structuredClone(state.sessionNotes ?? {});
+    this.baseSessionNotesState = structuredClone(this.sessionNotesState);
+    this.unobservedNotesInputs = [];
     // A projection only exists for a transcript that is already on disk, so
     // the first prompt (if any) predates this recorder. No record stream is
     // carried here, so the seed cannot recover it.
@@ -2815,8 +2837,24 @@ export class ChatRecordingService {
     return this.integrityFailure ?? this.writeFailure;
   }
 
+  private validateReplayedNotes(records: readonly ChatRecord[]): void {
+    const notes = this.sessionNotesState.notes;
+    if (!notes) return;
+    const base = this.baseSessionNotesState;
+    const anchors = new Set([
+      ...records.map((record) => record.uuid),
+      base.sourceLeafUuid,
+      base.windowId,
+      base.notes?.sourceLeafUuid,
+      base.notes?.windowId,
+    ]);
+    if (!anchors.has(notes.sourceLeafUuid) || !anchors.has(notes.windowId))
+      this.sessionNotesState.notes = undefined;
+  }
+
   private updateActiveBranch(record: ChatRecord): void {
-    const currentTail = this.activeBranchRecords.at(-1)?.uuid ?? null;
+    const currentTail =
+      this.activeBranchRecords.at(-1)?.uuid ?? this.activeBranchBaseUuid;
     if (record.parentUuid !== currentTail) {
       const parentIndex =
         record.parentUuid === null
@@ -2829,14 +2867,45 @@ export class ChatRecordingService {
           ? []
           : this.activeBranchRecords.slice(0, parentIndex + 1);
       if (parentIndex < 0) {
+        if (record.parentUuid !== this.activeBranchBaseUuid) {
+          this.baseSessionNotesState = {};
+          this.notesStateDirty = record.parentUuid !== null;
+        }
         this.activeBranchBaseUuid = record.parentUuid ?? null;
       }
       this.pendingBranchToolCalls = collectPendingBranchToolCalls(
         this.activeBranchRecords,
       );
+      this.sessionNotesState = structuredClone(this.baseSessionNotesState);
+      this.unobservedNotesInputs = [];
+      for (const active of this.activeBranchRecords) {
+        applySessionNotesRecord(this.sessionNotesState, active);
+      }
+      this.validateReplayedNotes(this.activeBranchRecords);
     }
     this.activeBranchRecords.push(record);
     updatePendingBranchToolCalls(this.pendingBranchToolCalls, record);
+    applySessionNotesRecord(this.sessionNotesState, record);
+    if (
+      this.config.getChatCompression?.()?.strategy === 'notes' &&
+      record.type !== 'assistant' &&
+      isSubstantiveSessionRecord(record)
+    ) {
+      const declarations =
+        this.config.getToolRegistry?.()?.getFunctionDeclarations() ?? [];
+      if (
+        SESSION_CONTEXT_TOOL_NAMES.every((name) =>
+          declarations.some((tool) => tool.name === name),
+        )
+      ) {
+        this.unobservedNotesInputs.push({
+          uuid: record.uuid,
+          parts: record.message?.parts ?? [],
+        });
+      } else {
+        this.unobservedNotesInputs = [];
+      }
+    }
   }
 
   /**
@@ -3321,6 +3390,202 @@ export class ChatRecordingService {
     if (this.writeFailure) throw this.writeFailure;
   }
 
+  assertNotesWriterReady(): void {
+    if (this.writeFailure) throw this.writeFailure;
+    if (!this.acceptingWrites || this.state !== 'active') {
+      throw new SessionWriterUnavailableError();
+    }
+    if (this.topologyFence) {
+      throw new Error('Session topology is changing; retry after it settles.');
+    }
+  }
+
+  getSessionNotesState(): SessionNotesState {
+    return structuredClone(this.sessionNotesState);
+  }
+
+  async refreshSessionNotesState(): Promise<void> {
+    if (!this.notesStateDirty) return;
+    await this.flush();
+    const baseUuid = this.activeBranchBaseUuid;
+    const leaf = this.lastRecordUuid;
+    const { SessionTranscriptReader } = await import(
+      './session-transcript-reader.js'
+    );
+    const reader = new SessionTranscriptReader(
+      this.config.getProjectRoot(),
+      undefined,
+      this.config.storage.getRuntimeBaseDir(),
+    );
+    const state = baseUuid
+      ? await reader.readNotesState(this.getSessionId(), baseUuid)
+      : {};
+    if (leaf !== this.lastRecordUuid)
+      throw new Error(
+        'Session changed while restoring notes after rewind. Retry the operation.',
+      );
+    this.baseSessionNotesState = structuredClone(state);
+    for (const record of this.activeBranchRecords)
+      applySessionNotesRecord(state, record);
+    this.sessionNotesState = state;
+    this.validateReplayedNotes(this.activeBranchRecords);
+    this.notesStateDirty = false;
+  }
+
+  releaseNotesInputs(content: Content): void {
+    this.unobservedNotesInputs = this.remainingNotesInputs(content);
+  }
+
+  observeNotesInput(content: Content): SessionNotesState | undefined {
+    this.releaseNotesInputs(content);
+    return this.unobservedNotesInputs.length === 0
+      ? this.getSessionNotesState()
+      : undefined;
+  }
+
+  private remainingNotesInputs(content?: Content) {
+    let available = [...(content?.parts ?? [])];
+    return this.unobservedNotesInputs.filter((input) => {
+      const remaining = [...available];
+      for (const part of input.parts) {
+        const index = remaining.findIndex((candidate) =>
+          part.functionResponse?.id
+            ? candidate.functionResponse?.id === part.functionResponse.id
+            : isDeepStrictEqual(candidate, part),
+        );
+        if (index < 0) return true;
+        remaining.splice(index, 1);
+      }
+      available = remaining;
+      return false;
+    });
+  }
+
+  getNotesHandoffState(pendingInput?: Content): SessionNotesState {
+    this.assertNotesWriterReady();
+    if (
+      this.notesStateDirty ||
+      !this.sessionNotesState.windowId ||
+      this.remainingNotesInputs(pendingInput).length > 0
+    ) {
+      throw new Error(
+        'Process pending session input before switching context.',
+      );
+    }
+    const state = this.getSessionNotesState();
+    if (
+      this.unobservedNotesInputs.some(
+        (input) => input.uuid === state.latestUser?.uuid,
+      )
+    ) {
+      state.latestUser = undefined;
+    }
+    return state;
+  }
+
+  bindNotesInput(recordUuid: string, content: Content): void {
+    const pending = this.unobservedNotesInputs.find(
+      (input) => input.uuid === recordUuid,
+    );
+    if (pending) pending.parts = content.parts ?? [];
+  }
+
+  releaseNotesInput(recordUuid: string): void {
+    this.unobservedNotesInputs = this.unobservedNotesInputs.filter(
+      (input) => input.uuid !== recordUuid,
+    );
+  }
+
+  assertNotesObservationCurrent(observed: SessionNotesState): void {
+    this.assertNotesWriterReady();
+    if (
+      !observed.windowId ||
+      !observed.sourceLeafUuid ||
+      this.notesStateDirty ||
+      observed.windowId !== this.sessionNotesState.windowId ||
+      observed.sourceLeafUuid !== this.sessionNotesState.sourceLeafUuid ||
+      this.unobservedNotesInputs.length > 0
+    ) {
+      throw new Error(
+        'The model observation is stale. Read the latest input before writing notes or switching context.',
+      );
+    }
+  }
+
+  async recordSessionNotes(
+    payload: SessionNotesPayload,
+    signal?: AbortSignal,
+  ): Promise<SessionNotesRevision> {
+    this.assertNotesObservationCurrent(payload);
+    signal?.throwIfAborted();
+    const record: ChatRecord = {
+      ...this.createBaseRecord('system'),
+      subtype: 'session_notes',
+      systemPayload: payload,
+    };
+    await this.appendRecordStrict(record);
+    return { ...payload, revision: record.uuid };
+  }
+
+  async recordChatCompressionStrict(
+    payload: ChatCompressionRecordPayload,
+    notes?: SessionNotesRevision,
+    signal?: AbortSignal,
+    expected?: SessionNotesState,
+  ): Promise<string> {
+    this.assertNotesWriterReady();
+    if (
+      expected &&
+      (expected.windowId !== this.sessionNotesState.windowId ||
+        expected.sourceLeafUuid !== this.sessionNotesState.sourceLeafUuid)
+    ) {
+      throw new Error(
+        'New session input arrived before compression committed. Retry with the updated history.',
+      );
+    }
+    if (notes) {
+      const pending = payload.compressedHistory.at(-1);
+      const state = this.getNotesHandoffState(
+        pending?.role === 'user' ? pending : undefined,
+      );
+      if (state.notes?.revision !== notes.revision) {
+        throw new Error(
+          'The notes revision changed. Read the current notes and retry.',
+        );
+      }
+    }
+    signal?.throwIfAborted();
+    const compressedHistory = withoutCompactionTranscriptHint(
+      payload.compressedHistory,
+    ).map((content) => ({
+      ...content,
+      ...(content.parts ? { parts: [...content.parts] } : {}),
+    }));
+    const promptIds = compressedHistory.map(
+      (content) => getApiHistoryPromptId(content) ?? null,
+    );
+    const directoryContextIndices = compressedHistory.flatMap(
+      (content, index) =>
+        isApiHistoryDirectoryContext(content) ? [index] : [],
+    );
+    const checkpoint: ChatCompressionRecordPayload = {
+      ...payload,
+      compressedHistory,
+      contextPrefixLength: getStartupContextLength(compressedHistory, {
+        includeCompressed: true,
+      }),
+      ...(directoryContextIndices.length ? { directoryContextIndices } : {}),
+      ...(promptIds.some(Boolean) ? { promptIds } : {}),
+    };
+    const record: ChatRecord = {
+      ...this.createBaseRecord('system'),
+      subtype: 'chat_compression',
+      systemPayload: checkpoint,
+    };
+    await this.appendRecordStrict(record);
+    return record.uuid;
+  }
+
   supportsMessageGroupDeletion(): boolean {
     return (
       this.state === 'active' &&
@@ -3475,6 +3740,16 @@ export class ChatRecordingService {
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
+        const notes = this.sessionNotesState.notes;
+        if (notes) {
+          const activeIds = new Set(active.map((record) => record.uuid));
+          if (
+            !activeIds.has(notes.sourceLeafUuid) ||
+            !activeIds.has(notes.windowId)
+          ) {
+            this.sessionNotesState.notes = undefined;
+          }
+        }
         this.clearPrefixUuidBloom();
         const sidecarPath = this.promptTimeSidecarPath();
         if (sidecarPath) removeSessionPromptTimeSidecar(sidecarPath);
@@ -3845,7 +4120,7 @@ export class ChatRecordingService {
     promptPayload?: UserPromptRecordPayload,
     promptId?: string,
     daemonPromptId?: string,
-  ): void {
+  ): string | undefined {
     try {
       const record: ChatRecord = {
         ...this.createBaseRecord('user'),
@@ -3872,8 +4147,10 @@ export class ChatRecordingService {
       this.turnPromptIds.push(turnId);
       this.turnDaemonPromptIds.push(record.daemonPromptId);
       this.appendRecord(record, { projectPromptTitle: true });
+      return record.uuid;
     } catch (error) {
       debugLogger.error('Error saving user message:', error);
+      return undefined;
     }
   }
 
@@ -5160,6 +5437,14 @@ export class ChatRecordingService {
    * `lastRecordUuid` to the last record in the chain.
    */
   rebuildTurnBoundaries(messages: ChatRecord[]): void {
+    this.notesStateDirty = false;
+    this.sessionNotesState = {};
+    this.baseSessionNotesState = {};
+    this.unobservedNotesInputs = [];
+    for (const record of messages) {
+      applySessionNotesRecord(this.sessionNotesState, record);
+    }
+    this.validateReplayedNotes(messages);
     this.resetExternalRecordIndex();
     this.clearPrefixUuidBloom();
     const turns = collectSessionTurnState(messages, this.getSessionId());

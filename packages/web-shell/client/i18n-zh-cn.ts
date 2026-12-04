@@ -781,6 +781,10 @@ export const ZH: Messages = {
   'toolName.update_goal': '更新目标',
   'toolName.propose_goal': '提议目标',
   'toolName.save_memory': '保存记忆',
+  'toolName.session_notes': '会话笔记',
+  'toolName.session_history': '会话历史',
+  'toolName.get_context_remaining': '上下文余量',
+  'toolName.new_context': '新建上下文',
   'toolName.manage_memory': '管理记忆',
   'toolName.search_memory': '搜索记忆',
   'toolName.agent': '智能体',
@@ -1498,8 +1502,12 @@ export const ZH: Messages = {
   'askUser.ignore': '忽略',
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
-  'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+  // The prompt launches a side task in App; exported transcripts cannot launch it.
+  'askUser.detailsPrompt':
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : (v) =>
+          `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
@@ -4065,6 +4073,8 @@ export const ZH: Messages = {
     '压缩已完成，但用量刷新失败。请点击刷新重试。',
   'contextUsage.compressUnavailable':
     '会话连接正常、空闲且有上下文压缩权限时可用。',
+  'contextCompression.notesResult': (v) =>
+    `已从本地笔记开始新上下文 ${v?.from ?? ''} → ${v?.to ?? ''}`,
   'contextCompression.result': (v) =>
     `上下文已压缩 ${v?.from ?? ''} → ${v?.to ?? ''}`,
   'contextCompression.instructionsTruncated': (v) =>
