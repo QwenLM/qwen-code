@@ -398,7 +398,7 @@ jobs:
           # legacy 4.0 API, and Tauri needs libwebkit2gtk-4.1.so.0.
           - name: 'Linux x64 (rpm, RHEL 10)'
             os: 'ubuntu-22.04'
-            container: 'quay.io/centos/centos:stream10'
+            container: 'quay.io/centos/centos@sha256:7984c46eba5facbbd673314486f5a82218481b2a906b68c067c0be36fa9bb466'
             artifact_suffix: 'linux-x64-rpm-rhel10'
             glibc_floor: '2.39'
             rpm: 'true'
