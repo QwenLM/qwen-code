@@ -286,10 +286,10 @@ export interface PromptToolSurface {
  * `gateToolGuidance`). A line that named an uncallable tool would send the
  * model after something it cannot call, which is the defect this gating exists
  * to fix. Any other deferred tool is reachable but not declared, so its line
- * drops; its selection rule travels in the first description line the
- * deferred-tool reminder shows instead (#12702). Lines absent from this table
- * are policy that holds regardless of the tool surface (tool fallback, parallel
- * calls, respecting denials) and are never dropped.
+ * drops. A tool that needs its selection rule before search opts in to showing
+ * its first description line in the deferred-tool reminder (#12702). Lines
+ * absent from this table are policy that holds regardless of the tool surface
+ * (tool fallback, parallel calls, respecting denials) and are never dropped.
  */
 const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
   prefix: string;

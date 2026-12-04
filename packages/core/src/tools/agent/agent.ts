@@ -902,6 +902,7 @@ function trackPendingToolTimeouts(
  */
 export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   static readonly Name: string = ToolNames.AGENT;
+  override readonly alwaysListsWhenToUse = true;
 
   override get maxOutputChars(): number {
     return AGENT_TOOL_MAX_OUTPUT_CHARS;
