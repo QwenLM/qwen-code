@@ -4259,6 +4259,24 @@ describe('ShellTool', () => {
           ['large-script-source'],
         );
         expect(String(result.llmContent).length).toBeLessThan(1000);
+        const receipt = String(result.llmContent);
+        expect(result.projectCodeModeShell?.(receipt)).toMatchObject({
+          output: 'diagnostic output',
+          exit_code: exitCode,
+        });
+        expect(
+          result.projectCodeModeShell?.(receipt + '\n\nHook advice'),
+        ).toMatchObject({
+          output: 'diagnostic output',
+          notices: expect.arrayContaining(['Hook advice']),
+        });
+        expect(
+          result.projectCodeModeShell?.('A shorter summary'),
+        ).toMatchObject({
+          output: '',
+          notices: ['A shorter summary'],
+          truncated: true,
+        });
         if (exitCode !== 0) {
           expectText(
             result.error?.message,
@@ -4268,6 +4286,27 @@ describe('ShellTool', () => {
         }
       },
     );
+
+    it('keeps runner capture guidance separate from identical process output in Code Mode', async () => {
+      const notice = '[Output exceeded the maximum captured size]';
+      const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+        build('printf result').execute(mockAbortSignal),
+      );
+      resolveShellExecution({
+        output: `${notice}\n\n${notice}`,
+        capturePreview: { output: notice, notice },
+        outputCaptureLimitExceeded: true,
+        exitCode: 0,
+      });
+      const result = await promise;
+      expect(
+        result.projectCodeModeShell?.(String(result.llmContent)),
+      ).toMatchObject({
+        output: notice,
+        notices: expect.arrayContaining([notice]),
+        truncated: true,
+      });
+    });
 
     it.each(['failed output', ''])(
       'reports a foreground non-zero exit with output %j as a tool error',
@@ -4739,6 +4778,25 @@ describe('ShellTool', () => {
       expect(result.llmContent).not.toContain('HOOK_MIDDLE_SENTINEL');
     });
 
+    it('retains command diagnostics when the nested shell cannot save its full output', async () => {
+      const receipt = 'Truncated output: FATAL (session disk budget exhausted)';
+      await spyTruncation({ content: receipt });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        runFg('large-output-cmd', {
+          output: 'x'.repeat(100_000) + 'FATAL',
+          exitCode: 7,
+        }),
+      );
+      const value = result.projectCodeModeShell?.(String(result.llmContent));
+      expect(value?.output).toMatch(/^x+FATAL$/);
+      expect(value?.output.length).toBeLessThanOrEqual(4_000);
+      expect(value).toMatchObject({
+        exit_code: 7,
+        truncated: true,
+        notices: expect.arrayContaining([receipt]),
+      });
+    });
+
     it('retains shell truncation without an artifact and records the persistence decision', async () => {
       const originalOutput = 'A'.repeat(30_001);
       const shortenedContent =
@@ -5098,8 +5156,16 @@ describe('ShellTool', () => {
         // liveness heuristic became "empty file = dead process", wrong for
         // block-buffering children (Python/ML jobs) whose file stays at 0
         // bytes, which led to duplicate relaunches of running processes.
-        const result = await runBg('python train.py');
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          runBg('python train.py'),
+        );
         const text = String(result.llmContent);
+        const task = registeredEntry();
+        expect(result.projectCodeModeShell?.(text)).toMatchObject({
+          task_id: task.shellId,
+          output_file: task.outputPath,
+          status_file: task.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(text).toContain('status file: ');
         expect(text).toMatch(/status file: .*shell-bg_[0-9a-f]+\.status/);
         expectText(text, [
@@ -5652,8 +5718,8 @@ describe('ShellTool', () => {
       });
 
       it('registers a bg_xxx entry on `result.promoted: true` and returns promote-flavored ToolResult', async () => {
-        const promise = build('tail -f /tmp/never.log').execute(
-          mockAbortSignal,
+        const promise = runWithToolCallSource({ kind: 'code_mode' }, () =>
+          build('tail -f /tmp/never.log').execute(mockAbortSignal),
         );
         // Service signals promote: snapshot ready, child still alive.
         resolveShellExecution({
@@ -5669,6 +5735,13 @@ describe('ShellTool', () => {
         // Entry registered with the spawn pid + promote AbortController.
         expect(registry.register).toHaveBeenCalledTimes(1);
         const entry = registeredEntry();
+        expect(
+          result.projectCodeModeShell?.(String(result.llmContent)),
+        ).toMatchObject({
+          task_id: entry.shellId,
+          output_file: entry.outputPath,
+          status_file: entry.outputPath.replace(/\.output$/, '.status'),
+        });
         expect(entry.command).toBe('tail -f /tmp/never.log');
         expect(entry.cwd).toBe('/test/dir');
         expect(entry.status).toBe('running');
@@ -5870,7 +5943,10 @@ describe('ShellTool', () => {
         // abort just after the child ended; the race guard refuses, giving
         // `aborted: true, promoted: false`. Unless the promote signal is left
         // out of the timeout discriminator, that reads "Command timed out".
-        const { promise, setPromoteAc } = executeWithPromote(build('sleep 1'));
+        const { promise, setPromoteAc } = runWithToolCallSource(
+          { kind: 'code_mode' },
+          () => executeWithPromote(build('sleep 1')),
+        );
         await Promise.resolve();
         const promoteAc = setPromoteAc.mock.calls[0]?.[0] as
           | AbortController
@@ -5893,6 +5969,12 @@ describe('ShellTool', () => {
           ['Command finished before the background-promote', 'oops too late'],
           ['timed out'],
         );
+        expect(
+          result.projectCodeModeShell?.(String(result.llmContent)),
+        ).toMatchObject({
+          output: 'oops too late\n',
+          notices: [expect.stringContaining('background')],
+        });
         expect(result.returnDisplay).toMatchObject({ outcome: 'completed' });
         // Neither a timeout nor a refused promote is a returned interruption.
         expect(result.interruptedBeforeCompletion).toBeUndefined();

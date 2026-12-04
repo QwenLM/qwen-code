@@ -2437,6 +2437,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.exitSelection': 'إنهاء التحديد',
   'sidebar.selectedSessions': (v) =>
     `تم تحديد ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستان', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}`,
+  'sidebar.selectAll': 'تحديد الكل',
+  'sidebar.deselectAll': 'إلغاء تحديد الكل',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `إلغاء تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `حذف ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}؟`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
   'sidebar.groupFilter': 'مجموعة الجلسات',
