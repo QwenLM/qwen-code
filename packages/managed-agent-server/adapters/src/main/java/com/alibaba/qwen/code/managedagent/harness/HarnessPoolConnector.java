@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -876,6 +877,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         return linkedPreparation().prepare(metadata, source);
+    }
+
+    @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return linkedPreparation().prepare(metadata, source, deadline);
     }
 
     @Override
