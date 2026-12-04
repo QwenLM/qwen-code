@@ -1,0 +1,129 @@
+# Managed Agent Lock Reduction (Batches 1–3)
+
+[English](2026-12-03-managed-agent-lock-reduction.md) | [简体中文](2026-12-03-managed-agent-lock-reduction.zh-CN.md)
+
+## Status and scope
+
+- **Status**: Implemented — Batches 1–3 and follow-up hardening landed in `#19102` (`d775674d632`), `#19103` (`b630844e150`), `#19104` (`0e76d723e1f`), and `#19140` (`380535ad424`), tracked in [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075) (closed).
+- **Date**: 2026-12-03.
+- **Scope**: `packages/managed-agent-server` (`contracts`, `persistence`, `control-plane`, `runtime-broker`, `runtime-local`, `runtime-ssh`, `adapters`, `server`, `verification`), covering MySQL/H2 SQL row/gap/tenant-guard locks and Java synchronization/lock objects.
+- **Related work**: [lock inventory](2026-11-12-managed-agent-lock-inventory.md), [lock scope](2026-11-04-managed-lock-scope.md), [remaining lock optimization](2026-11-05-managed-remaining-lock-optimization.md), [binding control tenant guards](2026-11-06-managed-binding-control-tenant-guards.md), [publication tenant guards](2026-11-04-managed-publication-tenant-guards.md), `#19063` (listenerless pull-mode Hosted Harness), and `#19074` (`READ_COMMITTED` Session writes and deadlock victim retry).
+
+## Reconciled audit against `main`
+
+Before turning #19075 into PRs, every candidate from the initial codebase scan was re-checked against `main` (`c7d73149246`), including the Triage review feedback on #19075:
+
+1. **Already resolved on `main` (dropped from scope)**:
+   - `JdbcRuntimeStageStore.stageBatch` already locks `ma_session` → `ma_session_head` via `lockSessionAndHead` (no AB-BA inversion).
+   - `ToolPublicationAdmissionStore.commitReceipt` already follows `placement` → (guarded) `tenant` → `root` → `publication` (`publication-tenant-guards` C2).
+   - Pull-mode Hosted Harness (`#19063`) removed push `assign`, `quiesce`, and `takeover` from `JdbcHarnessPlacementStore` and removed discovery/HTTP pollers from `HarnessPoolConnector`.
+   - Concurrent Session write `READ_COMMITTED` + deadlock retry (`#19074`) is already landed for journal commits, turn claims, and publications.
+2. **Confirmed actionable across three batches**:
+   - Java carrier-thread pinning under JDK 21 virtual threads (`synchronized` across I/O/waits in `HarnessPoolConnector`, `SshConnectionManager`, `SessionWorktreeService`, `ManagedLoopSkill`, `MacOsHostIdentity`, `TerminalRelayHandler`), unbounded `Map<Path, ReentrantLock>` growth (`LocalRuntimeStore.LOCKS`), no-op `context.lock()` calls in `RuntimeBrokerService` / `RuntimeExecutionReconciler` / `SharedDispatchWait`, and `@Transactional` + `synchronized` double-locking (`JdbcManagedUserMessageStore.retireClosed`).
+   - Blocking OSS I/O held inside active SQL transactions and row locks (`JdbcSessionResourceObjects` + `ManagedSessionStoreController`, `ManagedSideQueryStore`).
+   - Missing composite indexes causing full-tenant `FOR UPDATE` scans (`ma_session(tenant_id, parent_session_id, parent_child_run_id)`, `ma_session(tenant_id, workspace_id, session_id)`, `ma_runtime_binding(tenant_id, workspace_id, binding_state, binding_id)`) plus full-table scan lookups on `ma_tool_result_publication` and `ma_operation` that ignored leading `scope_ref` index columns.
+   - Redundant duplicate locks within the same transaction, unnecessary `output_publication` tenant guard in non-CSI paths (`ToolPublicationRetentionStore.put`, collectors), empty-table `FOR UPDATE` gap scans on retirement/GC, overly strict `FOR UPDATE` on read-only fence/parent checks, implicit `isActualTransactionActive()` locking helpers, eager `ma_event_stream` locking in `AgentStoreRows.requireSessionForUpdate`, and two-step `SELECT FOR UPDATE` + `UPDATE`/`INSERT` transitions.
+
+## Goals and non-goals
+
+### Goals
+
+- Eliminate JDK 21 virtual-thread carrier pinning on hot connector, SSH, worktree, relay, and wake-proof paths.
+- Keep object storage and external network I/O outside database transactions and row locks.
+- Add covering indexes first before narrowing or downgrading wide `FOR UPDATE` scans (`(tenant_id, workspace_id)` on `ma_session` / `ma_runtime_binding`, `(tenant_id, parent_session_id, parent_child_run_id)` on `ma_session`).
+- Downgrade read-only SQL fence/parent locks from exclusive `FOR UPDATE` to shared `FOR SHARE` on MySQL (falling back to `FOR UPDATE` on H2) without causing S→X lock-upgrade deadlocks.
+- Convert eligible single-row transitions, heartbeats, probes, and idempotent inserts to optimistic CAS `UPDATE`, `SKIP LOCKED`, or probe-first `DuplicateKeyException` handling while preserving `REPEATABLE READ` `ReadView` correctness.
+- Deliver the work in three independently reviewable, revertable PRs that preserve existing lock-order gate contracts.
+
+### Non-goals
+
+- Removing core architectural invariants: `runtime_placement` on `findOrCreate`, `compareAndSet`, `lockBindingControl(root=false)`, `JdbcRuntimeRetention.visit`; `lockDrainRoot` (`UPDATE`); or CSI `output_publication` / retention-root serialization.
+- Changing failure codes, HTTP status contracts, or wire protocols.
+
+## Three-batch design
+
+### Batch 1 — Java lock cleanup, read-path fixes, and zero-contract SQL deduplication
+
+**Code-only surface across `persistence`, `control-plane`, `runtime-broker`, `runtime-local`, `runtime-ssh`, `adapters`**:
+
+1. **AB-BA SQL order and read-only path fixes**:
+   - `JdbcChildWorkspaceStore.requestFinish`: lock `ma_operation` before `ma_workspace` to match `transition` / `retry`.
+   - `ToolPublicationAdmissionStore.commitReceipt`: drop nested duplicate `require` / `lockTenant` when already inside the transaction's guard scope.
+   - `WorkspaceCreationStore.directories()`: use read-only `verifiedRoot` lookup instead of taking an exclusive lock.
+2. **Duplicate / dead SQL lock elimination (zero contract changes)**:
+   - `LocalStorageOwners.requireNonOverlapping`: drop cross-tenant `FOR UPDATE` host scan after `WorkspaceStorageKindGuard.lockDomain("local-storage-host/" + hostId)` already serializes host mutations.
+   - Collector `lockTenant` deduplication (`ToolPublicationCollector`, `SessionResourceCollectionCollector`, `ManagedProjectionResourceCollector`) and non-locking/narrowed empty `retry` / `admit` / `findActive` / `authenticateEventIngest` / `listStagedDeliveries` probes.
+   - Collapse duplicate `ma_session` / `ma_tool_execution` / `ma_operation` / `ma_storage` `FOR UPDATE` queries within single transactions (`JdbcHarnessPlacementStore.lockEligible`/`recordDemand`, `JdbcToolExecutionRepository.claimValidatedDispatch`, `JdbcRuntimeStageStore`, `AgentExecutionOperations`, `AgentLifecycleOperations`, `AgentTurnExecution`, `AgentMessageProjection`, `AgentSessionPolicies`, `JdbcRuntimeBindingRepository`, `ExternalWorkspaceRetirementService`, `JournalFencing`).
+   - Run `JdbcManagedUserMessageStore.retireClosed` under `@Transactional(isolation = READ_COMMITTED)` and remove its redundant method-level `synchronized` monitor.
+3. **Java lock & pinning optimizations**:
+   - `HarnessPoolConnector`: replace per-owner `Object` monitor in `channelLocks` with reference-counted `ChannelLock(ReentrantLock)` so channel negotiation never pins virtual-thread carriers and entries are reclaimed.
+   - `SshConnectionManager`: use `ConcurrentHashMap.compute` for lightweight pool lookup/reclaim without holding coarse monitors over SSH dials, plus bounded retry/eviction.
+   - `LocalRuntimeStore`: replace unbounded static `Map<Path, ReentrantLock>` leak with bounded `ConcurrentHashMap.newKeySet()` reservation tracking + `LockSupport` / lock-free coordination.
+   - `JdbcWakeRecoveryStore`: replace coarse `synchronized` on `hasPendingInput` proof cache with `ReentrantLock` acquired only around in-memory `LinkedHashMap` lookups/updates, releasing before DB checkpoint / pack I/O (`canResume`).
+   - `TerminalRelayHandler`, `SessionWorktreeService`, `ManagedLoopSkill`, `MacOsHostIdentity`, `HarnessRequestChannel`, `SessionEventHub`, `RuntimeExecutionDispatcher`: replace `synchronized` across I/O or lock chains with `ReentrantLock`, lock-free `Atomic*`/`ConcurrentHashMap`, or per-session fine-grained locks, and drop no-op `context.lock()` acquisitions in `RuntimeBrokerService`, `RuntimeExecutionReconciler`, `SharedDispatchWait`, and `RuntimeBindingRegistry`.
+
+### Batch 2 — Moving OSS I/O off DB locks, covering indexes, and GC/publication contention
+
+1. **Move OSS/object I/O out of DB transactions**:
+   - `JdbcSessionResourceObjects` + `ManagedSessionStoreController`: remove `@Transactional` from `upload` and `finalize` HTTP controller wrappers (`uploadResource`, `uploadResourceJson`, `finalizeResource`) so `putIfAbsent` and full-stream SHA-256 verification execute outside connection #1; preserve short `ISOLATION_READ_COMMITTED` transactions for metadata `allocate` and `finalizeTx` (`ALLOCATED` → `PUBLISHED` verification, checking existing state before OSS write).
+   - `ManagedSideQueryStore`: split transaction creation/receipt lookup (`transaction(...)`) from external artifact byte loading so OSS streams are opened outside DB locks.
+2. **Add covering indexes in `V1__managed_schema.sql`**:
+   - `ma_session`: add `idx_ma_session_parent_child_run (tenant_id, parent_session_id, parent_child_run_id)` and `idx_ma_session_workspace (tenant_id, workspace_id, session_id)`.
+   - `ma_runtime_binding`: add `idx_ma_runtime_workspace (tenant_id, workspace_id, binding_state, binding_id)`.
+3. **Unique-key point lookups and dropping non-CSI publication tenant guard**:
+   - `JdbcManagedToolResultStore` & `ToolPublicationDataStore`: include leading `scope_ref` (`ToolPublicationDataStore.scope(...)`) on `ma_output_capture` and `ma_tool_result_publication` queries to avoid full-table scans under `FOR UPDATE`.
+   - `ToolPublicationRetentionStore.put` and collectors (`ToolPublicationCollector`, `SessionResourceCollectionCollector`): drop unnecessary `ma_tenant_guard('output_publication')` on non-CSI paths (`READ_COMMITTED` row locks + `scope_ref` point keys already isolate concurrent producers/collectors).
+   - `ManagedSessionRetirementStore` & `SessionResourceCollectionCollector`: remove 17 `FOR UPDATE` gap-locking pre-checks before `DELETE` / empty-range scans.
+
+### Batch 3 — `FOR SHARE` downgrade, explicit `LockMode`, lazy stream locks, and optimistic CAS
+
+1. **Shared H2/MySQL `JdbcLockClauses` helper & safe `FOR SHARE` downgrade**:
+   - Introduce `JdbcLockClauses` (`LockMode.NONE`, `LockMode.SHARE`, `LockMode.UPDATE`) with a lock-free `volatile WeakReference<DataSource>` fast path backed by `WeakHashMap<DataSource, Boolean>`: emits `" FOR SHARE"` on MySQL and falls back to `" FOR UPDATE"` on H2.
+   - Downgrade verified read-only fences/parents (no subsequent `UPDATE`/`DELETE` on the same row in the same transaction):
+     - `ExecutionAdmissionPlacement.lockEntry` (`ma_session` root `SHARE`, `lockDrainRoot` stays `UPDATE`); add `freeForSession` + `lockSessionEntry` so `JdbcRuntimeBindingRepository.admitSession` skips tenant `runtime_placement` when the `ma_session` root exists.
+     - `JdbcRuntimeBindingRepository` (`admitSession`, `admitExecution`, `authorizeDispatch`) and `JdbcRuntimeSessionRepository.findByIdForUpdate` (`SHARE`).
+     - `RuntimeAdmissionFences.requirePhysicalStorageAdmission` (merge two `ma_storage` queries into one `FOR SHARE` + `ma_storage_owner FOR SHARE`, keeping `localStorageOwnerKey` `FOR UPDATE`) and `requireHarnessAdmission`.
+     - `WorkspaceMigrationAdmission` (`requireOpen` merged into single `ma_storage` query + `*ForAdmission` callers using `FOR SHARE` while preserving `requireOpen` where storage mutations follow).
+     - Read-only checks in `JdbcManagedWorkspaceRegistry`, `JdbcManagedAgentDefinitionStore.latestForUpdate`, `JdbcManagedExtensionRecordStore.reconcileNeverStartedVerdict`, `ExternalWorkspaceRetirementService`, `ExternalRuntimeBindingSettlement`, `JdbcExternalWorkspaceOwnership`, and `WorkspaceProfileLifecycleVerifier` (also adding `scope_ref` on `ma_output_capture`, while keeping `ma_operation`, `ma_storage_owner`, `requireSoleMember`, and capture rows followed by `retire()` on `FOR UPDATE` to prevent S→X lock-upgrade deadlocks).
+2. **Explicit `LockMode` on implicit-transaction storage helpers & duplicate lock removal**:
+   - Add `LockMode` overloads to `JdbcSshWorkspaceStore.physicalKey`, `LocalStorageOwners.key`, and `StorageOwnerMembership.membersAllowed` (retaining legacy `UPDATE`-in-tx defaults for pinned `StorageRowLockOrderMySqlIT`).
+   - Merge `JdbcWorkspaceExecutionStore.storageKey` into one `ma_storage` read, pass `LockMode.NONE` when `ma_storage_owner` is already locked (`directoryAdmits`, `canStopDrained`), merge `JdbcSshWorkspaceStore.fail` into one conditional `CASE WHEN result_json IS NOT NULL` `UPDATE`, and fold `is_rewind_pending = FALSE` into `JdbcWorkspaceExecutionStore.release` `UPDATE`.
+   - `RuntimeBindingSessionRelease`: skip redundant outer `lockPlacementDomain` when `external == true`, pass `LockMode.NONE` after locking `ma_storage_owner`, and remove redundant `FOR UPDATE` in `clearStoppedMember`.
+3. **Defer `ma_event_stream` lock in `AgentStoreRows`**:
+   - Split `requireSessionForUpdate` (locks `ma_session` only, plain read on `ma_event_stream`) from `requireSessionWithStreamForUpdate` (locks both). Route stream mutators (`requireSessionTurnForUpdate`, `AgentSessionCommands.beginSessionMutation`, `AgentMessageProjection.advanceReplayFloor` / `materializeNextBatch`) to `requireSessionWithStreamForUpdate`, sparing 30+ non-stream callers from contending on `ma_event_stream`.
+4. **Optimistic CAS `UPDATE`, `SKIP LOCKED`, and probe-first inserts**:
+   - Single conditional `UPDATE` CAS (no prior `SELECT FOR UPDATE`) on `JdbcRuntimeSessionRepository.compareAndSet` (falling back to non-locking `SELECT` on 0 rows only to distinguish reactivation error), `JdbcToolExecutionRepository` (`compareAndSet` when `!authorizing`, `renewDispatch`, `requestCancel`, `settlePrepared`), `JdbcToolExecutionObservations`, `JdbcRuntimeStageStore.claimBindingPuller` / `renewBindingPuller`, and `JdbcHarnessPlacementStore.recordDemand`.
+   - `READ_COMMITTED` + `FOR UPDATE SKIP LOCKED` in `JdbcHarnessRequestStore.sweep` and `JdbcManagedUserMessageStore.startNext`, plus a non-locking `tryReadSnapshot` fast path in `JdbcManagedUserMessageStore.queryMessages`.
+   - Non-locking probes + `DuplicateKeyException` fallback (`FOR SHARE` current read on MySQL / `FOR UPDATE` fallback on H2 for `REPEATABLE READ` safety on read-only verification) in `JournalStoreRows.storedResource`, `JournalResourceReads.readResource`, `JournalWriterLifecycle.releaseOwnership`, `JournalResourceWrites` (`publishAgentResource`, `publishToolResult`, `insertResource`), `WorkspaceEvidenceResources.publish`, and `ManagedReceipts.find` callers (`ExternalStorageRegistrationStore`, `ExternalWorkspaceMaterializationStore`, `AgentLifecycleOperations.unarchiveWorkspaceSession`).
+
+## Preserved contracts and explicitly skipped sites
+
+- **`JdbcRuntimeRetention.visit`**: keeps `runtime_placement` (`HostedCleanupRetentionMySqlIT`) and keeps `FOR UPDATE` on `executions`/`sessions` because `candidate()` starts a `REPEATABLE READ` snapshot before `visit` deletes rows.
+- **`JdbcWakeRecoveryStore.claim`**: keeps blocking `FOR UPDATE` (`WakeRecoveryMySqlIT` pins wait semantics rather than `SKIP LOCKED`).
+- **`JournalWriterLifecycle.hasLiveWriter`**: keeps `FOR UPDATE` (`WorkspaceSessionCloseMySqlIT` requires `close` live-writer checks to wait for an uncommitted `renewWriter` transaction before evaluating lease expiry).
+- **`WorkspaceFileUploadStore.admitOnce`**: keeps `FOR UPDATE` following its preceding plain read so MySQL `REPEATABLE READ` does not evaluate stale snapshots.
+- **`JdbcToolExecutionRepository.authorizeDispatch` & `RuntimeDispatchAdmissionTest`**: `authorizing == true` keeps `FOR UPDATE`, and H2 evaluates `LockMode.SHARE` as `FOR UPDATE`, preserving the 3 `FOR UPDATE` queries with `queryTimeout == 10`.
+- **No S→X lock-upgrade paths**: every `FOR SHARE` target was audited across its full transaction call graph; rows subsequently updated in the same transaction (`requireDrainMembers`, `requireSoleMember`, `localStorageOwnerKey`, `lockDrainRoot`, `WorkspaceProfileLifecycleVerifier` capture/op rows on `DELETE`, `admitSession` `ma_runtime_session`) retain `FOR UPDATE`.
+
+## Risks and rollback plan
+
+- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` behavior**: `H2` has no `FOR SHARE` syntax and runs unit tests in PostgreSQL/H2-compatible mode (`FOR UPDATE` fallback). Real MySQL 8.4 concurrency, `SKIP LOCKED`, and index plans (`EXPLAIN`) run on CI (`mysql-integration`); standard Connector/J `found-rows` semantics apply to single-row CAS `UPDATE` paths such as `claimBindingPuller` and `renewBindingPuller`.
+- **PR independence / revertability**:
+  - PR 1 (`Batch 1 + design doc`) has zero schema or lock-contract changes.
+  - PR 2 (`Batch 2`) isolates schema indexes (`V1__managed_schema.sql`), OSS I/O extraction, and collector/publication narrowing.
+  - PR 3 (`Batch 3`) isolates `FOR SHARE` downgrades, `LockMode`, `ma_event_stream` decoupling, and CAS conversions.
+  - Any single PR can be reverted independently without unwinding the others' design boundaries.
+
+## Validation plan and gate-test matrix
+
+| Batch | Key unit & architecture gates (H2 / Mockito)                                                                                                                                                                                                                                                                                                                                                                                     | MySQL integration gates (CI `mysql-integration`)                                                                                                         |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| All   | `ClassSizeRatchetTest`, `ManagedStoreDecompositionTest`, `ManagedSchemaTest`, Checkstyle, SpotBugs                                                                                                                                                                                                                                                                                                                               | Full `mysql-integration` suite + `ManagedSqlPerformanceMySqlIT`                                                                                          |
+| PR 1  | `HarnessPoolConnectorTest`, `HarnessPlacementStoreTest`, `LocalRuntimeStoreTest`, `SshConnectionManagerTest`, `TerminalRelayHandlerTest`, `SessionEventHubTest`, `ManagedUserMessageStoreTest`, `RuntimeBrokerServiceTest`                                                                                                                                                                                                       | `WakeRecoveryMySqlIT`, `ManagedUserMessageMySqlIT`, `ManagedSessionConcurrencyMySqlIT`                                                                   |
+| PR 2  | `SessionResourceObjectsTest`, `ManagedSideQueryStoreTest`, `ManagedSessionStoreControllerTest`, `ToolPublicationCollectorTest`, `ToolPublicationStoreTest`, `ManagedSessionRetirementStoreTest`                                                                                                                                                                                                                                  | `ManagedSchemaTest`, `ManagedSessionGuardConvoyIT`, `O4MySqlGate`, publication & GC MySQL ITs                                                            |
+| PR 3  | `AgentLockContractTest`, `JournalLockContractTest`, `RuntimeDispatchAdmissionTest`, `ExecutionControlTenantGuardsTest`, `JdbcPhysicalStorageReleaseTest`, `HostedCleanupRetentionTest`, `WorkspaceCreationAdmissionLockTest`, `WorkspaceMigrationAdmissionTest`, `ExternalWorkspaceOwnershipTest`, `ExternalWorkspaceRetirementServiceTest`, `WorkspaceProfileLifecycleTest`, `RuntimeStageStoreTest`, `HarnessRequestStoreTest` | `StorageRowLockOrderMySqlIT`, `AgentLockContractTest`, `HostedCleanupRetentionMySqlIT`, `JdbcRuntimeBrokerMySqlIT`, `ManagedSessionStoreIntegrationTest` |
+
+Acceptance criteria:
+
+- Zero Checkstyle and SpotBugs violations across all 14 Maven modules, and `ClassSizeRatchetTest` + `ManagedStoreDecompositionTest` + `ManagedSchemaTest` pass.
+- All pure-Java unit suites in the matrix pass locally; `mysql-integration` and JS-dependent integration tests (`ManagedSessionStoreIntegrationTest.acceptsClientBuiltCensusAfterTheDefinitionIsCommitted`) pass on GitHub Actions CI before merge.

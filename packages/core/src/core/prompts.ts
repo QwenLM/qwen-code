@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { ToolNames } from '../tools/tool-names.js';
 import process from 'node:process';
-import { isGitRepository } from '../utils/gitUtils.js';
 import { QWEN_DIR } from '../config/storage.js';
 import type { GenerateContentConfig } from '@google/genai';
 import { InputFormat } from '../output/types.js';
@@ -21,6 +20,9 @@ import {
 import type { OutputStyleDefinition } from './output-styles.js';
 
 const debugLogger = createDebugLogger('PROMPTS');
+
+export const QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE =
+  '\n- **Plain Language:** Use plain, literal language in replies and progress updates. State the actual behavior, cause, or result in ordinary technical terms. Replace figurative phrasing, personification, and invented labels with direct descriptions. Use metaphors and analogies only when the user asks for them or the requested genre calls for them.';
 
 export type SystemPromptInteractionMode = 'interactive' | 'headless' | 'acp';
 
@@ -443,8 +445,8 @@ When requested to perform tasks like fixing bugs, adding features, refactoring, 
  * Builds the "Using Your Tools" section.
  *
  * In CodeModeOnly the model can only call `exec`, so the Direct-mode text would
- * name a tool surface it does not have. The mechanics of `exec` itself live in
- * its tool description; this section carries only policy.
+ * name a tool surface it does not have. Detailed execution mechanics live in
+ * the `exec` tool description.
  */
 function getToolGuidanceSection(
   codeModeOnly: boolean,
@@ -461,7 +463,7 @@ function getToolGuidanceSection(
     return `
 ## Using Your Tools
 - **Calling Convention:** Ordinary tools exist only inside '${ToolNames.EXEC}', as \`tools.<jsName>(args)\`. Every other tool declared to you — ${directControls} — is called directly and is not reachable through \`tools\`.
-- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
+- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', filter \`ALL_TOOLS\` inside '${ToolNames.EXEC}' and emit the matching signature with \`text()\`. Inspect its \`parametersJsonSchema\` for further details, then call the returned JavaScript name in a later program.
 - **Prefer Dedicated Tools:** Do NOT use \`tools.${ToolNames.SHELL}\` to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
   - To read files use \`tools.${ToolNames.READ_FILE}\` instead of cat, head, tail, or sed
   - To edit files use \`tools.${ToolNames.EDIT}\` instead of sed or awk
@@ -516,7 +518,7 @@ function buildDefaultBasePrompt(
   outputStyle: OutputStyleDefinition | null | undefined,
   todoWriteEnabled = false,
   codeModeOnly = false,
-  surface?: PromptToolSurface,
+  surface?: CoreSystemPromptOptions,
   identityOverride: string | null = null,
 ): string {
   // A style with `keepCodingInstructions: false` drops exactly the
@@ -551,6 +553,10 @@ When you create a todo list:
     todoWriteEnabled,
     surface,
   );
+  const plainLanguageGuidance =
+    surface?.mainSession && model?.toLowerCase() === 'qwen4-max'
+      ? QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE
+      : '';
   return `
 ${coreIdentity}
 
@@ -587,7 +593,7 @@ Before your first tool call, briefly state what you're about to do. While workin
 Final responses should be concise by default, but their shape and depth must match the request. For code reviews, explanations, investigations, or substantial changes, include code references, verification results, risks, and next steps so the user can understand and act on the result.
 
 ## Tone and Style (CLI Interaction)
-- **Style:** Be professional and direct; omit chitchat. A simple result may be one sentence; complex findings may require several paragraphs or sections.
+- **Style:** Be professional and direct; omit chitchat. A simple result may be one sentence; complex findings may require several paragraphs or sections.${plainLanguageGuidance}
 - **Formatting:** Use GitHub-flavored Markdown. Responses will be rendered in monospace.
 - **Tools vs. Text:** Use tools for actions, text output *only* for communication. Do not add explanatory comments within tool calls or code blocks unless specifically part of the required code/command itself.
 - **Handling Inability:** If unable/unwilling to fulfill a request, state so briefly (1-2 sentences) without excessive justification. Offer alternatives if appropriate.
@@ -653,31 +659,6 @@ You are running outside of a sandbox container, directly on the user's system. F
 
 ${getActionsSection()}
 
-${(function () {
-  if (isGitRepository(process.cwd())) {
-    return `
-# Git Repository
-- The current working (project) directory is being managed by a git repository.
-- When asked to commit changes or prepare a commit, always start by gathering information using shell commands:
-  - \`git status\` to distinguish the requested changes from pre-existing work.
-  - \`git diff HEAD\` to review all changes (including unstaged changes) to tracked files in work tree since last commit.
-    - \`git diff --staged\` to review only staged changes when a partial commit makes sense or was requested by the user.
-  - \`git log -n 3\` to review recent commit messages and match their style (verbosity, formatting, signature line, etc.)
-- Stage only paths that belong to the requested change. Do not use broad staging commands such as \`git add -A\` when unrelated changes are present.
-- Combine shell commands whenever possible to save time/steps, e.g. \`git status && git diff HEAD && git log -n 3\`.
-- Always propose a draft commit message — clear, concise, and focused more on "why" than "what" — rather than asking the user to write it.
-- Keep the user informed and request clarification or confirmation where the active interaction mode allows it; otherwise report any blocker.
-- After each commit, confirm that it was successful by running \`git status\`.
-- If a commit fails, never attempt to work around the issues without being asked to do so.
-- Never push changes to a remote repository without being asked explicitly by the user.
-
-## Git as Source of Truth
-- For history, recent changes, or who-changed-what, \`git log\` / \`git blame\` are authoritative — run the command rather than relying on memory or cached snapshots, which are frozen in time. For debugging solutions or fix recipes, the fix is in the code and the commit message has the context.
-`;
-  }
-  return '';
-})()}
-
 ${codeModeOnly ? codeModeToolCallExamples : filterToolCallExamples(getToolCallExamples(model || ''), surface)}
 
 # Final Reminder
@@ -724,6 +705,11 @@ export interface CoreSystemPromptSource {
   systemPrompt?: string;
   identity: string | null;
 }
+
+type CoreSystemPromptOptions = PromptToolSurface & {
+  source?: CoreSystemPromptSource;
+  mainSession?: boolean;
+};
 
 export function loadCoreSystemPromptSource(): CoreSystemPromptSource {
   const systemMdEnabled = isSystemMdActive();
@@ -773,7 +759,7 @@ export function getCoreSystemPrompt(
   // Trailing options object rather than an eighth positional parameter: this
   // function is re-exported from the package root and its arity is asserted by
   // callers' tests (#12032).
-  options?: PromptToolSurface & { source?: CoreSystemPromptSource },
+  options?: CoreSystemPromptOptions,
 ): string {
   const source = options?.source;
   const effectiveOutputStyle = resolveEffectiveOutputStyle(
@@ -1068,16 +1054,18 @@ model: [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.SHELL}
 user: Refactor the auth logic in src/auth.py to use the requests library instead of urllib.
 model: I'll inspect the source, tests, and dependencies. Independent reads go in one program.
 [tool_call: ${ToolNames.EXEC} with source:
-const results = await Promise.allSettled([
-  tools.${ToolNames.GLOB}({ pattern: 'tests/test_auth.py' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/requirements.txt' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/src/auth.py' }),
-]);
-for (const [index, result] of results.entries()) {
-  if (result.status === 'fulfilled') {
-    text({ index, output: result.value.output });
-  } else {
-    text({ index, error: String(result.reason) });
+{
+  const results = await Promise.allSettled([
+    tools.${ToolNames.GLOB}({ pattern: 'tests/test_auth.py' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/requirements.txt' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/src/auth.py' }),
+  ]);
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      text({ index, output: result.value.output });
+    } else {
+      text({ index, error: String(result.reason) });
+    }
   }
 }
 ]
@@ -1088,8 +1076,10 @@ for (const [index, result] of results.entries()) {
 [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.EDIT}({ file_path: '/path/to/src/auth.py', old_string: '(exact old code)', new_string: '(new code)' });]
 Running the project's checks...
 [tool_call: ${ToolNames.EXEC} with source:
-const checks = await tools.${ToolNames.SHELL}({ command: 'ruff check src/auth.py && pytest' });
-text(checks.output);
+{
+  const checks = await tools.${ToolNames.SHELL}({ command: 'ruff check src/auth.py && pytest' });
+  text(checks.output);
+}
 ]
 (After verification passes)
 Refactored the auth logic; the linter and tests passed.
@@ -1100,16 +1090,18 @@ user: Write tests for someFile.ts
 model:
 I'll read the source and an existing test, and check whether the target test file exists.
 [tool_call: ${ToolNames.EXEC} with source:
-const results = await Promise.allSettled([
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.ts' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/existingTest.test.ts' }),
-  tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.test.ts' }),
-]);
-for (const [index, result] of results.entries()) {
-  if (result.status === 'fulfilled') {
-    text({ index, output: result.value.output });
-  } else {
-    text({ index, error: String(result.reason) });
+{
+  const results = await Promise.allSettled([
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.ts' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/existingTest.test.ts' }),
+    tools.${ToolNames.READ_FILE}({ file_path: '/path/to/someFile.test.ts' }),
+  ]);
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      text({ index, output: result.value.output });
+    } else {
+      text({ index, error: String(result.reason) });
+    }
   }
 }
 ]
@@ -1117,8 +1109,10 @@ for (const [index, result] of results.entries()) {
 [tool_call: ${ToolNames.EXEC} with source: await tools.${ToolNames.WRITE_FILE}({ file_path: '/path/to/someFile.test.ts', content: '(test code content)' });]
 (After confirming the project's test command)
 [tool_call: ${ToolNames.EXEC} with source:
-const result = await tools.${ToolNames.SHELL}({ command: 'npm run test' });
-text(result.output);
+{
+  const result = await tools.${ToolNames.SHELL}({ command: 'npm run test' });
+  text(result.output);
+}
 ]
 (After verification passes)
 Added the tests; the project's test command passed.

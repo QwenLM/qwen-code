@@ -76,6 +76,7 @@ import {
   waitForHostedQuestion,
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -133,7 +134,11 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession, HostedSuspensionStats } from './session-state.js';
+import {
+  rememberHostedAdmission,
+  type HostedSession,
+  type HostedSuspensionStats,
+} from './session-state.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -834,6 +839,7 @@ export async function executeHostedTurn(
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
                   skills: session.skills,
+                  skillGrants: await refreshHostedSkillGrants(session),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1777,7 +1783,7 @@ export function registerHostedPromptRoute({
         );
         admitted = true;
         const lastEventId = authority.committedSequence;
-        session.admissions.set(promptId, { digest, lastEventId });
+        rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
         pushEvents(lastEventId);
         turnResult = await executeHostedTurn(

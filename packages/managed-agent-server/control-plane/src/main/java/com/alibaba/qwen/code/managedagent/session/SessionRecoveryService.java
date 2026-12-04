@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
@@ -108,7 +109,12 @@ public class SessionRecoveryService {
     // ineligible-work refusal that never changes.
     private boolean recheckCleanup(String tenantId, String sessionId, String promptId) {
         try {
-            return harness.recheckRecoveryCleanup(tenantId, sessionId, promptId);
+            return HarnessClaimWait.awaiting(() -> harness.recheckRecoveryCleanup(tenantId, sessionId, promptId));
+        } catch (HarnessClaimWait unavailable) {
+            LOG.warn("Managed recovery cleanup recheck unavailable tenant={} session={}",
+                    tenantId, sessionId, unavailable);
+            throw new ManagedAgentException(503, "recovery_runtime_unavailable",
+                    "No Hosted Harness can open this Session to recheck its recovery.", unavailable);
         } catch (ManagedAgentException refusal) {
             throw refusal;
         } catch (HostedHarnessRecoveryDeclinedException decline) {
