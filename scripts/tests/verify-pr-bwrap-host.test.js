@@ -2387,6 +2387,37 @@ describe.skipIf(!liveProbe.ok)(
             return [`${guestArt}/a-directory`];
           },
         ],
+        // N1 (round-21): an `env` shebang resolves to env, which exists; the
+        // target is what may be absent. Both shapes must be refused.
+        [
+          'env-missing-target',
+          ['/usr/bin/true'],
+          false,
+          (artifactDir, guestArt) => {
+            const p = join(artifactDir, 'env-missing.sh');
+            writeFileSync(
+              p,
+              '#!/usr/bin/env nonexistent-r21-target\necho hi\n',
+            );
+            chmodSync(p, 0o755);
+            return [`${guestArt}/env-missing.sh`];
+          },
+        ],
+        // The realistic form is `#!/usr/bin/env node` with no node toolchain
+        // bound, but whether node resolves depends on the host's /usr/bin, so
+        // the hostile arm uses a target that is absent by construction. The
+        // positive control below covers the resolvable-target case.
+        [
+          'env-second-missing',
+          ['/usr/bin/true'],
+          false,
+          (artifactDir, guestArt) => {
+            const p = join(artifactDir, 'env-second.sh');
+            writeFileSync(p, '#!/usr/bin/env another-absent-r21-target\n');
+            chmodSync(p, 0o755);
+            return [`${guestArt}/env-second.sh`];
+          },
+        ],
       ]) {
         const root = makeTempDir('vbw-r1-');
         const ctxDir = join(root, 'ctx');
@@ -2605,6 +2636,55 @@ describe.skipIf(!liveProbe.ok)(
       expect(upstreamAuth).toBe('Bearer sk-r6-upstream');
       expect(out.stdout).not.toContain('sk-r6-host-secret');
       expect(out.plan.policySummary.proxyBridgePort).toBe(PROXY_BRIDGE_PORT);
+    });
+
+    it('N1 positive control: an env shebang whose target IS bound runs and is certified', () => {
+      const root = makeTempDir('vbw-n1-ok-');
+      const ctxDir = join(root, 'ctx');
+      const prClone = join(root, 'pr-clone');
+      const headOid = initGitPrClone(prClone);
+      const artifactDir = join(prClone, 'tmp', 'pr18900-verify-n1ok');
+      mkdirSync(ctxDir, { recursive: true });
+      mkdirSync(artifactDir, { recursive: true });
+      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      seedPassingArtifacts(artifactDir, headOid);
+      const script = join(artifactDir, 'env-node-ok.sh');
+      writeFileSync(
+        script,
+        '#!/usr/bin/env node\nconsole.log("env-node-ran");\n',
+      );
+      chmodSync(script, 0o755);
+      const { toolchainBinds } = nodeToolchainForHost();
+      const res = spawnSync(
+        process.execPath,
+        [
+          BWRAP_SCRIPT,
+          'run',
+          '--context',
+          ctx.path,
+          '--context-sha256',
+          ctx.sha256,
+          '--launcher-dir',
+          join(root, 'launcher'),
+          '--artifact-dir',
+          artifactDir,
+          '--pr-clone',
+          prClone,
+          ...toolchainBinds.flatMap((tc) => [
+            '--toolchain',
+            `${tc.hostPath}:${tc.name}`,
+          ]),
+          '--',
+          '/work/tmp/pr18900-verify-n1ok/env-node-ok.sh',
+        ],
+        { encoding: 'utf8', timeout: 60000 },
+      );
+      const parsed = JSON.parse(res.stdout);
+      expect(parsed.errors).toEqual([]);
+      expect(parsed.ok).toBe(true);
+      // The script body really executed, not just the interpreter resolving.
+      expect(parsed.stdout).toContain('env-node-ran');
+      expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(true);
     });
 
     it('R1 adversarial: command argv is never re-parsed by the wrapper shell, and a directory-shaped marker is not evidence', () => {

@@ -1325,6 +1325,13 @@ export function buildBwrapLaunchPlan({
     'if [ -n "$sb" ]; then\n' +
     '  interp=$(printf \'%s\\n\' "$sb" | { read -r a rest; printf \'%s\' "$a"; })\n' +
     '  [ -x "$interp" ] || exit 127\n' +
+    // `#!/usr/bin/env node` resolves to env, which exists; the target is what
+    // may be absent from a sandbox that binds only opted-in toolchains. Check
+    // it too, or the marker is written for a script env never runs.
+    '  case "$interp" in */env)\n' +
+    '    envtarget=$(printf \'%s\\n\' "$sb" | { read -r a b rest; printf \'%s\' "$b"; })\n' +
+    '    case "$envtarget" in -*) ;; *) command -v "$envtarget" >/dev/null 2>&1 || exit 127 ;; esac\n' +
+    '  ;; esac\n' +
     'fi\n';
   bwrapArgs.push(
     '/usr/bin/sh',
