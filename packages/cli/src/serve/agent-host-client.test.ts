@@ -191,7 +191,11 @@ function fakeCoordinator(queue: HostTurnAssignment[]) {
 async function withHost(
   coordinator: ReturnType<typeof fakeCoordinator>,
   body: (workspaceCwd: string) => Promise<void>,
-  options: { sessionRuntimeBaseDir?: string } = {},
+  options: {
+    sessionRuntimeBaseDir?: string;
+    localWorkspaceId?: string;
+    localWorkspaceGeneration?: string;
+  } = {},
 ) {
   const qwenHome = await fs.mkdtemp(path.join(os.tmpdir(), 'host-v2-'));
   vi.stubEnv('QWEN_HOME', qwenHome);
@@ -208,6 +212,12 @@ async function withHost(
       enrollmentToken: 'join-token',
       ...(options.sessionRuntimeBaseDir
         ? { sessionRuntimeBaseDir: options.sessionRuntimeBaseDir }
+        : {}),
+      ...(options.localWorkspaceId
+        ? { localWorkspaceId: options.localWorkspaceId }
+        : {}),
+      ...(options.localWorkspaceGeneration
+        ? { localWorkspaceGeneration: options.localWorkspaceGeneration }
         : {}),
     });
     await body(qwenHome);
@@ -2672,4 +2682,55 @@ it('reports whether a connection is running', async () => {
     stopAgentHostConnection(target);
     expect(isAgentHostConnectionRunning(target)).toBe(false);
   });
+});
+
+it('decorates native_session events and turn results with remoteTarget when local workspace identity is provided', async () => {
+  const coordinator = fakeCoordinator([
+    assignment('run-target', { program: 'qwen' }),
+  ]);
+  getAdapter.mockReturnValue({
+    program: 'qwen',
+    runTurn: async (turn: AgentAdapterTurnInput) => {
+      turn.onEvent({
+        type: 'native_session',
+        nativeSessionId: 'hidden-qwen-session',
+      });
+      return {
+        status: 'completed',
+        outputText: 'done',
+        nativeSessionId: 'hidden-qwen-session',
+      };
+    },
+  });
+  await withHost(
+    coordinator,
+    async () => {
+      await vi.waitFor(() => expect(coordinator.results).toHaveLength(1));
+      const expectedTarget = {
+        version: 1,
+        kind: 'qwen-agent-session',
+        workspaceId: 'local-ws-1',
+        workspaceGeneration: 'local-gen-1',
+        program: 'qwen',
+        nativeSessionId: 'hidden-qwen-session',
+      };
+      const nativeEvents = coordinator.batches
+        .flatMap((batch) => batch.events)
+        .filter((ev) => ev.type === 'native_session');
+      expect(nativeEvents).toEqual([
+        expect.objectContaining({
+          type: 'native_session',
+          nativeSessionId: 'hidden-qwen-session',
+          remoteTarget: expectedTarget,
+        }),
+      ]);
+      expect(coordinator.results[0]?.result.remoteTarget).toEqual(
+        expectedTarget,
+      );
+    },
+    {
+      localWorkspaceId: 'local-ws-1',
+      localWorkspaceGeneration: 'local-gen-1',
+    },
+  );
 });

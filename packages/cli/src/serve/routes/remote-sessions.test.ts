@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -19,6 +20,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { createServeApp } from '../server.js';
 import { registerRemoteSessionRoutes } from './remote-sessions.js';
 
 function createRuntime(options: {
@@ -63,6 +65,8 @@ describe('registerRemoteSessionRoutes', () => {
   let baseUrl: string;
   let registry: ReturnType<typeof createWorkspaceRegistry>;
   let liveSessions: Map<string, { source?: { type: string } }>;
+  let primaryLiveSessions: Map<string, { source?: { type: string } }>;
+  let primaryTrusted: boolean;
   let origHome: string | undefined;
 
   beforeEach(async () => {
@@ -77,12 +81,15 @@ describe('registerRemoteSessionRoutes', () => {
     await fs.mkdir(untrustedCwd, { recursive: true });
 
     liveSessions = new Map();
+    primaryLiveSessions = new Map();
+    primaryTrusted = true;
     registry = createWorkspaceRegistry([
       createRuntime({
         workspaceId: 'ws-primary',
         workspaceCwd: primaryCwd,
         primary: true,
         trusted: true,
+        liveSessions: primaryLiveSessions,
       }),
       createRuntime({
         workspaceId: 'ws-secondary',
@@ -103,7 +110,7 @@ describe('registerRemoteSessionRoutes', () => {
     app.use(express.json());
     registerRemoteSessionRoutes(app, {
       workspaceRegistry: registry,
-      isPrimaryWorkspaceTrusted: () => true,
+      isPrimaryWorkspaceTrusted: () => primaryTrusted,
       admissionCaps: {
         aggregate: 1,
         byListener: {
@@ -483,5 +490,114 @@ describe('registerRemoteSessionRoutes', () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { code: string };
     expect(body.code).toBe('invalid_transcript_cursor');
+  });
+
+  it('reflects primary trust revocation on resolve and emits remote_session_stale on SSE', async () => {
+    const nativeSessionId = '99999999-9999-4999-8999-999999999999';
+    primaryLiveSessions.set(nativeSessionId, {
+      source: { type: 'agent' },
+    });
+    const entry = registry.getEntryByWorkspaceId('ws-primary')!.current!;
+    const gen = entry.workspaceGeneration!;
+    let releaseNextEvent: (() => void) | undefined;
+    const nextEventReady = new Promise<void>((resolve) => {
+      releaseNextEvent = resolve;
+    });
+    vi.mocked(entry.runtime.bridge.subscribeEvents).mockImplementation(() => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          id: 1,
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'before revoke' },
+          },
+        };
+        await nextEventReady;
+        yield {
+          id: 2,
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'after revoke' },
+          },
+        };
+      },
+    }));
+
+    const sseRes = await fetch(
+      `${baseUrl}/workspaces/ws-primary/remote-sessions/${nativeSessionId}/events?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session`,
+    );
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    const firstChunk = await reader.read();
+    expect(decoder.decode(firstChunk.value)).toContain('before revoke');
+
+    primaryTrusted = false;
+    const resolveRes = await fetch(
+      `${baseUrl}/workspaces/ws-primary/remote-sessions/resolve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          version: 1,
+          kind: 'qwen-agent-session',
+          workspaceId: 'ws-primary',
+          program: 'qwen',
+          nativeSessionId,
+          workspaceGeneration: gen,
+        }),
+      },
+    );
+    expect(resolveRes.status).toBe(403);
+    expect(await resolveRes.json()).toMatchObject({
+      code: 'workspace_untrusted',
+    });
+
+    releaseNextEvent?.();
+    let rest = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) rest += decoder.decode(value, { stream: true });
+      if (done) break;
+    }
+    expect(rest).toContain('event: remote_session_stale');
+    expect(rest).toContain('"reason":"workspace_untrusted"');
+  });
+
+  it('mounts remote-session routes behind bearer authentication in createServeApp', async () => {
+    const serveApp = createServeApp({
+      hostname: '127.0.0.1',
+      port: 4170,
+      mode: 'http-bridge',
+      workspace: primaryCwd,
+      token: 'secret-token',
+    });
+    const routePath = '/workspaces/ws-unknown/remote-sessions/resolve';
+    const unauth = await request(serveApp)
+      .post(routePath)
+      .set('Host', '127.0.0.1:4170')
+      .send({});
+    expect(unauth.status).toBe(401);
+
+    const authed = await request(serveApp)
+      .post(routePath)
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer secret-token')
+      .send({
+        version: 1,
+        kind: 'qwen-agent-session',
+        workspaceId: 'ws-unknown',
+        program: 'qwen',
+        nativeSessionId: '11111111-1111-4111-8111-111111111111',
+        workspaceGeneration: 'gen-1',
+      });
+    expect(authed.status).toBe(404);
+    expect(authed.body).toMatchObject({
+      code: 'workspace_not_found',
+    });
   });
 });

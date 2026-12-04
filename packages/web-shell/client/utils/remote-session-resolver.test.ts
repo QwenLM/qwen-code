@@ -256,10 +256,17 @@ describe('subscribeRemoteSessionEvents', () => {
     unsubscribe();
   });
 
-  it('does not invoke onClose when the stream is aborted by the caller', async () => {
+  it('invokes onStale without onClose or onError when a remote_session_stale frame arrives', async () => {
+    const encoder = new TextEncoder();
     const read = vi
       .fn()
-      .mockResolvedValueOnce({ done: false, value: new Uint8Array() });
+      .mockResolvedValueOnce({
+        done: false,
+        value: encoder.encode(
+          'event: remote_session_stale\ndata: {"reason":"generation_changed"}\n\n',
+        ),
+      })
+      .mockResolvedValueOnce({ done: true, value: undefined });
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
       body: { getReader: () => ({ read }) },
@@ -274,10 +281,51 @@ describe('subscribeRemoteSessionEvents', () => {
       { onEvent: vi.fn(), onStale, onError, onClose },
     );
 
-    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(onStale).toHaveBeenCalledWith('generation_changed'),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
     unsubscribe();
+  });
+
+  it('aborts an in-flight read on unsubscribe and suppresses onClose and onError', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const read = vi.fn(
+      () =>
+        new Promise<{ done: boolean; value: Uint8Array | undefined }>(
+          (_resolve, reject) => {
+            capturedSignal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          },
+        ),
+    );
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return {
+        ok: true,
+        body: { getReader: () => ({ read }) },
+      };
+    }) as unknown as typeof fetch;
+
+    const onClose = vi.fn();
+    const onStale = vi.fn();
+    const onError = vi.fn();
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent: vi.fn(), onStale, onError, onClose },
+    );
+
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    unsubscribe();
+    expect(capturedSignal?.aborted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onClose).not.toHaveBeenCalled();
     expect(onStale).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 });
