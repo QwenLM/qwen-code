@@ -371,6 +371,8 @@ test('creates and deletes a typed Channel configuration', async ({
   await instanceName.hover();
   await page.mouse.wheel(0, 500);
   await expect(instanceName).not.toBeInViewport();
+  await title.hover();
+  await page.mouse.wheel(0, 180);
   await expect(title).toBeInViewport({ ratio: 1 });
   await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
     ratio: 1,
