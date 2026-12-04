@@ -5853,6 +5853,32 @@ export const ZH_TW: Record<string, MessageValue> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} 已經 ${v?.elapsed} 沒有進展，可能卡住了`,
   'collab.run.stop': '停止',
+  'collab.run.openSession': '檢視工作階段',
+  'collab.remoteSession.readOnly': '唯讀',
+  'collab.remoteSession.statusLive': '即時',
+  'collab.remoteSession.statusPersisted': '已封存',
+  'collab.remoteSession.statusStale': '已過期',
+  'collab.remoteSession.reload': '重新載入紀錄',
+  'collab.remoteSession.staleBanner': (v) =>
+    `即時檢視已結束（${v?.reason}），目前顯示的紀錄可能已過期。`,
+  'collab.remoteSession.loadOlder': '載入較早訊息',
+  'collab.remoteSession.loadingOlder': '正在載入較早訊息…',
+  'collab.remoteSession.showingRecent': '目前僅顯示最近的紀錄。',
+  'collab.remoteSession.loadingTranscript': '正在載入遠端工作階段紀錄…',
+  'collab.remoteSession.emptyTranscript': '尚無工作階段訊息紀錄。',
+  'collab.remoteSession.loadError': '無法載入遠端工作階段紀錄。',
+  'collab.remoteSession.validating': '正在驗證遠端工作階段目標…',
+  'collab.remoteSession.selectConnectionTitle': '選擇目標連線',
+  'collab.remoteSession.selectConnectionBody':
+    '有多個已儲存的 daemon 連線符合目前工作區與執行階段世代，請選擇要使用的已授權連線：',
+  'collab.remoteSession.cspTitle': '此連線需要重新載入頁面',
+  'collab.remoteSession.cspBody':
+    '該已儲存的 daemon 來源不在目前頁面的內容安全原則（CSP）允許範圍內。請在新分頁開啟，或啟用 fanout 後重新載入，以保留目前草稿。',
+  'collab.remoteSession.openInNewTab': (v) => `在新分頁開啟 ${v?.origin}`,
+  'collab.remoteSession.unavailableTitle': '遠端工作階段無法使用',
+  'collab.remoteSession.authRequired': (v) =>
+    `目標 daemon（${v?.origins}）需要驗證身分，請先重新連線該 daemon。`,
+  'collab.remoteSession.retry': '重試',
   'collab.run.retry': '重試',
   'collab.run.retrying': '正在重試…',
   'collab.run.dismiss': '忽略',

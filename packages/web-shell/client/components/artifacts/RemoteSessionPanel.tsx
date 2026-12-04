@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonHttpError,
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { getAllowedDaemonOrigin } from '../../config/daemon';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
+import { useI18n } from '../../i18n';
 import {
   fetchRemoteSessionTranscript,
   resolveRemoteSessionTarget,
@@ -147,17 +148,26 @@ function ReadOnlyRemoteSessionView({
   origin: string;
   resolution: RemoteSessionResolutionResponse;
 }) {
+  const { t } = useI18n();
   const [events, setEvents] = useState<RemoteTranscriptEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [staleReason, setStaleReason] = useState<string | undefined>();
   const [live, setLive] = useState(resolution.live);
   const [reloadTick, setReloadTick] = useState(0);
+  const olderAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    olderAbortRef.current?.abort();
+    olderAbortRef.current = null;
     const abort = new AbortController();
     setLoading(true);
+    setLoadingOlder(false);
+    setHasEarlierMessages(false);
+    setNextCursor(undefined);
     setError(undefined);
     setStaleReason(undefined);
 
@@ -169,6 +179,7 @@ function ReadOnlyRemoteSessionView({
         if (abort.signal.aborted) return;
         setEvents(page.events ?? []);
         setHasEarlierMessages(page.hasMore === true);
+        setNextCursor(page.nextCursor);
         setLive(page.live);
         setLoading(false);
       })
@@ -187,15 +198,57 @@ function ReadOnlyRemoteSessionView({
           setError(
             err instanceof Error
               ? err.message
-              : 'Could not load remote transcript.',
+              : t('collab.remoteSession.loadError'),
           );
         }
       });
 
     return () => {
       abort.abort();
+      olderAbortRef.current?.abort();
     };
-  }, [origin, resolution.target, reloadTick]);
+  }, [origin, resolution.target, reloadTick, t]);
+
+  const handleLoadOlder = useCallback(() => {
+    if (!nextCursor || loadingOlder) return;
+    olderAbortRef.current?.abort();
+    const abort = new AbortController();
+    olderAbortRef.current = abort;
+    setLoadingOlder(true);
+    setError(undefined);
+
+    void fetchRemoteSessionTranscript(origin, resolution.target, {
+      limit: 100,
+      cursor: nextCursor,
+      signal: abort.signal,
+    })
+      .then((page) => {
+        if (abort.signal.aborted) return;
+        setEvents((prev) => [...(page.events ?? []), ...prev]);
+        setHasEarlierMessages(page.hasMore === true);
+        setNextCursor(page.nextCursor);
+        setLoadingOlder(false);
+      })
+      .catch((err: unknown) => {
+        if (abort.signal.aborted) return;
+        setLoadingOlder(false);
+        if (
+          err instanceof DaemonHttpError &&
+          (err.status === 401 ||
+            err.status === 403 ||
+            err.status === 409 ||
+            err.status === 503)
+        ) {
+          setStaleReason(err.message);
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : t('collab.remoteSession.loadError'),
+          );
+        }
+      });
+  }, [loadingOlder, nextCursor, origin, resolution.target, t]);
 
   useEffect(() => {
     if (loading || error || !live || staleReason) return;
@@ -232,10 +285,14 @@ function ReadOnlyRemoteSessionView({
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
         <div className="flex min-w-0 items-center gap-2">
           <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
-            Read-only
+            {t('collab.remoteSession.readOnly')}
           </span>
           <span className="rounded bg-muted px-1.5 py-0.5">
-            {staleReason ? 'Stale' : live ? 'Live' : 'Persisted'}
+            {staleReason
+              ? t('collab.remoteSession.statusStale')
+              : live
+                ? t('collab.remoteSession.statusLive')
+                : t('collab.remoteSession.statusPersisted')}
           </span>
           <span
             className="truncate"
@@ -249,7 +306,7 @@ function ReadOnlyRemoteSessionView({
             size="xs"
             variant="ghost"
             onClick={() => setReloadTick((n) => n + 1)}
-            title="Reload transcript"
+            title={t('collab.remoteSession.reload')}
           >
             <RefreshCwIcon className="h-3.5 w-3.5" />
           </Button>
@@ -263,7 +320,7 @@ function ReadOnlyRemoteSessionView({
         >
           <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0" />
           <span>
-            Live view ended ({staleReason}). Displayed transcript may be stale.
+            {t('collab.remoteSession.staleBanner', { reason: staleReason })}
           </span>
         </div>
       )}
@@ -275,19 +332,34 @@ function ReadOnlyRemoteSessionView({
       )}
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
-        {hasEarlierMessages && (
-          <div className="text-xs text-muted-foreground">
-            Showing the most recent transcript records.
-          </div>
-        )}
+        {hasEarlierMessages &&
+          (nextCursor ? (
+            <div className="flex justify-center">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={loadingOlder}
+                data-testid="remote-session-load-older"
+                onClick={handleLoadOlder}
+              >
+                {loadingOlder
+                  ? t('collab.remoteSession.loadingOlder')
+                  : t('collab.remoteSession.loadOlder')}
+              </Button>
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground">
+              {t('collab.remoteSession.showingRecent')}
+            </div>
+          ))}
         {loading && messages.length === 0 ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <LoaderCircleIcon className="h-3.5 w-3.5 animate-spin" />
-            <span>Loading remote session transcript…</span>
+            <span>{t('collab.remoteSession.loadingTranscript')}</span>
           </div>
         ) : messages.length === 0 ? (
           <div className="text-xs text-muted-foreground">
-            No transcript messages recorded yet.
+            {t('collab.remoteSession.emptyTranscript')}
           </div>
         ) : (
           messages.map((msg) => (
@@ -325,6 +397,7 @@ function ReadOnlyRemoteSessionView({
  * the validated target directly from browser-owned connections.
  */
 export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
+  const { t } = useI18n();
   const sourceWorkspace = useWorkspace();
   const daemonTarget = useDaemonTargetOptional();
   const [preferredOrigin, setPreferredOrigin] = useState<string | undefined>();
@@ -372,7 +445,7 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
         data-testid="remote-session-panel-loading"
       >
         <LoaderCircleIcon className="h-4 w-4 animate-spin" />
-        <span>Validating remote session target…</span>
+        <span>{t('collab.remoteSession.validating')}</span>
       </div>
     );
   }
@@ -383,10 +456,11 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
         className="flex h-full flex-col gap-3 p-4 text-sm"
         data-testid="remote-session-panel-ambiguous"
       >
-        <div className="font-medium">Select target connection</div>
+        <div className="font-medium">
+          {t('collab.remoteSession.selectConnectionTitle')}
+        </div>
         <p className="text-xs text-muted-foreground">
-          Multiple saved daemon connections match this workspace and runtime
-          generation. Choose which authorized connection to use:
+          {t('collab.remoteSession.selectConnectionBody')}
         </p>
         <div className="flex flex-col gap-2">
           {state.candidates.map((candidate) => (
@@ -418,11 +492,9 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
         className="flex h-full flex-col gap-3 p-4 text-sm"
         data-testid="remote-session-panel-csp-blocked"
       >
-        <div className="font-medium">Connection requires page reload</div>
+        <div className="font-medium">{t('collab.remoteSession.cspTitle')}</div>
         <p className="text-xs text-muted-foreground">
-          This saved daemon origin is outside the current page&apos;s Content
-          Security Policy. Open it in a new tab or reload with fanout enabled so
-          your current draft stays intact.
+          {t('collab.remoteSession.cspBody')}
         </p>
         <div className="flex flex-col gap-2">
           {state.origins.map((origin) => {
@@ -439,7 +511,9 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
                 className="inline-flex items-center gap-1.5 text-xs text-primary underline"
               >
                 <ExternalLinkIcon className="h-3.5 w-3.5" />
-                <span>Open {origin} in new tab</span>
+                <span>
+                  {t('collab.remoteSession.openInNewTab', { origin })}
+                </span>
               </a>
             );
           })}
@@ -450,7 +524,7 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
             variant="outline"
             onClick={() => setAttempt((n) => n + 1)}
           >
-            Retry
+            {t('collab.remoteSession.retry')}
           </Button>
         </div>
       </div>
@@ -460,7 +534,9 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
   if (state.status !== 'ready') {
     const message =
       state.status === 'auth_required'
-        ? `Authentication required for target daemon (${state.origins.join(', ')}). Reconnect that daemon first.`
+        ? t('collab.remoteSession.authRequired', {
+            origins: state.origins.join(', '),
+          })
         : state.reason;
     return (
       <div
@@ -469,7 +545,7 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
       >
         <div className="flex items-center gap-2 font-medium">
           <AlertTriangleIcon className="h-4 w-4 text-muted-foreground" />
-          <span>Remote session unavailable</span>
+          <span>{t('collab.remoteSession.unavailableTitle')}</span>
         </div>
         <p className="text-xs text-muted-foreground">{message}</p>
         <div>
@@ -478,7 +554,7 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
             variant="outline"
             onClick={() => setAttempt((n) => n + 1)}
           >
-            Retry
+            {t('collab.remoteSession.retry')}
           </Button>
         </div>
       </div>

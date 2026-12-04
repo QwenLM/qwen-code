@@ -365,7 +365,7 @@ function LiveRun({
               onClick={() => onOpenRemoteSession(run)}
             >
               <ExternalLinkIcon className="mr-1 h-3 w-3" />
-              Open session
+              {t('collab.run.openSession')}
             </Button>
           )}
         {!terminal && (

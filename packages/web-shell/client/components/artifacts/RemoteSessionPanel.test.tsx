@@ -265,3 +265,134 @@ it.each(['onClose', 'onError'] as const)(
     }
   },
 );
+
+it('loads older transcript pages via nextCursor and prepends earlier messages', async () => {
+  const target: RemoteSessionTarget = {
+    version: 1,
+    kind: 'qwen-agent-session',
+    workspaceId: 'host',
+    workspaceGeneration: 'generation',
+    program: 'qwen',
+    nativeSessionId: 'hidden-session',
+  };
+  const origin = 'https://host.example';
+  mocks.resolve.mockResolvedValue({
+    status: 'ready',
+    origin,
+    resolution: {
+      target,
+      workspaceCwd: '/host',
+      live: false,
+      accessMode: 'read-only',
+    },
+  });
+  mocks.transcript
+    .mockResolvedValueOnce({
+      live: false,
+      accessMode: 'read-only',
+      hasMore: true,
+      nextCursor: 'c1',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Newer reply' },
+          },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      live: false,
+      accessMode: 'read-only',
+      hasMore: false,
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'Older prompt' },
+          },
+        },
+      ],
+    });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <RemoteSessionPanel target={target} />
+        </I18nProvider>,
+      ),
+    );
+    const loadOlderBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="remote-session-load-older"]',
+    );
+    expect(loadOlderBtn).not.toBeNull();
+    await act(async () => {
+      loadOlderBtn?.click();
+    });
+    expect(mocks.transcript).toHaveBeenLastCalledWith(
+      origin,
+      target,
+      expect.objectContaining({ limit: 100, cursor: 'c1' }),
+    );
+    const text = container.textContent ?? '';
+    expect(text.indexOf('Older prompt')).toBeGreaterThan(-1);
+    expect(text.indexOf('Older prompt')).toBeLessThan(
+      text.indexOf('Newer reply'),
+    );
+    expect(
+      container.querySelector('[data-testid="remote-session-load-older"]'),
+    ).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('renders localized zh-CN badges and empty state', async () => {
+  const target: RemoteSessionTarget = {
+    version: 1,
+    kind: 'qwen-agent-session',
+    workspaceId: 'host',
+    workspaceGeneration: 'generation',
+    program: 'qwen',
+    nativeSessionId: 'hidden-session',
+  };
+  const origin = 'https://host.example';
+  mocks.resolve.mockResolvedValue({
+    status: 'ready',
+    origin,
+    resolution: {
+      target,
+      workspaceCwd: '/host',
+      live: true,
+      accessMode: 'read-only',
+    },
+  });
+  mocks.transcript.mockResolvedValue({
+    live: true,
+    accessMode: 'read-only',
+    events: [],
+  });
+  mocks.subscribe.mockReturnValue(() => undefined);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <RemoteSessionPanel target={target} />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('只读');
+    expect(container.textContent).toContain('实时');
+    expect(container.textContent).toContain('暂无会话消息记录。');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

@@ -29,6 +29,35 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} has shown no progress for ${v?.elapsed}. It may be stuck.`,
   'collab.run.stop': 'Stop',
+  'collab.run.openSession': 'Open session',
+  'collab.remoteSession.readOnly': 'Read-only',
+  'collab.remoteSession.statusLive': 'Live',
+  'collab.remoteSession.statusPersisted': 'Persisted',
+  'collab.remoteSession.statusStale': 'Stale',
+  'collab.remoteSession.reload': 'Reload transcript',
+  'collab.remoteSession.staleBanner': (v) =>
+    `Live view ended (${v?.reason}). Displayed transcript may be stale.`,
+  'collab.remoteSession.loadOlder': 'Load older messages',
+  'collab.remoteSession.loadingOlder': 'Loading older messages…',
+  'collab.remoteSession.showingRecent':
+    'Showing the most recent transcript records.',
+  'collab.remoteSession.loadingTranscript':
+    'Loading remote session transcript…',
+  'collab.remoteSession.emptyTranscript':
+    'No transcript messages recorded yet.',
+  'collab.remoteSession.loadError': 'Could not load remote transcript.',
+  'collab.remoteSession.validating': 'Validating remote session target…',
+  'collab.remoteSession.selectConnectionTitle': 'Select target connection',
+  'collab.remoteSession.selectConnectionBody':
+    'Multiple saved daemon connections match this workspace and runtime generation. Choose which authorized connection to use:',
+  'collab.remoteSession.cspTitle': 'Connection requires page reload',
+  'collab.remoteSession.cspBody':
+    'This saved daemon origin is outside the current page’s Content Security Policy. Open it in a new tab or reload with fanout enabled so your current draft stays intact.',
+  'collab.remoteSession.openInNewTab': (v) => `Open ${v?.origin} in new tab`,
+  'collab.remoteSession.unavailableTitle': 'Remote session unavailable',
+  'collab.remoteSession.authRequired': (v) =>
+    `Authentication required for target daemon (${v?.origins}). Reconnect that daemon first.`,
+  'collab.remoteSession.retry': 'Retry',
   'collab.run.retry': 'Retry',
   'collab.run.retrying': 'Retrying…',
   'collab.run.dismiss': 'Dismiss',
@@ -280,6 +309,32 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} 已经 ${v?.elapsed} 没有进展，可能卡住了`,
   'collab.run.stop': '停止',
+  'collab.run.openSession': '查看会话',
+  'collab.remoteSession.readOnly': '只读',
+  'collab.remoteSession.statusLive': '实时',
+  'collab.remoteSession.statusPersisted': '已持久',
+  'collab.remoteSession.statusStale': '已过期',
+  'collab.remoteSession.reload': '重新加载记录',
+  'collab.remoteSession.staleBanner': (v) =>
+    `实时视图已结束（${v?.reason}），当前显示的记录可能已过期。`,
+  'collab.remoteSession.loadOlder': '加载更早消息',
+  'collab.remoteSession.loadingOlder': '正在加载更早消息…',
+  'collab.remoteSession.showingRecent': '当前仅显示最近的记录。',
+  'collab.remoteSession.loadingTranscript': '正在加载远程会话记录…',
+  'collab.remoteSession.emptyTranscript': '暂无会话消息记录。',
+  'collab.remoteSession.loadError': '无法加载远程会话记录。',
+  'collab.remoteSession.validating': '正在验证远程会话目标…',
+  'collab.remoteSession.selectConnectionTitle': '选择目标连接',
+  'collab.remoteSession.selectConnectionBody':
+    '有多个已保存的 daemon 连接匹配当前工作区和运行时世代，请选择要使用的已授权连接：',
+  'collab.remoteSession.cspTitle': '此连接需要刷新页面',
+  'collab.remoteSession.cspBody':
+    '该已保存的 daemon 来源不在当前页面的内容安全策略（CSP）允许范围内。请在新标签页打开，或启用 fanout 后重新加载，以保留当前草稿。',
+  'collab.remoteSession.openInNewTab': (v) => `在新标签页打开 ${v?.origin}`,
+  'collab.remoteSession.unavailableTitle': '远程会话不可用',
+  'collab.remoteSession.authRequired': (v) =>
+    `目标 daemon（${v?.origins}）需要身份验证，请先重新连接该 daemon。`,
+  'collab.remoteSession.retry': '重试',
   'collab.run.retry': '重试',
   'collab.run.retrying': '正在重试…',
   'collab.run.dismiss': '忽略',
@@ -515,6 +570,36 @@ export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} не показывает прогресса уже ${v?.elapsed}. Возможно, застрял.`,
   'collab.run.stop': 'Остановить',
+  'collab.run.openSession': 'Открыть сессию',
+  'collab.remoteSession.readOnly': 'Только чтение',
+  'collab.remoteSession.statusLive': 'В эфире',
+  'collab.remoteSession.statusPersisted': 'Сохранённый',
+  'collab.remoteSession.statusStale': 'Устарел',
+  'collab.remoteSession.reload': 'Перезагрузить историю',
+  'collab.remoteSession.staleBanner': (v) =>
+    `Прямой просмотр завершён (${v?.reason}). Отображаемая история может быть устаревшей.`,
+  'collab.remoteSession.loadOlder': 'Загрузить более ранние сообщения',
+  'collab.remoteSession.loadingOlder': 'Загрузка более ранних сообщений…',
+  'collab.remoteSession.showingRecent': 'Показаны последние записи истории.',
+  'collab.remoteSession.loadingTranscript':
+    'Загрузка истории удалённой сессии…',
+  'collab.remoteSession.emptyTranscript': 'Сообщений в истории пока нет.',
+  'collab.remoteSession.loadError':
+    'Не удалось загрузить историю удалённой сессии.',
+  'collab.remoteSession.validating': 'Проверка цели удалённой сессии…',
+  'collab.remoteSession.selectConnectionTitle': 'Выберите целевое подключение',
+  'collab.remoteSession.selectConnectionBody':
+    'Несколько сохранённых подключений daemon соответствуют этой рабочей области и поколению среды выполнения. Выберите авторизованное подключение:',
+  'collab.remoteSession.cspTitle':
+    'Для подключения требуется перезагрузка страницы',
+  'collab.remoteSession.cspBody':
+    'Этот сохранённый источник daemon не входит в политику безопасности содержимого (CSP) текущей страницы. Откройте его в новой вкладке или перезагрузите страницу с включённым fanout, чтобы сохранить текущий черновик.',
+  'collab.remoteSession.openInNewTab': (v) =>
+    `Открыть ${v?.origin} в новой вкладке`,
+  'collab.remoteSession.unavailableTitle': 'Удалённая сессия недоступна',
+  'collab.remoteSession.authRequired': (v) =>
+    `Для целевого daemon (${v?.origins}) требуется аутентификация. Сначала переподключите его.`,
+  'collab.remoteSession.retry': 'Повторить',
   'collab.run.retry': 'Повторить',
   'collab.run.retrying': 'Повтор…',
   'collab.run.dismiss': 'Скрыть',
@@ -764,6 +849,33 @@ export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `لم يُظهر ${v?.agent} أي تقدم منذ ${v?.elapsed}. قد يكون عالقاً.`,
   'collab.run.stop': 'إيقاف',
+  'collab.run.openSession': 'فتح الجلسة',
+  'collab.remoteSession.readOnly': 'للقراءة فقط',
+  'collab.remoteSession.statusLive': 'مباشر',
+  'collab.remoteSession.statusPersisted': 'محفوظ',
+  'collab.remoteSession.statusStale': 'قديم',
+  'collab.remoteSession.reload': 'إعادة تحميل السجل',
+  'collab.remoteSession.staleBanner': (v) =>
+    `انتهى العرض المباشر (${v?.reason}). قد يكون السجل المعروض قديماً.`,
+  'collab.remoteSession.loadOlder': 'تحميل رسائل أقدم',
+  'collab.remoteSession.loadingOlder': 'جارٍ تحميل رسائل أقدم…',
+  'collab.remoteSession.showingRecent': 'يتم عرض أحدث سجلات المحادثة.',
+  'collab.remoteSession.loadingTranscript': 'جارٍ تحميل سجل الجلسة البعيدة…',
+  'collab.remoteSession.emptyTranscript': 'لا توجد رسائل مسجلة في السجل بعد.',
+  'collab.remoteSession.loadError': 'تعذر تحميل سجل الجلسة البعيدة.',
+  'collab.remoteSession.validating': 'جارٍ التحقق من هدف الجلسة البعيدة…',
+  'collab.remoteSession.selectConnectionTitle': 'اختر الاتصال المستهدف',
+  'collab.remoteSession.selectConnectionBody':
+    'تطابق عدة اتصالات daemon محفوظة مساحة العمل هذه وجيل بيئة التشغيل. اختر الاتصال المصرّح به للاستخدام:',
+  'collab.remoteSession.cspTitle': 'يتطلب الاتصال إعادة تحميل الصفحة',
+  'collab.remoteSession.cspBody':
+    'يقع مصدر daemon المحفوظ هذا خارج سياسة أمان المحتوى (CSP) للصفحة الحالية. افتحه في علامة تبويب جديدة أو أعد التحميل مع تمكين fanout للحفاظ على مسودتك الحالية.',
+  'collab.remoteSession.openInNewTab': (v) =>
+    `افتح ${v?.origin} في علامة تبويب جديدة`,
+  'collab.remoteSession.unavailableTitle': 'الجلسة البعيدة غير متاحة',
+  'collab.remoteSession.authRequired': (v) =>
+    `مطلوب المصادقة للخادم الخفي المستهدف (${v?.origins}). أعد الاتصال به أولاً.`,
+  'collab.remoteSession.retry': 'إعادة المحاولة',
   'collab.run.retry': 'إعادة المحاولة',
   'collab.run.retrying': 'جارٍ إعادة المحاولة…',
   'collab.run.dismiss': 'تجاهل',
