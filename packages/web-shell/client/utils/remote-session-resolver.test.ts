@@ -348,4 +348,83 @@ describe('subscribeRemoteSessionEvents', () => {
     expect(onStale).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it('routes bridge control frames away from the transcript handler', async () => {
+    const encoder = new TextEncoder();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: encoder.encode(
+          'data: {"v":1,"type":"client_evicted","data":{"reason":"queue_bytes_overflow"}}\n\n',
+        ),
+      })
+      .mockResolvedValueOnce({ done: true, value: undefined });
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      body: { getReader: () => ({ read }) },
+    })) as unknown as typeof fetch;
+
+    const onEvent = vi.fn();
+    const onStale = vi.fn();
+    const onClose = vi.fn();
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent, onStale, onError: vi.fn(), onClose },
+    );
+
+    // An eviction frame is not a transcript record: the panel must go stale
+    // (the bus closes the stream right after it) instead of appending it.
+    await vi.waitFor(() =>
+      expect(onStale).toHaveBeenCalledWith('queue_bytes_overflow'),
+    );
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('asks for a resync without going stale when the ring dropped frames', async () => {
+    const encoder = new TextEncoder();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: encoder.encode(
+          'data: {"v":1,"type":"state_resync_required","data":{"reason":"replay_budget_exceeded"}}\n\n',
+        ),
+      })
+      .mockResolvedValueOnce({
+        done: false,
+        value: encoder.encode(
+          'data: {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after resync"}}\n\n',
+        ),
+      })
+      .mockResolvedValueOnce({ done: true, value: undefined });
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      body: { getReader: () => ({ read }) },
+    })) as unknown as typeof fetch;
+
+    const onEvent = vi.fn();
+    const onStale = vi.fn();
+    const onResync = vi.fn();
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent, onStale, onError: vi.fn(), onResync },
+    );
+
+    await vi.waitFor(() =>
+      expect(onResync).toHaveBeenCalledWith('replay_budget_exceeded'),
+    );
+    // The resync frame itself is not rendered, and the stream stays live: the
+    // following delta still reaches onEvent.
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
+    expect(onEvent.mock.calls[0]?.[0]).toMatchObject({
+      sessionUpdate: 'agent_message_chunk',
+    });
+    expect(onStale).not.toHaveBeenCalled();
+    unsubscribe();
+  });
 });

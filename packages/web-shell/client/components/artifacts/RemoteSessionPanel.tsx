@@ -285,6 +285,11 @@ function ReadOnlyRemoteSessionView({
         onClose: () => {
           setLive(false);
         },
+        onResync: () => {
+          // The ring dropped frames before this cursor; refetch the page and
+          // let the view resubscribe from the new watermark.
+          setReloadTick((n) => n + 1);
+        },
       },
       { lastEventId },
     );

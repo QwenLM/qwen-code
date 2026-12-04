@@ -332,6 +332,12 @@ export interface RemoteSessionStreamHandlers {
   onEvent: (event: Record<string, unknown>) => void;
   onStale: (reason: string) => void;
   onError: (error: Error) => void;
+  /**
+   * The bus asked for a state resync (`state_resync_required`): the ring
+   * dropped frames before this cursor. The stream stays open, so callers
+   * refetch the snapshot instead of treating the session as stale.
+   */
+  onResync?: (reason: string) => void;
   onClose?: () => void;
 }
 
@@ -411,6 +417,42 @@ export function subscribeRemoteSessionEvents(
                 : 'generation_changed',
             );
             controller.abort();
+            return;
+          }
+          // The bridge's synthetic control frames carry no `event:` line and
+          // put their discriminator in the JSON body, so without this branch
+          // an eviction or resync request would be handed to the transcript
+          // projector and silently dropped.
+          const frameType =
+            typeof parsed['type'] === 'string' ? parsed['type'] : undefined;
+          const frameData =
+            parsed['data'] && typeof parsed['data'] === 'object'
+              ? (parsed['data'] as Record<string, unknown>)
+              : undefined;
+          const frameReason = (fallback: string): string =>
+            typeof frameData?.['reason'] === 'string'
+              ? (frameData['reason'] as string)
+              : fallback;
+          if (frameType === 'client_evicted') {
+            // Terminal: the bus closes this subscriber right after the frame.
+            handlers.onStale(frameReason('client_evicted'));
+            controller.abort();
+            return;
+          }
+          if (frameType === 'stream_error') {
+            handlers.onStale(frameReason('stream_error'));
+            controller.abort();
+            return;
+          }
+          if (frameType === 'state_resync_required') {
+            // Recovery-oriented: the stream keeps flowing, so the caller
+            // refetches the snapshot instead of going stale.
+            handlers.onResync?.(frameReason('state_resync_required'));
+            return;
+          }
+          if (frameType === 'slow_client_warning') {
+            // Advisory backpressure notice: never a transcript frame and not
+            // terminal, so it is not forwarded to either handler.
             return;
           }
           handlers.onEvent(parsed);
