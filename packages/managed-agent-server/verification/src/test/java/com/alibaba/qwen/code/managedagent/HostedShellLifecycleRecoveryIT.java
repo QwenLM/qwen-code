@@ -84,7 +84,6 @@ class HostedShellLifecycleRecoveryIT {
         private final CountDownLatch firstPrepare = new CountDownLatch(1);
         private final CountDownLatch releaseFirst = new CountDownLatch(1);
         private final CountDownLatch secondPrepare = new CountDownLatch(1);
-        private final CountDownLatch releaseSecond = new CountDownLatch(1);
         private final AtomicReference<HostedLifecycleRelay.Request> oldRequest = new AtomicReference<>();
         private final AtomicReference<HostedLifecycleRelay.Request> newRequest = new AtomicReference<>();
         private final AtomicReference<JsonNode> heldNewItem = new AtomicReference<>();
@@ -483,6 +482,8 @@ class HostedShellLifecycleRecoveryIT {
             });
             assertThat(writerIdentity()).isEqualTo(writer);
             if (cut.equals("spring-kill")) {
+                var originalEpoch = jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session);
                 Process first = springs.getFirst();
                 first.destroyForcibly();
                 assertThat(first.waitFor(10, TimeUnit.SECONDS)).isTrue();
@@ -499,6 +500,8 @@ class HostedShellLifecycleRecoveryIT {
                 assertThat(nextGeneration).isGreaterThan(oldGeneration);
                 assertThat(jdbc.queryForObject("SELECT claim_generation FROM ma_operation WHERE operation_id = ?",
                         Long.class, operation)).isEqualTo(nextGeneration);
+                assertThat(jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isEqualTo(originalEpoch);
                 assertThat(writerIdentity()).isEqualTo(writer);
                 assertThat(liveWriter()).isTrue();
                 long revision = jdbc.queryForObject("SELECT journal_revision FROM ma_session_head"
@@ -513,7 +516,6 @@ class HostedShellLifecycleRecoveryIT {
                 JsonNode releaseItem = heldNewItem.getAndSet(null);
                 assertThat(releaseItem).as("withheld second prepare item").isNotNull();
                 injectedRequests.add(releaseItem);
-                releaseSecond.countDown();
             } else {
                 releaseFirst.countDown();
             }
@@ -788,7 +790,6 @@ class HostedShellLifecycleRecoveryIT {
         @Override
         public void close() throws Exception {
             releaseFirst.countDown();
-            releaseSecond.countDown();
             var cleanup = new ArrayList<org.junit.jupiter.api.function.Executable>();
             for (Process process : springs) {
                 cleanup.add(() -> {

@@ -2406,10 +2406,11 @@ class HostedPublicWorkspaceIT {
         Files.writeString(temporary.resolve("worker-release"), "release");
         awaitTurn(session, null, "child", roots.getFirst());
 
-        String prompt = jdbc.queryForObject("SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
-                String.class, tenant, session);
+        var admitted = jdbc.queryForMap("SELECT prompt_id, turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
         verify(observed).createOrLoad(tenant, session, false);
-        verify(observed).submit(eq(tenant), eq(session), eq(prompt), any(), anyString());
+        verify(observed).submit(eq(tenant), eq(session), eq((String) admitted.get("prompt_id")),
+                any(), anyString(), eq((String) admitted.get("turn_id")));
         assertThat(modelRequests).hasSize(4);
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -2493,6 +2494,7 @@ class HostedPublicWorkspaceIT {
         verify(observed, never()).createOrLoad(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).recoverManagedRuntime(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString());
+        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString());
         assertThat(modelRequests).isEmpty();
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -3614,9 +3616,26 @@ class HostedPublicWorkspaceIT {
             default -> throw new AssertionError(outcome);
         }
         boolean cancelled = List.of("cancel", "expiry").contains(outcome);
-        await().atMost(Duration.ofSeconds(55)).untilAsserted(() ->
-                parked.assertSettled(jdbc, tenant, session, turn,
-                        cancelled ? "CANCELLED" : "COMPLETED", cancelled ? "turn.cancelled" : "turn.completed"));
+        try {
+            await().atMost(Duration.ofSeconds(55)).untilAsserted(() ->
+                    parked.assertSettled(jdbc, tenant, session, turn,
+                            cancelled ? "CANCELLED" : "COMPLETED", cancelled ? "turn.cancelled" : "turn.completed"));
+        } catch (org.awaitility.core.ConditionTimeoutException timeout) {
+            if (placements != null) {
+                recoveryCheckpoint(outcome, "shell approval settlement timed out", session, turn);
+                var executions = jdbc.queryForList("SELECT execution_state FROM ma_tool_execution"
+                        + " WHERE harness_session_id = ? AND turn_id = ?", String.class,
+                        session, parked.promptId().getBytes(StandardCharsets.UTF_8));
+                var failure = new AssertionError("Parked Shell settlement timed out; model requests="
+                        + modelRequests.size() + ", shell proof=" + Files.exists(proof) + ", executions=" + executions
+                        + "\nSuccessor log:\n" + StringUtils.right(Files.readString(temporary.resolve("pool-b.log")), 8000), timeout);
+                if (modelFailure.get() != null) {
+                    failure.addSuppressed(modelFailure.get());
+                }
+                throw failure;
+            }
+            throw timeout;
+        }
         if (List.of("allow", "mode-change").contains(outcome)) {
             assertThat(Files.readString(proof)).isEqualTo("once\n");
             assertThat(jdbc.queryForObject("""
