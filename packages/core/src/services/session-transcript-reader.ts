@@ -3117,46 +3117,6 @@ async function buildIndex(params: {
         (usedBase ? ` incrementalFrom=${scanStartOffset}` : ''),
     );
 
-    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
-    const buildHeapUsedStart = process.memoryUsage().heapUsed;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
-    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
-    const remainingHeapBudget =
-      availableHeapBudgetForTest ??
-      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
-    // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
-    // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
-    // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
-    // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
-    // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
-    // subject to V8's pre-existing OOM limitation, matching base.
-    const estimatedOldSpaceAvailableBytes = Math.max(
-      0,
-      availableHeapBytes - 96 * 1024 * 1024,
-    );
-    const maxHeapGrowthBytes =
-      availableHeapBudgetForTest ??
-      Math.max(
-        64 * 1024,
-        Math.min(
-          Math.floor((availableHeapBytes * 5) / 8),
-          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
-        ),
-      );
-    const maxIndexBuildBytes = Math.min(
-      maxIndexEstimateBytes,
-      remainingHeapBudget,
-    );
-    // Only mark a heap-limited estimate rejection retryable when live heap
-    // occupancy is elevated (or a test injects a constrained headroom). An idle
-    // process with a small fixed --max-old-space-size will reject the same file
-    // on every retry.
-    const transientHeapPressure =
-      availableHeapBudgetForTest !== undefined
-        ? remainingHeapBudget < maxIndexEstimateBytes
-        : remainingHeapBudget < maxIndexEstimateBytes &&
-          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
-
     const createScanAccumulators = () => {
       const deletedTelemetry: Partial<
         Record<keyof TelemetryDeletionIds, Set<string>>
@@ -3202,6 +3162,46 @@ async function buildIndex(params: {
     };
 
     let acc = createScanAccumulators();
+
+    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
+    const buildHeapUsedStart = process.memoryUsage().heapUsed;
+    const heapSizeLimit = getHeapStatistics().heap_size_limit;
+    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
+    const remainingHeapBudget =
+      availableHeapBudgetForTest ??
+      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
+    // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
+    // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
+    // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
+    // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
+    // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
+    // subject to V8's pre-existing OOM limitation, matching base.
+    const estimatedOldSpaceAvailableBytes = Math.max(
+      0,
+      availableHeapBytes - 96 * 1024 * 1024,
+    );
+    const maxHeapGrowthBytes =
+      availableHeapBudgetForTest ??
+      Math.max(
+        64 * 1024,
+        Math.min(
+          Math.floor((availableHeapBytes * 5) / 8),
+          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
+        ),
+      );
+    const maxIndexBuildBytes = Math.min(
+      maxIndexEstimateBytes,
+      remainingHeapBudget,
+    );
+    // Only mark a heap-limited estimate rejection retryable when live heap
+    // occupancy is elevated (or a test injects a constrained headroom). An idle
+    // process with a small fixed --max-old-space-size will reject the same file
+    // on every retry.
+    const transientHeapPressure =
+      availableHeapBudgetForTest !== undefined
+        ? remainingHeapBudget < maxIndexEstimateBytes
+        : remainingHeapBudget < maxIndexEstimateBytes &&
+          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
 
     const processTrimmedLine = (
       text: string,
@@ -3412,9 +3412,7 @@ async function buildIndex(params: {
       ) {
         throw error;
       }
-      if (rustMutatedAccumulators) {
-        acc = createScanAccumulators();
-      }
+      if (rustMutatedAccumulators) acc = createScanAccumulators();
     }
 
     const snapshotHash = usedRustTrack
@@ -3461,8 +3459,8 @@ async function buildIndex(params: {
       startTime,
       estimatedIndexBytes,
     } = acc;
-    let sourceReadComplete = acc.sourceReadComplete;
-    sourceReadComplete &&= executionEngine.sourceComplete;
+    const sourceReadComplete =
+      acc.sourceReadComplete && executionEngine.sourceComplete;
 
     for (const [uuid, entry] of byUuid) {
       if (!entry.sessionIdMatchesFile) {
@@ -5306,7 +5304,8 @@ export class SessionTranscriptReader {
         ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
         ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
         managed,
-        shouldPersistSidecar: true,
+        shouldPersistSidecar:
+          managed || !indexIncrementalState || prefixSha256 !== undefined,
       };
     }
 

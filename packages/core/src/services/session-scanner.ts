@@ -24,6 +24,7 @@ const SCAN_TIMEOUT_MS = 30_000;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
 const PRUNE_MS_PER_MIB = 2_000;
 const PRUNE_MAX_TIMEOUT_MS = 15 * 60_000;
+const PRUNE_CLOSE_GRACE_MS = 200;
 const EXIT_CODE_LINE_TOO_LARGE = 3;
 
 const SUPPORTED_TARGETS: Record<string, string> = {
@@ -463,7 +464,6 @@ export interface RustPruneTranscriptOptions {
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
   signal?: AbortSignal;
-  binaryPath?: string;
 }
 
 function isPermanentSpawnErrorCode(code: string | number | undefined): boolean {
@@ -529,10 +529,10 @@ export async function forEachPrunedTranscriptLine(
   ) => void | Promise<void>,
 ): Promise<RustPrunedTranscriptMeta | undefined> {
   options.signal?.throwIfAborted();
-  if (options.binaryPath === undefined && isRustTranscriptIndexDisabled()) {
+  if (isRustTranscriptIndexDisabled()) {
     return undefined;
   }
-  const binary = resolveSessionScanner(options.binaryPath);
+  const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
   const args = [
@@ -586,14 +586,26 @@ export async function forEachPrunedTranscriptLine(
   let spawnError: Error | undefined;
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
+  let childClosed = false;
   let timedOut = false;
+  let abandoned = false;
 
-  const killChild = () => {
+  const sendSignal = (sig: NodeJS.Signals) => {
     try {
-      child.kill('SIGTERM');
+      child.kill(sig);
     } catch {
       // Ignore already-exited child.
     }
+  };
+
+  // Abandonment must immediately destroy stdio so `for await (chunk of stdout)`
+  // never parks forever when a wedged child ignores SIGTERM or sits in D-state.
+  const abandonChild = () => {
+    if (abandoned) return;
+    abandoned = true;
+    sendSignal('SIGTERM');
+    stdout.destroy();
+    stderr.destroy();
   };
 
   const closePromise = new Promise<void>((resolve) => {
@@ -601,6 +613,7 @@ export async function forEachPrunedTranscriptLine(
     const finish = () => {
       if (settled) return;
       settled = true;
+      childClosed = true;
       resolve();
     };
     child.once('error', (error: Error) => {
@@ -630,7 +643,7 @@ export async function forEachPrunedTranscriptLine(
     if (idleTimer !== undefined) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       timedOut = true;
-      killChild();
+      abandonChild();
     }, idleTimeoutMs);
     if (typeof idleTimer.unref === 'function') idleTimer.unref();
   };
@@ -638,12 +651,12 @@ export async function forEachPrunedTranscriptLine(
 
   const maxTimer = setTimeout(() => {
     timedOut = true;
-    killChild();
+    abandonChild();
   }, maxTimeoutMs);
   if (typeof maxTimer.unref === 'function') maxTimer.unref();
 
   const onAbort = () => {
-    killChild();
+    abandonChild();
   };
   if (options.signal) {
     options.signal.addEventListener('abort', onAbort, { once: true });
@@ -654,14 +667,14 @@ export async function forEachPrunedTranscriptLine(
   let protocolError = false;
   let callbackError: unknown;
   const decoder = new StringDecoder('utf8');
-  let remainder = '';
+  const pendingParts: string[] = [];
 
   const handleRecordLine = async (rawLine: string): Promise<void> => {
     if (meta === undefined) {
       meta = parsePruneHeader(rawLine);
       if (!meta) {
         protocolError = true;
-        killChild();
+        abandonChild();
       }
       return;
     }
@@ -670,7 +683,7 @@ export async function forEachPrunedTranscriptLine(
     const t2 = t1 >= 0 ? rawLine.indexOf('\t', t1 + 1) : -1;
     if (t1 <= 0 || t2 <= t1 + 1) {
       protocolError = true;
-      killChild();
+      abandonChild();
       return;
     }
     const offset = Number(rawLine.slice(0, t1));
@@ -682,7 +695,7 @@ export async function forEachPrunedTranscriptLine(
       length < 0
     ) {
       protocolError = true;
-      killChild();
+      abandonChild();
       return;
     }
     const text = rawLine.slice(t2 + 1);
@@ -696,44 +709,75 @@ export async function forEachPrunedTranscriptLine(
       const decoded = decoder.write(
         Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
       );
-      const combined = remainder + decoded;
       let start = 0;
       while (true) {
-        const nl = combined.indexOf('\n', start);
+        const nl = decoded.indexOf('\n', start);
         if (nl === -1) break;
-        await handleRecordLine(combined.slice(start, nl));
-        if (protocolError) break;
+        const piece = decoded.slice(start, nl);
+        let line: string;
+        if (pendingParts.length === 0) {
+          line = piece;
+        } else {
+          if (piece.length > 0) pendingParts.push(piece);
+          line = pendingParts.join('');
+          pendingParts.length = 0;
+        }
+        await handleRecordLine(line);
+        if (protocolError || abandoned) break;
         start = nl + 1;
       }
-      remainder = combined.slice(start);
-      if (protocolError) break;
+      if (protocolError || abandoned) break;
+      if (start < decoded.length) {
+        pendingParts.push(decoded.slice(start));
+      }
     }
-    if (!protocolError) {
-      const tail = remainder + decoder.end();
-      if (tail.length > 0) {
+    if (!protocolError && !abandoned) {
+      const endChunk = decoder.end();
+      if (endChunk.length > 0) pendingParts.push(endChunk);
+      if (pendingParts.length > 0) {
+        const tail =
+          pendingParts.length === 1 ? pendingParts[0]! : pendingParts.join('');
+        pendingParts.length = 0;
         await handleRecordLine(tail);
       }
     }
   } catch (error) {
-    callbackError = error;
-    killChild();
+    if (!abandoned) {
+      callbackError = error;
+    }
+    abandonChild();
   } finally {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
     if (
+      abandoned ||
       callbackError !== undefined ||
       protocolError ||
       timedOut ||
       options.signal?.aborted
     ) {
+      abandonChild();
+      if (!childClosed) {
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          closePromise,
+          new Promise<void>((resolve) => {
+            graceTimer = setTimeout(() => {
+              if (!childClosed) sendSignal('SIGKILL');
+              resolve();
+            }, PRUNE_CLOSE_GRACE_MS);
+            if (typeof graceTimer.unref === 'function') graceTimer.unref();
+          }),
+        ]);
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+      }
+    } else {
+      await closePromise;
       stdout.destroy();
       stderr.destroy();
-    }
-    await closePromise;
-    stdout.destroy();
-    stderr.destroy();
-    if (idleTimer !== undefined) clearTimeout(idleTimer);
-    clearTimeout(maxTimer);
-    if (options.signal) {
-      options.signal.removeEventListener('abort', onAbort);
     }
   }
 

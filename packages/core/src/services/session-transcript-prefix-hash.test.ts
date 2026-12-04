@@ -299,12 +299,13 @@ describe('session-transcript-prefix-hash', () => {
     expect(await resolveIncrementalPrefixSha256(holder)).toBe(expected);
   });
 
-  it('allows a benign append landing mid-hash (pre-read strict, post-read allowAppend)', async () => {
+  it('allows a benign append before and during incremental delta hashing (R1-4)', async () => {
     const file = path.join(tempDir, 'mid-append.jsonl');
     const part1 = Buffer.from('{"uuid":"u1"}\n');
     const part2 = Buffer.from('{"uuid":"u2"}\n'.repeat(25_000));
-    const trailingAppend = Buffer.from('{"uuid":"u3-appended"}\n');
-    fs.writeFileSync(file, Buffer.concat([part1, part2]));
+    const preAppend = Buffer.from('{"uuid":"u2b-pre-appended"}\n');
+    const midAppend = Buffer.from('{"uuid":"u3-mid-appended"}\n');
+    fs.writeFileSync(file, Buffer.concat([part1, part2, preAppend]));
     const snapshotSize = part1.length + part2.length;
     const expected = crypto
       .createHash('sha256')
@@ -325,14 +326,39 @@ describe('session-transcript-prefix-hash', () => {
         return allowAppend ? st.size >= snapshotSize : st.size === snapshotSize;
       },
       async () => {
-        if (fs.statSync(file).size === snapshotSize) {
-          fs.appendFileSync(file, trailingAppend);
+        if (fs.statSync(file).size === snapshotSize + preAppend.length) {
+          fs.appendFileSync(file, midAppend);
         }
       },
     );
-    expect(seenAllowAppend).toEqual([false, true]);
-    expect(fs.statSync(file).size).toBe(snapshotSize + trailingAppend.length);
+    expect(seenAllowAppend).toEqual([true, true]);
+    expect(fs.statSync(file).size).toBe(
+      snapshotSize + preAppend.length + midAppend.length,
+    );
     expect(hex).toBe(expected);
+  });
+
+  it('cancels an active >=512 KiB background worker mid-flight when cancelSignal aborts', async () => {
+    const file = path.join(tempDir, 'cancel-worker.jsonl');
+    const payload = Buffer.from(
+      '{"uuid":"u1","text":"hello"}\n'.repeat(30_000),
+    );
+    expect(payload.length).toBeGreaterThanOrEqual(512 * 1024);
+    fs.writeFileSync(file, payload);
+    const st = fs.statSync(file);
+    const controller = new AbortController();
+
+    const promise = startBackgroundPrefixSha256(
+      file,
+      { dev: st.dev, ino: st.ino },
+      st.size,
+      new Date(st.mtimeMs).toISOString(),
+      async () => true,
+      undefined,
+      controller.signal,
+    );
+    controller.abort();
+    expect(await promise).toBe('');
   });
 
   it('matchesSnapshotStats enforces strict pre-read and allowAppend post-read semantics', () => {
@@ -352,6 +378,21 @@ describe('session-transcript-prefix-hash', () => {
     expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated, true)).toBe(
       true,
     );
+
+    // Non-file or device mismatch: rejected both pre- and post-read
+    expect(
+      matchesSnapshotStats(
+        { ...base, isFile: () => false },
+        1,
+        2,
+        1000,
+        lastUpdated,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      matchesSnapshotStats({ ...base, dev: 9 }, 1, 2, 1000, lastUpdated, true),
+    ).toBe(false);
 
     // File grew (benign append): rejected pre-read, accepted post-read
     const grown = { ...base, size: 1500, mtimeMs: mtimeMs + 5000 };

@@ -8,11 +8,14 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   forEachPrunedTranscriptLine,
   getRustTranscriptIndexMinBytes,
   isRustTranscriptIndexDisabled,
 } from './session-scanner.js';
+
+const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 export const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 export const PREFIX_SHA256_HEX_LENGTH = 64;
@@ -258,7 +261,9 @@ export async function hashDeltaPrefixSha256(
   const onCancel = () => stream?.destroy();
   cancelSignal?.addEventListener('abort', onCancel, { once: true });
   try {
-    if (!(await verifySnapshot(false)) || cancelSignal?.aborted) return '';
+    // On incremental extends, verifyPrefixSha256 already validated [0, startOffset),
+    // and benign appends beyond snapshotSize cannot modify [startOffset, snapshotSize).
+    if (!(await verifySnapshot(true)) || cancelSignal?.aborted) return '';
     let bytesHashed = 0;
     stream = fs.createReadStream(filePath, {
       start: startOffset,
@@ -544,8 +549,14 @@ export async function tryRunRustTranscriptIndexPass(params: {
     );
     if (!rustMeta || rustMeta.bytesRead !== expectedDeltaBytes) {
       shaCancel.abort();
+      debugLogger.debug(
+        `rust transcript index fallback file=${params.filePath} expectedDelta=${expectedDeltaBytes} actualBytes=${rustMeta?.bytesRead ?? -1}`,
+      );
       return undefined;
     }
+    debugLogger.debug(
+      `rust transcript index engaged file=${params.filePath} startOffset=${params.scanStartOffset} bytesRead=${rustMeta.bytesRead}`,
+    );
     return {
       bytesRead: rustMeta.bytesRead,
       endsWithNewline: rustMeta.endsWithNewline,

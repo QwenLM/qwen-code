@@ -1299,7 +1299,7 @@ describe('forEachPrunedTranscriptLine env controls', () => {
       expect(steadyMeta).toEqual({ bytesRead: 56, endsWithNewline: true });
       expect(seen).toHaveLength(4);
 
-      // 2) Stalled helper producing no stdout trips idleTimeoutMs and returns undefined.
+      // 2) Stalled helper producing no stdout trips idleTimeoutMs well before maxTimeoutMs.
       let killed = false;
       setSessionScannerSpawnForTesting((() => {
         const proc = new EventEmitter() as EventEmitter & {
@@ -1319,19 +1319,169 @@ describe('forEachPrunedTranscriptLine env controls', () => {
         return proc;
       }) as unknown as SessionScannerSpawn);
 
+      const tStallStart = Date.now();
       const stalledMeta = await forEachPrunedTranscriptLine(
         '/tmp/stalled.jsonl',
         {
           startOffset: 0,
           endOffset: 100,
           maxLineBytes: 1024 * 1024,
-          idleTimeoutMs: 50,
-          maxTimeoutMs: 1_000,
+          idleTimeoutMs: 40,
+          maxTimeoutMs: 10_000,
         },
         () => {},
       );
       expect(killed).toBe(true);
       expect(stalledMeta).toBeUndefined();
+      // Must fire on the 40 ms idle timer, not the 10 s max ceiling.
+      expect(Date.now() - tStallStart).toBeLessThan(2_000);
+
+      // 3) Wedged child ignoring SIGTERM and never closing stdout/close escalates to SIGKILL and settles.
+      const signals: Array<string | undefined> = [];
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: (sig?: string) => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = (sig?: string) => {
+          signals.push(sig);
+          // Intentionally ignore SIGTERM and never emit 'close' or end stdout.
+          return true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 100, endsWithNewline: true })}\n`,
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const tWedged = Date.now();
+      const wedgedMeta = await forEachPrunedTranscriptLine(
+        '/tmp/wedged.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 25,
+          maxTimeoutMs: 10_000,
+        },
+        () => {},
+      );
+      expect(wedgedMeta).toBeUndefined();
+      expect(signals).toContain('SIGTERM');
+      expect(signals).toContain('SIGKILL');
+      expect(Date.now() - tWedged).toBeLessThan(2_000);
+    },
+  );
+
+  it.runIf(hasLocalScanner)(
+    'memoizes async spawn error events and rejects bad protocol headers or malformed record lines',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+
+      // 1) Bad protocol header (version !== 1) returns undefined cleanly.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            '{"version":2,"bytesRead":10,"endsWithNewline":true}\n',
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/bad-ver.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+
+      // 2) Malformed record line (missing tab delimiters) returns undefined cleanly.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            '{"version":1,"bytesRead":10,"endsWithNewline":true}\n',
+          );
+          proc.stdout.write('malformed-no-tabs\n');
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/bad-rec.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+
+      // 3) Async child 'error' event with permanent code ENOEXEC memoizes failed binary.
+      let asyncSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        asyncSpawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit(
+            'error',
+            Object.assign(new Error('exec format'), { code: 'ENOEXEC' }),
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/async-err.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/async-err.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(asyncSpawns).toBe(1);
     },
   );
 });
@@ -1740,23 +1890,284 @@ describe.runIf(hasLocalScanner)(
       },
     );
 
-    it('propagates AbortSignal cancellation immediately', async () => {
+    it('propagates AbortSignal cancellation immediately and mid-stream', async () => {
       const file = path.join(tempDir, 'abort.jsonl');
-      fs.writeFileSync(file, '{"uuid":"u1"}\n');
-      const controller = new AbortController();
-      controller.abort(new Error('cancelled'));
+      const lines =
+        Array.from({ length: 50 }, (_, i) =>
+          JSON.stringify({
+            uuid: `a-${i}`,
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'hi' }] },
+          }),
+        ).join('\n') + '\n';
+      fs.writeFileSync(file, lines);
+
+      // 1) Pre-aborted signal rejects immediately.
+      const pre = new AbortController();
+      pre.abort(new Error('cancelled-before'));
       await expect(
         forEachPrunedTranscriptLine(
           file,
           {
             startOffset: 0,
-            endOffset: 100,
+            endOffset: Buffer.byteLength(lines),
             maxLineBytes: 1024 * 1024,
-            signal: controller.signal,
+            signal: pre.signal,
           },
           () => {},
         ),
-      ).rejects.toThrow('cancelled');
+      ).rejects.toThrow('cancelled-before');
+
+      // 2) Mid-stream abort triggered after line 1 stops iteration and abandons child.
+      const mid = new AbortController();
+      let delivered = 0;
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(lines),
+            maxLineBytes: 1024 * 1024,
+            signal: mid.signal,
+          },
+          () => {
+            delivered += 1;
+            if (delivered === 1) {
+              mid.abort(new Error('cancelled-mid-stream'));
+            }
+          },
+        ),
+      ).rejects.toThrow('cancelled-mid-stream');
+      expect(delivered).toBe(1);
+    });
+
+    it('covers all transforming pruning-contract subtypes and exact text/inlineData/info gates', async () => {
+      const file = path.join(tempDir, 'all-subtypes.jsonl');
+      const records = [
+        // Non-hook ui_telemetry reduced to { event.name, prompt_id }
+        JSON.stringify({
+          uuid: 's-tel',
+          parentUuid: null,
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'api_response',
+              prompt_id: 'p-1',
+              hugeExtra: 'E'.repeat(500),
+            },
+          },
+        }),
+        // chat_compression with truthy compressedHistory and null info (key stays present as true)
+        JSON.stringify({
+          uuid: 's-cc1',
+          parentUuid: 's-tel',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:01.000Z',
+          type: 'system',
+          subtype: 'chat_compression',
+          systemPayload: {
+            compressedHistory: [{ role: 'user', parts: [{ text: 'big' }] }],
+            info: null,
+          },
+        }),
+        // chat_compression with falsy compressedHistory
+        JSON.stringify({
+          uuid: 's-cc2',
+          parentUuid: 's-cc1',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:02.000Z',
+          type: 'system',
+          subtype: 'chat_compression',
+          systemPayload: { compressedHistory: false },
+        }),
+        // file_history_snapshot reduced to snapshots[*].promptId
+        JSON.stringify({
+          uuid: 's-fh',
+          parentUuid: 's-cc2',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:03.000Z',
+          type: 'system',
+          subtype: 'file_history_snapshot',
+          systemPayload: {
+            snapshots: [{ promptId: 'p-1', backups: { a: 'B'.repeat(500) } }],
+          },
+        }),
+        // attribution_snapshot reduced to { snapshot: true }
+        JSON.stringify({
+          uuid: 's-attr',
+          parentUuid: 's-fh',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:04.000Z',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: { entries: ['x'] }, extra: 123 },
+        }),
+        // memory_catalog_snapshot & permission_context_snapshot omit systemPayload
+        JSON.stringify({
+          uuid: 's-mem',
+          parentUuid: 's-attr',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:05.000Z',
+          type: 'system',
+          subtype: 'memory_catalog_snapshot',
+          systemPayload: { catalog: 'C'.repeat(500) },
+        }),
+        JSON.stringify({
+          uuid: 's-perm',
+          parentUuid: 's-mem',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:06.000Z',
+          type: 'system',
+          subtype: 'permission_context_snapshot',
+          systemPayload: { rules: ['allow'] },
+        }),
+        // tool_result omits toolCallResult and functionResponse.response while keeping {id, name}
+        JSON.stringify({
+          uuid: 's-tr',
+          parentUuid: 's-perm',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:07.000Z',
+          type: 'tool_result',
+          toolCallResult: { stdout: 'T'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: 'fc-9',
+                  name: 'read_file',
+                  response: { content: 'F'.repeat(500) },
+                },
+              },
+            ],
+          },
+        }),
+        // assistant 100-byte text + whitespace-only text kept verbatim; assistant inlineData omitted
+        JSON.stringify({
+          uuid: 's-asst',
+          parentUuid: 's-tr',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:08.000Z',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { text: 'a'.repeat(100) },
+              { text: ' '.repeat(300) },
+              { inlineData: { mimeType: 'image/png', data: 'D'.repeat(200) } },
+            ],
+          },
+        }),
+        // user short (<=64B) inlineData.data kept verbatim
+        JSON.stringify({
+          uuid: 's-u-short',
+          parentUuid: 's-asst',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:09.000Z',
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } },
+            ],
+          },
+        }),
+      ];
+      const payload = `${records.join('\n')}\n`;
+      fs.writeFileSync(file, payload);
+
+      const parsed: Array<Record<string, unknown>> = [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: Buffer.byteLength(payload),
+          maxLineBytes: 1024 * 1024,
+        },
+        (text) => {
+          parsed.push(JSON.parse(text));
+        },
+      );
+      expect(meta).toEqual({
+        bytesRead: Buffer.byteLength(payload),
+        endsWithNewline: true,
+      });
+      expect(parsed).toHaveLength(10);
+
+      expect(parsed[0]!['systemPayload']).toEqual({
+        uiEvent: { 'event.name': 'api_response', prompt_id: 'p-1' },
+      });
+      expect(parsed[1]!['systemPayload']).toEqual({
+        compressedHistory: true,
+        info: true,
+      });
+      expect(parsed[2]!['systemPayload']).toEqual({ compressedHistory: false });
+      expect(parsed[3]!['systemPayload']).toEqual({
+        snapshots: [{ promptId: 'p-1' }],
+      });
+      expect(parsed[4]!['systemPayload']).toEqual({ snapshot: true });
+      expect(parsed[5]!['systemPayload']).toBeUndefined();
+      expect(parsed[6]!['systemPayload']).toBeUndefined();
+      expect(parsed[7]!['toolCallResult']).toBeUndefined();
+      expect(parsed[7]!['message']).toEqual({
+        role: 'user',
+        parts: [{ functionResponse: { id: 'fc-9', name: 'read_file' } }],
+      });
+      expect(parsed[8]!['message']).toEqual({
+        role: 'model',
+        parts: [{ text: 'a'.repeat(100) }, { text: ' '.repeat(300) }, {}],
+      });
+      expect(parsed[9]!['message']).toEqual({
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } },
+        ],
+      });
+    });
+
+    it('streams an 8 MiB single-line record linearly without quadratic slowdown', async () => {
+      const file = path.join(tempDir, 'single-8mib.jsonl');
+      const huge = 'U'.repeat(8 * 1024 * 1024);
+      const line = JSON.stringify({
+        uuid: 'big-single',
+        parentUuid: null,
+        sessionId: 's-big',
+        timestamp: '2026-12-04T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: huge }] },
+      });
+      const payload = `${line}\n`;
+      fs.writeFileSync(file, payload);
+      const totalBytes = Buffer.byteLength(payload);
+
+      const seen: Array<{ offset: number; length: number; textLen: number }> =
+        [];
+      const t0 = Date.now();
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: totalBytes,
+          maxLineBytes: 32 * 1024 * 1024,
+        },
+        (text, offset, length) => {
+          seen.push({ offset, length, textLen: text.length });
+        },
+      );
+      const elapsedMs = Date.now() - t0;
+      expect(meta).toEqual({ bytesRead: totalBytes, endsWithNewline: true });
+      expect(seen).toEqual([
+        {
+          offset: 0,
+          length: Buffer.byteLength(line),
+          textLen: Buffer.byteLength(line),
+        },
+      ]);
+      // Linear chunk-array assembly completes in ~100 ms; quadratic concatenation took ~500-2000+ ms.
+      expect(elapsedMs).toBeLessThan(3_000);
     });
   },
 );

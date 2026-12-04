@@ -178,10 +178,34 @@ jobs:
               assert.equal(body3, l3, "malformed JSON inside dropped key must be emitted verbatim");
 
               const sliceStart = Buffer.byteLength(l1 + "\r\n");
-              const sliceOut = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + Buffer.byteLength(l2 + "\n"))], { encoding: "utf8", timeout: 10000 });
-              assert.equal(sliceOut.trimEnd().split("\n").length, 2);
+              const sliceLen = Buffer.byteLength(l2 + "\n");
+              const sliceOut = execFileSync(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              const sliceCommitted = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              assert.equal(sliceOut, sliceCommitted, "rebuilt and committed slice outputs differ");
+              const sliceLines = sliceOut.trimEnd().split("\n");
+              assert.equal(sliceLines.length, 2);
+              const sliceHeader = JSON.parse(sliceLines[0]);
+              assert.equal(sliceHeader.bytesRead, sliceLen);
+              assert.equal(sliceHeader.endsWithNewline, true);
+              const [so, slen, sbody] = sliceLines[1].split("\t");
+              assert.equal(Number(so), sliceStart);
+              assert.equal(Number(slen), Buffer.byteLength(l2));
+              assert.equal(JSON.parse(sbody).uuid, "u2");
 
-              // Multi-threaded (>1 MiB, >=2 workers) parity: --threads 1 must match --threads 4 byte-for-byte
+              // No-trailing-newline fixture must report endsWithNewline: false and emit final line
+              const noNlFile = path.join(tmp, "no-nl.jsonl");
+              const noNlContent = l1 + "\n" + l2;
+              fs.writeFileSync(noNlFile, noNlContent);
+              const noNlRebuilt = execFileSync(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              const noNlCommitted = execFileSync(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(noNlRebuilt, noNlCommitted, "rebuilt and committed no-trailing-newline outputs differ");
+              const noNlLines = noNlRebuilt.trimEnd().split("\n");
+              assert.equal(noNlLines.length, 3);
+              const noNlHeader = JSON.parse(noNlLines[0]);
+              assert.equal(noNlHeader.bytesRead, Buffer.byteLength(noNlContent));
+              assert.equal(noNlHeader.endsWithNewline, false);
+
+              // Multi-threaded (>1 MiB, >=2 workers) parity across both rebuilt and committed
               const mtFile = path.join(tmp, "mt-transcript.jsonl");
               const mtPad = "Z".repeat(2048);
               const mtLines = [];
@@ -190,28 +214,32 @@ jobs:
               }
               fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
               assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
-              const mtSingle = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              const mtParallel = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              assert.equal(mtParallel, mtSingle, "multi-threaded prune-transcript output must match --threads 1 byte-for-byte");
+              const mtRebuilt1 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt4 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtCommitted4 = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
+              assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
 
-              let overflowCode = 0;
-              try {
-                execFileSync(committed, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
-              } catch (e) {
-                overflowCode = e.status;
-                assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
-              }
-              assert.equal(overflowCode, 3, "line overflow must exit with code 3");
+              for (const binPath of [rebuilt, committed]) {
+                let overflowCode = 0;
+                try {
+                  execFileSync(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+                } catch (e) {
+                  overflowCode = e.status;
+                  assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
+                }
+                assert.equal(overflowCode, 3, "line overflow must exit with code 3");
 
-              const symPt = path.join(tmp, "sym-transcript.jsonl");
-              fs.symlinkSync(ptFile, symPt);
-              let symFailed = false;
-              try {
-                execFileSync(committed, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
-              } catch {
-                symFailed = true;
+                const symPt = path.join(tmp, "sym-transcript-" + path.basename(binPath) + ".jsonl");
+                if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+                let symFailed = false;
+                try {
+                  execFileSync(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+                } catch {
+                  symFailed = true;
+                }
+                assert.equal(symFailed, true, "symlinked transcript must be refused");
               }
-              assert.equal(symFailed, true, "symlinked transcript must be refused");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
