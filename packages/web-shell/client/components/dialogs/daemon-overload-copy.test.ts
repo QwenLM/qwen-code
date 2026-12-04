@@ -76,23 +76,34 @@ describe('daemon-overload-copy', () => {
       if (isRtlLanguage(language)) {
         const LRI = '\u2066';
         const PDI = '\u2069';
-        for (const arg of [loadTrigger, loadRecover]) {
-          expect(trig, `${language}.triggerRecover isolates ${arg}`).toContain(
-            `${LRI}${arg}${PDI}`,
+        // The requirement is that the fragment sits inside SOME LRI…PDI
+        // isolate, not that the isolate spans exactly the fragment: isolating
+        // a wider LTR run is equally correct bidi treatment, and an exact-span
+        // pin would red it. An unisolated fragment matches no span at all.
+        const isolated = (text: string, fragment: string): boolean => {
+          const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`${LRI}[^${PDI}]*${escaped}[^${PDI}]*${PDI}`).test(
+            text,
           );
+        };
+        for (const arg of [loadTrigger, loadRecover]) {
+          expect(
+            isolated(trig, arg),
+            `${language}.triggerRecover isolates ${arg}`,
+          ).toBe(true);
         }
         for (const arg of [lagTrigger, lagRecover]) {
           expect(
-            lagTrig,
+            isolated(lagTrig, arg),
             `${language}.triggerRecover isolates ${arg}`,
-          ).toContain(`${LRI}${arg}${PDI}`);
+          ).toBe(true);
         }
         const cutoff = />=\s*\d+/.exec(enCopy.slowRoutesEmpty)?.[0];
         expect(cutoff, 'English slowRoutesEmpty states a cutoff').toBeTruthy();
         expect(
-          copy.slowRoutesEmpty,
+          isolated(copy.slowRoutesEmpty, cutoff!),
           `${language}.slowRoutesEmpty isolates ${cutoff}`,
-        ).toContain(`${LRI}${cutoff}${PDI}`);
+        ).toBe(true);
       }
 
       // Sweep every reason block, deriving the field list from the English

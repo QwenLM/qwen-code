@@ -3697,5 +3697,44 @@ describe('DaemonStatusDialog', () => {
     renderDialog(3);
     expect(container.textContent).toContain('GET /poll-fresh');
     expect(container.textContent).not.toContain('GET /cached-stale');
+
+    // Fourth arm: the `> 0` guard line itself must read the arbitrated source.
+    // An empty stale summary must not hide a fresher full report's hotspots;
+    // reverting only the guard to `report` keeps the other three arms green
+    // (their summaries all carry routes) but hides the table here.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:40:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /full-only', 900)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(4);
+    expect(container.textContent).toContain('GET /full-only');
+    expect(container.textContent).not.toContain('GET /poll-fresh');
   });
 });
