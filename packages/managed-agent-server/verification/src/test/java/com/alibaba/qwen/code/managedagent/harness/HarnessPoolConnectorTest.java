@@ -46,6 +46,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -855,6 +856,13 @@ class HarnessPoolConnectorTest {
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             failure -> assertThat(failure.getStatus()).isEqualTo(503));
             verify(requests).enqueueUnaddressed(eq("tenant"), anyString(), any(), anyLong());
+            assertThatThrownBy(() -> pool.preparePackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1]), Instant.now().minusSeconds(1)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(504);
+                        assertThat(failure.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                    });
+            verify(requests, times(1)).enqueueUnaddressed(anyString(), anyString(), any(), anyLong());
         }
         assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
                 new ByteArrayInputStream(new byte[1])))

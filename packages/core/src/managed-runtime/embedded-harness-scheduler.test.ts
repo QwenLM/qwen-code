@@ -321,7 +321,9 @@ describe('EmbeddedHarnessScheduler', () => {
     // The idle exit armed the wake for the dead worker's lease expiring at
     // t=10; a memory-blocked pump must not drop it.
     now = 9;
-    await scheduler.submit(activation('a2', { sessionId: 'session-a2' }));
+    const queued = activation('a2', { sessionId: 'session-a2' });
+    await scheduler.submit(queued);
+    await waitUntil(() => scheduler.isMemoryBlocked);
     const before = consulted();
 
     now = 10;
@@ -330,7 +332,12 @@ describe('EmbeddedHarnessScheduler', () => {
 
     hasMemoryHeadroom.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(1_000);
-    await waitUntil(() => handled.includes('a1') && handled.includes('a2'));
+    await waitUntil(() =>
+      [item, queued].every(
+        (activation) => store.get(activation)?.status === 'released',
+      ),
+    );
+    expect(handled).toEqual(expect.arrayContaining(['a1', 'a2']));
   });
 
   it('polls on a bounded cadence while the pump stays memory-blocked', async () => {
