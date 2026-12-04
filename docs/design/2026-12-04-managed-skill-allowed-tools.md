@@ -77,7 +77,7 @@ Closed refusal reason vocabulary:
 | `policy_disabled`        | Deployment switch `skill-allowed-tools-enabled` is off or workspace policy disables Skill grants.                                                              |
 | `publisher_unauthorized` | Publisher actor or external `ManagedExtensionSource` provider is not authorized by policy, or the actor no longer holds Workspace `OPERATOR` / `OWNER` access. |
 | `rule_unsupported`       | Rule is syntactically valid locally but outside Hosted `permission-rules/1` (e.g., file-path specifier).                                                       |
-| `dangerous_rule_refused` | Rule is refused as an overly broad dangerous allow rule.                                                                                                       |
+| `dangerous_rule_refused` | Rule is refused under wildcard `*` (all shell/monitor rules plus `Agent`, `Skill`, and `Exec` require explicit allowlist entries).                             |
 | `rule_not_permitted`     | Portable rule is denied by policy or omitted from the policy allowlist.                                                                                        |
 
 Default `@ConditionalOnMissingBean` implementation reads `ManagedAgentProperties.Extensions` (following the exact empty / exact / `*` convention of `allowed-actors`):
@@ -85,7 +85,7 @@ Default `@ConditionalOnMissingBean` implementation reads `ManagedAgentProperties
 - `qwen.managed-agent.extensions.skill-allowed-tools-enabled` (default `false`)
 - `qwen.managed-agent.extensions.skill-grant-allowed-actors` (default empty; exact actor IDs or `*`; always re-verifies current `WorkspaceAccess >= OPERATOR` for the publisher on the target Workspace)
 - `qwen.managed-agent.extensions.skill-grant-allowed-sources` (default empty; exact `ManagedExtensionSource.id()` or `*`, authoritative for `source_json`-bound packages)
-- `qwen.managed-agent.extensions.skill-grant-allowed-rules` (default empty; exact `permission-rules/1` rules or `*`)
+- `qwen.managed-agent.extensions.skill-grant-allowed-rules` (default empty; exact `permission-rules/1` rules or `*` for non-shell, non-dangerous rules; shell, monitor, `Agent`, `Skill`, and `Exec` rules always require explicit entries)
 - `qwen.managed-agent.extensions.skill-grant-denied-rules` (default empty; exact `permission-rules/1` rules; takes precedence over `allowed-rules`)
 
 Embedding products replace `ManagedExtensionPermissionPolicy` with a custom Spring Bean backed by their own workspace policy store without modifying core execution or Harness protocols.

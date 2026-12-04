@@ -196,9 +196,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
-        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, holderBootId, turnId, promptId, eventEpoch, afterSequence,
+                deadlineNanos));
     }
 
     @Override
