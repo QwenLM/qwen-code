@@ -5890,8 +5890,10 @@ export const MessageList = memo(
       const searchMatch = flashTarget?.searchMatch;
       if (!searchMatch || !scroll) return;
       if (revealedSearchTarget.current === flashTarget) return;
-      const row = scroll.querySelector<HTMLElement>(
-        `[data-message-row-key="${CSS.escape(flashTarget.rowKey)}"]`,
+      const row = Array.from(
+        scroll.querySelectorAll<HTMLElement>('[data-message-row-key]'),
+      ).find(
+        (candidate) => candidate.dataset.messageRowKey === flashTarget.rowKey,
       );
       if (!row) return;
       const frame = requestAnimationFrame(() => {
