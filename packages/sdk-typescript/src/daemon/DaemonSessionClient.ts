@@ -1646,7 +1646,7 @@ export class DaemonSessionClient {
     displayName?: string;
     /** Best-effort initial title for a session without a custom title. */
     initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
     return await this.client.updateSessionMetadata(
       this.sessionId,

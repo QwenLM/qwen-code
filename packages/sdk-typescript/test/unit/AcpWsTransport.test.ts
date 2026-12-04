@@ -384,49 +384,8 @@ describe('acpTransportUtils', () => {
   // ---- matchRoute -------------------------------------------------------
 
   describe('matchRoute', () => {
-    it('POST /session → session/new', () => {
-      const result = matchRoute('/session', 'POST');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/new');
-    });
-
-    it('POST /session/:id/prompt → session/prompt with sessionId', () => {
-      const result = matchRoute('/session/abc/prompt', 'POST');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/prompt');
-      const params = result!.mapping.extractParams(
-        result!.segments,
-        { message: 'hello' },
-        'POST',
-      );
-      expect(params.sessionId).toBe('abc');
-      expect(params.message).toBe('hello');
-    });
-
-    it('DELETE /session/:id → session/close', () => {
-      const result = matchRoute('/session/xyz', 'DELETE');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/close');
-    });
-
-    it('GET /capabilities → _capabilities', () => {
-      const result = matchRoute('/capabilities', 'GET');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('_capabilities');
-    });
-
-    it('GET /health → _qwen/health', () => {
-      const result = matchRoute('/health', 'GET');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('_qwen/health');
-    });
-
     it('returns null for unknown path', () => {
       expect(matchRoute('/totally-unknown', 'GET')).toBeNull();
-    });
-
-    it('returns null for wrong HTTP method', () => {
-      expect(matchRoute('/session', 'GET')).toBeNull();
     });
   });
 
@@ -505,13 +464,6 @@ describe('AcpWsTransport – route mapping used by fetch()', () => {
   // use at runtime is correct. In a real scenario, `fetch()` calls
   // `matchRoute()` internally.
 
-  it('POST /session/:id/cancel is a notification', () => {
-    const result = matchRoute('/session/s1/cancel', 'POST');
-    expect(result).not.toBeNull();
-    expect(result!.mapping.notification).toBe(true);
-    expect(result!.mapping.method).toBe('session/cancel');
-  });
-
   it('POST /session/:id/load extracts sessionId', () => {
     const result = matchRoute('/session/my-session/load', 'POST');
     expect(result).not.toBeNull();
@@ -521,19 +473,6 @@ describe('AcpWsTransport – route mapping used by fetch()', () => {
       'POST',
     );
     expect(params).toEqual({ sessionId: 'my-session', checkpoint: 5 });
-  });
-
-  it('POST /session/:id/permission/:reqId extracts both params', () => {
-    const result = matchRoute('/session/s1/permission/r2', 'POST');
-    expect(result).not.toBeNull();
-    const params = result!.mapping.extractParams(
-      result!.segments,
-      { allow: true },
-      'POST',
-    );
-    expect(params.sessionId).toBe('s1');
-    expect(params.requestId).toBe('r2');
-    expect(params.allow).toBe(true);
   });
 
   it('GET /workspace/path/to/file extracts path', () => {

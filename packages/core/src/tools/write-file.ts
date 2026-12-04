@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
@@ -745,6 +746,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
 
       return {
+        ...codeModeFields(() => ({ created: !fileExists })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -807,6 +809,7 @@ export class WriteFileTool
   implements ModifiableDeclarativeTool<WriteFileToolParams>
 {
   static readonly Name: string = ToolNames.WRITE_FILE;
+  override readonly codeModeResultSignature = 'created?: boolean';
 
   constructor(private readonly config: Config) {
     super(

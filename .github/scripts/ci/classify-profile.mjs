@@ -110,6 +110,8 @@ export const TEST_READ_MARKDOWN = new Set([
   'CLAUDE.md',
   'docs/design/2026-11-30-verify-publish-report-recovery.md',
   'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
+  'docs/design/2026-12-02-triage-draft-guard.md',
+  'docs/design/2026-12-02-triage-draft-guard.zh-CN.md',
   'docs/users/configuration/settings.md',
   'integrations/generated-ui/README.md',
   'integrations/generated-ui/skills/generated-ui/SKILL.md',
@@ -124,6 +126,7 @@ export const TEST_READ_MARKDOWN = new Set([
   'packages/sdk-java/qwencode/RELEASE.md',
   'packages/sdk-python/README.md',
   'packages/sdk-typescript/README.md',
+  'scripts/ci/ephemeral-runner/README.md',
   'scripts/installation/INSTALLATION_GUIDE.md',
 ]);
 

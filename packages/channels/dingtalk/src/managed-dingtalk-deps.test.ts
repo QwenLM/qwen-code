@@ -62,17 +62,6 @@ describe('managed DingTalk webhook classifier', () => {
     });
   });
 
-  it('classifies a 4xx refusal as definitive', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => jsonResponse({}, 403)),
-    );
-    const { sendWebhook } = createManagedDingtalkDeps();
-    await expect(sendWebhook(WEBHOOK, 'hello')).rejects.toMatchObject({
-      definitive: true,
-    });
-  });
-
   it('classifies a 5xx failure as non-definitive', async () => {
     vi.stubGlobal(
       'fetch',

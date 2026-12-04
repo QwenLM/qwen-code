@@ -290,6 +290,8 @@ jobs:
 
       - name: 'Build + drive the PR head'
         working-directory: 'head'
+        env:
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           if [ -f pnpm-lock.yaml ]; then corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; else npm ci --prefer-offline --no-audit --progress=false; fi
@@ -303,6 +305,8 @@ jobs:
         if: "${{ steps.base_checkout.outcome == 'success' }}"
         continue-on-error: true
         working-directory: 'base'
+        env:
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           if [ -f pnpm-lock.yaml ]; then corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; else npm ci --prefer-offline --no-audit --progress=false; fi

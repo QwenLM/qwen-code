@@ -627,6 +627,7 @@ async function app(
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
     maxSessions?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
 ) {
