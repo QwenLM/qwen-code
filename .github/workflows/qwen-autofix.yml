@@ -752,7 +752,7 @@ jobs:
 
       - name: 'Check bot credentials'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
         run: |-
           if [[ -z "${GITHUB_TOKEN}" ]]; then
             echo '::error::CI_DEV_BOT_PAT is required to run the issue autofix job.'
@@ -873,7 +873,7 @@ jobs:
       - name: 'Find candidate issues'
         id: 'scan'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           # Must resolve to the same issue as this job's concurrency group
           # expression; a test pins the two equal.
           FORCED_ISSUE: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'
@@ -1043,7 +1043,7 @@ jobs:
           # appendable $GITHUB_ENV and the pool-shared currentContext.
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
           OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
@@ -1095,7 +1095,7 @@ jobs:
         if: |-
           ${{ steps.scan.outputs.has_candidates == 'true' }}
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           DRY_RUN: '${{ needs.route.outputs.dry_run }}'
           EVENT_NAME: '${{ github.event_name }}'
         run: |-
@@ -1180,7 +1180,7 @@ jobs:
         if: |-
           ${{ steps.decision.outputs.go_issue != '' && needs.route.outputs.dry_run != 'true' }}
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           ISSUE: '${{ steps.decision.outputs.go_issue }}'
         run: |-
           BODY="🤖 The scheduled autofix agent is picking this issue up. It will attempt to establish the current behavior, implement the requested change, run E2E verification, and open a pull request linked to this issue. If the attempt fails, this claim will be withdrawn so a human can take over.
@@ -1410,7 +1410,7 @@ jobs:
           # blocked from creating PRs ("GitHub Actions is not permitted to
           # create or approve pull requests"), and PRs it does create do not
           # trigger CI. The bot PAT clears both problems.
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           ISSUE: '${{ steps.decision.outputs.go_issue }}'
           MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
           RESANITIZE_SHA256: '${{ steps.stage.outputs.resanitize_sha256 }}'
@@ -1535,7 +1535,7 @@ jobs:
         if: |-
           ${{ (failure() || cancelled()) && steps.claim.outcome == 'success' }}
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           ISSUE: '${{ steps.decision.outputs.go_issue }}'
           COMMENT_ID: '${{ steps.claim.outputs.comment_id }}'
           PUBLISH_OUTCOME: '${{ steps.publish.outcome }}'
@@ -1636,7 +1636,7 @@ jobs:
       CMD_FROM: '${{ needs.route.outputs.takeover_from }}'
       CMD_FOR: '${{ needs.route.outputs.takeover_for }}'
       PR: '${{ needs.route.outputs.cmd_pr }}'
-      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
     steps:
       - name: 'Toggle takeover label'
         run: |-
@@ -1905,7 +1905,7 @@ jobs:
     env:
       REPO: '${{ github.repository }}'
       PR: '${{ needs.route.outputs.retry_pr }}'
-      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
     steps:
       - name: 'Post re-arm marker'
         run: |-
@@ -1976,7 +1976,7 @@ jobs:
       # could report 'main' for a refusal that was decided against something
       # else, so the message stays tied to the decision it explains.
       ACK_BASE: '${{ needs.route.outputs.ack_base }}'
-      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+      GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
     steps:
       - name: 'Acknowledge takeover state change'
         run: |-
@@ -2115,7 +2115,7 @@ jobs:
       - name: 'Scan for PRs with new feedback'
         id: 'scan'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           FORCED_PR: '${{ needs.route.outputs.pr_number }}'
           DRY_RUN: '${{ needs.route.outputs.dry_run }}'
           EVENT_NAME: '${{ github.event_name }}'
@@ -4025,7 +4025,7 @@ jobs:
       - name: 'Prepare branch and feedback'
         id: 'prepare'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
           DRY_RUN: '${{ needs.route.outputs.dry_run }}'
         run: |-
@@ -5060,7 +5060,7 @@ jobs:
         if: |-
           ${{ steps.prepare.outputs.stale != 'true' && needs.route.outputs.dry_run != 'true' }}
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           EFFECTIVE_ROUND: '${{ steps.prepare.outputs.effective_round }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           SERVER_URL: '${{ github.server_url }}'
@@ -5810,7 +5810,7 @@ jobs:
           # posts the report as qwen-code-dev-bot, the same identity that opened
           # the PR. The default GITHUB_TOKEN cannot do either on a bot-owned PR
           # in a way that re-triggers CI.
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           OUTCOME: '${{ steps.final_verify.outputs.outcome }}'
           CONFLICT: '${{ steps.prepare.outputs.conflict }}'
           NEWEST: '${{ steps.prepare.outputs.newest }}'
@@ -5897,7 +5897,7 @@ jobs:
           PREEXISTING: '${{ steps.final_verify.outputs.preexisting }}'
           CONFLICT: '${{ steps.prepare.outputs.conflict }}'
           DRY_RUN: '${{ needs.route.outputs.dry_run }}'
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           NEWEST: '${{ steps.prepare.outputs.newest }}'
           JOB_STATUS: '${{ job.status }}'
           # 'skipped' when an EARLIER step failed before Prepare ran (base
@@ -6661,7 +6661,7 @@ jobs:
           # (af-112's http_unix_socket exfil). Pin it from the stage-time
           # capture, the TRUSTED_PATH doctrine above (R8-3).
           HOME: '${{ steps.stage.outputs.trusted_home }}'
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'
           EFFECTIVE_ROUND: '${{ steps.prepare.outputs.effective_round }}'
           OUTCOME: '${{ steps.final_verify.outputs.outcome }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
