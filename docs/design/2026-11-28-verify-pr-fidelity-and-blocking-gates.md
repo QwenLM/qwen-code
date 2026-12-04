@@ -172,24 +172,28 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     `extractBlockingReviewItems(reviewData, { coordinates })`,
     `checkReviewThreads(text, { coordinates })`, and
     `reportMentionsReviewUrl(reportText, url)`:
-    - `hasBlockingSeverityTag` reads machine-readable
+    - `hasBlockingSeverityTag` skips `/verify-pr` reports (leading
+      `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header, or exact
+      attribution footer anchored on the last non-empty line, since prior verify
+      findings are tracked via `previous-report.md` rather than
+      `reviewCoverage`) and bot-authored lifecycle headers (human maintainers
+      adopting a bot header or quoting a verify footer mid-body remain in
+      scope). For all remaining comments it reads machine-readable
       `<!-- qwen-review-ledger {...} -->` JSON blocks (outside fenced/indented
       code blocks, flagging Critical `sev: "C"`/`P0`/`P1`/`Critical`/`Blocker`
       findings), then strips HTML comments, fenced code blocks (tracking
       blockquote depth), CommonMark §4.4 indented code blocks, and inline code
       spans, normalizes fullwidth brackets/letters, and matches explicit
       `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` markers (excluding Markdown links
-      `[Tag](url)`), non-zero line-leading or ATX heading severity labels
-      (`Critical: ...`, `- **P1:** ...`, `## Critical`, `## P1 issues`,
-      excluding zero/none/empty tails such as `**Critical:** 0`, `**P0:** none`,
-      `## Critical (0)`, `Blocker: 无`), or standalone Markdown pipe-table
+      `[Tag](url)`), non-zero line-leading severity labels (`Critical: ...`,
+      `- **P1:** ...`, excluding zero/none/empty tails such as
+      `**Critical:** 0`, `**P0:** none`, `Blocker: 无`), bare or finding-noun
+      ATX severity headings (`## Critical`, `## P1 issues`, excluding status
+      headings like `## P1 fixed in …`), or standalone Markdown pipe-table
       severity cells (`| P1 | ... |`, `| P1 fail-open | ... |`, `| P1 🔴 |`,
-      excluding 2-column zero-count summary rows such as `| Critical | 0 |`).
-      Clean `merge-ready` / `Sandboxed verification: ✅ passed` (without
-      findings) `/verify-pr` reports (using the CI `Sandboxed verification:`
-      header line as sole authority when present) and bot-authored lifecycle
-      headers are skipped; `findings`/`blocked`/`inconclusive` verify reports
-      and human maintainers adopting a bot header remain in scope.
+      requiring a severity-column header for `Critical <word>` cells to avoid
+      topic cells like `| Critical path | 120ms |`, and excluding 2-column
+      zero-count summary rows such as `| Critical | 0 |`).
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):
@@ -264,8 +268,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
 - **Fresh evidence on every open item rather than author exemptions**:
   Maintainers frequently post independent reviews from the PR author's own
   GitHub account, so open blocking items never accept `no-defect-claimed`.
-  Bot lifecycle header exemptions bind to bot authors; clean signed `/verify-pr`
-  reports retain their report-form exemption.
+  Bot lifecycle header exemptions bind to bot authors; `/verify-pr` reports
+  (leading verify header or exact last-line attribution footer) are excluded so
+  historical verification rounds are tracked by `previous-report.md` instead of
+  accumulating unboundedly as open review comments.
 - **Keep `reviewCoverage`, `transform`, `transformRecord`, and `fidelityAxes`
   inside `assertions.json`**: Avoids introducing extra mandatory artifact files
   across CI and local workflows while staying backwards-compatible with existing

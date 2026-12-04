@@ -2433,16 +2433,16 @@ describe('qwen-triage verify workflow', () => {
     expect(verifySkill).toMatch(/^7\. \*\*Not covered\*\*/m);
     expect(flat).toContain('Title, body, comments, review threads,');
     // Top-level maintainer blocking comments carry the same merge-ready bar
-    // (R3-10: budget list matches item 4 by excluding only clean merge-ready /
-    // passed-without-findings /verify-pr reports, keeping findings/blocked in scope).
+    // (excluding /verify-pr reports — carried via previous-report.md — and
+    // bot lifecycle/fallback comments).
     expect(flat).toContain(
       "top-level blocking review comments in `review-threads.json`'s `issueComments`",
     );
     expect(flat).toContain(
-      'excluding only clean `merge-ready` / passed-without-findings `/verify-pr` reports and bot lifecycle/fallback comments; reports concluding `findings`, `blocked`, or `inconclusive` remain in scope',
+      'excluding `/verify-pr` reports — whose findings are already carried forward via `previous-report.md` and the previous-finding status table — and bot lifecycle/fallback comments',
     );
     expect(flat).toContain(
-      'treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
+      'Treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
     );
     expect(flat).toContain(
       'When `issueCommentCount > 100`, record `{ kind: "issueComments", detail }` in `assertions.json` `notCovered`',

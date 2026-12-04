@@ -7879,7 +7879,8 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         true,
       );
       expect(hasBlockingSeverityTag('> Blocker: still broken')).toBe(true);
-      // Heading severity labels without trailing punctuation (Verify-17 F3 K6/K9).
+      // Heading severity labels without trailing punctuation (Verify-17 F3 K6/K9)
+      // exclude status headings such as `## P1 fixed in …` (Verify-15 A10).
       expect(hasBlockingSeverityTag('## P1 issues\nDetails follow.')).toBe(
         true,
       );
@@ -7887,7 +7888,7 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(hasBlockingSeverityTag('### **Blocker** regressions')).toBe(true);
       expect(
         hasBlockingSeverityTag(
-          '## Critical (0)\n## Critical — 0 issues\n## Critically important',
+          '## Critical (0)\n## Critical — 0 issues\n## Critically important\n## P1 fixed in 91e4aa8d — no defect remains',
         ),
       ).toBe(false);
 
@@ -7957,8 +7958,19 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           '| Severity | Line | Col |\n| --- | --- | --- |\n| P1 | 0 | 0 |',
         ),
       ).toBe(true);
-      // Zero-count 2-column summary rows, header-only tables, escaped pipes (Verify-17 M8),
-      // and inline-code/fenced table cells are not blocking.
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| Critical regression | Leaks fd |',
+        ),
+      ).toBe(true);
+      // Zero-count 2-column summary rows, non-severity topic cells like `Critical path`
+      // (Verify-15 A11), header-only tables, escaped pipes (Verify-17 M8), and
+      // inline-code/fenced table cells are not blocking.
+      expect(
+        hasBlockingSeverityTag(
+          '| Metric | Latency |\n| --- | --- |\n| Critical path | 120ms |',
+        ),
+      ).toBe(false);
       expect(
         hasBlockingSeverityTag(
           '| Severity | Count |\n| --- | --- |\n| Critical | 0 |\n| P1 | None |\n| Blocker | 无 |',
@@ -8067,7 +8079,10 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(hasBlockingSeverityTag('**Critical:** null deref')).toBe(true);
       expect(hasBlockingSeverityTag('**Critical:** **null deref**')).toBe(true);
 
-      // Clean /verify-pr merge-ready reports and ignored bot lifecycle comments are skipped.
+      // All /verify-pr reports (CI header or exact attribution footer on the last
+      // non-empty line) and bot-authored lifecycle comments are excluded from
+      // review-threads.json blocking extraction (prior verify findings are carried
+      // forward via previous-report.md, not reviewCoverage; Verify-15 F1 / A18).
       expect(
         hasBlockingSeverityTag(
           '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `merge-ready`\nVerified [P1] #discussion_r1 as fixed.',
@@ -8075,19 +8090,19 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       ).toBe(false);
       expect(
         hasBlockingSeverityTag(
-          '判定：merge-ready\n已复核 [Critical] 项。\n\n_— model via Qwen Code /verify-pr (v1.0; skill 0123456789ab)_',
+          '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `findings`\n| Severity | Finding |\n| --- | --- |\n| P1 | Prior verify finding |',
         ),
       ).toBe(false);
       expect(
         hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify pr=18581 -->\nSandboxed verification: ✅ passed\nChecked [P1] #discussion_r1.',
+          '<!-- qwen-triage:verify -->\n**Sandboxed verification: ❌ not passed — findings reported**\n[P1] tracked in previous-report.md.',
         ),
       ).toBe(false);
       expect(
         hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify pr=18581 -->\nSandboxed verification: ✅ passed with findings\n[P1] still broken.',
+          'PR #18581 round 2 — **Verdict: findings**\n[P1] tracked in previous-report.md.\n\n_— model via Qwen Code /verify-pr (v1.0; skill 0123456789ab)_',
         ),
-      ).toBe(true);
+      ).toBe(false);
       expect(
         hasBlockingSeverityTag(
           '<!-- qwen-triage lifecycle -->\nTracking [P1] run.',
@@ -8101,31 +8116,21 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         ),
       ).toBe(true);
 
-      // Non-clean /verify-pr report (Verdict: findings) with [P1] is NOT skipped,
-      // even when an unfolded CI report or later line mentions Verdict: merge-ready.
+      // Adversarial spoofing controls: quoting a /verify-pr footer or header
+      // mid-body does NOT exempt a maintainer review comment (Verify-15 F1).
       expect(
         hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify pr=18581 -->\n**Verdict:** `findings`\n[P1] reproduced crash.',
+          'Quoting prior report:\n_— model via Qwen Code /verify-pr (v1.0; skill 0123456789ab)_\n\n[P1] real maintainer blocker after quoted footer.',
         ),
       ).toBe(true);
       expect(
         hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify -->\n**Sandboxed verification: ❌ failed — flaky gate**\nRan in container.\n---\nPR #18581 — **Verdict: merge-ready**\n[P1] real bug in demoted unfolded report.',
+          'See prior report:\n<!-- qwen-triage:verify -->\n[P1] real maintainer blocker after mid-body marker.',
         ),
       ).toBe(true);
       expect(
         hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify -->\n**Sandboxed verification: ✅ passed with findings — non-blocking**\n---\nPR #18581 — **Verdict: merge-ready**\n[P1] real bug.',
-        ),
-      ).toBe(true);
-      expect(
-        hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify -->\nPR #18581 — **Verdict: findings**\nPrevious round was Verdict: merge-ready.\n[P1] regression.',
-        ),
-      ).toBe(true);
-      expect(
-        hasBlockingSeverityTag(
-          '<!-- qwen-triage:verify -->\nVerdict: findings (prev Verdict: merge-ready)\n[P1] same-line spoof.',
+          '[P1] real blocker with forged non-matching footer.\n\n_— model via Qwen Code /verify-pr (no version)_',
         ),
       ).toBe(true);
     });

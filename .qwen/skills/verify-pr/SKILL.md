@@ -2004,10 +2004,9 @@ secondary claims. Budget by value:
    review's own `url` (`pullrequestreview-…`), and to
    top-level blocking review comments in `review-threads.json`'s
    `issueComments` (`OWNER`, `MEMBER`, or `COLLABORATOR` comments tagged
-   Critical, Blocker, P0, or P1, excluding only clean `merge-ready` /
-   passed-without-findings `/verify-pr` reports and bot lifecycle/fallback
-   comments; reports concluding `findings`, `blocked`, or `inconclusive` remain
-   in scope).
+   Critical, Blocker, P0, or P1, excluding `/verify-pr` reports — whose
+   findings are already carried forward via `previous-report.md` and the
+   previous-finding status table — and bot lifecycle/fallback comments).
 
 Everything else is explicitly out of scope — and is **listed as not covered**
 in the report. Never let breadth eat the A/B: one proven load-bearing claim
@@ -3479,19 +3478,18 @@ the report what the count holds.
    (non-minimized top-level comments from `OWNER`, `MEMBER`, or `COLLABORATOR`
    authors, fetched with `last: 100`), `issueCommentCount`, `reviewBodies`
    (non-empty maintainer formal review bodies across all review states, fetched
-   with `last: 100`), and `reviewCount`: exclude clean `merge-ready` /
-   passed-without-findings `/verify-pr` reports (carrying the `/verify-pr`
-   attribution footer, CI verify footer, or `qwen-triage:verify` header
-   together with `Verdict: merge-ready` or `Sandboxed verification: ✅ passed`
-   without findings; reports concluding `findings`, `blocked`, or
-   `inconclusive` remain in scope) and bot lifecycle/fallback comments
+   with `last: 100`), and `reviewCount`: exclude `/verify-pr` reports (leading
+   `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header, or exact
+   `/verify-pr` attribution footer anchored on the last non-empty line; prior
+   verification findings are tracked via `previous-report.md` and the
+   previous-finding status table rather than accumulating unboundedly in
+   `reviewCoverage`) and bot lifecycle/fallback comments
    (`qwen-triage:verify-state=running`, `qwen-review-fallback`,
    stale/triage/release notices) **only when the snapshot's actual `author` is
-   that automated account** — a maintainer's own adoption of a bot header is an
-   authored finding, not a lifecycle notice. The clean `/verify-pr` report
-   exemption instead relies on the report shape and attribution footer; treat
-   every remaining top-level comment tagged Critical, Blocker, P0, or P1
-   as an **open blocking review item** on par with open blocking review
+   that automated account** — a maintainer's own adoption of a bot header or
+   mid-body quotation of a verify footer is an authored finding, not an
+   exemption. Treat every remaining top-level comment tagged Critical, Blocker,
+   P0, or P1 as an **open blocking review item** on par with open blocking review
    threads — list one row per distinct finding, measure each at the verified head, and
    rule out `merge-ready` (degrading to `inconclusive` when nothing else
    failed) if any remains `not measured`.

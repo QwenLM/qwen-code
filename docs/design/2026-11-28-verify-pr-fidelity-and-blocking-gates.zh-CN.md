@@ -148,21 +148,23 @@
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
     `reportMentionsReviewUrl(reportText, url)`：
-    - `hasBlockingSeverityTag` 先解析代码块之外的机读
+    - `hasBlockingSeverityTag` 跳过 `/verify-pr` 报告（以
+      `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` 开头，或末条非空行
+      精确匹配署名脚注，因为历史验证发现由 `previous-report.md` 承接而不计入
+      `reviewCoverage`）及 bot 账号发表的生命周期头（人类维护者复用 bot 头或在
+      正文中间引用验证脚注仍在校验范围内）。对剩余评论先解析代码块之外的机读
       `<!-- qwen-review-ledger {...} -->` JSON 账本（含 `sev: "C"` / `P0` /
       `P1` / `Critical` / `Blocker` 发现即判为阻塞），随后剥离 HTML 注释、围栏
       代码块（追踪引用块嵌套深度）、CommonMark §4.4 缩进代码块与行内代码跨度，
       归一化全角方括号与字母，匹配显式 `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
-      标记（排除 Markdown 链接 `[Tag](url)`）、非零行首或 ATX 标题严重度标签
-      （`Critical: ...`、`- **P1:** ...`、`## Critical`、`## P1 issues`，排除
-      `**Critical:** 0`、`**P0:** none`、`## Critical (0)`、`Blocker: 无` 等零/
-      无/空尾）或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
-      `| P1 fail-open | ... |`、`| P1 🔴 |`，排除 `| Critical | 0 |` 等严格 2 列
-      零计数汇总行）。跳过干净的 `merge-ready` / `Sandboxed verification: ✅ passed`
-      （不含 findings）`/verify-pr` 报告（存在 CI `Sandboxed verification:` 顶栏
-      时仅以顶栏为唯一权威）及 bot 账号发表的生命周期头；
-      `findings`/`blocked`/`inconclusive` 报告与人类维护者复用 bot 头的评论仍在
-      校验范围内。
+      标记（排除 Markdown 链接 `[Tag](url)`）、非零行首严重度标签
+      （`Critical: ...`、`- **P1:** ...`，排除 `**Critical:** 0`、`**P0:** none`、
+      `Blocker: 无` 等零/无/空尾）、裸严重度或显式缺陷名词 ATX 标题
+      （`## Critical`、`## P1 issues`，排除 `## P1 fixed in …` 等状态标题），
+      或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
+      `| P1 fail-open | ... |`、`| P1 🔴 |`，`Critical <词>` 单元格需落在严重
+      度列标题下以排除 `| Critical path | 120ms |` 等主题格，并排除
+      `| Critical | 0 |` 等严格 2 列零计数汇总行）。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；
@@ -217,7 +219,8 @@
   真边界保持严格 fail-closed。
 - **对每条开放阻塞项要求实时证据而非作者豁免**：维护者常使用 PR 作者本人的 GitHub
   账号发表独立评审，因此开放阻塞项绝不接受 `no-defect-claimed`。bot 生命周期头豁免
-  绑定到 bot 作者，干净签名 `/verify-pr` 报告保留独立的报告形态豁免。
+  绑定到 bot 作者；`/verify-pr` 报告（带验证头或末行精确署名脚注）按类排除，使历
+  史验证轮次由 `previous-report.md` 承接，避免作为开放评审评论无限累积。
 - **将 `reviewCoverage`、`transform`、`transformRecord` 与 `fidelityAxes` 收纳在
   `assertions.json` 中**：避免在 CI 与本地工作流中新增强制产物文件，同时对现有 JSON
   消费方保持向后兼容。

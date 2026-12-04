@@ -91,8 +91,6 @@ const IGNORED_BOT_COMMENT_HEADER =
   /^\s*<!--\s*(?:qwen-triage:verify-state=running|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
 const VERIFY_REPORT_HEADER_RE =
   /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)\b/i;
-const VERIFY_ATTRIBUTION_FOOTER_RE =
-  /_—\s+.+?\s+via\s+Qwen\s+Code\s+\/verify-pr\b/i;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const REVIEW_URL_ANCHOR_RE =
@@ -102,7 +100,7 @@ const BRACKET_BLOCKING_TAG_RE =
 const LINE_LEADING_BLOCKING_TAG_RE =
   /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:[:：—–](?:\*\*|__)|(?:\*\*|__)[ \t]*[:：—–]|[ \t]*[:：—–]|[ \t]+-)(?![ \t]*(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无))(?=[ \t]*(?:[*_]+[ \t]*)*[^*_\s])/im;
 const HEADING_BLOCKING_TAG_RE =
-  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?=$|[ \t]+(?![:：—–-])(?!(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无|[(（][ \t]*(?:0\b|none\b|n\/a\b|无))))/im;
+  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?:[ \t]+(?:\*\*|__)?(?:issues?|findings?|bugs?|defects?|regressions?|blockers?|items?|errors?|问题|缺陷|阻塞)(?:\*\*|__)?)?[ \t]*(?:#+[ \t]*)?$/im;
 const REVIEW_LEDGER_COMMENT_RE =
   /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
 const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
@@ -2165,7 +2163,7 @@ function isBotAuthor(author) {
   );
 }
 
-function isCleanVerifyReportComment(body, author = undefined) {
+function isVerifyOrIgnoredBotComment(body, author = undefined) {
   if (typeof body !== 'string') return false;
   const trimmed = body.trim();
   if (
@@ -2174,35 +2172,25 @@ function isCleanVerifyReportComment(body, author = undefined) {
   ) {
     return true;
   }
-  const isVerifyReport =
-    VERIFY_REPORT_HEADER_RE.test(trimmed) ||
-    VERIFY_ATTRIBUTION_FOOTER_RE.test(trimmed);
-  if (!isVerifyReport) return false;
-  const visibleLines = visibleProse(trimmed)
-    .split('\n')
-    .map((l) => l.trim().replace(/[*_`]/g, ''))
-    .filter(Boolean)
-    .slice(0, 4);
-  const ciHeader = visibleLines.find((l) =>
-    /\bsandboxed\s+verification\s*:/i.test(l),
-  );
-  if (ciHeader) {
-    return /\bsandboxed\s+verification\s*:\s*(?:✅\s*)?passed\b(?!\s+with\s+findings\b)/i.test(
-      ciHeader,
-    );
-  }
-  const verdictLine = visibleLines.find((l) =>
-    /(?:\bverdict|判定)\s*[:：]/i.test(l),
-  );
-  if (!verdictLine) return false;
-  const firstVerdict =
-    /(?:\bverdict|判定)\s*[:：]\s*([^\s—–,;()[\].。]+)/i.exec(verdictLine);
-  return firstVerdict !== null && /^merge-ready$/i.test(firstVerdict[1]);
+  if (VERIFY_REPORT_HEADER_RE.test(trimmed)) return true;
+  const lastLine =
+    trimmed
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .pop() ?? '';
+  return FOOTER.test(lastLine);
 }
 
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
-const STANDALONE_BLOCKING_CELL_RE =
-  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]{1,32}[)）]|\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?)?$/i;
+const SEVERITY_HEADER_RE =
+  /^(?:sev(?:erity)?|level|priority|pri|grade|tier|class|严重度|级别|优先级)$/i;
+const BARE_OR_PAREN_BLOCKING_CELL_RE =
+  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]{1,32}[)）])?$/i;
+const QUALIFIED_BLOCKING_CELL_RE =
+  /^(?:p0|p1|critical|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?$/i;
+const NON_PROSE_PREFIX_QUALIFIED_CELL_RE =
+  /^(?:p0|p1|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?$/i;
 const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
 const EDGE_EMOJI_RE =
   /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;
@@ -2277,6 +2265,15 @@ function hasBlockingTableSeverityCell(prose) {
       i++;
       continue;
     }
+    const normHeaders = headerCells.map((h) =>
+      h.replace(/^[*_]+|[*_]+$/g, '').trim(),
+    );
+    const isBlockingCell = (cell, colIdx) =>
+      BARE_OR_PAREN_BLOCKING_CELL_RE.test(cell) ||
+      NON_PROSE_PREFIX_QUALIFIED_CELL_RE.test(cell) ||
+      (colIdx < normHeaders.length &&
+        SEVERITY_HEADER_RE.test(normHeaders[colIdx]) &&
+        QUALIFIED_BLOCKING_CELL_RE.test(cell));
     i++;
     while (i < lines.length) {
       const rowCells = splitPipeCells(lines[i]);
@@ -2288,13 +2285,12 @@ function hasBlockingTableSeverityCell(prose) {
           .replace(EDGE_EMOJI_RE, '')
           .trim(),
       );
-      if (normalized.some((c) => STANDALONE_BLOCKING_CELL_RE.test(c))) {
+      if (normalized.some((c, idx) => isBlockingCell(c, idx))) {
         const isZeroSummaryRow =
           rowCells.length === 2 &&
           normalized.some((c) => ZERO_COUNT_CELL_RE.test(c)) &&
           normalized.every(
-            (c) =>
-              STANDALONE_BLOCKING_CELL_RE.test(c) || ZERO_COUNT_CELL_RE.test(c),
+            (c, idx) => isBlockingCell(c, idx) || ZERO_COUNT_CELL_RE.test(c),
           );
         if (!isZeroSummaryRow) return true;
       }
@@ -2314,7 +2310,7 @@ function hasBlockingTableSeverityCell(prose) {
  */
 export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return false;
-  if (isCleanVerifyReportComment(body, author)) return false;
+  if (isVerifyOrIgnoredBotComment(body, author)) return false;
   if (hasBlockingReviewLedger(body)) return true;
   const prose = normalizeFullwidthSeverity(
     visibleProse(body)
