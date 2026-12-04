@@ -903,6 +903,28 @@ describe('runBuildTest', () => {
     expect(rep.note).not.toContain('no package to build');
   });
 
+  it('does not skip a brace-glob workspace when a literal workspace exists', () => {
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'r', workspaces: ['other', 'packages/{a,b}'] }),
+    );
+    pkg('other', { name: '@x/other', scripts: { build: 'exit 0' } });
+    pkg('packages/a', { name: '@x/a', scripts: { build: 'exit 0' } });
+    writePlan(['packages/a/src/x.ts']);
+
+    const rep = runBuildTest({
+      plan: planPath,
+      worktree: root,
+      timeout: 5,
+      install: false,
+    });
+    expect(rep.toolchain).toBe('unsupported');
+    expect(rep.note).toContain(
+      'uses a workspace glob shape this command does not model',
+    );
+    expect(rep.note).not.toContain('no package to build');
+  });
+
   it('reinstalls when node_modules exists but is INCOMPLETE (no .package-lock.json)', () => {
     // A partial tree — left by a timed-out install here, or by the agent's own shell
     // kill one level up — has the directory but not npm's completeness marker. Gating
