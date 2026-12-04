@@ -37,8 +37,10 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JdbcPlacementGuardTest {
     @Test
@@ -130,7 +132,7 @@ class JdbcPlacementGuardTest {
         Fixture blocked = new Fixture(false);
         blocked.history(existing, RuntimeBindingRecord.State.DRAINING, true, true, 1);
         blocked.decrypts.set(0);
-        blocked.assertBlocked(request("tenant", "other", "/elsewhere", "storage", "local-process"));
+        blocked.assertDraining(request("tenant", "other", "/elsewhere", "storage", "local-process"));
         assertEquals(0, blocked.decrypts.get());
 
         Fixture allowed = new Fixture(false);
@@ -138,6 +140,17 @@ class JdbcPlacementGuardTest {
         allowed.decrypts.set(0);
         assertNotNull(allowed.bindings.findOrCreate(request("tenant", "other", "/elsewhere", "other", "local-process")));
         assertEquals(0, allowed.decrypts.get());
+    }
+
+    @Test
+    void drainingPlacementIsRetryableUntilTheOriginalBindingReleases() throws Exception {
+        RuntimeProvisionRequest existing = request("tenant", "workspace", "/workspace", "storage", "local-process");
+        RuntimeProvisionRequest rival = request("tenant", "other", "/elsewhere", "storage", "local-process");
+        Fixture fixture = new Fixture(false);
+        fixture.history(existing, RuntimeBindingRecord.State.DRAINING, true, true, 1);
+        fixture.assertDraining(rival);
+        fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?", "history");
+        assertNotNull(fixture.bindings.findOrCreate(rival));
     }
 
     @Test
@@ -191,10 +204,11 @@ class JdbcPlacementGuardTest {
 
     private static void assertAdmissionMatches(Fixture fixture, RuntimeBindingRecord history,
             RuntimeProvisionRequest candidate) {
-        boolean expected = history.blocksPlacement(candidate);
         fixture.decrypts.set(0);
-        if (expected) {
+        if (history.blocksPlacement(candidate)) {
             fixture.assertBlocked(candidate);
+        } else if (history.blocksPlacementWhileDraining(candidate)) {
+            fixture.assertDraining(candidate);
         } else {
             assertNotNull(fixture.bindings.findOrCreate(candidate), history.getState().name());
         }
@@ -313,6 +327,14 @@ class JdbcPlacementGuardTest {
             RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
                     () -> bindings.findOrCreate(candidate));
             assertEquals("runtime_placement_recovery_required", failure.getCode());
+            assertFalse(failure.isRetryable());
+        }
+
+        void assertDraining(RuntimeProvisionRequest candidate) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> bindings.findOrCreate(candidate));
+            assertEquals("runtime_placement_recovery_required", failure.getCode());
+            assertTrue(failure.isRetryable());
         }
 
         void execute(String sql, Object... values) throws SQLException {
