@@ -1922,10 +1922,7 @@ export function ArtifactPanel({
             onImageIngestionNotice={onImageIngestionNotice}
           />
         ) : activeTab.kind === 'remote-session' ? (
-          <RemoteSessionPanel
-            key={activeTab.id}
-            target={activeTab.target}
-          />
+          <RemoteSessionPanel key={activeTab.id} target={activeTab.target} />
         ) : activeTab.kind === 'side_task' ? (
           <SideTaskPanel
             key={activeTab.id}
