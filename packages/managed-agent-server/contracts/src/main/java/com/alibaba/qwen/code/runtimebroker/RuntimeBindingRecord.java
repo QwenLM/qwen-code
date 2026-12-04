@@ -391,6 +391,17 @@ public final class RuntimeBindingRecord {
                                 candidate.getScope().getWorkspaceId()));
     }
 
+    public boolean isRetryablePlacementDrain(
+            RuntimeProvisionRequest candidate, Instant now) {
+        if (now == null) {
+            throw new IllegalArgumentException("now is required");
+        }
+        return state == State.DRAINING
+                && drainRequested
+                && (drainReceipt != null || hasLiveOperationAt(now))
+                && blocksPlacement(candidate);
+    }
+
     public boolean hasSameLease(RuntimeLease other) {
         return lease == other || lease != null && other != null
                 && lease.getRuntimeInstanceId().equals(other.getRuntimeInstanceId())

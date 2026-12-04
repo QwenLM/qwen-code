@@ -12,19 +12,42 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessSessionRefusedFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -535,6 +558,255 @@ class HarnessCoordinatorProvisioningTest {
             assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
             assertThat(fixture.warming.isDone()).isFalse();
             fixture.verifyNoLoadOrRetry();
+        }
+    }
+
+    @Test
+    void overlappedHealthyCloseWaitsWithinPreparationDeadlineAndStartsFirstTurn() throws Exception {
+        try (OverlapBroker broker = new OverlapBroker();
+                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1))) {
+            RuntimeBindingRecord sibling = broker.warmReady("sibling");
+            RuntimeBindingRecord closing = broker.warmReady("closing");
+            CountDownLatch overlapHit = new CountDownLatch(1);
+            when(fixture.warmer.warm("session")).thenAnswer(invocation -> broker.warm("session")
+                    .whenComplete((ignored, error) -> {
+                        if (error != null && HarnessCoordinator.isRetryablePlacementDrain(error)) {
+                            overlapHit.countDown();
+                        }
+                    }));
+            AtomicInteger turnReads = new AtomicInteger();
+            CountDownLatch retryBackoffEntered = new CountDownLatch(1);
+            when(fixture.store.findTurn("tenant", "session", "turn")).thenAnswer(invocation -> {
+                if (turnReads.incrementAndGet() >= 2) {
+                    retryBackoffEntered.countDown();
+                }
+                return Optional.ofNullable(fixture.row());
+            });
+
+            CompletableFuture<RuntimeDrainReceipt> stop = new CompletableFuture<>();
+            broker.stopGate.set(stop);
+            broker.service.requestHarnessDrain("tenant", "closing");
+            CompletableFuture<Void> close = broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture();
+            assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.DRAINING);
+
+            fixture.start();
+            assertTrue(overlapHit.await(2, TimeUnit.SECONDS));
+            assertTrue(retryBackoffEntered.await(2, TimeUnit.SECONDS));
+            fixture.verifyNoLoadOrRetry();
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.failed"), any(), anyBoolean(), anyString());
+            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
+
+            // Separate Workspace control warms immediately while closing is still draining.
+            assertThat(broker.service.warm("separate").toCompletableFuture().get(2, TimeUnit.SECONDS).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
+
+            long releasedAt = System.nanoTime();
+            stop.complete(broker.receipt(closing));
+            close.get(2, TimeUnit.SECONDS);
+            fixture.join();
+
+            assertThat(Duration.ofNanos(System.nanoTime() - releasedAt)).isLessThan(Duration.ofSeconds(2));
+            assertThat(fixture.failureCode).isNull();
+            assertThat(fixture.current.retryCount()).isZero();
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.failed"), any(), anyBoolean(), anyString());
+            verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
+                    eq("environment.ready"), any(), eq(false), eq("runtime:ready:turn"));
+            verify(fixture.harness).createOrLoad("tenant", "session", false);
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+            assertThat(broker.bindings.findById(sibling.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
+            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10))
+                    .singleElement()
+                    .extracting(RuntimeBindingRecord::getState)
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
+        }
+    }
+
+    @Test
+    void failedOverlappedCloseRejectsWarmingSessionWithoutWaitingForPreparationTimeout() throws Exception {
+        try (OverlapBroker broker = new OverlapBroker();
+                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1))) {
+            RuntimeBindingRecord closing = broker.warmReady("closing");
+            CountDownLatch overlapHit = new CountDownLatch(1);
+            when(fixture.warmer.warm("session")).thenAnswer(invocation -> broker.warm("session")
+                    .whenComplete((ignored, error) -> {
+                        if (error != null && HarnessCoordinator.isRetryablePlacementDrain(error)) {
+                            overlapHit.countDown();
+                        }
+                    }));
+            AtomicInteger turnReads = new AtomicInteger();
+            CountDownLatch retryBackoffEntered = new CountDownLatch(1);
+            when(fixture.store.findTurn("tenant", "session", "turn")).thenAnswer(invocation -> {
+                if (turnReads.incrementAndGet() >= 2) {
+                    retryBackoffEntered.countDown();
+                }
+                return Optional.ofNullable(fixture.row());
+            });
+
+            CompletableFuture<RuntimeDrainReceipt> stop = new CompletableFuture<>();
+            broker.stopGate.set(stop);
+            broker.service.requestHarnessDrain("tenant", "closing");
+            CompletableFuture<Void> close = broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture();
+            assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.DRAINING);
+
+            fixture.start();
+            assertTrue(overlapHit.await(2, TimeUnit.SECONDS));
+            assertTrue(retryBackoffEntered.await(2, TimeUnit.SECONDS));
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.failed"), any(), anyBoolean(), anyString());
+
+            long failedAt = System.nanoTime();
+            stop.completeExceptionally(new RuntimeBrokerException(409,
+                    "runtime_broker_recovery_blocked", "Original worker stop could not be verified", false));
+            assertThat(close).failsWithin(2, TimeUnit.SECONDS);
+            fixture.join();
+
+            assertThat(Duration.ofNanos(System.nanoTime() - failedAt)).isLessThan(Duration.ofSeconds(2));
+            assertThat(fixture.failureCode).isEqualTo("runtime_placement_recovery_required");
+            verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
+                    eq("environment.failed"), eq(Map.of("code", "runtime_warm_failed")),
+                    eq(false), eq("runtime:failed:turn"));
+            fixture.verifyNoLoadOrRetry();
+            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
+        }
+    }
+
+    private static final class OverlapBroker implements AutoCloseable {
+        private static final RuntimeScope SHARED_SCOPE = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        private static final RuntimeScope SEPARATE_SCOPE = new RuntimeScope("tenant", "other-workspace", "1",
+                "/other-workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        private final JdbcRuntimeBindingRepository bindings;
+        private final RuntimeBrokerService service;
+        private final AtomicReference<CompletableFuture<RuntimeDrainReceipt>> stopGate = new AtomicReference<>();
+
+        private OverlapBroker() {
+            JdbcDataSource source = new JdbcDataSource();
+            source.setURL("jdbc:h2:mem:overlap-" + UUID.randomUUID()
+                    + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            ManagedSchema.initialize(source);
+            this.bindings = new JdbcRuntimeBindingRepository(source,
+                    new AesGcmSecretProtector("test", new byte[32]));
+            JdbcRuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+            JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(source);
+            RuntimeProvisioner provisioner = new RuntimeProvisioner() {
+                @Override
+                public String kind() {
+                    return "local-process";
+                }
+
+                @Override
+                public boolean supportsDrainedStop() {
+                    return true;
+                }
+
+                @Override
+                public boolean supportsStartupRecovery(RuntimeResourceHandle handle) {
+                    return handle != null;
+                }
+
+                @Override
+                public RuntimeProvisionRequest createRequest(RuntimeScope scope, String isolationKey) {
+                    String storage = SEPARATE_SCOPE.getWorkspaceId().equals(scope.getWorkspaceId())
+                            ? "other-storage" : "storage";
+                    return new RuntimeProvisionRequest(scope, isolationKey, kind(), storage);
+                }
+
+                @Override
+                public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
+                        RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
+                    return CompletableFuture.completedFuture(new RuntimeResourceHandle(
+                            kind(), 2, Map.of("resource", request.getIsolationKey())));
+                }
+
+                @Override
+                public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request,
+                        RuntimeProvisionSeed seed) {
+                    return CompletableFuture.completedFuture(new RuntimeLease(
+                            seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9999"),
+                            seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+                }
+
+                @Override
+                public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                    throw new AssertionError("Durable provisioner requires seed");
+                }
+
+                @Override
+                public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+                    CompletableFuture<RuntimeDrainReceipt> gate = stopGate.get();
+                    return gate == null ? CompletableFuture.completedFuture(receipt(binding)) : gate;
+                }
+            };
+            RuntimeTransport transport = new RuntimeTransport() {
+                @Override
+                public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease,
+                        RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                    return CompletableFuture.completedFuture(new RuntimeAttestation(
+                            lease.getRuntimeInstanceId(), seed.getGatewayIncarnation(),
+                            lease.getLeaseId(), lease.getEpoch(), request.getScope(),
+                            seed.getProvisionRequestId(), request.getStorageId()));
+                }
+
+                @Override
+                public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) {
+                    return CompletableFuture.completedFuture(null);
+                }
+
+                @Override
+                public CompletionStage<Object> control(RuntimeLease lease, RuntimeSession session,
+                        Map<String, Object> operation) {
+                    throw new AssertionError("Unused in warm overlap test");
+                }
+
+                @Override
+                public CompletionStage<Map<String, Object>> execute(RuntimeLease lease, RuntimeSession session,
+                        Map<String, Object> request) {
+                    throw new AssertionError("Unused in warm overlap test");
+                }
+
+                @Override
+                public CompletionStage<Map<String, Object>> cancel(RuntimeLease lease, RuntimeSession session,
+                        Map<String, Object> request) {
+                    throw new AssertionError("Unused in warm overlap test");
+                }
+
+                @Override
+                public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
+                    return CompletableFuture.completedFuture(true);
+                }
+            };
+            this.service = new RuntimeBrokerService(
+                    sessionId -> CompletableFuture.completedFuture(
+                            "separate".equals(sessionId) ? SEPARATE_SCOPE : SHARED_SCOPE),
+                    provisioner, transport, bindings, sessions, executions,
+                    "overlap-broker", Duration.ofSeconds(10), Duration.ofSeconds(10));
+        }
+
+        private RuntimeBindingRecord warmReady(String sessionId) throws Exception {
+            RuntimeBindingRecord record = service.warm(sessionId).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(record.getState()).isEqualTo(RuntimeBindingRecord.State.READY);
+            return record;
+        }
+
+        private CompletionStage<Void> warm(String sessionId) {
+            return service.warm(sessionId).thenApply(ignored -> null);
+        }
+
+        private RuntimeDrainReceipt receipt(RuntimeBindingRecord binding) {
+            return new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                    binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(), Instant.now());
+        }
+
+        @Override
+        public void close() {
+            service.close();
         }
     }
 

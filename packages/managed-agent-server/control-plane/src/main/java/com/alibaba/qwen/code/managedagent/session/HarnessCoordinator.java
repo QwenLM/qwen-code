@@ -130,6 +130,8 @@ public class HarnessCoordinator {
     // A pull holder keeps a cancelling Turn, so its cancel is re-sent at this
     // pace until the holder's pusher ingests the terminal.
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
+    private static final Duration PLACEMENT_DRAIN_RETRY_DELAY =
+            Duration.ofMillis(100);
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness, HarnessEventProjector projector,
@@ -1290,7 +1292,11 @@ public class HarnessCoordinator {
                     if (!broker.isRetryable()) {
                         throw broker;
                     }
-                    retryAt = System.nanoTime() + retryInitialDelay.toNanos();
+                    long retryDelayNanos = isRetryablePlacementDrain(broker)
+                            ? Math.min(retryInitialDelay.toNanos(),
+                                    PLACEMENT_DRAIN_RETRY_DELAY.toNanos())
+                            : retryInitialDelay.toNanos();
+                    retryAt = System.nanoTime() + retryDelayNanos;
                     warming = null;
                 }
             }
@@ -1298,6 +1304,16 @@ public class HarnessCoordinator {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Managed Runtime preparation was interrupted", error);
         }
+    }
+
+    static boolean isRetryablePlacementDrain(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause instanceof RuntimeBrokerException broker
+                && broker.isRetryable()
+                && "runtime_placement_recovery_required".equals(broker.getCode());
     }
 
     static boolean identityProbeTimedOut(Throwable error) {
@@ -1314,6 +1330,14 @@ public class HarnessCoordinator {
 
     void runtimeWarmResult(SessionRecord session, TurnRecord turn,
             Throwable error) {
+        if (error != null && isRetryablePlacementDrain(error)) {
+            LOG.debug(
+                    "Managed Runtime warm waiting on draining placement"
+                            + " tenant={} session={} turn={}",
+                    session.tenantId(), session.sessionId(), turn.turnId(),
+                    error);
+            return;
+        }
         if (error != null && identityProbeTimedOut(error)) {
             LOG.warn(
                     "Managed Runtime warm probe timed out tenant={} session={} turn={}",

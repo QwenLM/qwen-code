@@ -1564,7 +1564,11 @@ public final class JdbcRuntimeBindingRepository
             throws SQLException {
         RuntimeScope scope = request.getScope();
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? "
+                "SELECT MIN(CASE WHEN binding_state = 'DRAINING' AND is_drain_requested = 1 "
+                        + "AND (drain_receipt_json IS NOT NULL "
+                        + "OR (operation_owner IS NOT NULL AND operation_lease_until > ("
+                        + ManagedSchemaTime.SQL_NOW + "))) THEN 1 ELSE 0 END) "
+                        + "FROM ma_runtime_binding WHERE tenant_id = ? "
                         + "AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
                         + "AND binding_state IN ('LOST', 'RECOVERY_BLOCKED', 'OPERATOR_RECOVERY', 'FAILED', 'DRAINING') "
                         + "AND (binding_state IN ('LOST', 'OPERATOR_RECOVERY', 'DRAINING') "
@@ -1584,7 +1588,7 @@ public final class JdbcRuntimeBindingRepository
                         + "AND NOT EXISTS (SELECT 1 FROM ma_storage target_storage WHERE target_storage.tenant_id = ma_runtime_binding.tenant_id "
                         + "AND target_storage.storage_id = ? "
                         + "AND target_storage.storage_kind = 'EPHEMERAL' AND target_storage.registration_state = 'REGISTERED')) "
-                        + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048))) LIMIT 1")) {
+                        + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048)))")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 3, RuntimeProviderKinds.LOCAL_PROCESS);
@@ -1595,8 +1599,14 @@ public final class JdbcRuntimeBindingRepository
             JdbcRepositorySupport.setIdentity(statement, 7, scope.getWorkspaceId());
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
-                    throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
-                            "An earlier runtime placement still requires physical recovery", false);
+                    int retryable = result.getInt(1);
+                    if (!result.wasNull()) {
+                        boolean draining = retryable == 1;
+                        throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
+                                draining ? "An earlier runtime placement is still draining"
+                                        : "An earlier runtime placement still requires physical recovery",
+                                draining);
+                    }
                 }
             }
         }
