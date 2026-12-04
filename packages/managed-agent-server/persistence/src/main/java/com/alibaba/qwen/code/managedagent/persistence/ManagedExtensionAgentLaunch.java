@@ -99,8 +99,15 @@ public final class ManagedExtensionAgentLaunch {
                 if (!declaredNode.isTextual() || !VALID_SUBAGENT_APPROVAL_MODES.contains(declaredNode.textValue())) {
                     throw refused();
                 }
+                String requestedMode = launch.path("approvalMode").asText();
+                if (!CHILD_APPROVAL_MODES.contains(requestedMode)) {
+                    throw refused();
+                }
                 String policyMax = "default";
-                if (extensionPackages != null && parent.workspace() != null) {
+                if (extensionPackages != null && parent.workspace() != null
+                        && modeRank(normalizeChildMode(parentMode)) > 0
+                        && modeRank(declaredNode.textValue()) > 0
+                        && modeRank(requestedMode) > 0) {
                     JsonNode pinNode = agent.path("pin");
                     Pin pin = new Pin(
                             pinNode.path("extensionId").textValue(),
@@ -116,9 +123,7 @@ public final class ManagedExtensionAgentLaunch {
                             declaredNode.textValue());
                 }
                 expectedMode = effectiveApprovalMode(parentMode, declaredNode.textValue(), policyMax);
-                String requestedMode = launch.path("approvalMode").asText();
-                if (!CHILD_APPROVAL_MODES.contains(requestedMode)
-                        || modeRank(requestedMode) > modeRank(expectedMode)) {
+                if (modeRank(requestedMode) > modeRank(expectedMode)) {
                     throw refused();
                 }
             } else if (!launch.path("approvalMode").asText().equals(expectedMode)) {

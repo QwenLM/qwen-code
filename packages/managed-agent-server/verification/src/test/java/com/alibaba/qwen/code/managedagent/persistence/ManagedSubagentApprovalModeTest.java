@@ -226,12 +226,15 @@ class ManagedSubagentApprovalModeTest {
                 + " 1, ?, 0, 0, 1)",
                 configRef.get("resourceId").asText());
 
-        // 1. Subagent declaring approvalMode: default under yolo parent narrows to default even without policy.
+        // 1. Subagent declaring approvalMode: default under yolo parent narrows to default without policy lookup.
+        var unusedPackages = mock(ManagedExtensionPackageService.class);
         ManagedExtensionAgentLaunch.require(jdbc, records, parent,
-                launch("default", "sql:default-reviewer", pin, bundleRef, contribRef), null);
+                launch("default", "sql:default-reviewer", pin, bundleRef, contribRef), unusedPackages);
+        verify(unusedPackages, never()).resolveSubagentMaxApprovalMode(
+                anyString(), anyString(), anyString(), any(), anyString(), anyString());
         // Tampered launch claiming yolo for a default-declared subagent is rejected.
         assertThatThrownBy(() -> ManagedExtensionAgentLaunch.require(jdbc, records, parent,
-                launch("yolo", "sql:default-reviewer", pin, bundleRef, contribRef), null))
+                launch("yolo", "sql:default-reviewer", pin, bundleRef, contribRef), unusedPackages))
                 .isInstanceOf(ManagedAgentException.class);
 
         // 2. Subagent declaring auto-edit under yolo parent is capped to default when policy denies elevation,

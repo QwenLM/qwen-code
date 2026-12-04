@@ -31,8 +31,8 @@
   - `subagent-approval-mode-allowed-actors`（默认空；精确 actor ID 或 `*`，始终复核当前 Workspace `OPERATOR` 权限）
   - `subagent-approval-mode-allowed-sources`（默认空；精确 `ManagedExtensionSource.id()` 或 `*`）
   - `subagent-approval-mode-max`（`default`、`auto-edit` 或 `yolo`，默认 `default`，启动时校验）
-- 在 `/skill-grants:query` 响应中扩展可选 `subagents` 列表（为空时省略），Hosted Harness 据此获取扩展子 Agent 的策略上限并在构建 `PublicChildLaunchSnapshot` 时写入计算后的生效 `approvalMode`。
-- 在服务端加锁准入路径 `ManagedExtensionAgentLaunch.require`（由 `ChildSessionAdmissions` 调用）复算完全一致的生效模式，若启动快照传入的 `approvalMode` 偏离服务端裁决结果则以 `409 child_launch_snapshot_invalid` 拒绝。
+- 在 `/skill-grants:query` 响应中扩展可选 `subagents` 列表（为空时省略；编译期限制每包最多 64 个子 Agent、单 Session 最多 2048 条授权），Hosted Harness 据此获取扩展子 Agent 的策略上限并在构建 `PublicChildLaunchSnapshot` 时写入计算后的生效 `approvalMode`。
+- 在服务端加锁准入路径 `ManagedExtensionAgentLaunch.require`（由 `ChildSessionAdmissions` 调用）复算一致的生效模式：对于已声明 `approvalMode` 的子 Agent，拒绝任何高于服务端裁决结果的启动快照（`409 child_launch_snapshot_invalid`），同时允许更严格的快照（例如策略放宽前的客户端缓存）；未声明 `approvalMode` 的子 Agent 仍保持与 `parentMode` 严格一致。
 - 子会话准入时将生效 `approvalMode` 持久写入 `ma_session.approval_mode` 与父会话启动信封，重连与崩溃恢复均严格保持同一生效模式。
 - 在包准备阶段将声明了 `approvalMode` 的子 Agent 摘要写入 `ma_extension_package.permission_declarations_json`（不改动公开的 `ManagedExtensionPackageInspection` 结构），声明并协商 `subagent-approval-mode/1` Hosted Harness 能力（`HarnessFeature.SUBAGENT_APPROVAL_MODE`，依赖 `SESSION_EXTENSIONS`），在滚动升级期间若旧版 Hosted Harness 缺少该能力则于会话创建与扩展包安装阶段拒绝选择包含子 Agent `approvalMode` 声明的包。
 
@@ -44,6 +44,6 @@
 ## 验证与验收标准
 
 1. 包含合法 `approvalMode`（如 `approvalMode: default`）子 Agent 的扩展包可正常编译和准备，非法值被编译期拒绝。
-2. 父会话与工作空间策略均允许时，子会话按声明模式准入；当父会话或工作空间策略不允许更高审批权限时，子会话被封顶且任何越权启动快照被服务端以 `409` 拒绝。
+2. 父会话与工作空间策略均允许时，子会话按不高于该生效模式的模式准入；当父会话或工作空间策略不允许更高审批权限时，子会话被封顶且任何高于服务端计算模式的启动快照被服务端以 `409` 拒绝。
 3. 未声明 `approvalMode` 的子 Agent 保持原有行为（继承父会话模式）。
 4. 重连与恢复保留准入时持久化在 `ma_session` 与启动快照中的生效 `approvalMode`。
