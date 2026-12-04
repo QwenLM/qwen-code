@@ -203,9 +203,12 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  buildSessionStartContextBlock,
+  stripTrailingSessionStartContextBlock,
   projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
+import { createReplRequestNotice } from './repl-request-notice.js';
 import {
   getCustomSystemPrompt,
   getManualPlanExitSystemReminder,
@@ -2556,36 +2559,6 @@ export function repairOrphanedToolUseTurns(
  * @remarks
  * The session maintains all the turns between user and model.
  */
-const SESSION_START_CONTEXT_SENTINEL_START =
-  '<qwen:session-start-context hidden="true">';
-const SESSION_START_CONTEXT_SENTINEL_END = '</qwen:session-start-context>';
-const SESSION_START_CONTEXT_HEADER = 'SessionStart additional context';
-
-function buildSessionStartContextBlock(extraInstruction: string): string {
-  return `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n${extraInstruction}\n${SESSION_START_CONTEXT_SENTINEL_END}`;
-}
-
-function stripTrailingSessionStartContextBlock(
-  systemInstruction: string,
-): string {
-  const startIndex = systemInstruction.lastIndexOf(
-    `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n`,
-  );
-  if (startIndex === -1) {
-    return systemInstruction;
-  }
-
-  const endIndex = systemInstruction.indexOf(
-    `\n${SESSION_START_CONTEXT_SENTINEL_END}`,
-    startIndex,
-  );
-  if (endIndex === -1) {
-    return systemInstruction;
-  }
-
-  return systemInstruction.slice(0, startIndex);
-}
-
 export class LlmChat {
   private historyReplacementRevision = 0;
 
@@ -2830,6 +2803,7 @@ export class LlmChat {
    * only the chat owning the authoritative session may.
    */
   isForkedChat = false;
+  private ownsCodeModeSession = false;
 
   /**
    * Reset both partial-push markers in lockstep. Every history-mutation
@@ -2899,6 +2873,16 @@ export class LlmChat {
         const provenance = getToolOutputProvenance(part);
         if (provenance) this.injectedToolResults.add(provenance);
       }
+  }
+
+  enableCodeModeSessionOwnership(): void {
+    this.ownsCodeModeSession = true;
+  }
+
+  private markCodeModeCompacted(): void {
+    if (this.ownsCodeModeSession && !this.isForkedChat) {
+      this.config.getCodeModeSession?.()?.markCompacted();
+    }
   }
 
   enableManualPlanExitNotices(): void {
@@ -3486,6 +3470,7 @@ export class LlmChat {
         });
       }
       this.setHistory(newHistory, this.completedToolCallIds);
+      if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
       try {
@@ -3883,13 +3868,20 @@ export class LlmChat {
       exactRoute?.contentGeneratorConfig.modalities ??
       this.config.getEffectiveInputModalities();
 
-    await this.sendPromise;
-
+    const previousSend = this.sendPromise;
     let streamDoneResolver: () => void;
     const streamDonePromise = new Promise<void>((resolve) => {
       streamDoneResolver = resolve;
     });
     this.sendPromise = streamDonePromise;
+    await previousSend;
+
+    const repl =
+      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest
+        ? this.config.getCodeModeSession?.()
+        : undefined;
+    const { withReplNotice, onModelRequestDispatched } =
+      createReplRequestNotice(repl, options?.onModelRequestDispatched);
 
     // Clear any partial-push marker left over from a prior unretryable
     // break path — the marker is per-send; carrying it across sends
@@ -4035,11 +4027,17 @@ export class LlmChat {
           );
           const unaccountedParts =
             this.lastPromptTokenCount > 0 ? this.unaccountedPartsSent() : [];
+          // The REPL notice rides on the pending message, so a baseline
+          // without that message drops the notice too.
+          const sentPendingContent = withReplNotice(
+            [visiblePendingContent],
+            compressionInfo?.compressionStatus === CompressionStatus.COMPRESSED,
+          )[0];
           return estimatePromptTokens(
             historyWalk,
             withPendingContent
-              ? visiblePendingContent
-              : { ...visiblePendingContent, parts: [] },
+              ? sentPendingContent
+              : { ...sentPendingContent, parts: [] },
             this.lastPromptTokenCount +
               estimateContentTokens([
                 { role: 'user', parts: unaccountedParts },
@@ -4540,6 +4538,7 @@ export class LlmChat {
               this.getHistoryShallow().length,
             completedToolCallIds: this.completedToolCallIds,
           });
+          this.markCodeModeCompacted();
         }
 
         if (this.manualPlanExitNoticesEnabled) {
@@ -4942,7 +4941,7 @@ export class LlmChat {
             acceptQuietToolResultCompletionOnNextAttempt = false;
             const stream = await self.makeApiCallAndProcessStream(
               model,
-              buildAttemptContents(),
+              withReplNotice(buildAttemptContents()),
               params,
               prompt_id,
               requestOverrides,
@@ -4958,7 +4957,7 @@ export class LlmChat {
               options?.onPreparedRequest,
               promptTokensForClamp,
               false,
-              options?.onModelRequestDispatched,
+              onModelRequestDispatched,
             );
             streamEstablished = true;
 
@@ -5874,7 +5873,7 @@ export class LlmChat {
               acceptQuietToolResultCompletionOnNextAttempt = false;
               const stream = await self.makeApiCallAndProcessStream(
                 model,
-                attemptState.requestContents,
+                withReplNotice(attemptState.requestContents),
                 attemptState.params,
                 prompt_id,
                 requestOverrides,
@@ -5885,7 +5884,7 @@ export class LlmChat {
                 options?.onPreparedRequest,
                 promptTokensForClamp,
                 retryEvent.isContinuation === true,
-                options?.onModelRequestDispatched,
+                onModelRequestDispatched,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6363,7 +6362,7 @@ export class LlmChat {
                   // session ever served through fallback (#9454).
                   for await (const event of self.makeFallbackStream(
                     resolvedFallbackModel,
-                    fallbackRequestContents,
+                    withReplNotice(fallbackRequestContents),
                     self.prepareRequestParams(
                       resolvedFallbackModel,
                       params,
@@ -6382,7 +6381,7 @@ export class LlmChat {
                     options?.onPreparedRequest,
                     promptTokensForClamp,
                     fallbackConfig,
-                    options?.onModelRequestDispatched,
+                    onModelRequestDispatched,
                   )) {
                     const emittedUserVisibleOutput =
                       event.type !== StreamEventType.CHUNK ||
