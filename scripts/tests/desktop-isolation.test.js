@@ -143,7 +143,6 @@ describe('desktop rpm build-root dependencies', () => {
       ]),
     );
     expect(displays['Linux x64 (rpm, Fedora 44)']).toBe('xvfb');
-    expect(displays['Linux x64 (rpm, RHEL 10)']).toBe('weston');
 
     // Fedora 44 ships weston from its own updates repo, so "weston ⇒ EPEL" is
     // not the rule; the rule is that a non-Fedora root taking the weston arm

@@ -396,18 +396,6 @@ jobs:
             tauri_args: '--target x86_64-unknown-linux-gnu --bundles rpm'
           # RHEL 9 is deliberately absent: its webkit2gtk3 provides only the
           # legacy 4.0 API, and Tauri needs libwebkit2gtk-4.1.so.0.
-          - name: 'Linux x64 (rpm, RHEL 10)'
-            os: 'ubuntu-22.04'
-            container: 'quay.io/centos/centos@sha256:7984c46eba5facbbd673314486f5a82218481b2a906b68c067c0be36fa9bb466'
-            artifact_suffix: 'linux-x64-rpm-rhel10'
-            glibc_floor: '2.39'
-            rpm: 'true'
-            epel: 'true'
-            display: 'weston'
-            legacy_arch: ''
-            rust_target: 'x86_64-unknown-linux-gnu'
-            tauri_config: 'src-tauri/rpm-rhel10.conf.json'
-            tauri_args: '--target x86_64-unknown-linux-gnu --bundles rpm'
     env:
       QWEN_CODE_COMMIT: '${{ needs.prepare.outputs.qwen_code_sha }}'
       QWEN_DESKTOP_TARGET: '${{ matrix.rust_target }}'
@@ -495,13 +483,7 @@ jobs:
             libappindicator-gtk3-devel librsvg2-devel \
             gtk3 mesa-libgbm libdrm at-spi2-core dbus-x11 xdg-utils \
             webkit2gtk4.1-devel
-          # Fedora 44 still ships Xvfb; RHEL 10 removed it from every
-          # repository (BaseOS, AppStream, CRB, extras and EPEL 10 carry no
-          # such build). `matrix.display` names the server each rpm root can
-          # install, so a leg added later picks one instead of inheriting an
-          # arm by accident. An unknown value fails closed: the weston arm
-          # needs the EPEL bootstrap above, so guessing it would be wrong on
-          # every root that has no EPEL.
+          # Fedora 44 ships Xvfb for packaged application smoke tests.
           case '${{ matrix.display }}' in
             xvfb)
               dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xvfb
@@ -861,8 +843,7 @@ jobs:
             return 1
           }
           # WebKitGTK needs a real display: GTK3 has no headless backend.
-          # Fedora keeps Xvfb; RHEL 10 removed it, so there the display is a
-          # headless weston compositor with Xwayland on top.
+          # Fedora keeps Xvfb for the headless smoke test.
           if command -v xvfb-run >/dev/null 2>&1; then
             xvfb-run -a npm run smoke:packaged -- "$executable"
           else

@@ -119,7 +119,7 @@ jobs:
           # A fresh build must publish both rpm roots. Re-mirroring an older
           # release stays tolerant because those releases predate rpm.
           if [ "$SOURCE" != 'release' ]; then
-            for suffix in linux-x64-rpm-fedora44 linux-x64-rpm-rhel10; do
+            for suffix in linux-x64-rpm-fedora44; do
               find . -maxdepth 1 -name "*-${suffix}.rpm" -print -quit | grep -q . \
                 || { echo "::error::Missing Desktop rpm for ${suffix}"; exit 1; }
             done

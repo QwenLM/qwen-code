@@ -777,8 +777,8 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
       );
       assert.equal(
         leg.epel,
-        leg.artifactSuffix.endsWith('rhel10') ? 'true' : 'false',
-        `${leg.name} must declare EPEL for the target root`,
+        'false',
+        `${leg.name} must not enable EPEL for the Fedora root`,
       );
     } else {
       assert.equal(leg.container, '', `${leg.name} must not use a container`);
