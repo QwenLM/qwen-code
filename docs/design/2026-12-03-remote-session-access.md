@@ -6,7 +6,7 @@
 
 Draft proposal, 2026-12-03. No runtime changes or runtime verification accompany this document. It defines the remaining work in [#18776](https://github.com/QwenLM/qwen-code/issues/18776) and the shared access boundary with [#18964](https://github.com/QwenLM/qwen-code/pull/18964).
 
-A person should be able to keep the source conversation open, inspect delegated work in a side panel, answer its pending interaction, and return to the same target later. Showing a run card is already useful, but does not establish that its native session can be opened or resumed. A native session ID, workspace path, daemon URL, and Host ID each describe different things.
+A person should be able to keep the source conversation open, inspect delegated work in a side panel, answer its pending interaction, and return to the same target later. Returning after a restart is a later delivery stage: the first increment resolves only the current generation, so until durable ownership lands a restart leaves the reference unavailable. Showing a run card is already useful, but does not establish that its native session can be opened or resumed. A native session ID, workspace path, daemon URL, and Host ID each describe different things.
 
 The proposal shares target resolution and panel infrastructure between cross-daemon sub-sessions and managed Host runs. Their execution ledgers, credentials, scheduling, and approval paths remain owned by their existing producers.
 
@@ -53,7 +53,7 @@ interface RemoteSessionTarget {
 
 The durable identity is `(ownerId, workspaceId, program, nativeSessionId)`. The generation identifies the currently registered runtime, not the conversation's permanent identity. `kind` selects a supported access path; an adapter session is not promoted to a Qwen session by having a UUID-shaped ID.
 
-`ownerId` is a proposed persistent random identity for a daemon installation, kept in daemon-owned storage outside shared workspace transcripts. It is public routing metadata, not a credential. Concurrent daemons must not clone that identity or its ownership registry. Replacing or restoring an installation requires an explicit ownership-transfer design, outside this proposal; without it, old references stay unavailable. Matching public IDs never replaces authenticating an operator-approved connection.
+`ownerId` is a proposed persistent random identity for a daemon installation, kept in daemon-owned storage outside shared workspace transcripts. It is new state: no existing daemon store already holds an installation-wide identity to reuse. `workspaceGeneration` is a per-workspace value that changes when that workspace's runtime re-registers, and the install-source identity in `packages/harness/cli` records how the CLI was installed (npm/binary/homebrew), not a runtime identity; neither is a stable per-installation ID. `ownerId` is public routing metadata, not a credential. Concurrent daemons must not clone that identity or its ownership registry. Replacing or restoring an installation requires an explicit ownership-transfer design, outside this proposal; without it, old references stay unavailable. Matching public IDs never replaces authenticating an operator-approved connection.
 
 A producer also keeps its own binding:
 
@@ -64,11 +64,13 @@ Names and URLs are display/connection hints. A link being repointed or a Host be
 
 ### Incremental compatibility
 
-The direct-access increment can use #18964's `workspaceId + workspaceGeneration + nativeSessionId` binding before durable ownership is available. In that mode, opening requires an exact current-generation match, and restart leaves the reference unavailable. The UI must not claim restart continuity for this mode.
+The direct-access increment can use #18964's `workspaceId + workspaceGeneration + nativeSessionId` binding before durable ownership is available. #18964 does not define this as a named binding type: `workspaceId` and `workspaceGeneration` are the fields its resolve route returns (the generation is the random UUID assigned when the target registers that workspace's launcher), and `nativeSessionId` is the child session id from its `accepted` launch event. This document treats the three-field tuple as the binding. In that mode, opening requires an exact current-generation match, and restart leaves the reference unavailable. The UI must not claim restart continuity for this mode.
 
 Durable resolution adds `ownerId` only with target-side ownership records and source-side persistence. Older target records are not upgraded by guessing from a path, session catalog, or current agent binding. Producers advertise support; clients request the new remote projection explicitly. Old clients keep existing run frames/local rows and receive no remote ID in a field they interpret as local.
 
 ## Direct access and the side panel
+
+This section is the day-one contract (delivery stage 1): current-generation resolution, ordinary sub-session panels, and the read-only hidden Qwen projection. Clauses that require durable ownership or strict continuation take effect in stage 2; unsupported adapters keep the run card until then.
 
 1. Clicking “Open session” resolves only through browser connections the operator already saved and authorized. Never fetch a model-provided URL or send the source daemon's token to another origin.
 2. Match the authenticated target's advertised workspace generation, then ask that target to validate the full reference. With durable ownership enabled, resolve through the same installation's ownership record. A session catalog hit alone is insufficient, even when only one connected daemon reports it.
@@ -179,4 +181,4 @@ Controlled fixtures and real daemon/model evidence must be reported separately. 
 
 Using `subSessions` as a universal ledger would duplicate Host lifecycle state and still not make native IDs local. Searching catalogs by UUID cannot establish live ownership. Switching the focused daemon loses the required source-plus-panel experience. Directly sending prompts into hidden sessions bypasses scheduling. A general proxy would expand authority beyond the requested operations.
 
-The proposed defaults are direct access first, coordinator-owned Host mutations, an installation-owned durable identity, and no automatic ownership transfer. Review should settle whether installation identity has an existing canonical store to reuse, which adapters can support strict resume, and the separate relay grant/channel design. These are design questions, not claims of existing functionality.
+The proposed defaults are direct access first, coordinator-owned Host mutations, an installation-owned durable identity, and no automatic ownership transfer. Remaining review questions are which adapters can support strict resume and the separate relay grant/channel design. These are design questions, not claims of existing functionality.

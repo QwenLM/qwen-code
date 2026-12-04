@@ -6,7 +6,7 @@
 
 设计草稿，2026-12-03。本文不包含运行时代码变更或运行时验证。它定义 [#18776](https://github.com/QwenLM/qwen-code/issues/18776) 的剩余工作，以及与 [#18964](https://github.com/QwenLM/qwen-code/pull/18964) 共用的访问边界。
 
-用户应当能够保留源对话，在侧边面板查看委派任务，回答它的待处理交互，并在之后回到同一个目标。运行卡片已经有用，但显示卡片并不证明可以打开或恢复其原生会话。原生会话 ID、workspace 路径、daemon URL 和 Host ID 分别描述不同的事物。
+用户应当能够保留源对话，在侧边面板查看委派任务，回答它的待处理交互，并在之后回到同一个目标；其中跨重启的持久重开属于后续阶段，首阶段只解析当前 generation，在持久归属落地前重启后引用不可用。运行卡片已经有用，但显示卡片并不证明可以打开或恢复其原生会话。原生会话 ID、workspace 路径、daemon URL 和 Host ID 分别描述不同的事物。
 
 本方案让跨 daemon 子会话和托管 Host 运行共用目标解析及面板基础设施。执行账本、凭据、调度和审批路径仍由各自现有的生产方负责。
 
@@ -53,7 +53,7 @@ interface RemoteSessionTarget {
 
 持久身份是 `(ownerId, workspaceId, program, nativeSessionId)`。generation 标识当前注册的运行时，不是对话的永久身份。`kind` 选择受支持的访问路径；adapter 会话不会因为 ID 长得像 UUID 就变成 Qwen 会话。
 
-`ownerId` 是拟议的 daemon 安装实例的持久随机身份，保存在 daemon 自己管理的存储中，不放在共享 workspace transcript 里。它是公开路由元信息，不是凭据。并行运行的 daemon 不得克隆该身份或其归属登记。替换或恢复安装实例需要单独明确设计所有权转移，不在本文范围内；在此之前，旧引用保持不可用。公开 ID 匹配不能代替对操作者批准的连接进行认证。
+`ownerId` 是拟议的 daemon 安装实例的持久随机身份，保存在 daemon 自己管理的存储中，不放在共享 workspace transcript 里。它是新增状态：现有 daemon 存储中还没有可复用的安装级身份。`workspaceGeneration` 是随该 workspace 运行时重新注册而变化的每 workspace 值，`packages/harness/cli` 中的安装来源身份记录的是 CLI 的安装方式（npm/binary/homebrew）而非运行时身份；二者都不是稳定的每安装实例 ID。它是公开路由元信息，不是凭据。并行运行的 daemon 不得克隆该身份或其归属登记。替换或恢复安装实例需要单独明确设计所有权转移，不在本文范围内；在此之前，旧引用保持不可用。公开 ID 匹配不能代替对操作者批准的连接进行认证。
 
 生产方还保留自己的绑定：
 
@@ -64,11 +64,13 @@ interface RemoteSessionTarget {
 
 ### 渐进兼容
 
-在持久归属能力可用之前，直连阶段可以使用 #18964 的 `workspaceId + workspaceGeneration + nativeSessionId` 绑定。此模式下，打开要求与当前 generation 完全匹配；重启后引用变为不可用。UI 不能宣称该模式支持跨重启连续访问。
+在持久归属能力可用之前，直连阶段可以使用 #18964 的 `workspaceId + workspaceGeneration + nativeSessionId` 绑定。#18964 并未把它定义成具名绑定类型：`workspaceId` 与 `workspaceGeneration` 是其 resolve 路由返回的字段（generation 是目标注册该 workspace 启动器时分配的随机 UUID），`nativeSessionId` 则是其 `accepted` 启动事件中的子会话 ID。本文把这个三字段元组视为绑定。此模式下，打开要求与当前 generation 完全匹配；重启后引用变为不可用。UI 不能宣称该模式支持跨重启连续访问。
 
 只有同时具备目标端归属记录和源端持久化时，才增加包含 `ownerId` 的持久解析。不能根据路径、会话目录或当前 agent 绑定猜测并升级旧记录。生产方声明支持能力；客户端显式请求新的远端投影。旧客户端保留现有运行帧和本地条目，不会在被解释为本地会话的字段里收到远端 ID。
 
 ## 直连访问与侧边面板
+
+本节是首阶段契约（交付阶段 1）：当前 generation 解析、普通子会话面板与只读隐藏 Qwen 投影。依赖持久归属或严格续聊的条款在阶段 2 生效；在此之前，不支持的 adapter 保留运行卡片。
 
 1. 点击“打开会话”时，只通过浏览器中操作者已保存并授权的连接解析。绝不请求模型提供的 URL，也不把源 daemon token 发给其他 origin。
 2. 匹配已认证目标声明的 workspace generation，再让目标校验完整引用。启用持久归属后，通过同一安装实例的归属记录解析。仅在会话目录中命中不够，即使只有一个已连接 daemon 报告这个会话。
@@ -179,4 +181,4 @@ Host 运行按 attempt/result 保存目标，不能只读取最新的可变 agen
 
 把 `subSessions` 当成通用账本会复制 Host 生命周期状态，仍不能让原生 ID 变成本地会话。按 UUID 搜索目录无法证明实时归属。切换当前 daemon 会失去源对话加侧边面板的体验。直接向隐藏会话发送 prompt 会绕过调度。通用代理会把权限扩大到请求范围之外。
 
-建议默认采用直连优先、协调端负责 Host 修改操作、安装实例拥有持久身份，以及不自动转移所有权。评审应确定：安装实例身份是否已有可复用的权威存储、哪些 adapter 支持严格恢复，以及独立的中继授权/通道设计。这些是设计问题，不是对已有功能的声明。
+建议默认采用直连优先、协调端负责 Host 修改操作、安装实例拥有持久身份，以及不自动转移所有权。仍需评审确定：哪些 adapter 支持严格恢复，以及独立的中继授权/通道设计。这些是设计问题，不是对已有功能的声明。
