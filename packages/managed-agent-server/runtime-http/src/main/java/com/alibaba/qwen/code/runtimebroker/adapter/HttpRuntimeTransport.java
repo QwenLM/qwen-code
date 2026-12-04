@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.adapter;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -1530,11 +1531,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .thenApply(ignored -> null);
     }
 
+    @Override
     public CompletionStage<Map<String, Object>> installExtensionPackage(RuntimeBindingRecord runtime,
             String digest, Path archive) {
-        if (runtime == null || runtime.getLease() == null || digest == null || !digest.matches("[a-f0-9]{64}")) {
-            throw new IllegalArgumentException("An original Runtime and extension archive digest are required");
-        }
+        var request = extensionPackageRequest(runtime, digest, "");
         HttpRequest.BodyPublisher body;
         try {
             long length = Files.size(archive);
@@ -1546,16 +1546,57 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         } catch (IOException error) {
             return CompletableFuture.failedFuture(unavailable(error));
         }
-        RuntimeLease lease = runtime.getLease();
-        HttpRequest request = HttpRequest.newBuilder(endpoint(lease).resolve(
-                        "/internal/managed-runtime/v3/extensions/packages/" + digest))
+        return sendExtensionPackage(request.header("Content-Type", "application/gzip").PUT(body).build(), digest);
+    }
+
+    @Override
+    public CompletionStage<Boolean> supportsExtensionFetch(RuntimeBindingRecord runtime) {
+        var request = extensionPackageRequest(runtime.getLease(), "fetch-capability").timeout(requestTimeout)
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+        return client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES))
+                .orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS).thenApply(response -> {
+                    int status = response.statusCode();
+                    if (status == 404 || status == 405) {
+                        return false;
+                    }
+                    if (status != 204) {
+                        throw failure(status);
+                    }
+                    if (response.body().overflow() || response.body().bytes().length != 0
+                            || !response.headers().allValues("X-Qwen-Managed-Extension-Fetch").equals(List.of("1"))) {
+                        throw protocol("Invalid extension fetch capability response.");
+                    }
+                    return true;
+                });
+    }
+
+    @Override
+    public CompletionStage<Map<String, Object>> fetchExtensionPackage(RuntimeBindingRecord runtime,
+            String digest, SignedDownload download) {
+        var request = extensionPackageRequest(runtime, digest, "/fetch");
+        byte[] descriptor = encodeToolRequest(Map.of("signedGetUrl", download.signedGetUrl().toASCIIString(),
+                "expectedBytes", download.expectedBytes()), 16 * 1024);
+        return sendExtensionPackage(request.header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(descriptor)).build(), digest);
+    }
+
+    private HttpRequest.Builder extensionPackageRequest(RuntimeBindingRecord runtime, String digest, String suffix) {
+        if (runtime == null || runtime.getLease() == null || digest == null || !digest.matches("[a-f0-9]{64}")) {
+            throw new IllegalArgumentException("An original Runtime and extension archive digest are required");
+        }
+        return extensionPackageRequest(runtime.getLease(), digest + suffix);
+    }
+
+    private HttpRequest.Builder extensionPackageRequest(RuntimeLease lease, String path) {
+        return HttpRequest.newBuilder(endpoint(lease).resolve(ManagedExtensionProtocol.PATH + "/packages/" + path))
                 .timeout(Duration.ofMinutes(5))
                 .header("Authorization", "Bearer " + lease.getToken())
                 .header("Cache-Control", "no-store")
-                .header("Content-Type", "application/gzip")
                 .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
-                .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()))
-                .PUT(body).build();
+                .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()));
+    }
+
+    private CompletionStage<Map<String, Object>> sendExtensionPackage(HttpRequest request, String digest) {
         var exchange = client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
         var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
             if (response.statusCode() == 413) {

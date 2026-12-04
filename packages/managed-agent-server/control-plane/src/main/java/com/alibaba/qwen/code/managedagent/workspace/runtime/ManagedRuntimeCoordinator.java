@@ -24,7 +24,6 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -188,55 +187,66 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             String tenant = binding.getRequest().getScope().getTenantId();
             @SuppressWarnings("unchecked")
             var selected = (List<Map<String, Object>>) operation.get("extensions");
-            CompletionStage<Map<String, Map<String, String>>> delivery =
-                    CompletableFuture.completedFuture(new LinkedHashMap<>());
-            Map<String, Object> manifests = new LinkedHashMap<>();
-            for (var pin : selected) {
-                delivery = delivery.thenCompose(settings -> {
-                    var parsed = new ManagedExtensionPackages.Pin(
-                            (String) pin.get("extensionId"), ((Number) pin.get("packageRevision")).longValue(),
-                            (String) pin.get("packageDigest"), pin.get("settingsRevision") == null ? null
-                            : ((Number) pin.get("settingsRevision")).longValue());
-                    try {
-                        var resolved = packages.resolvePin(tenant, binding.getRequest().getScope().getWorkspaceId(), parsed);
-                        try {
-                            var manifest = resolved.descriptor().manifest();
-                            Map<String, Object> metadata = new LinkedHashMap<>(Map.of(
-                                    "schemaVersion", manifest.schemaVersion(), "compilerVersion", manifest.compilerVersion(),
-                                    "name", manifest.name(), "version", manifest.version(),
-                                    "target", Map.of("platform", manifest.target().platform(), "arch", manifest.target().arch()),
-                                    "components", manifest.components()));
-                            if (manifest.sourceType() != null) {
-                                metadata.put("sourceType", manifest.sourceType());
-                                metadata.put("sourceRevision", manifest.sourceRevision());
-                            }
-                            manifests.put(parsed.extensionId(), metadata);
-                            return installExtensionPackage(tenant, sessionId, binding, parsed.packageDigest(), resolved.archive())
-                                    .whenComplete((ignored, error) -> resolved.close()).thenApply(ignored -> {
-                                        settings.put(parsed.extensionId(), resolved.settings());
-                                        return settings;
-                                    });
-                        } catch (RuntimeException error) {
-                            resolved.close();
-                            throw error;
-                        }
-                    } catch (IOException error) {
-                        return CompletableFuture.failedFuture(error);
-                    }
-                });
+            CompletionStage<Boolean> capability = CompletableFuture.completedFuture(false);
+            if (!selected.isEmpty() && WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
+                    && packages.supportsSignedDownload()) {
+                try {
+                    capability = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, sessionId, binding));
+                } catch (RuntimeException error) {
+                    return CompletableFuture.failedFuture(error);
+                }
             }
-            return delivery.thenApply(settings -> {
-                Map<String, Object> prepared = new LinkedHashMap<>(operation);
-                prepared.put("settings", settings);
-                prepared.put("packageManifests", manifests);
-                prepared.put("toolProfile", store.requireSession(tenant, sessionId).toolProfile());
-                return prepared;
+            return capability.thenCompose(fetch -> {
+                Map<String, Map<String, String>> settings = new LinkedHashMap<>();
+                Map<String, Object> manifests = new LinkedHashMap<>();
+                CompletionStage<Void> delivery = CompletableFuture.completedFuture(null);
+                for (var pin : selected) {
+                    delivery = delivery.thenCompose(ignored -> prepareExtension(packages, binding, sessionId, pin, fetch, settings, manifests));
+                }
+                return delivery.thenApply(ignored -> {
+                    Map<String, Object> prepared = new LinkedHashMap<>(operation);
+                    prepared.put("settings", settings);
+                    prepared.put("packageManifests", manifests);
+                    prepared.put("toolProfile", store.requireSession(tenant, sessionId).toolProfile());
+                    return prepared;
+                });
             });
         });
     }
 
-    private CompletionStage<Map<String, Object>> installExtensionPackage(String tenantId,
-            String sessionId, RuntimeBindingRecord expected, String digest, Path archive) {
+    private CompletionStage<Void> prepareExtension(ExtensionPackages packages, RuntimeBindingRecord binding, String sessionId,
+            Map<String, Object> pin, boolean fetch, Map<String, Map<String, String>> settings, Map<String, Object> manifests) {
+        String tenant = binding.getRequest().getScope().getTenantId();
+        String workspace = binding.getRequest().getScope().getWorkspaceId();
+        var parsed = new ManagedExtensionPackages.Pin((String) pin.get("extensionId"), ((Number) pin.get("packageRevision")).longValue(),
+                (String) pin.get("packageDigest"), pin.get("settingsRevision") == null ? null : ((Number) pin.get("settingsRevision")).longValue());
+        try {
+            var resolved = fetch ? packages.resolveExternalPin(tenant, workspace, parsed) : packages.resolvePin(tenant, workspace, parsed);
+            try {
+                var manifest = resolved.descriptor().manifest();
+                Map<String, Object> metadata = new LinkedHashMap<>(Map.of(
+                        "schemaVersion", manifest.schemaVersion(), "compilerVersion", manifest.compilerVersion(),
+                        "name", manifest.name(), "version", manifest.version(),
+                        "target", Map.of("platform", manifest.target().platform(), "arch", manifest.target().arch()),
+                        "components", manifest.components()));
+                if (manifest.sourceType() != null) {
+                    metadata.put("sourceType", manifest.sourceType());
+                    metadata.put("sourceRevision", manifest.sourceRevision());
+                }
+                manifests.put(parsed.extensionId(), metadata);
+                return installExtensionPackage(tenant, sessionId, binding, parsed.packageDigest(), resolved)
+                        .whenComplete((ignored, error) -> resolved.close())
+                        .thenAccept(ignored -> settings.put(parsed.extensionId(), resolved.settings()));
+            } catch (RuntimeException error) {
+                resolved.close();
+                throw error;
+            }
+        } catch (IOException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+
+    private RuntimeBindingRecord requireExtensionBinding(String tenantId, String sessionId, RuntimeBindingRecord expected) {
         SessionRecord session = store.requireSession(tenantId, sessionId);
         var binding = extensionBindings.findById(expected.getBindingId());
         // Content-addressed archives belong to the Worker cache. Workspace-shared
@@ -256,9 +266,19 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 || (!sharedExternalExecution
                         && (!"session".equals(binding.getRequest().getScope().getIsolationClass())
                                 || !sessionId.equals(binding.getRequest().getIsolationKey())))) {
-            return CompletableFuture.failedFuture(WorkspaceExecutionStore.unavailable());
+            throw WorkspaceExecutionStore.unavailable();
         }
-        return extensionTransport.installExtensionPackage(binding, digest, archive).thenApply(result -> {
+        return binding;
+    }
+
+    private CompletionStage<Map<String, Object>> installExtensionPackage(String tenantId,
+            String sessionId, RuntimeBindingRecord expected, String digest, ExtensionPackages.PreparedPackage resolved) {
+        var binding = requireExtensionBinding(tenantId, sessionId, expected);
+        var installation = switch (resolved) {
+            case ExtensionPackages.ResolvedPackage staged -> extensionTransport.installExtensionPackage(binding, digest, staged.archive());
+            case ExtensionPackages.SignedPackage signed -> extensionTransport.fetchExtensionPackage(binding, digest, signed.download());
+        };
+        return installation.thenApply(result -> {
             var current = extensionBindings.findById(expected.getBindingId());
             if (current == null || current.getGeneration() != binding.getGeneration()
                     || !current.getRequest().equals(binding.getRequest())

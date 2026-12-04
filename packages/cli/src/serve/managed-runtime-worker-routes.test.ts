@@ -29,6 +29,8 @@ import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-tool-v4-routes.js';
 import {
+  MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE,
+  MANAGED_EXTENSION_FETCH_ROUTE,
   MANAGED_EXTENSION_RETIRE_ROUTE,
   MANAGED_EXTENSION_RUNTIME_ROUTE,
   MANAGED_EXTENSION_UPLOAD_ROUTE,
@@ -62,6 +64,8 @@ const SSH_ROUTE = Object.freeze({
 const EXTENSION_ROUTES = [
   MANAGED_EXTENSION_RUNTIME_ROUTE,
   MANAGED_EXTENSION_UPLOAD_ROUTE,
+  MANAGED_EXTENSION_FETCH_ROUTE,
+  MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE,
   MANAGED_EXTENSION_RETIRE_ROUTE,
   MANAGED_EXTENSION_COMMAND_ROUTE,
 ];
@@ -416,10 +420,11 @@ async function probeWorker(
   const passed: string[] = [];
   for (const key of UNIVERSE) {
     const [method, routePath] = key.split(' ');
-    const response = await fetch(`${worker.ready.url}${routePath}`, {
+    const url = routePath!.replace(':digest', 'a'.repeat(64));
+    const response = await fetch(`${worker.ready.url}${url}`, {
       method,
       headers,
-      body: '{}',
+      body: method === 'HEAD' ? undefined : '{}',
     });
     const body = await response.text();
     if (!(response.status === 404 && body === '')) passed.push(key);

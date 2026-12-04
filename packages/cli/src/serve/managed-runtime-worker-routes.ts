@@ -10,6 +10,8 @@ import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-tool-v4-routes.js';
 import {
+  MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE,
+  MANAGED_EXTENSION_FETCH_ROUTE,
   MANAGED_EXTENSION_RETIRE_ROUTE,
   MANAGED_EXTENSION_RUNTIME_ROUTE,
   MANAGED_EXTENSION_UPLOAD_ROUTE,
@@ -97,6 +99,8 @@ export function resolveManagedRuntimeWorkerRoutePlan(
         ? [
             MANAGED_EXTENSION_RUNTIME_ROUTE,
             MANAGED_EXTENSION_UPLOAD_ROUTE,
+            MANAGED_EXTENSION_FETCH_ROUTE,
+            MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE,
             MANAGED_EXTENSION_RETIRE_ROUTE,
             MANAGED_EXTENSION_COMMAND_ROUTE,
           ]
