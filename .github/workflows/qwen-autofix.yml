@@ -95,8 +95,8 @@ env:
   GROWTH_BUDGET_TEST_LINES: '${{ vars.QWEN_AUTOFIX_GROWTH_BUDGET_TEST_LINES || 400 }}'
   # A budget breach engages Critical-only and makes the round a growth-audit round. → qwen-autofix.md#af-075
   API_AUTH_MAX_ROUNDS: '3'
-  # Checks the settle gate skips: 'review-pr' carries nothing the loop acts on. → qwen-autofix.md#af-160
-  NON_BLOCKING_CHECKS: '["review-pr"]'
+  # Review checks carry no feedback the settle gate acts on. → qwen-autofix.md#af-160
+  NON_BLOCKING_CHECKS: '["review-pr","PR lifecycle review / review-pr"]'
   # Failed-check patterns that mean INFRASTRUCTURE died, not the code. → qwen-autofix.md#af-076
   # The built-tree handoff is anchored to the RETRY step's name on purpose: the
   # artifact fetch expiring is a routing fault on the host, not the PR's code,
@@ -3215,7 +3215,7 @@ jobs:
                   | select((.conclusion // .state // "") | IN("FAILURE", "FAILED", "ERROR", "TIMED_OUT", "ACTION_REQUIRED"))
                   | select((.workflowName // "") != "Qwen Autofix")
                   | (.name // .workflowName // "")
-                  | select(. != "review-pr")
+                  | select(. != "review-pr" and . != "PR lifecycle review / review-pr")
                   | select(. != "" and (. as $n | $green | index($n))) ]')" || STALE_BASE_REDS='[]'
               if [[ "${STALE_BASE_REDS}" != '[]' ]]; then
                 # --jq '.status': the compare document is ~60KB; only the

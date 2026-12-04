@@ -69,10 +69,18 @@ jobs:
     if: >-
       github.event_name == 'pull_request_target' &&
       contains(fromJSON('["opened","edited","reopened","synchronize"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
     uses: './.github/workflows/pr-self-report-label.yml'
 
   pr-force-push-reminder:
     if: "github.event_name == 'pull_request_target' && github.event.action == 'synchronize'"
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
     uses: './.github/workflows/pr-force-push-reminder.yml'
 
   pr-lifecycle-review:
