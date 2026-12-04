@@ -24,6 +24,7 @@ export function classifyWorkflowExecutionRefusal(
     return {
       errorKind: 'workflow_resume_source_conflict',
       message: error.message,
+      logDebug: error.message,
     };
   }
   if (error instanceof WorkflowJournalUnavailableError) {
