@@ -1277,10 +1277,11 @@ describe('App session callbacks', () => {
       testState.onOpenWorkspaceManagement?.('channels', '/work/secondary');
     });
     await flush();
+    // Attribution no longer travels through props: the Channels page reads the
+    // connection itself, so its own suite covers the client-id guard.
     expect(testState.latestChannelsManagerProps).toMatchObject({
       initialWorkspaceCwd: '/work/secondary',
       navigationRequest: 1,
-      sessionWorkspaceCwd: '/work/primary',
     });
 
     await act(async () => {
