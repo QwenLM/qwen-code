@@ -814,10 +814,7 @@ describe('SessionMessageHandler', () => {
       data: { sessionId: 'session-1', title },
     });
 
-    expect(agentManager.renameSession).toHaveBeenCalledWith(
-      'session-1',
-      title,
-    );
+    expect(agentManager.renameSession).toHaveBeenCalledWith('session-1', title);
     expect(sendToWebView).toHaveBeenCalledWith({
       type: 'sessionRenamed',
       data: { sessionId: 'session-1', title },
