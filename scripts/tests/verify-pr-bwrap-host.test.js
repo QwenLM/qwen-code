@@ -666,15 +666,21 @@ describe('verify-pr-bwrap-host unit tests', () => {
       const prevHome = process.env.HOME;
       process.env.HOME = decoyHome;
       try {
-        expect(() =>
-          buildBwrapLaunchPlan({
-            runId: 'bw-decoy-home-passwd-escape',
-            prCloneDir: prClone,
-            artifactDir: realPasswdHome,
-            command: ['/usr/bin/true'],
-            prlimitPath: '/usr/bin/prlimit',
-          }),
-        ).toThrow(/sensitive host path.*host-home-directory/);
+        expect(
+          () =>
+            buildBwrapLaunchPlan({
+              runId: 'bw-decoy-home-passwd-escape',
+              prCloneDir: prClone,
+              artifactDir: realPasswdHome,
+              command: ['/usr/bin/true'],
+              prlimitPath: '/usr/bin/prlimit',
+            }),
+          // A passwd home that is itself a home parent (/root in a root-run
+          // container) is refused by that earlier gate instead. Either reason
+          // proves the decoy HOME did not let the real home escape.
+        ).toThrow(
+          /sensitive host path.*(host-home-directory|home-parent-directory)/,
+        );
       } finally {
         if (prevHome === undefined) delete process.env.HOME;
         else process.env.HOME = prevHome;
@@ -1458,7 +1464,12 @@ describe('verify-pr-bwrap-host unit tests', () => {
         command: ['/usr/bin/true'],
       });
       expect(scratchSymOut.ok).toBe(false);
-      expect(scratchSymOut.errors.join('\n')).toMatch(/symbolic link/);
+      // Without bwrap the capability gate refuses first, so the symlink
+      // message is unreachable there. Both branches pin a specific fail-closed
+      // reason rather than accepting any refusal.
+      expect(scratchSymOut.errors.join('\n')).toMatch(
+        liveProbe.ok ? /symbolic link/ : /bubblewrap/,
+      );
       expect(existsSync(join(scratchTarget, 'fds'))).toBe(false);
 
       // R5-1: --model-key-file inside trustedScriptsDir or toolchain bind refused in CLI and runBwrapRound.
@@ -2102,6 +2113,244 @@ esac
       expect(existsSync(join(stubSwapVictim, 'boundary.json'))).toBe(false);
     },
   );
+
+  // The marker is the certification bit, so the probe that guards it must be
+  // exercised where every host can run it. bwrap's mount layer is irrelevant
+  // to "would exec succeed", so this drives the exact wrapper text with the
+  // real /usr/bin/sh and real files — no bwrap, no stubs.
+  it.skipIf(process.platform === 'win32')(
+    'exec probe: writes the round-start marker only for a program that can run, across the shebang and env families',
+    () => {
+      const root = makeTempDir('vbw-execprobe-');
+      const clone = join(root, 'clone');
+      const artifact = join(root, 'artifact');
+      const home = join(root, 'home');
+      const fx = join(root, 'fx');
+      for (const d of [clone, artifact, home, fx]) {
+        mkdirSync(d, { recursive: true });
+      }
+      const script = (name, body, mode = 0o755) => {
+        const p = join(fx, name);
+        writeFileSync(p, body);
+        chmodSync(p, mode);
+        return p;
+      };
+      mkdirSync(join(fx, 'dirinterp'));
+      mkdirSync(join(fx, 'dircmd'));
+      const brokenChain = script(
+        'chain-broken',
+        '#!/nonexistent-interp-xyz\nexit 0\n',
+      );
+      const cycA = join(fx, 'cyc-a');
+      const cycB = script('cyc-b', `#!${cycA}\nexit 0\n`);
+      writeFileSync(cycA, `#!${cycB}\nexit 0\n`);
+      chmodSync(cycA, 0o755);
+      const nonExecInterp = script(
+        'nonexec-interp',
+        '#!/bin/sh\nexit 0\n',
+        0o644,
+      );
+
+      // wantMarker is the security property; a refusal's exact 126/127 split
+      // differs between shells, so only a non-zero exit is pinned there.
+      const cells = [
+        ['abs-true', ['/usr/bin/true'], true, 0],
+        ['workload-exit-126', ['/usr/bin/sh', '-c', 'exit 126'], true, 126],
+        ['workload-exit-127', ['/usr/bin/sh', '-c', 'exit 127'], true, 127],
+        ['bare-builtin', ['true'], true, 0],
+        ['bare-builtin-echo', ['echo', 'builtin-ran'], true, 0],
+        ['missing-command', [join(fx, 'no-such-xyz')], false, null],
+        ['directory-command', [join(fx, 'dircmd')], false, null],
+        [
+          'non-executable-file',
+          [script('s4', '#!/bin/sh\nexit 0\n', 0o644)],
+          false,
+          null,
+        ],
+        [
+          'missing-interpreter',
+          [script('c5', '#!/nonexistent-interp-xyz\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'interpreter-is-directory',
+          [script('s2', `#!${join(fx, 'dirinterp')}\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'interpreter-non-executable',
+          [script('s16', `#!${nonExecInterp}\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'chained-broken-shebang',
+          [script('s3', `#!${brokenChain}\nexit 0\n`)],
+          false,
+          null,
+        ],
+        ['cyclic-shebang', [cycA], false, null],
+        ['plain-script', [script('s8', '#!/bin/sh\nexit 0\n')], true, 0],
+        ['env-sh', [script('s7', '#!/usr/bin/env sh\nexit 0\n')], true, 0],
+        [
+          'env-missing-target',
+          [script('s12', '#!/usr/bin/env no-such-tool-xyz\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-absolute-directory',
+          [script('n1g', `#!/usr/bin/env ${join(fx, 'dirinterp')}\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'env-no-target',
+          [script('s20', '#!/usr/bin/env\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-missing',
+          [script('g1', '#!/usr/bin/env -S no-such-tool-xyz\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-split-string-missing',
+          [
+            script(
+              'g2',
+              '#!/usr/bin/env --split-string=no-such-tool-xyz\nexit 0\n',
+            ),
+          ],
+          false,
+          null,
+        ],
+        [
+          'env-S-option-then-missing',
+          [
+            script(
+              's18',
+              '#!/usr/bin/env -S -u RIG_UNSET no-such-tool-xyz\nexit 0\n',
+            ),
+          ],
+          false,
+          null,
+        ],
+        [
+          'env-option-without-S',
+          [script('s11', '#!/usr/bin/env -i sh\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-attached',
+          [script('s15', '#!/usr/bin/env -Ssh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-option-then-program',
+          [script('g4', '#!/usr/bin/env -S -u RIG_UNSET sh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-multiword',
+          [script('s17', '#!/usr/bin/env -S sh -c "exit 0"\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-quoted-program',
+          [script('s19', '#!/usr/bin/env -S "sh"\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-quoted-span',
+          [script('s14', '#!/usr/bin/env -S "sh -c \'exit 0\'"\n')],
+          false,
+          null,
+        ],
+        [
+          // The quoted span names a missing program, but a later word does
+          // resolve: without the quote guard the scan would certify it.
+          'env-S-quoted-span-then-real-word',
+          [
+            script(
+              's21',
+              '#!/usr/bin/env -S "no-such-tool-xyz -c" sh\nexit 0\n',
+            ),
+          ],
+          false,
+          null,
+        ],
+        [
+          'env-node-bound',
+          [script('n1c', '#!/usr/bin/env node\nconsole.log("env-node-ran")\n')],
+          true,
+          0,
+        ],
+      ];
+
+      // dash's resolver accepts a directory and a non-executable path where
+      // bash's does not, so the file-mode clauses are only reachable under a
+      // permissive resolver. Drive every POSIX shell present, not just sh.
+      const shells = [
+        ...new Set(['/usr/bin/sh', '/bin/dash', '/usr/bin/dash']),
+      ].filter((p) => existsSync(p));
+      expect(shells.length).toBeGreaterThan(0);
+      for (const shell of shells) {
+        for (const [name, command, wantMarker, wantExit] of cells) {
+          const plan = buildBwrapLaunchPlan({
+            runId: 'bw-execprobe-01',
+            prCloneDir: clone,
+            artifactDir: artifact,
+            command,
+            prlimitPath: '/usr/bin/prlimit',
+            hostHome: home,
+          });
+          const shIdx = plan.argv.indexOf('/usr/bin/sh');
+          expect(shIdx, name).toBeGreaterThan(-1);
+          expect(plan.argv[shIdx + 1], name).toBe('-c');
+          const marker = join(
+            artifact,
+            `.marker-${name}-${shell.replace(/\//g, '_')}`,
+          );
+          const label = `${name} under ${shell}`;
+          const run = spawnSync(
+            shell,
+            ['-c', plan.argv[shIdx + 2], marker, ...command],
+            {
+              encoding: 'utf8',
+              cwd: fx,
+              timeout: 20000,
+              env: {
+                ...process.env,
+                PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+              },
+            },
+          );
+          expect(existsSync(marker), `${label} marker`).toBe(wantMarker);
+          if (wantMarker) {
+            expect(run.status, `${label} exit`).toBe(wantExit);
+          } else {
+            expect(run.status, `${label} exit`).not.toBe(0);
+          }
+          if (name === 'env-node-bound') {
+            expect(run.stdout).toContain('env-node-ran');
+          }
+          if (name === 'bare-builtin-echo') {
+            expect(run.stdout).toContain('builtin-ran');
+          }
+        }
+      }
+    },
+  );
 });
 
 const liveProbe =
@@ -2271,7 +2520,9 @@ describe.skipIf(!liveProbe.ok)(
               '/etc/pki/tls/certs/ca-bundle.crt',
               '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
             ].some((p) => fs.existsSync(p) && fs.readFileSync(p, 'utf8').length > 1000),
-            hasRealKey: Boolean(process.env.OPENAI_API_KEY),
+            guestKeyPresent: Boolean(process.env.OPENAI_API_KEY),
+            guestKeyIsRoundToken: Boolean(process.env.OPENAI_API_KEY) && process.env.OPENAI_API_KEY === process.env.QWEN_VERIFY_PROXY_TOKEN,
+            guestKeyHasHostSecret: (process.env.OPENAI_API_KEY ?? '').includes('sk-host-only-secret'),
             userInfoOk: os.userInfo().username === 'verify',
             sandboxHostname: os.hostname(),
             hostTcp,
@@ -2315,7 +2566,11 @@ describe.skipIf(!liveProbe.ok)(
         ),
       ).toBe(false);
       expect(observed.caCertsReadable).toBe(true);
-      expect(observed.hasRealKey).toBe(false);
+      // The guest key is the per-round proxy token, never the host's upstream
+      // key: the provider needs a key to start, and the proxy swaps it out.
+      expect(observed.guestKeyPresent).toBe(true);
+      expect(observed.guestKeyIsRoundToken).toBe(true);
+      expect(observed.guestKeyHasHostSecret).toBe(false);
       expect(observed.userInfoOk).toBe(true);
       expect(observed.sandboxHostname).toBe('verify-bwrap');
       expect(observed.hostTcp).toBe('ECONNREFUSED');
@@ -2569,39 +2824,47 @@ describe.skipIf(!liveProbe.ok)(
       expect(existsSync(marker)).toBe(false);
     });
 
-    it('R6: a plain HTTP client using only OPENAI_BASE_URL reaches the host proxy through the in-sandbox bridge', async () => {
-      const root = makeTempDir('vbw-r6-');
-      const ctxDir = join(root, 'ctx');
-      const prClone = join(root, 'pr-clone');
-      const headOid = initGitPrClone(prClone);
-      const artifactDir = join(prClone, 'tmp', 'pr18900-verify-r6');
-      mkdirSync(ctxDir, { recursive: true });
-      mkdirSync(artifactDir, { recursive: true });
-      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
-      seedPassingArtifacts(artifactDir, headOid);
+    it.each([
+      ['prefixed', '/compatible-mode/v1'],
+      ['bare', ''],
+    ])(
+      'R6 (%s upstream): a plain HTTP client using only OPENAI_BASE_URL and OPENAI_API_KEY reaches the host proxy through the in-sandbox bridge',
+      async (_shape, upstreamPath) => {
+        const root = makeTempDir('vbw-r6-');
+        const ctxDir = join(root, 'ctx');
+        const prClone = join(root, 'pr-clone');
+        const headOid = initGitPrClone(prClone);
+        const artifactDir = join(prClone, 'tmp', 'pr18900-verify-r6');
+        mkdirSync(ctxDir, { recursive: true });
+        mkdirSync(artifactDir, { recursive: true });
+        const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+        seedPassingArtifacts(artifactDir, headOid);
 
-      let upstreamAuth = null;
-      const upstream = createHttpServer((req, res) => {
-        upstreamAuth = req.headers.authorization ?? null;
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, via: 'r6-bridge' }));
-      });
-      await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
-      const port = upstream.address().port;
-      cleanups.push(() => upstream.close());
-      const keyFile = join(root, 'model-key.txt');
-      writeFileSync(keyFile, 'sk-r6-host-secret\n', { mode: 0o600 });
-      const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
+        let upstreamAuth = null;
+        const upstream = createHttpServer((req, res) => {
+          upstreamAuth = req.headers.authorization ?? null;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, via: 'r6-bridge' }));
+        });
+        await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+        const port = upstream.address().port;
+        cleanups.push(() => upstream.close());
+        const keyFile = join(root, 'model-key.txt');
+        writeFileSync(keyFile, 'sk-r6-host-secret\n', { mode: 0o600 });
+        const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
 
-      // No socketPath anywhere: this is the shape the shipped provider uses.
-      const script = `
+        // No socketPath and no QWEN_VERIFY_PROXY_TOKEN anywhere: the shipped
+        // provider reads only OPENAI_BASE_URL and OPENAI_API_KEY, so a round
+        // that wires anything else is certified for a client that cannot dial.
+        const script = `
         const http = require('node:http');
         const base = process.env.OPENAI_BASE_URL;
-        if (!base) { console.log(JSON.stringify({ error: 'no-base-url' })); process.exit(0); }
+        const key = process.env.OPENAI_API_KEY;
+        if (!base || !key) { console.log(JSON.stringify({ error: 'missing-client-env', base: Boolean(base), key: Boolean(key) })); process.exit(0); }
         const req = http.request(base + '/chat/completions', {
           method: 'POST',
           headers: {
-            authorization: 'Bearer ' + process.env.QWEN_VERIFY_PROXY_TOKEN,
+            authorization: 'Bearer ' + key,
             'content-type': 'application/json',
           },
         }, (res) => {
@@ -2612,31 +2875,36 @@ describe.skipIf(!liveProbe.ok)(
         req.on('error', (e) => console.log(JSON.stringify({ base, error: e.code })));
         req.end('{}');
       `;
-      const out = await runBwrapRound({
-        contextPath: ctx.path,
-        contextSha256: ctx.sha256,
-        launcherDir: join(root, 'launcher'),
-        artifactDir,
-        prCloneDir: prClone,
-        toolchainBinds,
-        proxyOptions: {
-          upstreamBaseUrl: `http://127.0.0.1:${port}/v1`,
-          apiKey: 'sk-r6-upstream',
-          keyFilePath: keyFile,
-        },
-        command: [nodeCmd, '-e', script],
-      });
-      expect(out.errors).toEqual([]);
-      expect(out.ok).toBe(true);
-      const seen = JSON.parse(out.stdout.trim());
-      expect(seen.base).toBe(`http://127.0.0.1:${PROXY_BRIDGE_PORT}/v1`);
-      expect(seen.status).toBe(200);
-      expect(seen.body).toEqual({ ok: true, via: 'r6-bridge' });
-      // The host proxy, not the sandbox, injected the real upstream key.
-      expect(upstreamAuth).toBe('Bearer sk-r6-upstream');
-      expect(out.stdout).not.toContain('sk-r6-host-secret');
-      expect(out.plan.policySummary.proxyBridgePort).toBe(PROXY_BRIDGE_PORT);
-    });
+        const out = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'launcher'),
+          artifactDir,
+          prCloneDir: prClone,
+          toolchainBinds,
+          proxyOptions: {
+            // A prefixed upstream, not the one prefix a hardcoded guest path
+            // would happen to match: the proxy relays exactly its own base path.
+            upstreamBaseUrl: `http://127.0.0.1:${port}${upstreamPath}`,
+            apiKey: 'sk-r6-upstream',
+            keyFilePath: keyFile,
+          },
+          command: [nodeCmd, '-e', script],
+        });
+        expect(out.errors).toEqual([]);
+        expect(out.ok).toBe(true);
+        const seen = JSON.parse(out.stdout.trim());
+        expect(seen.base).toBe(
+          `http://127.0.0.1:${PROXY_BRIDGE_PORT}${upstreamPath}`,
+        );
+        expect(seen.status).toBe(200);
+        expect(seen.body).toEqual({ ok: true, via: 'r6-bridge' });
+        // The host proxy, not the sandbox, injected the real upstream key.
+        expect(upstreamAuth).toBe('Bearer sk-r6-upstream');
+        expect(out.stdout).not.toContain('sk-r6-host-secret');
+        expect(out.plan.policySummary.proxyBridgePort).toBe(PROXY_BRIDGE_PORT);
+      },
+    );
 
     it('N1 positive control: an env shebang whose target IS bound runs and is certified', () => {
       const root = makeTempDir('vbw-n1-ok-');
@@ -2829,6 +3097,36 @@ describe.skipIf(!liveProbe.ok)(
         /uncommitted changes at launch/,
       );
       expect(dirtyOut.boundaryPath).toBeNull();
+
+      // The same edit, hidden behind each index bit that makes git status
+      // trust the index over the worktree. HEAD is unchanged in both.
+      for (const flag of ['assume-unchanged', 'skip-worktree']) {
+        spawnSync(
+          'git',
+          ['-C', prClone, 'update-index', `--${flag}`, 'tracked.txt'],
+          {
+            encoding: 'utf8',
+          },
+        );
+        const hiddenOut = await runBwrapRound({
+          ...base,
+          contextPath: trackedCtx.path,
+          contextSha256: trackedCtx.sha256,
+          launcherDir: join(root, `l-hidden-${flag}`),
+        });
+        expect(hiddenOut.ok, flag).toBe(false);
+        expect(hiddenOut.errors.join('\n'), flag).toMatch(
+          /hide their worktree state at launch/,
+        );
+        expect(hiddenOut.boundaryPath, flag).toBeNull();
+        spawnSync(
+          'git',
+          ['-C', prClone, 'update-index', `--no-${flag}`, 'tracked.txt'],
+          {
+            encoding: 'utf8',
+          },
+        );
+      }
       spawnSync('git', ['-C', prClone, 'checkout', '--', 'tracked.txt'], {
         encoding: 'utf8',
       });
@@ -3410,7 +3708,7 @@ describe.skipIf(!liveProbe.ok)(
           let b = '';
           res.on('data', (c) => b += c);
           res.on('end', () => {
-            console.log(JSON.stringify({ status: res.statusCode, body: JSON.parse(b), hasSecret: Boolean(process.env.OPENAI_API_KEY) }));
+            console.log(JSON.stringify({ status: res.statusCode, body: JSON.parse(b), guestKeyIsRoundToken: Boolean(process.env.OPENAI_API_KEY) && process.env.OPENAI_API_KEY === process.env.QWEN_VERIFY_PROXY_TOKEN, guestKeyHasHostSecret: (process.env.OPENAI_API_KEY ?? '').includes('sk-cli-host-secret') }));
           });
         });
         req.on('error', (e) => { console.error(e); process.exit(1); });
@@ -3436,7 +3734,8 @@ describe.skipIf(!liveProbe.ok)(
       expect(JSON.parse(cliProxyOut.stdout.trim())).toEqual({
         status: 200,
         body: { ok: true, via: 'cli-model-proxy' },
-        hasSecret: false,
+        guestKeyIsRoundToken: true,
+        guestKeyHasHostSecret: false,
       });
       expect(cliUpstreamAuth).toBe('Bearer sk-cli-host-secret');
     });

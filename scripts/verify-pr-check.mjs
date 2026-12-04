@@ -1665,6 +1665,17 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
           `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
         );
       }
+      // Detecting a foreign-boundary claim from prose needs an open verb and
+      // preposition inventory, and negation scope over it; both directions
+      // were measured to miss shapes. Require positive evidence instead: the
+      // disclosure must name the backend the record names. A line that only
+      // says what the round did not use, or only names a foreign boundary,
+      // is flagged without guessing at intent.
+      if (!/\b(?:bwrap|bubblewrap)\b/i.test(content)) {
+        warnings.push(
+          `${label}: the **Boundary.** line does not name the recorded bwrap sandbox — name the backend boundary.json records, not only what the round did not use`,
+        );
+      }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe
     // for a positive container signal (an image, a network policy), not the

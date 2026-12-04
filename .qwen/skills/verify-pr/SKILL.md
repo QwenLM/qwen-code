@@ -1015,18 +1015,28 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
    - **Launch integrity — what makes a round certifiable:** the launcher refuses
      to certify a round whose workload never ran, and re-checks the workspace at
      launch rather than trusting `prepare` alone.
-     - The command after `--` must be a regular file that is executable, and a
-       script's shebang interpreter must exist and be executable. Resolvability
-       alone is not enough: a shell resolver accepts a script with a missing
-       interpreter, and some shells accept a directory. Only then does the
-       wrapper write `.verify-round-started` in the artifact directory and hand
-       control to the command; the host clears any stale marker first and
-       removes it afterwards. Exit codes 126/127 from a command that really ran
-       are still certified.
+     - The command after `--` is resolved the way exec resolves it, then its
+       shebang chain is walked: every program in the chain must be an
+       executable regular file, and an `env` shebang's target is resolved too.
+       Resolvability alone is not enough — a shell resolver accepts a script
+       with a missing interpreter, and some shells accept a directory. A
+       resolved name with no slash is a shell builtin and has no file to
+       inspect. Only then does the wrapper write `.verify-round-started` in the
+       artifact directory and hand control to the command; the host clears any
+       stale marker first and removes it afterwards. Exit codes 126/127 from a
+       command that really ran are still certified.
+     - Two shapes are refused because they cannot be resolved statically, even
+       though some of them would run: an `env` option other than `-S` or
+       `--split-string` before the target, and an env -S string whose quotes
+       span words. A shebang chain deeper than eight levels is refused for the
+       same reason; the kernel refuses deep chains anyway.
      - The checkout must be clean at launch, not only at `prepare`: a tracked
        edit between the two keeps `HEAD` unchanged while changing the code that
-       runs. Only this round's own artifact directory is excluded. Commit or
-       stash local edits before running, or the round is refused.
+       runs. Index bits that make git status trust the index over the
+       worktree — `assume-unchanged` and `skip-worktree` — are refused too, so
+       only a plain cached entry counts as clean. Only this round's own
+       artifact directory is excluded. Commit or stash local edits before
+       running, or the round is refused.
      - Gitignored credential-shaped files in the checkout are refused, matching
        the container recipe's scan.
      - `--model-key-file` is checked against every source the finished plan
@@ -1040,7 +1050,12 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
      loopback-only TCP-to-UDS bridge inside the sandbox and sets
      `OPENAI_BASE_URL` to it, so an ordinary HTTP client reaches the host proxy
-     without any route off the host. The bridge must signal readiness before the
+     without any route off the host. The URL carries the upstream's own base
+     path, because the proxy relays exactly one path. The launcher also sets
+     `OPENAI_API_KEY` to this round's proxy token — the provider refuses to
+     start without a key — and the host proxy swaps that token for the real
+     upstream key, which never enters the sandbox. Callers cannot supply
+     `OPENAI_API_KEY` themselves. The bridge must signal readiness before the
      workload starts. If it never does, the round is refused rather than
      certified with an unreachable model.
    - **Checker flags:** every self-check or pre-publish checker invocation on a
@@ -3433,7 +3448,10 @@ the report what the count holds.
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
    `boundary.json` later, so the line names the boundary itself, not a file
-   that does not exist yet.
+   that does not exist yet. On a `bwrap` round the line must name `bwrap` or
+   `bubblewrap`: saying only what the round did not use does not declare where
+   it ran, and the checker warns on a disclosure that never names the recorded
+   backend.
 
 Throughout, label each claim as measured, inferred from code, or not run,
 and when the head moved during the round, label which SHA each result came

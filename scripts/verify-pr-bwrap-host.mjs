@@ -70,7 +70,9 @@ import {
 } from './verify-pr-check.mjs';
 import {
   createModelProxy,
+  formatLocalBaseUrl,
   isTokenFileRevoked,
+  normalizeBasePath,
 } from './verify-pr-model-proxy.mjs';
 import {
   CREDENTIAL_ENV,
@@ -885,6 +887,7 @@ export function buildBwrapLaunchPlan({
   contextFile = null,
   proxyBridgePort = null,
   guestNodePath = 'node',
+  guestApiKey = null,
 } = {}) {
   if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) {
     throw new Error(
@@ -1096,6 +1099,16 @@ export function buildBwrapLaunchPlan({
     LANG: 'C.UTF-8',
     ...safeEnvEntries,
   };
+  // The provider refuses to start without an API key, so the round would be
+  // certified for a workload that never dialled. This is the per-round proxy
+  // token, not a host credential, and it is set here rather than accepted
+  // through envVars so a caller can never supply OPENAI_API_KEY itself.
+  if (guestApiKey !== null) {
+    if (typeof guestApiKey !== 'string' || guestApiKey === '') {
+      throw new Error('guestApiKey must be a non-empty string');
+    }
+    env.OPENAI_API_KEY = guestApiKey;
+  }
 
   const dataFiles = [
     {
@@ -1312,27 +1325,60 @@ export function buildBwrapLaunchPlan({
       : `"${guestNodePath}" ${PROXY_BRIDGE_GUEST_PATH} ${proxyBridgePort} /proxy/model.sock ${bridgeReadyPath} &\n` +
         `i=0\nwhile [ ! -f ${bridgeReadyPath} ] && [ "$i" -lt 200 ]; do i=$((i+1)); sleep 0.05; done\n` +
         `[ -f ${bridgeReadyPath} ] || exit 127\n`;
-  // Resolvability is not executability: `command -v` accepts a directory on
-  // some shells and accepts a script whose shebang interpreter is absent, and
-  // in both cases exec fails after the marker would have been written. Require
-  // a regular file and, for a script, an interpreter that is actually there.
-  // This refuses the two shapes without penalising a workload that legitimately
-  // exits 126/127 itself.
+  // Resolvability is not executability, and the gap recurs at every level of
+  // the shebang chain: `command -v` accepts a directory on some shells, a
+  // script whose interpreter is absent or is itself a directory, and an
+  // `env` whose target is missing. Walk the chain instead of patching one
+  // level, so the marker is written only for a program that can actually run.
+  // A resolved name without a slash is a builtin/function: there is no file to
+  // inspect. The depth bound fails closed — the kernel refuses deep chains
+  // anyway, so refusing them here cannot reject a runnable workload.
   const execProbe =
-    'p=$(command -v "$1") || exit 127\n' +
-    '[ -f "$p" ] || exit 126\n' +
-    'sb=$(head -c 256 "$p" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
-    'if [ -n "$sb" ]; then\n' +
-    '  interp=$(printf \'%s\\n\' "$sb" | { read -r a rest; printf \'%s\' "$a"; })\n' +
-    '  [ -x "$interp" ] || exit 127\n' +
-    // `#!/usr/bin/env node` resolves to env, which exists; the target is what
-    // may be absent from a sandbox that binds only opted-in toolchains. Check
-    // it too, or the marker is written for a script env never runs.
-    '  case "$interp" in */env)\n' +
-    '    envtarget=$(printf \'%s\\n\' "$sb" | { read -r a b rest; printf \'%s\' "$b"; })\n' +
-    '    case "$envtarget" in -*) ;; *) command -v "$envtarget" >/dev/null 2>&1 || exit 127 ;; esac\n' +
-    '  ;; esac\n' +
-    'fi\n';
+    'set -f\n' +
+    'dq=\'"\'; sq="\'"\n' +
+    'resolve_exec() {\n' +
+    '  rp=$(command -v "$1") || exit 127\n' +
+    '  case "$rp" in */*) ;; *) return 0 ;; esac\n' +
+    '  [ -f "$rp" ] && [ -x "$rp" ] || exit 126\n' +
+    '  [ "$2" -gt 0 ] || exit 126\n' +
+    '  rs=$(head -c 256 "$rp" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
+    '  [ -n "$rs" ] || return 0\n' +
+    '  rd=$2\n' +
+    '  set -- $rs\n' +
+    '  [ -n "$1" ] || exit 127\n' +
+    '  case "$1" in */env)\n' +
+    '    shift\n' +
+    '    re_split=0\n' +
+    '    while [ $# -gt 0 ]; do\n' +
+    '      case "$1" in\n' +
+    '        -S|--split-string) re_split=1; shift; continue ;;\n' +
+    '        -S*) ra=${1#-S}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
+    '        --split-string=*) ra=${1#--split-string=}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
+    // Without -S the kernel hands env the whole tail as one argument, so any
+    // other option makes env itself fail: the target is not resolvable.
+    '        -*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
+    '        *)\n' +
+    '          ra=$1\n' +
+    '          case "$ra" in\n' +
+    '            "$dq"*"$dq") ra=${ra#"$dq"}; ra=${ra%"$dq"} ;;\n' +
+    '            "$sq"*"$sq") ra=${ra#"$sq"}; ra=${ra%"$sq"} ;;\n' +
+    '          esac\n' +
+    // A quote spanning words means env -S groups them into one argument,
+    // which is not modelled here, so the target cannot be proven runnable.
+    '          case "$ra" in *"$dq"*|*"$sq"*) exit 126 ;; esac\n' +
+    '          if command -v "$ra" >/dev/null 2>&1; then\n' +
+    '            resolve_exec "$ra" $((rd - 1))\n' +
+    '            return 0\n' +
+    '          fi\n' +
+    // After -S an unresolvable word is an option argument, not the program.
+    '          [ "$re_split" = 1 ] || exit 127\n' +
+    '          shift; continue ;;\n' +
+    '      esac\n' +
+    '    done\n' +
+    '    exit 127\n' +
+    '  ;; *) resolve_exec "$1" $((rd - 1)) ;; esac\n' +
+    '}\n' +
+    'resolve_exec "$1" 8\n';
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',
@@ -1625,6 +1671,25 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   if ((dirty.stdout ?? '').trim() !== '') {
     const shown = dirty.stdout.trim().split('\n').slice(0, 5).join(', ');
     return `prCloneDir working tree has uncommitted changes at launch (${shown}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
+  // git status trusts the index, so an assume-unchanged or skip-worktree bit
+  // set after prepare hides a tracked edit from the check above. Same rule as
+  // prepare: only a plain cached 'H' entry exposes its worktree state.
+  const flagged = spawnSync('git', ['-C', realPrClone, 'ls-files', '-v'], {
+    encoding: 'utf8',
+    env: gitSafeEnv,
+    timeout: 10000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (flagged.status !== 0) {
+    return `prCloneDir index flags could not be read (${flagged.error?.code ?? flagged.status}): ${realPrClone}`;
+  }
+  const opaque = (flagged.stdout ?? '')
+    .split('\n')
+    .filter((line) => line && !line.startsWith('H '));
+  if (opaque.length > 0) {
+    const shown = opaque.slice(0, 5).join(', ');
+    return `prCloneDir tracked entries hide their worktree state at launch (${shown}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
   return null;
 }
@@ -2047,6 +2112,7 @@ export async function runBwrapRound({
   }
 
   let proxyServer = null;
+  let proxyToken = null;
   const roundEnv = {
     ...envVars,
     QWEN_VERIFY_CONTEXT: GUEST_CONTEXT_PATH,
@@ -2059,6 +2125,7 @@ export async function runBwrapRound({
       return result;
     }
     const token = randomBytes(24).toString('hex');
+    proxyToken = token;
     const nonce = randomBytes(24).toString('hex');
     try {
       writeAtomicPrivate(
@@ -2101,7 +2168,13 @@ export async function runBwrapRound({
     roundEnv.QWEN_VERIFY_PROXY_TOKEN = token;
     // The shipped provider reads OPENAI_BASE_URL; without it the CLI has no
     // route to the proxy at all, since it speaks HTTP and the proxy is a UDS.
-    roundEnv.OPENAI_BASE_URL = `http://127.0.0.1:${PROXY_BRIDGE_PORT}/v1`;
+    // The path must be the upstream's own base path: the proxy relays exactly
+    // one path, so a hardcoded `/v1` is refused for a prefixed upstream.
+    roundEnv.OPENAI_BASE_URL = formatLocalBaseUrl(
+      '127.0.0.1',
+      PROXY_BRIDGE_PORT,
+      normalizeBasePath(new URL(proxyOptions.upstreamBaseUrl).pathname),
+    );
   } else {
     try {
       writeAtomicPrivate(
@@ -2137,6 +2210,7 @@ export async function runBwrapRound({
       workCwd,
       contextFile: realContext,
       proxyBridgePort: proxyOptions ? PROXY_BRIDGE_PORT : null,
+      guestApiKey: proxyToken,
       guestNodePath:
         toolchainBinds.find((tc) => tc?.name === 'node') !== undefined
           ? '/opt/node/bin/node'

@@ -7201,7 +7201,10 @@ describe('bwrap lightweight backend contract', () => {
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${truthfulProse}\n`,
+          // The disclosure names the recorded backend in its own clause, so
+          // the clause under test is unchanged and the positive-evidence
+          // requirement is satisfied independently of the negation grammar.
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** bwrap sandbox; ${truthfulProse}\n`,
           boundary: boundaryText,
           boundaryGate: null,
         }),
@@ -7253,8 +7256,11 @@ describe('bwrap lightweight backend contract', () => {
     // walked with monotone pointers. A per-claim rescan is quadratic: on this
     // 118,750-character line the rescan mutation measured ~3.9 s against ~7 ms
     // for the pointer walk, so the ceiling leaves ~140x headroom for the
-    // linear scan and still fails the quadratic one by ~3.9x.
-    const cueHeavy = 'no '.repeat(6250) + 'virtual machine '.repeat(6250);
+    // linear scan and still fails the quadratic one by ~3.9x. The leading
+    // backend clause satisfies the positive-evidence requirement without
+    // touching the cue-heavy clause being measured.
+    const cueHeavy =
+      'bwrap sandbox; ' + 'no '.repeat(6250) + 'virtual machine '.repeat(6250);
     const scaleStartedAt = performance.now();
     const scaled = checkArtifacts({
       files: validFiles({
@@ -7274,6 +7280,48 @@ describe('bwrap lightweight backend contract', () => {
     expect(scaled.errors).toEqual([]);
     expect(scaled.warnings).toEqual([]);
     expect(scaleElapsedMs).toBeLessThan(1000);
+
+    // R8-2 / F13 (round-26): the contradiction detector needs an open verb
+    // and preposition inventory, so shapes outside it stay silent. The
+    // positive-evidence requirement closes the class without parsing intent:
+    // a disclosure that never names the recorded backend is flagged.
+    for (const [prose, wantBackendWarning] of [
+      // Named misses of the contradiction detector.
+      ['Ran with Docker.', true],
+      ['Ran with a Docker container.', true],
+      ['The round ran a Docker container.', true],
+      ['We did not run without a container.', true],
+      ['image node:22-bookworm', true],
+      // Truthful, but the disclosure still has to say where the round ran.
+      ['The round used no container image and no VM.', true],
+      // Names the backend: silent, whatever else the sentence says.
+      ['bwrap sandbox on this host; Docker was not available.', false],
+      ['Ran in a Docker-free bwrap sandbox.', false],
+      ['Bubblewrap sandbox with no network access.', false],
+      ['bwrap sandbox; the host node:22 toolchain, no container image.', false],
+    ]) {
+      const named = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${prose}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(named.errors, prose).toEqual([]);
+      expect(
+        named.warnings.some((w) =>
+          /does not name the recorded bwrap sandbox/.test(w),
+        ),
+        prose,
+      ).toBe(wantBackendWarning);
+    }
 
     // Preflight host/VM executionApproval contradicts mode:bwrap.
     const approvalConflict = executionApprovalErrors(boundaryText, {
