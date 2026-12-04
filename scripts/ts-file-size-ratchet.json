@@ -19,7 +19,7 @@
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8830,
     "packages/core/src/config/config.ts": 15125,
     "packages/core/src/core/client.ts": 6924,
-    "packages/core/src/core/coreToolScheduler.ts": 9584,
+    "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8533,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5867,
