@@ -54,15 +54,20 @@ jobs:
           deadline=$(( SECONDS + RESOLVE_TIMEOUT_SECONDS ))
           while :; do
             version="$(npm view "${specifier}" version 2>"${err_log}" | tail -n 1)" || true
-            if [[ -n "${version}" ]]; then
+            # A resolvable version does not mean the tarball is downloadable:
+            # the packument can list the new version while the .tgz is still
+            # in flight, so an install leg starting now 404s on the tarball.
+            # Gate on a fetchable tarball, not the version string alone.
+            tarball="$(npm view "${specifier}" dist.tarball 2>"${err_log}" | tail -n 1)" || true
+            if [[ -n "${version}" ]] && [[ -n "${tarball}" ]] && curl -fsS -o /dev/null -r 0-0 "${tarball}" 2>>"${err_log}"; then
               break
             fi
             if (( SECONDS >= deadline )); then
               cat "${err_log}" >&2
-              echo "::error::No published qwen version matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
+              echo "::error::No downloadable qwen package matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
               exit 1
             fi
-            echo "'${specifier}' is not on the registry yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
+            echo "'${specifier}' is not downloadable yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
             sleep "${RESOLVE_INTERVAL_SECONDS}"
           done
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
