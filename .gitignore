@@ -34,7 +34,6 @@ bower_components
 # Qwen Code Configs
 .qwen/*
 !.qwen/e2e-tests/
-!.qwen/e2e-tests/**
 !.qwen/commands/
 !.qwen/commands/**
 !.qwen/skills/

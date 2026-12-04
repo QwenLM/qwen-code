@@ -3433,8 +3433,7 @@ describe('standalone release packaging', () => {
     const gitignore = readScript('.gitignore');
 
     expect(gitignore).not.toContain('!.qwen/design/');
-    expect(gitignore).toContain('!.qwen/e2e-tests/');
-    expect(gitignore).toContain('!.qwen/e2e-tests/**');
+    expect(gitignore).toContain('!.qwen/e2e-tests/\n');
   });
 
   it('documents optional native module parity for standalone installs', () => {
