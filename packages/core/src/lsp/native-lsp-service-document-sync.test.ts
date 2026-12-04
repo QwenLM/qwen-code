@@ -2545,9 +2545,9 @@ describe('NativeLspService disk document synchronization', () => {
     it.each(['diagnostics', 'workspaceDiagnostics'] as const)(
       'keeps the %s rejection bounded when many servers fail at once',
       async (operation) => {
-        // Thirty failing servers: per-entry caps leave a 30 KB join, so the
-        // aggregate budget must divide what the separators leave — without
-        // dropping a server name.
+        // Thirty failing servers whose combined detail exceeds the 1,000-char
+        // aggregate budget, so the budget divides what the separators leave
+        // without dropping any server name.
         const servers: Array<[string, LspServerHandle]> = [['test', handle]];
         connection.request.mockRejectedValue(new Error('x'.repeat(5000)));
         for (let i = 0; i < 29; i++) {
@@ -2576,6 +2576,48 @@ describe('NativeLspService disk document synchronization', () => {
             new RegExp(`extra-${i}: [^;]* EPIPE-${i}(?:;|\\))`),
           );
         }
+      },
+    );
+
+    it.each(['diagnostics', 'workspaceDiagnostics'] as const)(
+      'keeps short rejection entries verbatim and caps a label that fills its share in %s',
+      async (operation) => {
+        // For two entries, share = floor((1000 - 2) / 2) - 1 = 498. A server
+        // name of length 496 produces `label` ("<name>: ") of exact length 498,
+        // pinning `label.length >= share` (so `cause.slice(-0)` cannot leak the
+        // full cause), while the sibling short entry stays untouched.
+        const exactLabelName = 's'.repeat(496);
+        const exactConn = createConnection();
+        exactConn.request.mockRejectedValue(new Error('E'.repeat(600)));
+        const shortConn = createConnection();
+        shortConn.request.mockRejectedValue(new Error('ENOENT'));
+        withServers([
+          [
+            exactLabelName,
+            {
+              ...handle,
+              config: { ...handle.config, name: exactLabelName },
+              connection: exactConn,
+            },
+          ],
+          [
+            'short',
+            {
+              ...handle,
+              config: { ...handle.config, name: 'short' },
+              connection: shortConn,
+            },
+          ],
+        ]);
+        const result = await run(queryDiagnosticsTool(operation));
+        expect(result.error).toMatchObject({
+          type: ToolErrorType.EXECUTION_FAILED,
+        });
+        expect(result.error!.message.length).toBeLessThan(1100);
+        expect(result.error!.message).toContain(
+          `${exactLabelName}: …; short: ENOENT)`,
+        );
+        expect(result.error!.message).not.toContain('E'.repeat(10));
       },
     );
 
