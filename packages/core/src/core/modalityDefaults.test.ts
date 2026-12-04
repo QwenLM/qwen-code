@@ -221,6 +221,10 @@ describe('defaultModalities', () => {
       ONLY_IMAGE_VIDEO('MiniMax-M3');
     });
 
+    it('returns image + video for MiniMax-M4', () => {
+      ONLY_IMAGE_VIDEO('MiniMax-M4');
+    });
+
     it('returns text-only for MiniMax-M2.5', () => {
       TEXT_ONLY('MiniMax-M2.5');
     });
