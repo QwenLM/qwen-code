@@ -2209,6 +2209,13 @@ describe('idle suspension', () => {
   } as const;
 
   const shellApprovalTimeoutMs = 60_000;
+  // Cold recovery waits on the journal, Broker, and several HTTP requests.
+  // Match the extra allowance for contended runners in the Vitest config.
+  const shellRecoveryTransitionTimeoutMs =
+    process.env['RUNNER_NAME']?.startsWith('ecs-qwen-') ||
+    process.env['RUNNER_OS'] === 'macOS'
+      ? 15_000
+      : 5_000;
 
   async function promptPublicShellApproval(
     server: Server,
@@ -2320,7 +2327,7 @@ describe('idle suspension', () => {
             recoveryBlocked: true,
           });
         },
-        { timeout: 5000 },
+        { timeout: shellRecoveryTransitionTimeoutMs },
       );
       await (
         wakeDeps.last as { session: { managed: ManagedSession } }
@@ -2375,7 +2382,7 @@ describe('idle suspension', () => {
           recoveryBlocked: false,
         });
       },
-      { timeout: 5000 },
+      { timeout: shellRecoveryTransitionTimeoutMs },
     );
     return { resumedClient, requestId };
   }
