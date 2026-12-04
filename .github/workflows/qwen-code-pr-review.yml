@@ -4473,7 +4473,7 @@ jobs:
         env:
           # Explicit PAT (not the implicit GITHUB_TOKEN): the job token is
           # contents:read only, so the reaction write goes through the bot PAT.
-          GH_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           COMMENT_ID: '${{ github.event.comment.id }}'
         run: |-
           gh api \
@@ -4685,8 +4685,8 @@ jobs:
         # step with this value; a test pins the pair.
         timeout-minutes: 75
         env:
-          OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
+          OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
+          OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
           OPENAI_MODEL: '${{ vars.QWEN_PR_REVIEW_MODEL }}'
           # Written to a per-run QWEN_HOME by the run block below. Until
           # #9252 this block was passed to the action under the wrong input
@@ -4917,7 +4917,7 @@ jobs:
         # always() this step is skipped on the very crash it must report.
         if: "${{ always() && (steps.prepare.outputs.decision == 'skip' || steps.prepare.outputs.decision == 'unsupported' || steps.prepare.outputs.decision == 'failed') }}"
         env:
-          GH_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PR_NUMBER: '${{ steps.resolve.outputs.pr_number }}'
           SKIP_REASON: '${{ steps.prepare.outputs.skip_reason }}'
         run: |-
@@ -5169,8 +5169,8 @@ jobs:
       - name: 'Report result'
         if: '${{ always() }}'
         env:
-          GH_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          PUSH_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          PUSH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           HEAD_REF: '${{ needs.resolve-pr.outputs.head_ref }}'
           HEAD_SHA: '${{ needs.resolve-pr.outputs.head_sha }}'
           HEAD_REPO: '${{ needs.resolve-pr.outputs.head_repo }}'
@@ -5383,7 +5383,7 @@ jobs:
 
           if [ "$OUTCOME" = "fixed" ] && [ "$DRY_RUN" != "true" ]; then
             if [ -z "${PUSH_TOKEN}" ]; then
-              echo "::error::CI_DEV_BOT_PAT is required to push conflict fixes."
+              echo "::error::CI_BOT_PAT is required to push conflict fixes."
               exit 1
             fi
             if push_resolution; then
