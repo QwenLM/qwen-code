@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from './tool-call-source.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -1048,6 +1049,7 @@ export async function detectFileType(
 }
 
 export interface ProcessedFileReadResult {
+  codeModeData?: import('../tools/tools.js').ToolResult['codeModeData'];
   // string for text; a single Part for image / native-PDF / unreadable binary;
   // an array of image Parts when a PDF is rendered page-by-page (vision
   // fallback / bridge transcription).
@@ -1055,9 +1057,11 @@ export interface ProcessedFileReadResult {
   returnDisplay: string;
   error?: string; // Optional error message for the LLM if file processing failed
   errorType?: ToolErrorType; // Structured error type
+  emptyTextRange?: true;
   originalLineCount?: number; // For text files, the total number of lines in the original file
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
+  nextLineOffset?: number;
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
   /**
    * The Stats taken at the start of the read pipeline, before the
@@ -1663,9 +1667,34 @@ export async function processSingleFileContent(
         const startLine = offset || 0;
         const selectedLineCount =
           content.length === 0 ? 0 : selectedLines.length;
-        const hasOriginalLineCount = _meta?.originalLineCount !== undefined;
+        const reportedLines = _meta?.originalLineCount;
+        const hasOriginalLineCount = reportedLines !== undefined;
+        // A remote editor can return an empty selection from an unsaved buffer.
+        // Only the reader's own line count can distinguish a blank line from EOF.
+        if (
+          content === '' &&
+          !_meta?.truncatedByBytes &&
+          (reportedLines === undefined || startLine >= reportedLines)
+        ) {
+          const exact =
+            reportedLines !== undefined &&
+            _meta?.originalLineCountExact !== false;
+          return {
+            llmContent: '',
+            returnDisplay: exact
+              ? `Read 0 lines at offset ${startLine} (EOF, ${reportedLines} total lines).`
+              : `No text returned at offset ${startLine}. The total line count is unknown.`,
+            emptyTextRange: true,
+            ...(exact && {
+              originalLineCount: reportedLines,
+              originalLineCountExact: true,
+            }),
+            isTruncated: true,
+            stats,
+          };
+        }
         const originalLineCount =
-          _meta?.originalLineCount ??
+          reportedLines ??
           (stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
             ? startLine + selectedLineCount
             : await countFileLines(contentPath));
@@ -1731,6 +1760,10 @@ export async function processSingleFileContent(
         }
 
         const actualEndLine = startLine + linesIncluded;
+        // If the last line was clipped, a continuation must reread that line.
+        const nextLineOffset = contentLengthTruncated
+          ? actualEndLine - 1
+          : actualEndLine;
         const contentRangeTruncated =
           startLine > 0 ||
           !originalLineCountExact ||
@@ -1758,6 +1791,11 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           linesShown: [startLine + 1, actualEndLine],
+          ...(!_meta?.truncatedByBytes &&
+            nextLineOffset > startLine &&
+            (contentLengthTruncated ||
+              !originalLineCountExact ||
+              nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,
         };
       }
@@ -2121,11 +2159,13 @@ export async function processSingleFileContent(
               }
             }
             const parts = toImageParts(render.images, startPage);
-            if (
+            const reportedPageCount =
               pageRange &&
               pdfPageCount != null &&
               pageRange.lastPage > pdfPageCount
-            ) {
+                ? pdfPageCount
+                : undefined;
+            if (reportedPageCount !== undefined) {
               parts.push({
                 text: `[The document has ${pdfPageCount} pages; rendered pages ${startPage}-${startPage + render.images.length - 1}.]`,
               });
@@ -2148,6 +2188,23 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(parts.length > render.images.length &&
+                codeModeFields(() => {
+                  const lastPage = startPage + render.images.length - 1;
+                  return {
+                    firstPage: startPage,
+                    lastPage,
+                    ...(reportedPageCount !== undefined && {
+                      totalPages: reportedPageCount,
+                    }),
+                    ...((render.bytesTruncated ||
+                      (!pageRange &&
+                        render.images.length >= PDF_MAX_PAGES_PER_READ)) && {
+                      nextPage: lastPage + 1,
+                      morePages: render.bytesTruncated ? 'known' : 'possible',
+                    }),
+                  };
+                })),
               returnDisplay: `Read pdf as ${render.images.length} image(s): ${relativePathForDisplay}`,
               stats,
             };
@@ -2313,6 +2370,13 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(continuation &&
+                codeModeFields(() => ({
+                  firstPage,
+                  lastPage: renderedLastPage,
+                  nextPage: continuation.firstPage,
+                  morePages: continuation.certainty,
+                }))),
               returnDisplay: `Rendered ${render.images.length} page(s) for transcription: ${relativePathForDisplay}`,
               stats,
               ...(candidate && { pdfVisionBridgeCandidate: candidate }),
@@ -2366,11 +2430,12 @@ export async function processSingleFileContent(
       }
       case 'notebook': {
         try {
-          const { content, isTruncated } = descriptor
+          const { content, isTruncated, codeModeData } = descriptor
             ? formatNotebookWithMetadata((await readBytes()).toString('utf8'))
             : await readNotebookWithMetadata(contentPath);
           return {
             llmContent: content,
+            ...(codeModeData && { codeModeData }),
             returnDisplay: `Read notebook: ${relativePathForDisplay}`,
             isTruncated,
             stats,

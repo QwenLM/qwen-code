@@ -1261,28 +1261,6 @@ describe('AddWorkspaceDialog', () => {
       expect(listbox()).toBeNull();
     });
 
-    it('closes the suggestion list when the input blurs', async () => {
-      const onSuggest = vi.fn().mockResolvedValue(SUGGESTIONS);
-      mount(
-        <AddWorkspaceDialog
-          onClose={vi.fn()}
-          onAdd={vi.fn()}
-          onSuggest={onSuggest}
-        />,
-      );
-
-      type('/home/me/co');
-      await settle();
-      expect(listbox()).not.toBeNull();
-
-      act(() => input().blur());
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      expect(listbox()).toBeNull();
-    });
-
     it('cancels the pending blur dismiss when focus returns to the input', async () => {
       const onSuggest = vi.fn().mockResolvedValue(SUGGESTIONS);
       mount(

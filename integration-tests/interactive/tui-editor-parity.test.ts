@@ -30,6 +30,7 @@ import {
 import { pickE2eRenderer, resolveE2eCliCommand } from '../renderer-matrix.js';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { permissionsCaseOptions, until } from './tui-editor-parity-budget.js';
+import { composerValue } from './composer-screen.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
@@ -500,8 +501,8 @@ it('search-tab-enter-and-escape', () =>
         );
         await press(sequence);
         if (sequence === '\x1b[1;2A' || sequence === '\x1b[1;2B') {
-          // Shift+arrows scroll the transcript while reverse search stays open.
-          // Follow the newest output again before checking the submitted reply.
+          // Shift+arrows scroll the transcript; resume following before
+          // requiring the submitted answer to be visible in the viewport.
           expect(await frame('search-after-transcript-scroll')).toContain(
             '(r:)',
           );
@@ -739,34 +740,20 @@ for (const key of ['c', 'd'] as const) {
           expect(Date.now() - first).toBeLessThan(850);
           await press('\x03', false);
         } else {
-          // The transcript echoes the same prompt. Only the row between the
-          // composer's rules proves that Ctrl+D restored the editable draft.
-          const composerRow = async (label: string) => {
-            const lines = (await frame(label)).split('\n');
-            const rule = (line?: string) => /^\s*─{20,}/.test(line ?? '');
-            return lines
-              .find(
-                (line, i) =>
-                  line.trimStart().startsWith('> ') &&
-                  rule(lines[i - 1]) &&
-                  rule(lines[i + 1]),
-              )
-              ?.trim();
-          };
           await until(
-            async () => (await composerRow('restored')) === '> CANCEL_ORIGINAL',
+            async () =>
+              composerValue(await frame('restored')) === 'CANCEL_ORIGINAL',
             'cancelled prompt returns to composer',
           );
           release();
           await press('\x04');
           expect(session.exitResult()).toBeUndefined();
-          expect(await composerRow('restored-d-noop')).toBe(
-            '> CANCEL_ORIGINAL',
+          expect(composerValue(await frame('restored-d-noop'))).toBe(
+            'CANCEL_ORIGINAL',
           );
           await press('\x7f'.repeat('CANCEL_ORIGINAL'.length));
           await until(
-            async () =>
-              /^>\s+Type your message/.test((await composerRow('empty')) ?? ''),
+            async () => composerValue(await frame('empty')) === '',
             'explicitly clear restored prompt',
           );
           const armed = Date.now();

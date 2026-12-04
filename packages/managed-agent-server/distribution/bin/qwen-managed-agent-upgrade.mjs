@@ -2628,11 +2628,11 @@ async function listeners(
   system,
   deployment,
   options,
-  { reachesHarness = true, readsApi = false } = {},
+  { readsApi = false } = {},
 ) {
   let urls = {};
   const named = options.serverUrl !== undefined;
-  if (reachesHarness || !named) {
+  if (!named) {
     const resolved = await resolvedConfiguration(system, deployment);
     if (resolved.error) {
       const environment = deployment.serverEnvironment;
@@ -2640,21 +2640,14 @@ async function listeners(
       urls = {
         server,
         health: `${server}/actuator/health`,
-        harness:
-          environment.get('QWEN_MANAGED_AGENT_HARNESS_BASE_URL') ??
-          'http://127.0.0.1:4170',
       };
       system.out(
-        `Cannot resolve the server's listeners: ${resolved.error}; ${named ? 'using the Harness URL server.env names' : 'using the URLs server.env names, or pass --server-url'}.`,
+        `Cannot resolve the server's listeners: ${resolved.error}; using the URLs server.env names, or pass --server-url.`,
       );
     } else {
       urls = {
         server: resolved.serverUrl,
         health: resolved.healthUrl,
-        harness: resolved.harnessBaseUrl,
-        // 'false' when the server would refuse the Harness URL, 'skip' when
-        // it does not read it.
-        harnessOrigin: resolved.harnessOrigin,
       };
     }
   }
@@ -2860,64 +2853,6 @@ async function health(system, url, budgetMs, capMs = PROBE_TIMEOUT_MS) {
       };
 }
 
-// What a Harness base URL shows that the server's Harness connector refuses:
-// a user name or password, a query or a fragment, or an @ in an authority
-// that java.net.URI reads, which takes // right after the scheme and ends at
-// a /, ? or #. Each is a reason the server gives too; none predicts how the
-// JVM reads the rest.
-function harnessUrlReason(text, url) {
-  if (url.username || url.password) {
-    return 'carries a user name or password';
-  }
-  if (/[?#]/.test(text)) {
-    return 'carries a query or a fragment';
-  }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#\\]*@/.test(text)) {
-    return 'carries an @ before its host';
-  }
-  return undefined;
-}
-
-// The Harness base URLs start takes when the server gives no verdict: an
-// http(s) URL whose authority is a host name as java.net.URI reads one, labels
-// of letters, digits and inner hyphens whose last starts with a letter unless
-// it is the only one, with or without the final dot of a fully qualified name,
-// a dotted-quad IPv4 address or a bracketed IPv6 address, which may end in an
-// IPv4 one, as ::ffff:127.0.0.1 does, and an optional port, which may be empty,
-// and whose path holds only the characters a URI path may, untrimmed, a % only
-// as the start of an escape. It is narrower than the server's rule, never
-// wider, by the hosts the URL parser fetch uses reads as another address: a
-// name of one label that it reads as a number, of digits, as 1234 is 0.0.4.210,
-// or of 0x and hex digits, and an octet with a leading zero, which it reads as
-// octal, as 010.0.0.1 is 8.0.0.1.
-const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?';
-const NAME = [
-  `(?:${LABEL}\\.)*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.?`,
-  `(?!(?:[0-9]+|0x[0-9a-f]*)\\.?(?::|/|$))[0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.?`,
-].join('|');
-const OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])';
-const IPV4 = `${OCTET}(?:\\.${OCTET}){3}`;
-const H16 = '[0-9A-Fa-f]{1,4}';
-const IPV6 = [
-  `(?:${H16}:){7}${H16}`,
-  `(?:${H16}:){1,7}:`,
-  ...[1, 2, 3, 4, 5, 6].map(
-    (tail) => `(?:${H16}:){1,${7 - tail}}(?::${H16}){1,${tail}}`,
-  ),
-  `:(?::${H16}){1,7}`,
-  '::',
-  // The last 32 bits as an IPv4 address, after six groups or fewer around a ::.
-  `(?:${H16}:){6}${IPV4}`,
-  `::(?:${H16}:){0,5}${IPV4}`,
-  ...[1, 2, 3, 4, 5].map(
-    (head) => `(?:${H16}:){${head}}:(?:${H16}:){0,${5 - head}}${IPV4}`,
-  ),
-].join('|');
-const PLAIN_HTTP_URL = new RegExp(
-  `^https?://(?:${NAME}|${IPV4}|\\[(?:${IPV6})\\])(?::[0-9]{0,5})?(?:/(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\\-._~!$&'()*+,;=:@/])*)?$`,
-  'i',
-);
-
 async function phaseStart(system, deployment, options) {
   refuseUnless(deployment);
   requireInstalled(deployment);
@@ -2940,45 +2875,6 @@ async function phaseStart(system, deployment, options) {
     );
   }
   const urls = await listeners(system, deployment, options);
-  const harnessUrl = URL.canParse(urls.harness)
-    ? new URL(urls.harness)
-    : undefined;
-  // start waits for the Harness at this URL, so it takes only an http(s) URL,
-  // which has a host: an opaque value such as proxy.test:8443 names none to
-  // wait on. A value that does not parse gets fetchRefusal's reason, which
-  // names an IPv6 zone as --server-url's refusal does.
-  // Past those, the server's verdict, which the resolver passes on: its
-  // Harness connector takes only an http(s) URL with a host and without user
-  // information, a query or a fragment, read untrimmed as java.net.URI reads
-  // it. The preflight fails any other after the Harness restarts, and a
-  // pool, whose row the preflight skips, drops each member over it. 'true'
-  // and 'skip', for a disabled Harness that nothing reads, ask nothing more;
-  // 'false' refuses, with the reason when the value shows it.
-  // Without a verdict, as when the configuration did not resolve, start
-  // takes only a plain http(s) URL, a rule of its own, narrower than the
-  // server's: a disabled Harness's value may then be refused for nothing,
-  // which costs an edit, where letting it through could start a pool that
-  // accepts no Session. The preflight judges the rest, such as reachability.
-  const reason = harnessUrl && harnessUrlReason(urls.harness, harnessUrl);
-  const unusable = !harnessUrl
-    ? fetchRefusal(urls.harness)
-    : !['http:', 'https:'].includes(harnessUrl.protocol)
-      ? 'is not an http or https URL'
-      : ['true', 'skip'].includes(urls.harnessOrigin)
-        ? undefined
-        : urls.harnessOrigin === 'false'
-          ? (reason ??
-            'the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does')
-          : (reason ??
-            fetchRefusal(urls.harness) ??
-            (PLAIN_HTTP_URL.test(urls.harness)
-              ? undefined
-              : 'is not a plain http or https URL, a host java.net.URI and fetch read alike with a port of up to five digits and a path of URI characters, which is all start takes while the configuration does not resolve'));
-  if (unusable) {
-    throw new Refusal(
-      `The control plane reaches ${harness.name} at ${quoted(withoutCredentials(urls.harness))}, which ${unusable}; correct qwen.managed-agent.harness.base-url.`,
-    );
-  }
 
   // An earlier start that the preflight stopped left the Harness running,
   // and systemctl start would leave it as it was: restart it, so it reads
@@ -2993,31 +2889,12 @@ async function phaseStart(system, deployment, options) {
     runChecked(system, 'systemctl', ['restart', harness.name]);
   }
   const harnessStarted = await showUnit(system, harness.name);
-  const harnessPort =
-    Number(harnessUrl.port) || (harnessUrl.protocol === 'https:' ? 443 : 80);
-  const harnessHost = harnessUrl.hostname.replace(/^\[|\]$/g, '');
-  const listening = await waitFor(
-    system,
-    system.now() + options.timeout * 1000,
-    async () => {
-      if (
-        exitedSinceStart(await showUnit(system, harness.name), harnessStarted)
-      ) {
-        return false;
-      }
-      return (await system.connect(harnessHost, harnessPort))
-        ? true
-        : undefined;
-    },
-  );
-  if (listening === false) {
+  if (
+    ['failed', 'inactive'].includes(harnessStarted.activeState) ||
+    harnessStarted.subState === 'auto-restart'
+  ) {
     throw new Refusal(
-      `${harness.name} exited before it listened on ${harnessUrl.host}; see journalctl -u ${harness.name}, then run start again.`,
-    );
-  }
-  if (!listening) {
-    throw new Refusal(
-      `${harness.name} is not listening on ${harnessUrl.host} after ${options.timeout}s; see journalctl -u ${harness.name}.`,
+      `${harness.name} exited during start; see journalctl -u ${harness.name}, then run start again.`,
     );
   }
 
@@ -3337,7 +3214,6 @@ async function phaseVerify(system, deployment, options) {
     );
   }
   const urls = await listeners(system, deployment, options, {
-    reachesHarness: false,
     readsApi: !unread,
   });
   const rows = [];

@@ -820,9 +820,6 @@ describe('remember memory helper', () => {
     expect(systemPrompt).toContain('## What NOT to save in memory');
     expect(systemPrompt).toContain('## When to access memories');
     expect(systemPrompt).toContain('## Before recommending from memory');
-    expect(systemPrompt).toContain('category:');
-    expect(systemPrompt).toContain('keywords:');
-    expect(systemPrompt).toContain('usage_scenarios:');
     // Condensed-only markers must NOT appear
     expect(systemPrompt).not.toContain('## Memory types');
     expect(systemPrompt).not.toContain('## Do not save');

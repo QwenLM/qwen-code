@@ -47,21 +47,19 @@ public final class HostedProcessCrashFixtureMain {
             String port = args[5];
             String sharedStore = System.getenv("FG6C_STORE_URL");
             String storeUrl = sharedStore == null ? "http://127.0.0.1:" + port : sharedStore;
-            boolean eventIngest = Boolean.parseBoolean(System.getenv("FG6C_EVENT_INGEST"));
             boolean harnessRecovery = Boolean.parseBoolean(System.getenv("FG6C_HARNESS_RECOVERY"));
             String lease = harnessRecovery ? "10s" : sharedStore == null ? "3s" : "45s";
             arguments.addAll(List.of(
                     "--server.port=" + port,
                     "--qwen.managed-agent.session-store.base-url=" + storeUrl,
+                    "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                     "--qwen.managed-agent.session-store.workspace-id=coordinator-restart",
                     "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                     "--qwen.managed-agent.harness.enabled=true",
-                    "--qwen.managed-agent.harness.base-url=" + args[6],
                     "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                     "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                     "--qwen.managed-agent.runtime-broker.enabled=false",
                     "--qwen.managed-agent.event-transport.enabled=false",
-                    "--qwen.managed-agent.event-ingest.enabled=" + eventIngest,
                     "--qwen.managed-agent.events.poll-interval=100ms",
                     "--qwen.managed-agent.dispatch.scan-delay=" + System.getenv().getOrDefault("FG6C_SCAN_DELAY", "100ms"),
                     "--qwen.managed-agent.dispatch.lease-duration=" + lease,
@@ -102,12 +100,13 @@ public final class HostedProcessCrashFixtureMain {
                     "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root=" + workspace));
             if (settlement) {
                 arguments.addAll(List.of(
-                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + args[5],
+                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + args[6],
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=30s",
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + args[6],
                         "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
+                        "--qwen.managed-agent.harness.heartbeat-interval=1s",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
                         "--qwen.managed-agent.harness.approval-mode=yolo",
                         "--qwen.managed-agent.dispatch.scan-delay=100ms",

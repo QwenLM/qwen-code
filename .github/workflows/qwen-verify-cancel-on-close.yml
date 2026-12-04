@@ -42,18 +42,19 @@
 name: 'Cancel verify-pr on PR close'
 
 on:
-  pull_request_target:
-    types: ['closed']
+  workflow_call:
+    secrets:
+      CI_BOT_PAT:
+        required: false
 
 permissions: {}
-
-concurrency:
-  group: 'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}'
-  cancel-in-progress: false
 
 jobs:
   cancel-verify:
     name: 'Cancel in-flight verify runs'
+    concurrency:
+      group: 'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}'
+      cancel-in-progress: false
     if: "github.repository == 'QwenLM/qwen-code'"
     runs-on: 'ubuntu-latest'
     # Worst case per stuck/throttled run: up to 12x5s poll + 2x20s force-cancel
@@ -145,6 +146,7 @@ jobs:
           add_candidate() {
             local rid="$1"
             [[ "$rid" =~ ^[0-9]+$ ]] || return 0
+            [[ "$rid" != "${GITHUB_RUN_ID:-}" ]] || return 0
             case "$seen" in *" $rid "*) return 0 ;; esac
             seen="${seen}${rid} "
             candidate_ids+=("$rid")

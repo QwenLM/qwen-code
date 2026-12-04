@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { MANAGED_SESSION_LIMITS } from '@qwen-code/qwen-code-core/utils/managed-session-format.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
 
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
@@ -103,7 +104,8 @@ describe('HostedTextDeltaStream', () => {
     const session = await openSession(root);
     try {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
-      await stream.delta('x'.repeat(3072 + 100));
+      const text = 'x'.repeat(MANAGED_SESSION_LIMITS.maxTextBytes + 1);
+      await stream.delta(text);
       const events = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)
         .filter((event) => event.kind === 'message.delta');
@@ -111,9 +113,7 @@ describe('HostedTextDeltaStream', () => {
       expect(
         Buffer.byteLength(String(events[0]!.payload['text']), 'utf8'),
       ).toBeLessThanOrEqual(3072);
-      expect(
-        events.map((event) => event.payload['text']).join(''),
-      ).toHaveLength(3072 + 100);
+      expect(events.map((event) => event.payload['text']).join('')).toBe(text);
     } finally {
       await session.close();
     }
@@ -263,6 +263,10 @@ describe('HostedTextDeltaStream', () => {
     const session = await openSession(root);
     try {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
+      const before = session.authority.committedSequence;
+      await stream.delta('');
+      expect(stream.takeMessageId()).toBeUndefined();
+      expect(session.authority.committedSequence).toBe(before);
       await stream.retract();
       const retractions = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)

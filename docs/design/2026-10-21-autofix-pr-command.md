@@ -1188,8 +1188,11 @@ the PR.
   refusal, returned with its coded line first (Section 6.16).
 - `snapshot --gate` and `cleanup --force` are not offered: the gate runs
   outside the model, and only the user discards a worktree's work.
-- Only the main session has it: subagents, forks, teammates and workspace
-  agents do not, and code mode's `exec` cannot call it.
+- Only the main session has it, and it is registered on demand when the
+  bundled `/autofix-pr` skill activates (and unregistered at session
+  transitions) so ordinary sessions do not carry it in their tool list:
+  subagents, forks, teammates and workspace agents do not have it, and code
+  mode's `exec` cannot call it.
 - Before any git command in the worktree, `push`, `sync`, `status` and
   `cleanup` check its `.git` from the files: it must name this clone's own
   admin entry for a worktree, which must point back at it. The file is read

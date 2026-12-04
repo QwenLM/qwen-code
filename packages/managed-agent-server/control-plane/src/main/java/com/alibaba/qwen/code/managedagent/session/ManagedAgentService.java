@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
@@ -1214,7 +1215,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (result.revision() > 0) {
             try {
                 if (harness.supportsFencedTitles()) {
-                    harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
+                    HarnessClaimWait.awaiting(() -> {
+                        harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
+                        return null;
+                    });
                 } else {
                     LOG.debug("Session title journal notification skipped (unsupported) tenant={} session={}",
                             tenantId, sessionId);
@@ -1817,7 +1821,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
                             session.toolProfile(), session.approvalMode());
         }
-        if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
+        if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()

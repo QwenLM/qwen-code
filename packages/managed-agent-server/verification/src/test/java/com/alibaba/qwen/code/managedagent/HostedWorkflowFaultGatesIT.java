@@ -101,14 +101,11 @@ class HostedWorkflowFaultGatesIT {
         String node = System.getProperty("node.executable");
         Files.createDirectory(temporary.resolve("runtime"));
         // The publication service base-url must name the public connector
-        // before boot — and so must the two loopback peers the driver
-        // owns: the store proxy (the server-side session-store.base-url,
-        // so the relay-created child Session's store traffic crosses it)
-        // and the packaged Harness (harness.base-url). All three ports are
-        // pinned before Spring boots.
+        // before boot — and so must the store proxy the driver owns (the
+        // server-side session-store.base-url, so the relay-created child
+        // Session's store traffic crosses it).
         int port = reservePort();
         int storeProxyPort = reservePort();
-        int harnessPort = reservePort();
 
         var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1",
                 "--server.port=" + port,
@@ -121,11 +118,11 @@ class HostedWorkflowFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                         + storeProxyPort,
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                        + harnessPort,
                 "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                 "--qwen.managed-agent.harness.capability-digest=sha256:"
                         + "a".repeat(64),
@@ -227,7 +224,6 @@ class HostedWorkflowFaultGatesIT {
             driverConfig.put("statusGateUrl", "http://127.0.0.1:"
                     + gateServer.getAddress().getPort());
             driverConfig.put("storeProxyPort", storeProxyPort);
-            driverConfig.put("harnessPort", harnessPort);
             driverConfig.put("cases", sessions);
             driverConfig.put("resultFile", resultFile.toString());
             json.writeValue(config.toFile(), driverConfig);

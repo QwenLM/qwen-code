@@ -224,7 +224,7 @@ function throwIfErrorFrame(frame: { type: string }): void {
   const error = (frame as { error?: { type?: string; message?: string } })
     .error;
   const detail = [error?.type, error?.message].filter(Boolean).join(': ');
-  throw new ClientError(`Messages 流内错误：${detail || 'unknown error'}`, {
+  throw new ClientError(`Messages stream error: ${detail || 'unknown error'}`, {
     code: error?.type,
     responseBody: JSON.stringify(frame),
   });
