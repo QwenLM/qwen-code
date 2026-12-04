@@ -3479,14 +3479,16 @@ the report what the count holds.
    authors, fetched with `last: 100`), `issueCommentCount`, `reviewBodies`
    (non-empty maintainer formal review bodies across all review states, fetched
    with `last: 100`), and `reviewCount`: exclude `/verify-pr` reports (leading
-   `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header, or exact
-   `/verify-pr` attribution footer anchored on the last non-empty line; prior
-   verification findings are tracked via `previous-report.md` and the
-   previous-finding status table rather than accumulating unboundedly in
-   `reviewCoverage`) and bot lifecycle/fallback comments
-   (`qwen-triage:verify-state=running`, `qwen-review-fallback`,
-   stale/triage/release notices) **only when the snapshot's actual `author` is
-   that automated account** — a maintainer's own adoption of a bot header or
+   `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header corroborated by
+   a leading verify metadata comment, visible verdict/sandboxed-verification
+   line, or exact last-line attribution footer — or an exact `/verify-pr`
+   attribution footer anchored on the last non-empty line; prior verification
+   findings are tracked via `previous-report.md` and the previous-finding status
+   table rather than accumulating unboundedly in `reviewCoverage`) and bot
+   lifecycle/fallback comments (`qwen-triage:verify-state=running`,
+   `qwen-review-fallback`, stale/triage/release notices) **only when the
+   snapshot's actual `author` is that automated account** — a maintainer's own
+   adoption of a lifecycle bot header, bare uncorroborated verify marker, or
    mid-body quotation of a verify footer is an authored finding, not an
    exemption. Treat every remaining top-level comment tagged Critical, Blocker,
    P0, or P1 as an **open blocking review item** on par with open blocking review

@@ -172,13 +172,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     `extractBlockingReviewItems(reviewData, { coordinates })`,
     `checkReviewThreads(text, { coordinates })`, and
     `reportMentionsReviewUrl(reportText, url)`:
-    - `hasBlockingSeverityTag` skips `/verify-pr` reports (leading
-      `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header, or exact
-      attribution footer anchored on the last non-empty line, since prior verify
-      findings are tracked via `previous-report.md` rather than
-      `reviewCoverage`) and bot-authored lifecycle headers (human maintainers
-      adopting a bot header or quoting a verify footer mid-body remain in
-      scope). For all remaining comments it reads machine-readable
+    - `hasBlockingSeverityTag` skips `/verify-pr` reports (exact attribution
+      footer anchored on the last non-empty line, or leading
+      `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` header corroborated
+      by a leading verify metadata marker or visible `Sandboxed verification:` /
+      `Verdict:` / `判定：` lead line, since prior verify findings are tracked via
+      `previous-report.md` rather than `reviewCoverage`) and bot-authored
+      lifecycle headers (human maintainers adopting a lifecycle bot header, a
+      bare uncorroborated verify marker, or quoting a verify footer mid-body
+      remain in scope). For all remaining comments it reads machine-readable
       `<!-- qwen-review-ledger {...} -->` JSON blocks (outside fenced/indented
       code blocks, flagging Critical `sev: "C"`/`P0`/`P1`/`Critical`/`Blocker`
       findings), then strips HTML comments, fenced code blocks (tracking
@@ -187,13 +189,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` markers (excluding Markdown links
       `[Tag](url)`), non-zero line-leading severity labels (`Critical: ...`,
       `- **P1:** ...`, excluding zero/none/empty tails such as
-      `**Critical:** 0`, `**P0:** none`, `Blocker: 无`), bare or finding-noun
-      ATX severity headings (`## Critical`, `## P1 issues`, excluding status
-      headings like `## P1 fixed in …`), or standalone Markdown pipe-table
-      severity cells (`| P1 | ... |`, `| P1 fail-open | ... |`, `| P1 🔴 |`,
-      requiring a severity-column header for `Critical <word>` cells to avoid
-      topic cells like `| Critical path | 120ms |`, and excluding 2-column
-      zero-count summary rows such as `| Critical | 0 |`).
+      `**Critical:** 0`, `**P0:** none`, `Blocker: 无`), ATX severity headings
+      (`## Critical`, `## P1 leaking fd in writer`, `## P1 (fail-open)`,
+      excluding status headings like `## P1 fixed in …` / `## P1 已修复` and
+      zero-count headings), or standalone Markdown pipe-table severity cells
+      (`| P1 | ... |`, `| P1 fail-open | ... |`, `| P1 🔴 |`,
+      `| Critical defect | ... |`, requiring a severity-column header for
+      non-finding-noun `Critical <word>` cells to avoid topic cells like
+      `| Critical path | 120ms |`, and excluding 2-column zero-count summary
+      rows such as `| Critical | 0 |`).
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):

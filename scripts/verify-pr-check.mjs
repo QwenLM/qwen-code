@@ -100,7 +100,7 @@ const BRACKET_BLOCKING_TAG_RE =
 const LINE_LEADING_BLOCKING_TAG_RE =
   /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:[:：—–](?:\*\*|__)|(?:\*\*|__)[ \t]*[:：—–]|[ \t]*[:：—–]|[ \t]+-)(?![ \t]*(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无))(?=[ \t]*(?:[*_]+[ \t]*)*[^*_\s])/im;
 const HEADING_BLOCKING_TAG_RE =
-  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?:[ \t]+(?:\*\*|__)?(?:issues?|findings?|bugs?|defects?|regressions?|blockers?|items?|errors?|问题|缺陷|阻塞)(?:\*\*|__)?)?[ \t]*(?:#+[ \t]*)?$/im;
+  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?=$|[ \t]+(?![:：—–-])(?!(?:\*\*|__)?(?:(?:fixed|closed|resolved|verified|done|addressed|handled|merged|released)\b|已修复|已解决|已关闭|已处理))(?!(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无|[(（][ \t]*(?:0\b|none\b|n\/a\b|无))))/im;
 const REVIEW_LEDGER_COMMENT_RE =
   /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
 const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
@@ -2172,25 +2172,43 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
   ) {
     return true;
   }
-  if (VERIFY_REPORT_HEADER_RE.test(trimmed)) return true;
   const lastLine =
     trimmed
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
       .pop() ?? '';
-  return FOOTER.test(lastLine);
+  if (FOOTER.test(lastLine)) return true;
+  if (VERIFY_REPORT_HEADER_RE.test(trimmed)) {
+    const headerSlice = trimmed.split('\n').slice(0, 6).join('\n');
+    if (
+      /^\s*<!--\s*qwen-triage:verify-(?:run=|head=|substantive\b|flaky\b|state=)/im.test(
+        headerSlice,
+      )
+    ) {
+      return true;
+    }
+    const visibleLead = visibleProse(trimmed)
+      .split('\n')
+      .map((l) => l.trim().replace(/[*_`]/g, ''))
+      .filter(Boolean)
+      .slice(0, 4);
+    return visibleLead.some((l) =>
+      /^(?:sandboxed\s+verification|verdict|判定)\s*[:：]/i.test(l),
+    );
+  }
+  return false;
 }
 
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const SEVERITY_HEADER_RE =
-  /^(?:sev(?:erity)?|level|priority|pri|grade|tier|class|严重度|级别|优先级)$/i;
+  /^(?:sev(?:erity|\.)?|level|priority|pri|grade|tier|class|impact|严重度|级别|优先级)$/i;
 const BARE_OR_PAREN_BLOCKING_CELL_RE =
   /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]{1,32}[)）])?$/i;
 const QUALIFIED_BLOCKING_CELL_RE =
   /^(?:p0|p1|critical|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?$/i;
 const NON_PROSE_PREFIX_QUALIFIED_CELL_RE =
-  /^(?:p0|p1|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?$/i;
+  /^(?:(?:p0|p1|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?|critical\s+(?:issues?|findings?|bugs?|defects?|regressions?|blockers?|items?|errors?|leaks?|crashes?|问题|缺陷|阻塞))$/i;
 const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
 const EDGE_EMOJI_RE =
   /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;

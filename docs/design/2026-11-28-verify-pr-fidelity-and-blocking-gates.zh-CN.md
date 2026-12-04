@@ -148,23 +148,25 @@
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
     `reportMentionsReviewUrl(reportText, url)`：
-    - `hasBlockingSeverityTag` 跳过 `/verify-pr` 报告（以
-      `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` 开头，或末条非空行
-      精确匹配署名脚注，因为历史验证发现由 `previous-report.md` 承接而不计入
-      `reviewCoverage`）及 bot 账号发表的生命周期头（人类维护者复用 bot 头或在
-      正文中间引用验证脚注仍在校验范围内）。对剩余评论先解析代码块之外的机读
-      `<!-- qwen-review-ledger {...} -->` JSON 账本（含 `sev: "C"` / `P0` /
-      `P1` / `Critical` / `Blocker` 发现即判为阻塞），随后剥离 HTML 注释、围栏
-      代码块（追踪引用块嵌套深度）、CommonMark §4.4 缩进代码块与行内代码跨度，
-      归一化全角方括号与字母，匹配显式 `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
-      标记（排除 Markdown 链接 `[Tag](url)`）、非零行首严重度标签
-      （`Critical: ...`、`- **P1:** ...`，排除 `**Critical:** 0`、`**P0:** none`、
-      `Blocker: 无` 等零/无/空尾）、裸严重度或显式缺陷名词 ATX 标题
-      （`## Critical`、`## P1 issues`，排除 `## P1 fixed in …` 等状态标题），
-      或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
-      `| P1 fail-open | ... |`、`| P1 🔴 |`，`Critical <词>` 单元格需落在严重
-      度列标题下以排除 `| Critical path | 120ms |` 等主题格，并排除
-      `| Critical | 0 |` 等严格 2 列零计数汇总行）。
+    - `hasBlockingSeverityTag` 跳过 `/verify-pr` 报告（末条非空行精确匹配署名脚
+      注，或以 `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` 开头并由
+      首部验证元数据标记或可见 `Sandboxed verification:`/`Verdict:`/`判定：` 行
+      佐证，因为历史验证发现由 `previous-report.md` 承接而不计入
+      `reviewCoverage`）及 bot 账号发表的生命周期头（人类维护者复用生命周期 bot
+      头、裸无佐证验证标记或在正文中间引用验证脚注仍在校验范围内）。对剩余评论先
+      解析代码块之外的机读 `<!-- qwen-review-ledger {...} -->` JSON 账本（含
+      `sev: "C"` / `P0` / `P1` / `Critical` / `Blocker` 发现即判为阻塞），随后剥
+      离 HTML 注释、围栏代码块（追踪引用块嵌套深度）、CommonMark §4.4 缩进代码块
+      与行内代码跨度，归一化全角方括号与字母，匹配显式
+      `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` 标记（排除 Markdown 链接
+      `[Tag](url)`）、非零行首严重度标签（`Critical: ...`、`- **P1:** ...`，排
+      除 `**Critical:** 0`、`**P0:** none`、`Blocker: 无` 等零/无/空尾）、ATX
+      严重度标题（`## Critical`、`## P1 leaking fd in writer`、
+      `## P1 (fail-open)`，排除 `## P1 fixed in …` / `## P1 已修复` 等状态标题与
+      零计数标题），或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
+      `| P1 fail-open | ... |`、`| P1 🔴 |`、`| Critical defect | ... |`，非缺陷
+      名词的 `Critical <词>` 需落在严重度列标题下以排除 `| Critical path | 120ms |`
+      等主题格，并排除 `| Critical | 0 |` 等严格 2 列零计数汇总行）。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；
