@@ -1390,7 +1390,10 @@ export function buildBwrapLaunchPlan({
     '      esac\n' +
     '    done\n' +
     '    exit 127\n' +
-    '  ;; *) resolve_exec "$1" $((rd - 1)) ;; esac\n' +
+    // The kernel passes everything after the interpreter as one argument, so
+    // a second word is not a second option: measured, `-e -x`, `| cat` and
+    // `-u -B` all fail while `-e` and `-eu` run.
+    '  ;; *) [ $# -le 2 ] || exit 126; resolve_exec "$1" $((rd - 1)) ;; esac\n' +
     '}\n' +
     'resolve_exec "$1" 8\n';
   bwrapArgs.push(

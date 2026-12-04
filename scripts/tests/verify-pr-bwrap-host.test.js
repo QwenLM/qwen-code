@@ -2157,6 +2157,7 @@ esac
           `#!/usr/bin/env -S ${deepChain}\nexit 0\n`,
         );
       }
+      const injectionCanary = join(root, 'injection-canary');
       const shadowBin = join(root, 'shadow-bin');
       mkdirSync(shadowBin);
       const shadowHead = join(shadowBin, 'head');
@@ -2354,6 +2355,41 @@ esac
           true,
           0,
         ],
+        // The kernel passes the tail as ONE argument, so a second word is not
+        // a second option: measured, `-e -x` and `| cat` both fail to run.
+        [
+          'interpreter-two-args',
+          [script('i2a', '#!/bin/sh -e -x\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'interpreter-pipe-tail',
+          [script('ipt', '#!/bin/sh | cat\nexit 0\n')],
+          false,
+          null,
+        ],
+        // Shebang content is word-split, never re-parsed, so no metacharacter
+        // in it may execute. The canary is asserted absent after every cell.
+        [
+          'shebang-semicolon',
+          [script('inj1', `#!/bin/sh; touch ${injectionCanary}\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'shebang-command-substitution',
+          [script('inj2', `#!/bin/sh$(touch ${injectionCanary})\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'shebang-backtick',
+          [script('inj3', `#!/bin/sh\`touch ${injectionCanary}\`\nexit 0\n`)],
+          false,
+          null,
+        ],
+        ['shebang-glob', [script('inj4', '#!/bin/*\nexit 0\n')], false, null],
         [
           'S-as-last-word',
           [script('slast', '#!/usr/bin/env -S\nexit 0\n')],
@@ -2423,6 +2459,7 @@ esac
               },
             },
           );
+          expect(existsSync(injectionCanary), `${label} canary`).toBe(false);
           expect(existsSync(marker), `${label} marker`).toBe(wantMarker);
           if (wantMarker) {
             expect(run.status, `${label} exit`).toBe(wantExit);
