@@ -5,10 +5,11 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, promises as fsp } from 'node:fs';
+import { constants as fsConstants, lstatSync, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import {
   glob as globAsync,
+  Ignore as GlobIgnore,
   type IgnoreLike,
   type Path as GlobPath,
 } from 'glob';
@@ -74,17 +75,61 @@ import {
 import { PathMutexRegistry } from './path-mutex-registry.js';
 
 const GLOB_RESOLVE_CONCURRENCY = 32;
+const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
 function buildGlobWalkIgnore(
   searchRoot: { cwd: string; workspace: WorkspaceRoot },
   includeIgnored: boolean,
 ): IgnoreLike {
+  // Reuse glob's own Ignore matcher for the built-in exclusions so fixed-prefix
+  // patterns (`node_modules/demo/*.js`) and platform case-insensitivity on
+  // macOS/Windows (`NODE_MODULES/demo.js`) match `ignore: ['**/node_modules/**', '**/.git/**']`
+  // identically.
+  const builtinIgnore = new GlobIgnore(BUILTIN_GLOB_IGNORES, {
+    platform: process.platform,
+    nocase: process.platform === 'darwin' || process.platform === 'win32',
+  });
   const dirFilter = includeIgnored
     ? undefined
     : searchRoot.workspace.ignore.getDirectoryFilter();
   const fileFilter = includeIgnored
     ? undefined
     : searchRoot.workspace.ignore.getFileFilter();
+
+  // Fixed directory prefixes in a glob pattern (e.g. `alias/*.ts`) are jumped
+  // to without calling `readdir` on the parent, so `path-scurry` marks those
+  // ancestor `Path` nodes as unknown (`isUnknown() === true`). Cache a single
+  // `lstatSync` per unverified ancestor directory so symlinked prefixes such as
+  // `alias -> src` are never walk-pruned under alias-path rules (`/alias/*.ts`),
+  // while physical fixed prefixes (`packages/core/**/*.ts`) still prune ignored
+  // subtrees (`packages/core/dist/`).
+  const physicalAncestorCache = new Map<string, boolean>();
+  const isVerifiedPhysicalDir = (dir: GlobPath): boolean => {
+    if (dir.isSymbolicLink()) return false;
+    if (dir.isDirectory()) return true;
+    const full = dir.fullpath();
+    const cached = physicalAncestorCache.get(full);
+    if (cached !== undefined) return cached;
+    let physical = false;
+    try {
+      const st = lstatSync(full);
+      physical = !st.isSymbolicLink() && st.isDirectory();
+    } catch {
+      physical = false;
+    }
+    physicalAncestorCache.set(full, physical);
+    return physical;
+  };
+
+  const hasVerifiedPhysicalAncestors = (p: GlobPath): boolean => {
+    let cur = p.parent;
+    while (cur !== undefined) {
+      if (cur.fullpath() === searchRoot.cwd) return true;
+      if (!isVerifiedPhysicalDir(cur)) return false;
+      cur = cur.parent;
+    }
+    return false;
+  };
 
   const toPosixWorkspaceRel = (full: string): string | undefined => {
     const rel = path.relative(searchRoot.workspace.path, full);
@@ -96,12 +141,14 @@ function buildGlobWalkIgnore(
     ignored(p: GlobPath): boolean {
       const full = p.fullpath();
       if (full === searchRoot.cwd) return false;
-      if (p.name === 'node_modules' || p.name === '.git') return true;
+      if (builtinIgnore.ignored(p)) return true;
       if (includeIgnored) return false;
-      // Leave symlinks and unknown dirent kinds (e.g. DT_UNKNOWN on XFS/NFS)
-      // for the authoritative post-walk realpath + lstat + ignore check so
-      // cross-workspace symlinks and symlink_escape audit events are preserved.
+      // Leave symlinks, symlinked-ancestor descendants, and unknown dirent
+      // kinds (e.g. DT_UNKNOWN on XFS/NFS) for the authoritative post-walk
+      // realpath + lstat + ignore check so target-path rules and
+      // symlink_escape audit events are preserved on visited paths.
       if (p.isSymbolicLink() || !(p.isFile() || p.isDirectory())) return false;
+      if (!hasVerifiedPhysicalAncestors(p)) return false;
       return shouldIgnore(
         full as ResolvedPath,
         searchRoot.workspace.path,
@@ -112,9 +159,10 @@ function buildGlobWalkIgnore(
     childrenIgnored(p: GlobPath): boolean {
       const full = p.fullpath();
       if (full === searchRoot.cwd) return false;
-      if (p.name === 'node_modules' || p.name === '.git') return true;
+      if (builtinIgnore.childrenIgnored(p)) return true;
       if (includeIgnored || !dirFilter || !fileFilter) return false;
       if (p.isSymbolicLink() || !p.isDirectory()) return false;
+      if (!hasVerifiedPhysicalAncestors(p)) return false;
       const posixRel = toPosixWorkspaceRel(full);
       if (!posixRel) return false;
       // Probe BOTH directory and file filters with a trailing slash (`dir/`).
