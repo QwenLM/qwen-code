@@ -1767,7 +1767,7 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
       );
       assert.match(
         prepareStep.run,
-        /QWEN_SKIP_PREPARE=1\b/,
+        /QWEN_SKIP_PREPARE=(?:1\b|\$\{QWEN_SKIP_PREPARE:-1\})/,
         `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
       );
     });

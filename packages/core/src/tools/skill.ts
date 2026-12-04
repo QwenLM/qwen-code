@@ -42,6 +42,7 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
@@ -244,7 +245,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           !skill ||
           !this.config.isSkillEnabled(skill) ||
           loaded?.content !==
-            buildSkillLlmContent(path.dirname(skill.filePath), skill.body)
+            buildSkillLlmContent(
+              path.dirname(skill.filePath),
+              skill.body,
+              skill,
+              this.config,
+            )
         ) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
@@ -512,6 +518,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
             buildSkillLlmContent(
               path.dirname(turnSkill.filePath),
               turnSkill.body,
+              turnSkill,
+              this.config,
             )
           );
         }
@@ -580,6 +588,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       const output = buildSkillLlmContent(
         path.dirname(skill.filePath),
         skill.body,
+        skill,
+        this.config,
       );
       skillByName.set(skill.name, { name: skill.name, output, config: skill });
     }
@@ -732,11 +742,21 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     try {
       await applySkillSideEffects(this.config, skill);
     } catch (error) {
-      if (!(error instanceof ReviewWorkflowActivationError)) throw error;
-      debugLogger.warn(
-        `Review workflow activation failed while restoring skill "${skill.name}" on resume:`,
-        error,
-      );
+      if (error instanceof ReviewWorkflowActivationError) {
+        debugLogger.warn(
+          `Review workflow activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      if (error instanceof AutofixPrActivationError) {
+        debugLogger.warn(
+          `autofix_pr tool activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      throw error;
     }
   }
 
@@ -1058,12 +1078,18 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         await this.applySideEffects(skill);
       } catch (error) {
         if (
-          !(error instanceof ReviewWorkflowActivationError) ||
-          !this.isSkillLoaded(this.params.skill)
+          error instanceof ReviewWorkflowActivationError &&
+          this.isSkillLoaded(this.params.skill)
         ) {
+          activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
+        } else if (
+          error instanceof AutofixPrActivationError &&
+          this.isSkillLoaded(this.params.skill)
+        ) {
+          activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
+        } else {
           throw error;
         }
-        activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
       }
       nestedSignal?.throwIfAborted();
 
@@ -1085,7 +1111,12 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       }
 
       const baseDir = path.dirname(skill.filePath);
-      const llmContent = buildSkillLlmContent(baseDir, skill.body);
+      const llmContent = buildSkillLlmContent(
+        baseDir,
+        skill.body,
+        skill,
+        this.config,
+      );
       this.onSkillLoaded(this.params.skill, llmContent, skill);
 
       if (!this.getPinnedSkill) void this.recordAutoSkillUsageBestEffort(skill);

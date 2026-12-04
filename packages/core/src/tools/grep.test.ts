@@ -11,6 +11,7 @@ import { GrepTool } from './grep.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
@@ -236,6 +237,7 @@ describe('GrepTool', () => {
         'L1: another world in sub dir',
       );
       expect(result.returnDisplay).toBe('Found 3 matches');
+      expect(result.codeModeData).toBeUndefined();
       const fileA = path.join(tempRootDir, 'fileA.txt');
       const fileC = path.join(tempRootDir, 'sub', 'fileC.txt');
       expect(result.resultFilePaths).toEqual([fileA, fileC]);
@@ -347,10 +349,13 @@ describe('GrepTool', () => {
       const partial = path.join(tempRootDir, 'partial.ts');
       await fs.writeFile(partial, 'partial marker');
 
-      const result = await run({ pattern: 'marker', glob: '*.ts' });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'marker', glob: '*.ts' }),
+      );
 
       expect(result.returnDisplay).toContain('truncated');
       expect(result.resultFilePaths).toEqual([partial]);
+      expect(result.codeModeData).toEqual({ matches: [], truncated: true });
     });
 
     it('only reports result paths for matches visible before character truncation', async () => {
@@ -414,7 +419,19 @@ describe('GrepTool', () => {
         path.join(tempRootDir, 'sub', 'another.js'),
         'const greeting = "hello";',
       );
-      const result = await run({ pattern: 'hello', path: 'sub', glob: '*.js' });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'hello', path: 'sub', glob: '*.js' }),
+      );
+      expect(result.codeModeData).toEqual({
+        matches: [
+          {
+            path: path.join(tempRootDir, 'sub', 'another.js'),
+            line: 1,
+            text: 'const greeting = "hello";',
+          },
+        ],
+        truncated: false,
+      });
       expectContent(
         result,
         'Found 1 match for pattern "hello" in path "sub" (filter: "*.js")',
@@ -425,13 +442,42 @@ describe('GrepTool', () => {
     });
 
     it('should return "No matches found" when pattern does not exist', async () => {
-      const result = await run({ pattern: 'nonexistentpattern' });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'nonexistentpattern' }),
+      );
+      expect(result.codeModeData).toEqual({ matches: [], truncated: false });
       expectContent(
         result,
         'No matches found for pattern "nonexistentpattern" in the workspace directory.',
       );
       expect(result.returnDisplay).toBe('No matches found');
     });
+
+    it.each([
+      ['EACCES', true],
+      ['ENOENT', false],
+    ])(
+      'reports fallback search coverage when a source file cannot be read (%s)',
+      async (code, truncated) => {
+        const unreadable = vi
+          .spyOn(fs, 'readFile')
+          .mockRejectedValue(Object.assign(new Error('read failed'), { code }));
+        try {
+          const result = await runWithToolCallSource(
+            { kind: 'code_mode' },
+            () => run({ pattern: 'needle', glob: '*.js' }),
+          );
+          expect(unreadable).toHaveBeenCalledWith(
+            path.join(tempRootDir, 'fileB.js'),
+            'utf8',
+          );
+          expect(result.codeModeData).toEqual({ matches: [], truncated });
+          expect(result.returnDisplay).toBe('No matches found');
+        } finally {
+          unreadable.mockRestore();
+        }
+      },
+    );
 
     it('should handle regex special characters correctly', async () => {
       // Matches 'const foo = "bar";'
@@ -537,8 +583,20 @@ describe('GrepTool', () => {
       // 'sub dir' exists only in sub/fileC.txt, which lives under both
       // tempRootDir and subDir, so without deduplication it would appear twice.
       const subDir = path.join(tempRootDir, 'sub');
-      const result = await run({ pattern: 'sub dir' }, multiDirTool([subDir]));
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'sub dir' }, multiDirTool([subDir])),
+      );
       expect(result.llmContent).toContain('Found 1 match');
+      expect(result.codeModeData).toEqual({
+        matches: [
+          {
+            path: path.join(subDir, 'fileC.txt'),
+            line: 1,
+            text: 'another world in sub dir',
+          },
+        ],
+        truncated: false,
+      });
     });
   });
 
@@ -865,16 +923,15 @@ describe('GrepTool', () => {
         stubGit(corpus);
 
         const settled = await Promise.race([
-          grepTool
-            .build({ pattern: 'needle' })
-            .execute(abortSignal)
-            .then(() => true),
+          runWithToolCallSource({ kind: 'code_mode' }, () =>
+            run({ pattern: 'needle' }),
+          ).then((result) => result.codeModeData),
           new Promise<boolean>((resolve) =>
             setTimeout(() => resolve(false), 10_000),
           ),
         ]);
 
-        expect(settled).toBe(true);
+        expect(settled).toEqual({ matches: [], truncated: true });
       },
       30_000,
     );
@@ -1085,11 +1142,6 @@ describe('GrepTool', () => {
     const srcApp = path.join('src', 'app');
 
     it.each<[string, GrepToolParams, string]>([
-      [
-        'should generate correct description with pattern only',
-        { pattern: 'testPattern' },
-        "'testPattern' in .",
-      ],
       [
         'should generate correct description with pattern and glob',
         { pattern: 'testPattern', glob: '*.ts' },

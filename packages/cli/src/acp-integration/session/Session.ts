@@ -12,9 +12,17 @@ import {
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
+import {
+  codeModeResultText,
+  getCodeModeResultProjection,
+  type ProjectCodeModeResult,
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
+import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -42,6 +50,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -821,6 +830,8 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  isCodeModeShell?: true;
+  projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -6708,7 +6719,11 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
-      this.#maybeEmitFollowupSuggestion(completedResult, channelPromptTurn);
+      this.#maybeEmitFollowupSuggestion(
+        completedResult,
+        channelPromptTurn,
+        invocationContext?.promptId,
+      );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
           sessionId: this.sessionId,
@@ -7004,6 +7019,7 @@ export class Session implements SessionContext {
   #maybeEmitFollowupSuggestion(
     result: PromptResponse,
     channelTurn: boolean,
+    daemonPromptId?: string,
   ): void {
     if (result.stopReason !== 'end_turn') return;
     // The turn answered a relayed message, not the person's prompt: a
@@ -7015,10 +7031,6 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    // Enabled by default — only an explicit `false` opts out. The schema
-    // `default: true` isn't applied at runtime by `mergeSettings`, so an unset
-    // value must be treated as enabled here.
-    if (this.settings.merged.ui?.enableFollowupSuggestions === false) return;
     if (this.config.getApprovalMode() === ApprovalMode.PLAN) return;
 
     const chat = this.config.getLlmClient()?.getChat();
@@ -7031,6 +7043,30 @@ export class Session implements SessionContext {
 
     void (async () => {
       try {
+        // Yield once so live settings I/O stays off the synchronous `prompt()`
+        // completion path. Re-read the live settings snapshot so Web Shell UI
+        // changes (toggling enableFollowupSuggestions or deleting
+        // followupSuggestionCount back to default) take effect on the next
+        // turn without restarting the session.
+        await Promise.resolve();
+        if (ac.signal.aborted) return;
+        let liveUiSettings = this.settings.merged.ui;
+        try {
+          const projectRoot = this.config.storage?.getProjectRoot?.();
+          if (projectRoot) {
+            liveUiSettings = readSettingsSnapshot(projectRoot, {
+              environment: process.env,
+              workspaceTrusted: this.config.isTrustedFolder(),
+            }).merged.ui;
+          }
+        } catch {
+          // Best-effort live reload; keep startup snapshot on disk errors.
+        }
+        // Enabled by default — only an explicit `false` opts out. The schema
+        // `default: true` isn't applied at runtime by `mergeSettings`, so an
+        // unset value must be treated as enabled here.
+        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
         if (!lastEntry || lastEntry.role !== 'model') {
@@ -7040,34 +7076,52 @@ export class Session implements SessionContext {
           return;
         }
 
-        const r = await generatePromptSuggestion(
-          this.config,
-          conversationHistory,
-          ac.signal,
-          {
-            // On by default: the schema declares `default: true`, but
-            // `mergeSettings` doesn't apply schema defaults, so an unset value
-            // is `undefined` and a `=== true` gate left the cache-aware fork
-            // as dead code unless the flag was explicitly set (#9230). Mirrors
-            // AppContainer — only an explicit `false` opts out.
-            enableCacheSharing:
-              this.settings.merged.ui?.enableCacheSharing !== false,
-          },
+        // Only an explicit false opts out. Merged settings omit schema defaults.
+        const enableCacheSharing = liveUiSettings?.enableCacheSharing !== false;
+        // Clamp before deciding which face to generate: the schema permits
+        // fractional / out-of-range values, and the generator clamps too, so
+        // an unclamped `> 1` check here would request chips the generator then
+        // reduces to a single hint — one wasted generation and no chips.
+        const suggestionCount = clampSuggestionCount(
+          liveUiSettings?.followupSuggestionCount,
         );
+        // Both faces are alternatives for the same answer, so a turn produces
+        // exactly one of them: chips replace ghost text when the client opted
+        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
+        // disagreeing and keeps the model cost at one call.
+        const r =
+          suggestionCount > 1
+            ? await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { count: suggestionCount, enableCacheSharing },
+              )
+            : await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { enableCacheSharing },
+              );
         if (ac.signal.aborted) return;
-        if (r.suggestion) {
+        const followupSuggestions =
+          suggestionCount > 1 ? (r.suggestions ?? []) : [];
+        if (r.suggestion || followupSuggestions.length > 0) {
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
             {
               v: 1,
               sessionId: this.sessionId,
-              suggestion: r.suggestion,
+              suggestion: r.suggestion ?? '',
+              suggestions: followupSuggestions,
               promptId,
+              ...(daemonPromptId ? { daemonPromptId } : {}),
             },
           );
         } else if (r.filterReason) {
           // Mirror the CLI's suppression analytics path so server-side
-          // generations are observable in the same telemetry stream.
+          // generations are observable in the same telemetry stream — for
+          // both faces, since only one of them ran.
           logPromptSuggestion(
             this.config,
             new PromptSuggestionEvent({
@@ -20146,7 +20200,20 @@ export class Session implements SessionContext {
                           cancelExecution,
                           { once: true },
                         );
-                        void execute().then(resolve, reject);
+                        const execution =
+                          tool.codeModeResultKind ||
+                          'codeModeOutputSchema' in tool
+                            ? runWithToolCallSource(
+                                {
+                                  kind: 'code_mode',
+                                  signal: activeToolAbortSignal,
+                                },
+                                execute,
+                              )
+                            : tool.codeModeResultSignature
+                              ? runWithCodeModeFields(execute)
+                              : execute();
+                        void execution.then(resolve, reject);
                       },
                     );
                   } finally {
@@ -20245,7 +20312,9 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    if (nestedError !== undefined) {
+                    const project = nested.projectCodeModeResult;
+                    const shell = nested.isCodeModeShell === true;
+                    if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -20253,24 +20322,48 @@ export class Session implements SessionContext {
                       );
                     }
                     const nestedOutput =
-                      response?.['output'] ?? response?.['content'] ?? '';
+                      nestedError ??
+                      response?.['output'] ??
+                      response?.['content'] ??
+                      '';
+                    const output =
+                      typeof nestedOutput === 'string'
+                        ? nestedOutput
+                        : JSON.stringify(nestedOutput);
+                    const settledText =
+                      shell && project
+                        ? [
+                            output,
+                            ...nestedParts.flatMap((part) =>
+                              part.text ? [part.text] : [],
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
                       name: nestedName,
                       status: 'success' as const,
-                      output:
-                        typeof nestedOutput === 'string'
-                          ? nestedOutput
-                          : JSON.stringify(nestedOutput),
+                      ...codeModeResultText(
+                        shell,
+                        settledText,
+                        nestedParts,
+                        project,
+                      ),
                       ...(content ? { content } : {}),
+                      ...(isToolOutputTruncated(nestedParts) && {
+                        truncated: true,
+                      }),
                     };
                   };
                   let result: Promise<CodeModeToolResult>;
                   const admitted = admissionTail.then(async () => {
-                    const kind = this.config
+                    const nestedTool = this.config
                       .getToolRegistry()
-                      .getTool(nestedName)?.kind;
+                      .getTool(nestedName);
+                    const kind = nestedTool?.kind;
                     const safe =
                       isToolCallConcurrencySafe(
                         nestedName,
@@ -20860,8 +20953,17 @@ export class Session implements SessionContext {
           if (status === 'error') {
             spanError = resultErrorMessage;
           }
+          const project = succeeded
+            ? getCodeModeResultProjection(toolResult)
+            : status === 'error' &&
+                executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+              ? toolResult.projectCodeModeShell
+              : undefined;
           return {
             parts: modelResponseParts,
+            ...(codeModeContext &&
+              tool.codeModeResultKind === 'shell' && { isCodeModeShell: true }),
+            ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }

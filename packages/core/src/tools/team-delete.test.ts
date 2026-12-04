@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -77,7 +78,10 @@ describe('TeamDeleteTool', () => {
     const config = makeConfig({ hasManager: true });
     const tool = new TeamDeleteTool(config);
     const invocation = tool.build({});
-    const result = await invocation.execute(new AbortController().signal);
+    const result = await runWithCodeModeFields(() =>
+      invocation.execute(new AbortController().signal),
+    );
+    expect(result.codeModeData).toEqual({ fields: { team_name: 'my-team' } });
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toContain('deleted');
     expect(config.setTeamManager).toHaveBeenCalledWith(null);

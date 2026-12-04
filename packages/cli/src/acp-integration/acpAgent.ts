@@ -17997,6 +17997,7 @@ class QwenAgent implements Agent {
       agentHostReadOnly
         ? undefined
         : () => getProjectHooksForApproval(settings),
+      settings.user.path,
     );
     if (
       this.isTrustedManagedParent() &&

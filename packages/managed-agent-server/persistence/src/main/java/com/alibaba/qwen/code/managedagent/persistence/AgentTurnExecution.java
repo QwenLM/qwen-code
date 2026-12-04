@@ -85,21 +85,23 @@ final class AgentTurnExecution {
     }
 
     Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        int updated = jdbc.update("UPDATE ma_turn SET"
-                        + " dispatch_owner = ?, dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
-                        + " error_code = CASE WHEN error_code = ? THEN NULL ELSE error_code END,"
-                        + " gmt_modified = ?, version = version + 1 WHERE"
-                        + " tenant_id = ? AND session_id = ? AND turn_id = ?"
-                        + " AND status IN ('ACCEPTED', 'RUNNING',"
-                        + " 'CANCELLING') AND (dispatch_lease_until IS NULL"
-                        + " OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS"
-                        + " NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR NOT EXISTS"
-                        + " (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id"
-                        + " AND w.session_id = ma_turn.session_id AND w.state <> 'READY'))",
-                owner, leaseDuration.toMillis(), AgentStateStore.HARNESS_ACTION_PARKED,
-                clock.millis(), tenantId, sessionId, turnId);
-        return updated == 0 ? Optional.empty()
-                : storeRows.findTurn(tenantId, sessionId, turnId);
+        return JournalFencing.normalizeDeadlock("Turn claim transaction was selected as a deadlock victim.", () -> {
+            int updated = jdbc.update("UPDATE ma_turn SET"
+                            + " dispatch_owner = ?, dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
+                            + " error_code = CASE WHEN error_code = ? THEN NULL ELSE error_code END,"
+                            + " gmt_modified = ?, version = version + 1 WHERE"
+                            + " tenant_id = ? AND session_id = ? AND turn_id = ?"
+                            + " AND status IN ('ACCEPTED', 'RUNNING',"
+                            + " 'CANCELLING') AND (dispatch_lease_until IS NULL"
+                            + " OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS"
+                            + " NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR NOT EXISTS"
+                            + " (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id"
+                            + " AND w.session_id = ma_turn.session_id AND w.state <> 'READY'))",
+                    owner, leaseDuration.toMillis(), AgentStateStore.HARNESS_ACTION_PARKED,
+                    clock.millis(), tenantId, sessionId, turnId);
+            return updated == 0 ? Optional.empty()
+                    : storeRows.findTurn(tenantId, sessionId, turnId);
+        });
     }
 
     boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
@@ -417,11 +419,6 @@ final class AgentTurnExecution {
         if (eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
             return;
         }
-        jdbc.queryForObject("SELECT covered_sequence FROM"
-                        + " ma_event_stream WHERE tenant_id"
-                        + " = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''"
-                        + " FOR UPDATE",
-                Long.class, tenantId, sessionId);
         List<EventRecord> deltas =
                 jdbc.query(
                         "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
@@ -490,13 +487,6 @@ final class AgentTurnExecution {
         String reconciliationKey = "reconcile:inband:" + sourcePrefix + turnId
                 + ":" + fromSourceId + (bounded ? ":" + throughSourceId : "");
         if (!eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
-            jdbc.queryForObject(
-                    "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                        + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR"
-                        + " UPDATE",
-                    Long.class,
-                    tenantId,
-                    sessionId);
             List<EventRecord> deltas =
                     jdbc.query(
                             "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND"

@@ -556,7 +556,7 @@ test('ships systemd units with the documented kill modes', async () => {
   );
   assert.match(
     harness,
-    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --hostname 127\.0\.0\.1 --port 4170 --no-web$/m,
+    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --no-web$/m,
   );
   assert.ok(server.endsWith('\n'));
   assert.ok(harness.endsWith('\n'));

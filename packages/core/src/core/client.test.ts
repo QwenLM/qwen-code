@@ -16275,6 +16275,7 @@ Other open files:
         // startChat recorded: no declarations in the registry mock, and no
         // bridge-reachable Agent.
         {
+          mainSession: true,
           declaredTools: new Set(),
           agentReachable: false,
           executionSandboxFilesystem: undefined,

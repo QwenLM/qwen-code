@@ -1119,12 +1119,22 @@ vi.mock('../config/settings.js', () => {
     reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
   };
 });
+const userSettingsPath = '/home/test/.qwen/settings.json';
+
 // Passthrough: the real cache would serve the first mockReturnValue to every
 // later same-cwd call, breaking tests that re-point loadSettings per call.
 vi.mock('../config/settings-cache.js', async () => {
   const settings = await import('../config/settings.js');
   return {
-    loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
+    loadSettingsCached: (cwd: string) => {
+      const loaded = settings.loadSettings(cwd);
+      if (loaded && !loaded.user) {
+        Object.assign(loaded, {
+          user: { path: userSettingsPath, settings: {}, originalSettings: {} },
+        });
+      }
+      return loaded;
+    },
   };
 });
 vi.mock('../config/loadedSettingsAdapter.js', () => ({
@@ -6369,6 +6379,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   ) {
     return {
       merged,
+      user: { path: userSettingsPath, settings: {}, originalSettings: {} },
       reloadScopeFromDisk: vi.fn(),
       reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
       forScope: vi.fn().mockReturnValue({ settings: { mcpServers: {} } }),
@@ -19628,6 +19639,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect.any(Function),
       // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
+      userSettingsPath,
     );
 
     mockConnectionState.resolve();
@@ -34908,10 +34920,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
     expect(lastSessionMock?.replayHistory).not.toHaveBeenCalled();
     expect(lastSessionMock?.primeTurnState).toHaveBeenCalledWith(0, []);
     expect(mockHistoryReplay).toHaveBeenCalledTimes(1);
-    expect(mockAddDaemonRequestAttribute).toHaveBeenCalledWith(
-      'qwen-code.daemon.session_restore.partial_replay',
-      false,
-    );
     expect(mockAddDaemonRequestAttribute).toHaveBeenCalledWith(
       'qwen-code.daemon.session_restore.partial_replay',
       false,

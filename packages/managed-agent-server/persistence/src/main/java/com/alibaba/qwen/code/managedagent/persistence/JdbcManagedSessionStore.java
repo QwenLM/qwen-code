@@ -254,13 +254,17 @@ public class JdbcManagedSessionStore
         return writerLifecycle.blockRecovery(tenantId, sessionId, writerToken, request);
     }
 
-    @Transactional
+    // Each commit locks its Session root and head rows first, serializing writes
+    // for that Session while READ COMMITTED drops InnoDB gap locks across
+    // adjacent Sessions on ma_resource, ma_resource_ref, ma_session_record and
+    // ma_user_message (#18793).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CommitReceipt commit(String tenantId, String sessionId,
             String writerToken, CommitTransactionRequest request) {
         return commits.commit(tenantId, sessionId, writerToken, request, null);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
         return commits.commit(tenantId, sessionId, writerToken, request, authority);
@@ -320,30 +324,30 @@ public class JdbcManagedSessionStore
         return resourceReads.readOwnerMessageBatch(tenantId, workspaceId, sessionId, resourceIds, writerToken);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions) {
         return resourceWrites.publishAgentInstructions(tenantId, workspaceId, sessionId, instructions);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills) {
         return resourceWrites.publishAgentSkills(tenantId, workspaceId, sessionId, skills);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishInheritedExtensionResource(String tenantId, String workspaceId, String sessionId, StoredResource source) {
         return resourceWrites.publishInheritedExtensionResource(tenantId, workspaceId, sessionId, source);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishToolResult(String tenantId, String sessionId,
             String writerToken, PublishToolResultRequest request) {
         return resourceWrites.publishToolResult(tenantId, sessionId, writerToken, request, null);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishToolResult(String tenantId, String sessionId,
             String writerToken, PublishToolResultRequest request,
             RuntimeLifecycleAuthority authority) {
@@ -359,7 +363,7 @@ public class JdbcManagedSessionStore
         return writerLifecycle.hasLiveWriter(tenantId, sessionId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public long authenticateEventIngest(String tenantId, String sessionId,
             String writerToken, String workspaceId, String writerId,
             long writerGeneration, boolean sealed) {

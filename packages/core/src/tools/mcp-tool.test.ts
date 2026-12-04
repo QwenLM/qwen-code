@@ -35,6 +35,7 @@ import {
 import * as imageView from '../utils/image-view.js';
 import * as inlineMediaLimit from '../core/inlineMediaLimit.js';
 import { fnResponse } from '../test-utils/model-fixtures.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 vi.mock('node:fs/promises');
 
@@ -229,11 +230,20 @@ describe('DiscoveredMCPTool', () => {
         const mcpClient: McpDirectClient = {
           callTool: vi.fn(async () => ({ content, structuredContent })),
         };
-        const result = await exec(createDirectTool(mcpClient, false));
+        const tool = createDirectTool(mcpClient, false);
+        const result = await exec(tool);
         expect(result.llmContent).toEqual([
           { text: serialized },
           ...(kind === 'summary' ? [{ text: 'View menu' }] : []),
         ]);
+        expect(result).not.toHaveProperty('codeModeData');
+        const nested = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          exec(tool),
+        );
+        expect(nested).toMatchObject({
+          llmContent: result.llmContent,
+          codeModeData: { structuredContent },
+        });
       },
     );
 
@@ -358,6 +368,34 @@ describe('DiscoveredMCPTool', () => {
       return exec(tool, param);
     };
     const pngResponse = () => respond({ content: [img(PNG_HEADER)] });
+
+    it('leaves JSON text as text when the server omits structuredContent', async () => {
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        runContent([textBlock('{"count":2}')]),
+      );
+      expect(result.llmContent).toEqual([{ text: '{"count":2}' }]);
+      expect(result).not.toHaveProperty('codeModeData');
+    });
+
+    it('exposes callable MCP structured content with its image and keeps private metadata out', async () => {
+      const structuredContent = { count: 2 };
+      respond({
+        content: [img('IMAGE_DATA')],
+        structuredContent,
+        _meta: { token: 'app-private-token' },
+      });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(tool),
+      );
+      expect(result).toMatchObject({
+        llmContent: [
+          { text: '{"count":2}' },
+          ...media('image data', 'image/png', 'IMAGE_DATA'),
+        ],
+        codeModeData: { structuredContent },
+      });
+      expect(JSON.stringify(result)).not.toContain('app-private-token');
+    });
     const solid = (width: number, height: number, channels: 3 | 4 = 3) =>
       sharp({ create: { width, height, channels, background: '#204080' } });
     const b64 = async (image: ReturnType<typeof sharp>) =>
@@ -1318,10 +1356,13 @@ describe('DiscoveredMCPTool', () => {
       };
       const received = vi.fn();
       const progress = vi.fn();
-      const result = await createAppTool(client)
-        .buildForApp({ param: 'test' }, received)
-        .execute(new AbortController().signal, progress);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        createAppTool(client)
+          .buildForApp({ param: 'test' }, received)
+          .execute(new AbortController().signal, progress),
+      );
       expect(received).toHaveBeenCalledWith(raw);
+      expect(result).not.toHaveProperty('codeModeData');
       expect(JSON.stringify(result)).not.toContain('APP_SECRET_TOKEN');
       expect(client.readResource).not.toHaveBeenCalled();
       expect(result.error).toBeUndefined();
@@ -2185,6 +2226,40 @@ describe('DiscoveredMCPTool', () => {
       expectTruncated(await exec(truncTool()));
     });
 
+    it('drops structured data when the producer truncates its JSON receipt', async () => {
+      mockCallTool.mockResolvedValue([
+        fnResponse(serverToolName, {
+          content: [textBlock('Summary')],
+          structuredContent: { log: largeText },
+        }),
+      ]);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(truncTool()),
+      );
+      expect(result.persistedOutputFiles).toHaveLength(1);
+      expect(result.codeModeData).toEqual({
+        structuredContent: undefined,
+        truncated: true,
+      });
+      expect(result.llmContent).toContainEqual({ text: 'Summary' });
+    });
+
+    it('keeps complete structured data when a separate text block is truncated', async () => {
+      const structuredContent = { count: 2 };
+      mockCallTool.mockResolvedValue([
+        fnResponse(serverToolName, {
+          content: [textBlock(largeText)],
+          structuredContent,
+        }),
+      ]);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(truncTool()),
+      );
+      expect(result.persistedOutputFiles).toHaveLength(1);
+      expect(result.llmContent).toContainEqual({ text: '{"count":2}' });
+      expect(result.codeModeData).toEqual({ structuredContent });
+    });
+
     it('should not truncate small text results', async () => {
       const smallText = 'Small response';
       const result = await exec(
@@ -2941,9 +3016,12 @@ describe('DiscoveredMCPTool', () => {
         extra: noTruncation,
       });
 
-      const result = await exec(safeTool({ config, client: initialClient }));
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(safeTool({ config, client: initialClient })),
+      );
 
       expect(result.isError).toBe(true);
+      expect(result).not.toHaveProperty('codeModeData');
       expect(result.llmContent).toEqual([
         { text: JSON.stringify(details) },
         { text: 'Validation failed' },
