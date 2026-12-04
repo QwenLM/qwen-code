@@ -3185,7 +3185,8 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessClient original = (HostedHarnessClient) fixture[1];
         HostedHarnessClient client = (HostedHarnessClient) fixture[2];
         HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
-        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42))
+        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch",
+                42, Long.MAX_VALUE))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
         for (HostedHarnessClient candidate : List.of(original, client)) {
             verify(candidate, never()).loadSession(any());
@@ -3194,7 +3195,7 @@ class QwenHostedHarnessConnectorTest {
 
         connector.createOrLoad("tenant-a", SESSION_ID, true);
         clearInvocations(original, client);
-        connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
 
         verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
         verify(client, never()).loadSession(any());
@@ -3217,7 +3218,7 @@ class QwenHostedHarnessConnectorTest {
 
         // Cold replica cache under a pull-held placement calls pushUnattachedEvents without loadSession.
         connector.withPlacement(call, () -> {
-            connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+            connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
             return null;
         });
         verify(client).pushUnattachedEvents(SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
@@ -3234,7 +3235,7 @@ class QwenHostedHarnessConnectorTest {
         doThrow(vanished).when(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
 
         connector.withPlacement(call, () -> {
-            connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+            connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
             return null;
         });
         verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);

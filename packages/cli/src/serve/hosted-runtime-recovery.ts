@@ -66,6 +66,12 @@ import {
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
 import {
+  findRecordedSkillActivation,
+  formatSkillRecoveryUnactivatedNotice,
+  formatSkillRefusedGrantsNotice,
+  readHostedSkillActivations,
+} from './hosted-skill-grants.js';
+import {
   HOSTED_TOOL_INPUT_ORDER,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
@@ -1570,6 +1576,20 @@ async function hostedSkillResponse(
         ),
       ).configRevision
     : undefined;
+  const skillEntry = catalog.skill(args);
+  let text = catalog.response(args);
+  if (skillEntry?.asset_directory && skillEntry.allowed_tools?.length) {
+    const activations = await readHostedSkillActivations(session);
+    const recorded = findRecordedSkillActivation(
+      activations.activations,
+      skillEntry,
+      promptId,
+      callId,
+    );
+    text += recorded
+      ? formatSkillRefusedGrantsNotice(skillEntry.name, recorded.refusedGrants)
+      : formatSkillRecoveryUnactivatedNotice(skillEntry.name);
+  }
   return rememberSkillResult(
     session,
     catalog,
@@ -1577,9 +1597,7 @@ async function hostedSkillResponse(
     args as Record<string, unknown>,
     origin,
     revision,
-    convertToFunctionResponse('skill', callId, [
-      { text: catalog.response(args) },
-    ]),
+    convertToFunctionResponse('skill', callId, [{ text }]),
   );
 }
 

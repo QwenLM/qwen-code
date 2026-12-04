@@ -959,6 +959,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return feature(HarnessFeature.PACKAGE_PREPARATION);
     }
@@ -1338,13 +1348,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        HostedHarnessClient source = client();
+        if (!holderBootId.equals(source.capabilities().getBootId())) {
+            throw new IllegalStateException("Original Harness generation is unavailable");
+        }
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
         if (ref != null) {
             try {
-                client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+                source.pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
                 return;
             } catch (DaemonHttpException error) {
                 if (!evictVanished(tenantId, sessionId, ref, error)) {
@@ -1352,10 +1366,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 }
             }
         }
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            throw new IllegalStateException("The Turn's dispatch deadline has passed");
+        }
         if (placementCall(tenantId, sessionId) == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
-        client().pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
+        source.pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,

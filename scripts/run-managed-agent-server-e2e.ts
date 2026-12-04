@@ -4638,16 +4638,15 @@ try {
         'Spring Managed Agent Server (original)',
       );
     } else if (frozenControlPlane) {
-      // Unlike --freeze, the former Spring survives too: no Workspace is
-      // bound, so no Runtime reclaim needs its death. Its claim is the stale
-      // authority the wake must not be able to use.
+      // Neither process needs to release a Workspace binding in this arm.
+      // The model prefix was published after the Turn moved to the Harness.
       formerDispatchOwner = runMysql(
         mysqlPort,
         `SELECT dispatch_owner FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter}`,
       );
-      if (!/^[0-9a-f-]{36}$/.test(formerDispatchOwner)) {
+      if (formerDispatchOwner !== `harness:${firstBootId}`) {
         throw new Error(
-          `The original control plane held no dispatch claim to freeze: owner=${formerDispatchOwner || 'none'}`,
+          `The original Harness did not hold the Turn at the freeze: owner=${formerDispatchOwner || 'none'}`,
         );
       }
       const formerPair = [
@@ -7156,13 +7155,10 @@ try {
             'Frozen control-plane arm lost the Harness home the wake depends on',
           );
         }
-        // The writer axis has its own witness: the woken Harness still holds
-        // its stale writer grant, and only the store's writer-grant check
-        // answers with this refusal. It must not appear before the wake.
-        // After the wake the Harness's whole output is kept, not the log's
-        // rolling tail, so a busy Harness cannot push the refusal out.
+        // The resumed Harness still carries its old placement credential.
+        // Record its entire output after wake so the refusal stays visible.
         const staleWriterRefusal =
-          'The Managed Session writer grant is stale or unavailable';
+          'The writer credential is not valid for this Session';
         if (harness.log().includes(staleWriterRefusal)) {
           throw new Error(
             `The former Harness met the writer fence before the wake:\n${harness.log()}`,
@@ -7176,12 +7172,6 @@ try {
         harness.child.stderr?.on('data', recordSinceWake);
         const staleWriterRefusals = () =>
           harnessOutputSinceWake.split(staleWriterRefusal).length - 1;
-        // The general log names every statement the woken Spring sends, so
-        // a claim UPDATE carrying the former owner id proves the wake really
-        // exercised the stale authority instead of idling past the check.
-        runMysql(mysqlPort, "SET GLOBAL log_output = 'TABLE'");
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'ON'");
-        const wokeAt = runMysql(mysqlPort, 'SELECT NOW(6)');
         const modelRequestsBeforeWake = fake?.requests.length ?? 0;
         for (const child of frozenChildren.splice(0)) {
           signalProcessTree(child.child, 'SIGCONT');
@@ -7196,23 +7186,6 @@ try {
               afterWake.updatedAt > frozenHarnessUpdatedAt;
             return springAwake && harnessAwake;
           },
-          30_000,
-          owners,
-        );
-        // The witness is a renewal or retry the woken coordinator still sends
-        // on its stale claim; a coordinator that stopped sending a write it
-        // knows is stale would need another witness, not a skipped one.
-        const staleClaimUpdates = (timeoutMs = 10_000) =>
-          Number(
-            runMysql(
-              mysqlPort,
-              `SELECT COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP 'UPDATE[[:space:]]+ma_turn[[:space:]]' AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0`,
-              timeoutMs,
-            ),
-          );
-        await waitUntil(
-          'Woken control plane exercises its stale claim',
-          (remainingMs) => staleClaimUpdates(remainingMs) > 0,
           30_000,
           owners,
         );
@@ -7238,16 +7211,6 @@ try {
         const moved = (
           Object.keys(afterWake) as Array<keyof typeof afterWake>
         ).filter((key) => !isDeepStrictEqual(beforeWake[key], afterWake[key]));
-        const staleAttempts = staleClaimUpdates();
-        // Evidence, not a gate: every write the woken Spring sent on the
-        // connections that carried its stale owner id, by statement head.
-        const staleConnectionWrites = runMysql(
-          mysqlPort,
-          `SELECT LEFT(CONVERT(argument USING utf8mb4), 48), COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP '^[[:space:]]*(UPDATE|INSERT|DELETE|REPLACE)' AND thread_id IN (SELECT thread_id FROM (SELECT DISTINCT thread_id FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0) AS stale) GROUP BY 1 ORDER BY 1`,
-        )
-          .split('\n')
-          .filter(Boolean);
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'OFF'");
         const awake = await publicTranscript(
           replacementSpringUrl,
           tenant,
@@ -7268,9 +7231,7 @@ try {
           {
             fencedFormerControlPlane: true,
             formerDispatchOwner,
-            staleClaimUpdates: staleAttempts,
             staleWriterRefusals: staleWriterRefusals(),
-            staleConnectionWrites,
             harnessBootId: afterWake.session.split('\t')[0],
             journalHead: afterWake.head,
             staleWriterTx: afterWake.staleWriterTx,
