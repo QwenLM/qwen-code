@@ -400,7 +400,6 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> uploadResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -415,7 +414,6 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> uploadResourceJson(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -442,7 +440,6 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/resources/{resourceId}:finalize")
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> finalizeResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
