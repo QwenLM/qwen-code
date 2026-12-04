@@ -1466,53 +1466,43 @@ describe('merged session catalog pagination', () => {
     });
 
     it('rejects when the signal aborts during page enrichment', async () => {
-      // The retry is only allowed to skip the row whose sidecar reads already
-      // settled, which the shared caches hold for two seconds of wall clock.
-      // Freezing `Date` keeps that a property of the code under test instead
-      // of runner speed: a loaded macOS lane once took longer than the TTL
-      // between the aborted request and the retry and re-read the first row.
-      vi.useFakeTimers({ toFake: ['Date'] });
-      try {
-        const first = summary(0);
-        const second = summary(1);
-        const third = summary(2);
-        await persist(first);
-        await persist(second);
-        await persist(third);
-        await writeArtifactSummarySidecar(first, sidecarBody(3));
-        await writeArtifactSummarySidecar(second, sidecarBody(4));
-        await writeArtifactSummarySidecar(third, sidecarBody(5));
-        const { bridge } = bridgeFor([]);
-        abortHarness.controller = new AbortController();
-        abortHarness.reads = 0;
+      const first = summary(0);
+      const second = summary(1);
+      const third = summary(2);
+      await persist(first);
+      await persist(second);
+      await persist(third);
+      await writeArtifactSummarySidecar(first, sidecarBody(3));
+      await writeArtifactSummarySidecar(second, sidecarBody(4));
+      await writeArtifactSummarySidecar(third, sidecarBody(5));
+      const { bridge } = bridgeFor([]);
+      abortHarness.controller = new AbortController();
+      abortHarness.reads = 0;
 
-        await expect(
-          listWorkspaceSessionsForResponse(
-            bridge,
-            workspaceCwd,
-            { view: 'organized' },
-            { runtimeBaseDir, signal: abortHarness.controller.signal },
-          ),
-        ).rejects.toMatchObject({ name: 'AbortError' });
-        // The request stops at the interrupted row.
-        expect(abortHarness.reads).toBe(2);
-
-        // The first row's sidecars completed before cancellation. Keep that
-        // result and read the interrupted and unvisited rows on retry.
-        const retry = await listWorkspaceSessionsForResponse(
+      await expect(
+        listWorkspaceSessionsForResponse(
           bridge,
           workspaceCwd,
           { view: 'organized' },
-          { runtimeBaseDir },
-        );
-        expect(abortHarness.reads).toBe(4);
-        expect(
-          retry.sessions.map((session) => session.artifactCount).sort(),
-        ).toEqual([3, 4, 5]);
-        abortHarness.controller = undefined;
-      } finally {
-        vi.useRealTimers();
-      }
+          { runtimeBaseDir, signal: abortHarness.controller.signal },
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      // The request stops at the interrupted row.
+      expect(abortHarness.reads).toBe(2);
+
+      // The first row's sidecars completed before cancellation. Keep that
+      // result and read the interrupted and unvisited rows on retry.
+      const retry = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(abortHarness.reads).toBe(4);
+      expect(
+        retry.sessions.map((session) => session.artifactCount).sort(),
+      ).toEqual([3, 4, 5]);
+      abortHarness.controller = undefined;
     });
   });
 
