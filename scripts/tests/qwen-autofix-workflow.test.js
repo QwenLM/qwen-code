@@ -355,10 +355,10 @@ describe('qwen-autofix workflow', () => {
     const nonBlocking = JSON.parse(
       workflow.match(/NON_BLOCKING_CHECKS: '(\[[^\n]*\])'/)?.[1] ?? 'null',
     );
-    expect(nonBlocking).toEqual(['review-pr']);
-    // Cross-file invariant: each excluded name must still be a real job id in
-    // the review workflow. A rename there would silently restore the wait,
-    // with nothing failing — the same trap as the shared concurrency group.
+    expect(nonBlocking).toEqual([
+      'review-pr',
+      'PR lifecycle review / review-pr',
+    ]);
     const reviewWorkflow = readFileSync(
       '.github/workflows/qwen-code-pr-review.yml',
       'utf8',
@@ -366,9 +366,10 @@ describe('qwen-autofix workflow', () => {
     expect(reviewWorkflow.split('\n')[0]).toBe(
       "name: '🧐 Qwen Pull Request Review'",
     );
-    for (const name of nonBlocking) {
-      expect(reviewWorkflow).toContain(`\n  ${name}:\n`);
-    }
+    expect(reviewWorkflow).toContain('\n  review-pr:\n');
+    expect(readFileSync('.github/workflows/qwen-triage.yml', 'utf8')).toContain(
+      "name: 'PR lifecycle review'",
+    );
 
     // Replay the REAL extracted filter over a rollup fixture.
     const filter = reviewScanJob.match(
@@ -409,6 +410,15 @@ describe('qwen-autofix workflow', () => {
     };
     // The LLM review alone no longer blocks…
     expect(run([llm])).toBe('false');
+    expect(
+      run([
+        {
+          ...llm,
+          name: 'PR lifecycle review / review-pr',
+          workflowName: 'Qwen Triage',
+        },
+      ]),
+    ).toBe('false');
     // …but a real correctness check still does, alone or alongside it — a
     // failed build IS feedback, so the gate must not race it.
     expect(run([build])).toBe('true');
@@ -481,6 +491,15 @@ describe('qwen-autofix workflow', () => {
         ]),
       ).toBe(status === 'IN_PROGRESS' ? 'true' : 'false');
     }
+    expect(
+      run([
+        {
+          name: 'PR lifecycle review / review-pr',
+          workflowName: 'Qwen Triage',
+          status: 'IN_PROGRESS',
+        },
+      ]),
+    ).toBe('true');
     expect(
       run([
         {
@@ -768,6 +787,18 @@ describe('qwen-autofix workflow', () => {
       run({
         prChecks: [FAIL('review-pr')],
         mainGreen: ['review-pr'],
+      }),
+    ).toEqual({
+      updated: false,
+      cas: false,
+      continued: false,
+      markerPosted: false,
+    });
+    const lifecycleReview = 'PR lifecycle review / review-pr';
+    expect(
+      run({
+        prChecks: [FAIL(lifecycleReview)],
+        mainGreen: [lifecycleReview],
       }),
     ).toEqual({
       updated: false,
@@ -2911,9 +2942,8 @@ describe('qwen-autofix workflow', () => {
     expect(workflowWithScripts).not.toContain('--paginate > "');
     // Pin the total --paginate code-site count so ANY new paginated site
     // forces a deliberate test update, however it is spaced or line-wrapped:
-    // bump this count AND pipe the new site through the normalizer (bumping
-    // the count below too) — bumping this pin alone leaves toBe(12) green.
-    expect(workflowWithScripts.split('--paginate').length - 1).toBe(25);
+    // Review job listings are slurped directly by jq -es and never persisted.
+    expect(workflowWithScripts.split('--paginate').length - 1).toBe(26);
     // scan ic + pr-events + ic re-fetch + scan rv/rc + prepare rv/rc/ic +
     // report COMMENTS_JSON fallback + the cap-branch release-evidence events
     // fetch (R4-1) + the scan park gate's rv/rc fetches (the wake mirror
