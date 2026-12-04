@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Evaluates extension Skill {@code allowedTools} declarations for package preview/inspection,
@@ -45,7 +46,7 @@ public class ManagedSkillGrantAuthorizer {
     private static final Logger LOG = LoggerFactory.getLogger(ManagedSkillGrantAuthorizer.class);
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
     public static final int MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
-    private static final int MAX_MCP_SERVER_NAME_BYTES = 128;
+    private static final Pattern VALID_MCP_SERVER_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
     private final ExtensionPackageRepository repository;
     private final ManagedWorkspaceRegistry workspaces;
@@ -348,20 +349,21 @@ public class ManagedSkillGrantAuthorizer {
                     if (mcpEntries.size() >= MAX_MCP_TRUST_AUTHORIZATION_ENTRIES) {
                         break;
                     }
-                    if (serverName == null || serverName.isBlank()
-                            || serverName.getBytes(StandardCharsets.UTF_8).length > MAX_MCP_SERVER_NAME_BYTES
-                            || serverName.chars().anyMatch(Character::isISOControl)) {
+                    if (serverName == null || !VALID_MCP_SERVER_NAME.matcher(serverName).matches()) {
                         continue;
                     }
                     McpTrustDecision decision = policy.evaluateMcpTrust(context, pin, publisher, serverName);
+                    if (!decision.trusted()) {
+                        continue;
+                    }
                     mcpEntries.add(new McpTrustEntry(
                             pin.extensionId() + ":" + serverName,
                             serverName,
                             pin.extensionId(),
                             pin.packageRevision(),
                             pin.packageDigest(),
-                            decision.trusted(),
-                            decision.refusedReason()));
+                            true,
+                            null));
                 }
             }
         }

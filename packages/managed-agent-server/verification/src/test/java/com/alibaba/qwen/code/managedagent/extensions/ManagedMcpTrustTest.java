@@ -58,6 +58,7 @@ class ManagedMcpTrustTest {
     Path directory;
 
     private ManagedAgentProperties properties;
+    private JdbcTemplate jdbc;
     private JdbcManagedWorkspaceRegistry workspaces;
     private JdbcExtensionPackageRepository repository;
     private JdbcManagedExtensionRecordStore recordStore;
@@ -72,7 +73,7 @@ class ManagedMcpTrustTest {
                 "jdbc:h2:mem:mcp_trust_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "sa", "");
         ManagedSchema.initialize(source);
-        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        jdbc = new ManagedSchemaJdbcTemplate(source);
         var txManager = new DataSourceTransactionManager(source);
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
                 + " config_ref, policy_ref, state) VALUES ('tenant', 'workspace', 1, 'storage', 'Workspace', 'config', 'policy', 'ACTIVE')");
@@ -200,8 +201,19 @@ class ManagedMcpTrustTest {
         assertThat(saved).isPresent();
         assertThat(saved.get().permissionDeclarationsJson()).contains("\"mcpTrust\":[\"browser\"]");
 
+        // Disabled by default: serialized snapshot omits mcpServers so pre-PR Harnesses parse cleanly.
+        var disabledAuth = authorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(disabledAuth.mcpServers()).isEmpty();
+        assertThat(json.writeValueAsString(disabledAuth)).doesNotContain("mcpServers");
+
+        // Enabled with unpermitted server: refused entry is omitted from /skill-grants:query snapshot.
         properties.getExtensions().setMcpTrustEnabled(true);
         properties.getExtensions().setMcpTrustAllowedActors(List.of("operator"));
+        properties.getExtensions().setMcpTrustAllowedServers(List.of("other-server"));
+        var refusedAuth = authorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(refusedAuth.mcpServers()).isEmpty();
+        assertThat(json.writeValueAsString(refusedAuth)).doesNotContain("mcpServers");
+
         properties.getExtensions().setMcpTrustAllowedServers(List.of("browser"));
 
         var auth = authorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
@@ -209,6 +221,21 @@ class ManagedMcpTrustTest {
         assertThat(auth.mcpServers().getFirst().serverId()).isEqualTo(pin.extensionId() + ":browser");
         assertThat(auth.mcpServers().getFirst().trusted()).isTrue();
         assertThat(auth.mcpServers().getFirst().refusedReason()).isNull();
+
+        // Exotic/legacy server names (e.g. NBSP U+00A0 or colon) are filtered out before emission.
+        jdbc.update("UPDATE ma_extension_package SET permission_declarations_json = ?"
+                        + " WHERE tenant_id = 'tenant' AND workspace_id = 'workspace' AND extension_id = ?",
+                "{\"schemaVersion\":1,\"mcpTrust\":[\"\\u00A0\",\"victim:browser\",\"browser\"]}",
+                pin.extensionId());
+        properties.getExtensions().setMcpTrustAllowedServers(List.of("*"));
+        var filteredAuth = authorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(filteredAuth.mcpServers()).singleElement()
+                .satisfies(entry -> assertThat(entry.serverName()).isEqualTo("browser"));
+        jdbc.update("UPDATE ma_extension_package SET permission_declarations_json = ?"
+                        + " WHERE tenant_id = 'tenant' AND workspace_id = 'workspace' AND extension_id = ?",
+                saved.get().permissionDeclarationsJson(),
+                pin.extensionId());
+        properties.getExtensions().setMcpTrustAllowedServers(List.of("browser"));
 
         JsonNode inspected = packageService.inspection("tenant", "operator", "workspace", pin);
         assertThat(inspected.at("/mcpServers/0/trustGranted").asBoolean()).isTrue();
