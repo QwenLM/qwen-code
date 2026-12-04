@@ -65,18 +65,41 @@ export interface ManagedSessionSkillGrantEntry {
   readonly refusedGrants: readonly ManagedSkillRefusedGrant[];
 }
 
+export const MANAGED_MCP_TRUST_REFUSAL_REASONS = [
+  'policy_disabled',
+  'publisher_unauthorized',
+  'server_not_permitted',
+] as const;
+
+export type ManagedMcpTrustRefusalReason =
+  (typeof MANAGED_MCP_TRUST_REFUSAL_REASONS)[number];
+
+export interface ManagedSessionMcpTrustEntry {
+  readonly serverId: string;
+  readonly serverName: string;
+  readonly extensionId: string;
+  readonly packageRevision: number;
+  readonly packageDigest: string;
+  readonly trusted: boolean;
+  readonly refusedReason: ManagedMcpTrustRefusalReason | null;
+}
+
 export interface ManagedSessionSkillGrantAuthorization {
   readonly policyVersion: string;
   readonly skills: readonly ManagedSessionSkillGrantEntry[];
+  readonly mcpServers?: readonly ManagedSessionMcpTrustEntry[];
 }
 
 const REASONS = new Set<string>(MANAGED_SKILL_GRANT_REFUSAL_REASONS);
+const MCP_TRUST_REASONS = new Set<string>(MANAGED_MCP_TRUST_REFUSAL_REASONS);
 const EXTENSION_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 export const MANAGED_SKILL_MAX_ACTIVATIONS = 256;
 export const MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
+export const MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
 const MAX_RULES = 32;
 const MAX_SKILL_NAME_BYTES = 257;
+const MAX_MCP_SERVER_ID_BYTES = 257;
 const encoder = new TextEncoder();
 
 export function managedSkillActivationKey(
@@ -336,7 +359,16 @@ export function parseManagedSessionSkillGrantAuthorization(
   value: unknown,
 ): ManagedSessionSkillGrantAuthorization {
   const body = asObject(value, 'skill grant authorization');
-  checkKeys(body, ['policyVersion', 'skills'], 'skill grant authorization');
+  const keys = Object.keys(body);
+  if (
+    !Object.hasOwn(body, 'policyVersion') ||
+    !Object.hasOwn(body, 'skills') ||
+    keys.some(
+      (key) =>
+        key !== 'policyVersion' && key !== 'skills' && key !== 'mcpServers',
+    )
+  )
+    invalid('skill grant authorization');
   if (
     !boundedText(body['policyVersion'], 512) ||
     !Array.isArray(body['skills']) ||
@@ -393,8 +425,68 @@ export function parseManagedSessionSkillGrantAuthorization(
       ),
     });
   });
+  let mcpServers: readonly ManagedSessionMcpTrustEntry[] | undefined;
+  if (body['mcpServers'] !== undefined) {
+    if (
+      !Array.isArray(body['mcpServers']) ||
+      body['mcpServers'].length > MAX_MCP_TRUST_AUTHORIZATION_ENTRIES
+    )
+      invalid('mcp trust authorization');
+    const seenServers = new Set<string>();
+    mcpServers = Object.freeze(
+      body['mcpServers'].map((item): ManagedSessionMcpTrustEntry => {
+        const entry = asObject(item, 'mcp trust authorization entry');
+        checkKeys(
+          entry,
+          [
+            'serverId',
+            'serverName',
+            'extensionId',
+            'packageRevision',
+            'packageDigest',
+            'trusted',
+            'refusedReason',
+          ],
+          'mcp trust authorization entry',
+        );
+        if (
+          !boundedText(entry['serverId'], MAX_MCP_SERVER_ID_BYTES) ||
+          !boundedText(entry['serverName'], 128) ||
+          typeof entry['extensionId'] !== 'string' ||
+          !EXTENSION_ID.test(entry['extensionId']) ||
+          typeof entry['packageRevision'] !== 'number' ||
+          !Number.isSafeInteger(entry['packageRevision']) ||
+          entry['packageRevision'] < 1 ||
+          typeof entry['packageDigest'] !== 'string' ||
+          !DIGEST.test(entry['packageDigest']) ||
+          typeof entry['trusted'] !== 'boolean'
+        )
+          invalid('mcp trust authorization entry');
+        const reason = entry['refusedReason'];
+        if (
+          (entry['trusted'] && reason !== null) ||
+          (!entry['trusted'] &&
+            (typeof reason !== 'string' || !MCP_TRUST_REASONS.has(reason)))
+        )
+          invalid('mcp trust authorization entry');
+        if (seenServers.has(entry['serverId']))
+          invalid('duplicate mcp trust authorization entry');
+        seenServers.add(entry['serverId']);
+        return Object.freeze({
+          serverId: entry['serverId'],
+          serverName: entry['serverName'],
+          extensionId: entry['extensionId'],
+          packageRevision: entry['packageRevision'],
+          packageDigest: entry['packageDigest'],
+          trusted: entry['trusted'],
+          refusedReason: reason as ManagedMcpTrustRefusalReason | null,
+        });
+      }),
+    );
+  }
   return Object.freeze({
     policyVersion: body['policyVersion'],
     skills: Object.freeze(skills),
+    ...(mcpServers !== undefined ? { mcpServers } : {}),
   });
 }

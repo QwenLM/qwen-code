@@ -285,6 +285,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsMcpTrust() {
+        return call(delegate::supportsMcpTrust);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() { return call(delegate::supportsPackagePreparation); }
 
     @Override
