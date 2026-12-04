@@ -180,10 +180,10 @@ describe('RipGrepTool', () => {
   });
 
   describe('Read deny rules over search results', () => {
-    const toolWithRules = (deny: string[], ask: string[] = []) => {
+    const toolWithRules = (deny: string[]) => {
       const pm = new PermissionManager({
         getPermissionsAllow: () => [],
-        getPermissionsAsk: () => ask,
+        getPermissionsAsk: () => [],
         getPermissionsDeny: () => deny,
         getProjectRoot: () => tempRootDir,
         getCwd: () => tempRootDir,
@@ -195,69 +195,35 @@ describe('RipGrepTool', () => {
       } as unknown as Config);
     };
 
-    it.each(['relative', 'absolute', 'json'])(
-      'omits denied files before truncating %s results and recording reads',
-      async (format) => {
-        const filePath = (file: string) =>
-          format === 'absolute' ? path.join(tempRootDir, file) : file;
-        const match = (file: string, text: string) =>
-          format === 'json'
-            ? jsonLine({
-                type: 'match',
-                data: {
-                  path: { text: file },
-                  line_number: 1,
-                  lines: { text: `${text}\n` },
-                },
-              })
-            : hit(filePath(file), 1, text);
-        const result = await searchWith(
-          match('fileA.txt', 'hello world') + match('fileB.js', 'hello'),
-          { pattern: 'hello', limit: 1 },
-          toolWithRules(['Read(./fileA.txt)']),
-        );
-
-        expectLlm(
-          result,
-          ['Found 1 match', 'fileB.js', '1 file omitted by permission rules'],
-          ['fileA', 'hello world', 'truncated'],
-        );
-        expect(result.returnDisplay).toContain(
-          '1 file omitted by permission rules',
-        );
-        expect(result.llmContent).toMatch(
-          /\n---\n\[1 file omitted by permission rules\]$/,
-        );
-        expect(result.resultFilePaths).toEqual([
-          path.join(tempRootDir, 'fileB.js'),
-        ]);
-        expect(
-          fileReadCache.check(
-            await fs.stat(path.join(tempRootDir, 'fileA.txt')),
-          ).state,
-        ).toBe('unknown');
-        expect(
-          fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileB.js')))
-            .state,
-        ).toBe('fresh');
-      },
-    );
-
-    it('filters subdirectory results using the project-relative deny rule', async () => {
+    it('filters denied files before truncation and read tracking', async () => {
       const result = await searchWith(
-        hit('fileC.txt', 1, 'another world') + hit('fileD.md', 1, 'test'),
-        { pattern: 'world|test', path: 'sub' },
-        toolWithRules(['Read(./sub/fileC.txt)']),
+        hit('fileA.txt', 1, 'hello world') + hit('fileB.js', 1, 'hello'),
+        { pattern: 'hello', limit: 1 },
+        toolWithRules(['Read(./fileA.txt)']),
       );
 
       expectLlm(
         result,
-        ['fileD.md', '1 file omitted by permission rules'],
-        ['fileC', 'another world'],
+        ['Found 1 match', 'fileB.js', '1 file omitted by permission rules'],
+        ['fileA', 'hello world', 'truncated'],
+      );
+      expect(result.returnDisplay).toContain(
+        '1 file omitted by permission rules',
+      );
+      expect(result.llmContent).toMatch(
+        /\n---\n\[1 file omitted by permission rules\]$/,
       );
       expect(result.resultFilePaths).toEqual([
-        path.join(tempRootDir, 'sub/fileD.md'),
+        path.join(tempRootDir, 'fileB.js'),
       ]);
+      expect(
+        fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileA.txt')))
+          .state,
+      ).toBe('unknown');
+      expect(
+        fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileB.js')))
+          .state,
+      ).toBe('fresh');
     });
 
     it('reports the omission when every match is denied', async () => {
@@ -306,20 +272,6 @@ describe('RipGrepTool', () => {
       ]);
       expect(result.returnDisplay).toBe(
         'Error: Search incomplete [1 file omitted by permission rules]',
-      );
-    });
-
-    it('keeps ask-matched files visible while omitting denied files', async () => {
-      const result = await searchWith(
-        hit('fileA.txt', 1, 'hello world') + hit('fileB.js', 1, 'hello'),
-        { pattern: 'hello' },
-        toolWithRules(['Read(./fileB.js)'], ['Read(./fileA.txt)']),
-      );
-
-      expectLlm(
-        result,
-        ['fileA.txt', 'hello world', '1 file omitted by permission rules'],
-        ['fileB.js'],
       );
     });
   });

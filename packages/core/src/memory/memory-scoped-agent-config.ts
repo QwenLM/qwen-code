@@ -489,11 +489,12 @@ export function createMemoryScopedAgentConfig(
     : [];
   const basePm = config.getPermissionManager?.();
   const scopedPm: MemoryScopedPermissionManager = {
-    hasDenyRules(): boolean {
+    hasDenyRules(toolName?: string): boolean {
       return (
-        opts.restrictReadsToMemoryPaths ||
-        opts.protectPinnedMemory ||
-        (basePm?.hasDenyRules() ?? false)
+        (toolName === undefined
+          ? opts.restrictReadsToMemoryPaths || opts.protectPinnedMemory
+          : isScopedTool(toolName, opts)) ||
+        (basePm?.hasDenyRules(toolName) ?? false)
       );
     },
     hasRelevantRules(ctx: PermissionCheckContext): boolean {

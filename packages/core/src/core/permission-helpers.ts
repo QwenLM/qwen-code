@@ -130,14 +130,19 @@ export async function selectPathsDeniedByPermissionRules(
   pm: PermissionManager | null | undefined,
   toolName: string,
   targetDir: string,
-  filePaths: readonly string[],
+  getFilePaths: () => readonly string[],
+  signal?: AbortSignal,
 ): Promise<Set<string>> {
   const denied = new Set<string>();
-  if (!pm || filePaths.length === 0 || !pm.hasDenyRules()) {
+  if (!pm || !pm.hasDenyRules(toolName)) {
     return denied;
   }
+  signal?.throwIfAborted();
+  const filePaths = getFilePaths();
+  if (filePaths.length === 0) return denied;
   return withPathPatternCache(async () => {
     for (const filePath of filePaths) {
+      signal?.throwIfAborted();
       const ctx = buildPermissionCheckContext(
         toolName,
         { file_path: filePath },

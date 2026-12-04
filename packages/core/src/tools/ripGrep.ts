@@ -328,17 +328,19 @@ class GrepToolInvocation extends BaseToolInvocation<
         this.config.getPermissionManager?.(),
         ToolNames.GREP,
         this.config.getTargetDir(),
-        Array.from(
-          new Set(
-            allLines.map((line) =>
-              toAbsoluteResultPath(
-                line.filePath,
-                searchPaths,
-                resolvedPathCache,
+        () =>
+          Array.from(
+            new Set(
+              allLines.map((line) =>
+                toAbsoluteResultPath(
+                  line.filePath,
+                  searchPaths,
+                  resolvedPathCache,
+                ),
               ),
             ),
           ),
-        ),
+        signal,
       );
       const omittedFileCount = deniedPaths.size;
       const omittedFilesNote = formatPermissionOmissionNote(omittedFileCount);

@@ -16,30 +16,48 @@ import {
   persistPermissionOutcome,
   selectPathsDeniedByPermissionRules,
 } from './permission-helpers.js';
-import type { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('selectPathsDeniedByPermissionRules', () => {
-  it.each([[], ['Edit'], ['Read(./other.txt)']])(
+  const pmWith = ({
+    allow = [],
+    ask = [],
+    deny = [],
+  }: {
+    allow?: string[];
+    ask?: string[];
+    deny?: string[];
+  }) => {
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => allow,
+      getPermissionsAsk: () => ask,
+      getPermissionsDeny: () => deny,
+      getProjectRoot: () => process.cwd(),
+      getCwd: () => process.cwd(),
+    });
+    pm.initialize();
+    return pm;
+  };
+
+  it.each([
+    { rules: [], materializesPaths: false },
+    { rules: ['Edit'], materializesPaths: false },
+    { rules: ['Read(./other.txt)'], materializesPaths: true },
+  ])(
     'skips evaluation when deny rules %j do not match the result',
-    async (...rules: string[]) => {
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => rules,
-        getProjectRoot: () => process.cwd(),
-        getCwd: () => process.cwd(),
-      });
-      pm.initialize();
+    async ({ rules, materializesPaths }) => {
+      const pm = pmWith({ deny: rules });
       const evaluate = vi.spyOn(pm, 'evaluate');
+      const getFilePaths = vi.fn(() => [path.resolve('file.txt')]);
 
       expect(
         await selectPathsDeniedByPermissionRules(
           pm,
           ToolNames.GREP,
           process.cwd(),
-          [path.resolve('file.txt')],
+          getFilePaths,
         ),
       ).toEqual(new Set());
+      expect(getFilePaths).toHaveBeenCalledTimes(materializesPaths ? 1 : 0);
       expect(evaluate).not.toHaveBeenCalled();
     },
   );
@@ -47,14 +65,7 @@ describe('selectPathsDeniedByPermissionRules', () => {
   it.each(['Read', 'Read(./*.txt)'])(
     'evaluates each result when %s applies',
     async (rule) => {
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => [rule],
-        getProjectRoot: () => process.cwd(),
-        getCwd: () => process.cwd(),
-      });
-      pm.initialize();
+      const pm = pmWith({ deny: [rule] });
       const evaluate = vi.spyOn(pm, 'evaluate');
       const paths = [path.resolve('a.txt'), path.resolve('b.txt')];
 
@@ -63,71 +74,37 @@ describe('selectPathsDeniedByPermissionRules', () => {
           pm,
           ToolNames.GREP,
           process.cwd(),
-          paths,
+          () => paths,
         ),
       ).toEqual(new Set(paths));
       expect(evaluate).toHaveBeenCalledTimes(2);
     },
   );
 
-  it('keeps matcher cache entries separate across deny specifiers', async () => {
-    const pm = new PermissionManager({
-      getPermissionsAllow: () => [],
-      getPermissionsAsk: () => [],
-      getPermissionsDeny: () => ['Read(./a/**)', 'Read(./b/**)'],
-      getProjectRoot: () => process.cwd(),
-      getCwd: () => process.cwd(),
+  it('keeps matcher caches separate and canonicalizes each path once', async () => {
+    const pm = pmWith({
+      deny: ['a', 'b', 'c', 'd'].map((dir) => `Read(./${dir}/**)`),
     });
-    pm.initialize();
-    const paths = [path.resolve('a/one.txt'), path.resolve('b/two.txt')];
-
-    expect(
-      await selectPathsDeniedByPermissionRules(
-        pm,
-        ToolNames.GREP,
-        process.cwd(),
-        paths,
-      ),
-    ).toEqual(new Set(paths));
-  });
-
-  it('canonicalizes each result path once per call', async () => {
-    const pm = new PermissionManager({
-      getPermissionsAllow: () => [],
-      getPermissionsAsk: () => [],
-      getPermissionsDeny: () =>
-        ['a', 'b', 'c', 'd'].map((dir) => `Read(./${dir}/**)`),
-      getProjectRoot: () => process.cwd(),
-      getCwd: () => process.cwd(),
-    });
-    pm.initialize();
-    const paths = [path.resolve('d/one.txt'), path.resolve('two.txt')];
+    const paths = [path.resolve('a/one.txt'), path.resolve('d/two.txt')];
     const realpath = vi.spyOn(fs.realpathSync, 'native');
 
     const denied = await selectPathsDeniedByPermissionRules(
       pm,
       ToolNames.GREP,
       process.cwd(),
-      paths,
+      () => paths,
     );
     const resolved = realpath.mock.calls.map(([target]) => target);
     realpath.mockRestore();
 
-    expect(denied).toEqual(new Set([paths[0]]));
+    expect(denied).toEqual(new Set(paths));
     for (const target of paths) {
       expect(resolved.filter((p) => p === target)).toHaveLength(1);
     }
   });
 
   it('skips evaluation when only an allow rule matches the result', async () => {
-    const pm = new PermissionManager({
-      getPermissionsAllow: () => ['Read(./file.txt)'],
-      getPermissionsAsk: () => [],
-      getPermissionsDeny: () => [],
-      getProjectRoot: () => process.cwd(),
-      getCwd: () => process.cwd(),
-    });
-    pm.initialize();
+    const pm = pmWith({ allow: ['Read(./file.txt)'] });
     const evaluate = vi.spyOn(pm, 'evaluate');
 
     expect(
@@ -135,31 +112,61 @@ describe('selectPathsDeniedByPermissionRules', () => {
         pm,
         ToolNames.GREP,
         process.cwd(),
-        [path.resolve('file.txt')],
+        () => [path.resolve('file.txt')],
       ),
     ).toEqual(new Set());
     expect(evaluate).not.toHaveBeenCalled();
   });
 
-  it('skips evaluation when the manager has ask rules but no deny rules', async () => {
-    const pm = new PermissionManager({
-      getPermissionsAllow: () => [],
-      getPermissionsAsk: () => ['Read(./file.txt)'],
-      getPermissionsDeny: () => [],
-      getProjectRoot: () => process.cwd(),
-      getCwd: () => process.cwd(),
+  it('keeps ask-matched paths while selecting denied paths', async () => {
+    const askPath = path.resolve('ask.txt');
+    const denyPath = path.resolve('deny.txt');
+    const pm = pmWith({
+      ask: ['Read(./ask.txt)'],
+      deny: ['Read(./deny.txt)'],
     });
-    pm.initialize();
-    const evaluate = vi.spyOn(pm, 'evaluate');
 
-    expect(
-      await selectPathsDeniedByPermissionRules(
+    await expect(
+      selectPathsDeniedByPermissionRules(
         pm,
         ToolNames.GREP,
         process.cwd(),
-        [path.resolve('file.txt')],
+        () => [askPath, denyPath],
+      ),
+    ).resolves.toEqual(new Set([denyPath]));
+  });
+
+  it('does not materialize paths without a permission manager', async () => {
+    const getFilePaths = vi.fn(() => [path.resolve('file.txt')]);
+
+    expect(
+      await selectPathsDeniedByPermissionRules(
+        undefined,
+        ToolNames.GREP,
+        process.cwd(),
+        getFilePaths,
       ),
     ).toEqual(new Set());
+    expect(getFilePaths).not.toHaveBeenCalled();
+  });
+
+  it('stops before evaluating an already-aborted search', async () => {
+    const pm = pmWith({ deny: ['Read'] });
+    const evaluate = vi.spyOn(pm, 'evaluate');
+    const getFilePaths = vi.fn(() => [path.resolve('file.txt')]);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      selectPathsDeniedByPermissionRules(
+        pm,
+        ToolNames.GREP,
+        process.cwd(),
+        getFilePaths,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(getFilePaths).not.toHaveBeenCalled();
     expect(evaluate).not.toHaveBeenCalled();
   });
 });
