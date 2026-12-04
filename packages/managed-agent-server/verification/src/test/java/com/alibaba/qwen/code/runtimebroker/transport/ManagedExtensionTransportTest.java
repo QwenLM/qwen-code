@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManagedExtensionTransportTest {
     private static final String OPERATION = "550e8400-e29b-41d4-a716-446655440000";
@@ -221,6 +223,82 @@ class ManagedExtensionTransportTest {
             transport.extensionStop(lease, "retirement").toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals("/internal/managed-runtime/v3/extensions/retire", path.get());
             assertEquals(Map.of("protocolVersion", 1, "retirementId", "retirement"), JSON.readValue(requestBytes.get(), Map.class));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void mapsUploadSizeRefusalsAndKeepsReceiptValidationDistinct(@TempDir Path directory) throws Exception {
+        byte[] binary = new byte[1024];
+        new java.util.Random(1).nextBytes(binary);
+        String digest = DigestUtils.sha256Hex(binary);
+        Path archive = directory.resolve("extension.tar.gz");
+        Files.write(archive, binary);
+
+        var plainText = uploadFailure(directory, archive, digest, 413, "text/plain", "max-age=60",
+                "Request body too large".getBytes(StandardCharsets.UTF_8));
+        assertEquals(413, plainText.getStatusCode());
+        assertEquals("managed_extension_upload_too_large", plainText.getCode());
+        assertFalse(plainText.isRetryable());
+
+        var html = uploadFailure(directory, archive, digest, 413, "text/html", "max-age=60",
+                "<html>413 Payload Too Large</html>".getBytes(StandardCharsets.UTF_8));
+        assertEquals(413, html.getStatusCode());
+        assertEquals("managed_extension_upload_too_large", html.getCode());
+        assertFalse(html.isRetryable());
+
+        // Use 502 (not 503) so this pins status preservation rather than a fixed 503.
+        var unavailable = uploadFailure(directory, archive, digest, 502, "text/plain", "max-age=60",
+                "gateway unavailable".getBytes(StandardCharsets.UTF_8));
+        assertEquals(502, unavailable.getStatusCode());
+        assertEquals("managed_runtime_unavailable", unavailable.getCode());
+        assertTrue(unavailable.isRetryable());
+
+        // Pin the >= 500 boundary: an exact 500 must stay retryable as unavailable.
+        var boundary = uploadFailure(directory, archive, digest, 500, "text/plain", "max-age=60",
+                "gateway unavailable".getBytes(StandardCharsets.UTF_8));
+        assertEquals(500, boundary.getStatusCode());
+        assertEquals("managed_runtime_unavailable", boundary.getCode());
+        assertTrue(boundary.isRetryable());
+
+        var malformed = uploadFailure(directory, archive, digest, 200, "application/json", "no-store",
+                JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", "0".repeat(64))));
+        assertEquals(400, malformed.getStatusCode());
+        assertEquals("managed_runtime_attestation_invalid", malformed.getCode());
+        assertFalse(malformed.isRetryable());
+
+        assertEquals(Map.of("protocolVersion", 1, "packageDigest", digest),
+                upload(directory, archive, digest, 200, "application/json", "no-store",
+                        JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", digest))));
+    }
+
+    private RuntimeBrokerException uploadFailure(Path directory, Path archive, String digest, int status,
+            String contentType, String cacheControl, byte[] responseBody) throws Exception {
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> upload(directory, archive, digest, status, contentType, cacheControl, responseBody));
+        return (RuntimeBrokerException) failure.getCause();
+    }
+
+    private Map<String, Object> upload(Path directory, Path archive, String digest, int status,
+            String contentType, String cacheControl, byte[] responseBody) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Cache-Control", cacheControl);
+            exchange.getResponseHeaders().set("Content-Type", contentType);
+            exchange.sendResponseHeaders(status, responseBody.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(responseBody);
+            }
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            return new HttpRuntimeTransport().installExtensionPackage(binding, digest, archive)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
         } finally {
             server.stop(0);
         }

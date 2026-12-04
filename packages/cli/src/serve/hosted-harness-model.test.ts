@@ -3637,6 +3637,10 @@ describe('Hosted Harness resume and retraction', () => {
     await expect(
       runHostedHarnessTextTurn({ ...input, textDeltas }),
     ).resolves.toMatchObject({ text: 'published prefix continued' });
+    expect(textDeltas.delta.mock.calls).toEqual([
+      ['published prefix'],
+      [' continued'],
+    ]);
     expect(textDeltas.retract).not.toHaveBeenCalled();
   });
 

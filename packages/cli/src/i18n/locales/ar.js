@@ -1929,10 +1929,6 @@ export default {
   'Press any key to return to authentication type selection.':
     'اضغط أي مفتاح للعودة إلى اختيار نوع المصادقة.',
   'Waiting for Qwen OAuth authentication...': 'في انتظار مصادقة Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'انتهت مهلة المصادقة. يرجى المحاولة مرة أخرى.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'في انتظار المصادقة... (اضغط ESC أو CTRL+C للإلغاء)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'مفتاح API لمصادقة OpenAI-compatible مفقود. اضبط settings.security.auth.apiKey، أو عيّن متغير البيئة {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
