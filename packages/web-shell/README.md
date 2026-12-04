@@ -674,10 +674,6 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount` | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                              |
 | `modelPicker`                  | `WebShellModelPickerOptions`           | 可选。挂载模型列表头部和按模型 id 定制的行内容；见 [模型选择器自定义内容](#模型选择器自定义内容)。                                             |
 
-### 渠道配置入口
-
-`channelSetupTypes` 按类型筛选可新增的连接方式，再按平台分组。例如，传入 `['dingtalk-webhook']` 时，钉钉入口只提供 Webhook。省略该属性时展示所有可用方式，传入空数组时隐藏整个新增区域。已有连接始终沿用原有的查看和编辑行为。
-
 ### 欢迎页任务建议
 
 `WebShell` 和 `WebShellWithProviders` 的可选 `welcomeSuggestions` 配置为
@@ -1126,6 +1122,10 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 窄嵌入容器使用容器内抽屉，首页默认显示商标与品牌名；宿主可通过 `branding: false` 或 `branding.hideWhenCompact: true` 隐藏。抽屉不依赖宿主浏览器窗口宽度；宿主原有抽屉 API 仍可使用。
 高度不足时图标栏可滚动。功能页表单的挂载行为沿用原页面，不承诺跨页面保留未保存的编辑。
+
+## 渠道配置入口
+
+`WebShell` 和 `WebShellWithProviders` 都支持 `channelSetupTypes`。它按类型筛选可新增的连接方式，再按平台分组。例如，传入 `['dingtalk-webhook']` 时，钉钉入口只提供 Webhook。省略该属性时展示所有可用方式，传入空数组时隐藏整个新增区域。已有连接仍可查看和编辑。
 
 ## 原生设置呈现
 

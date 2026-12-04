@@ -32,6 +32,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   useChannels,
+  useConnection,
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -111,15 +112,6 @@ interface ChannelsManagerPageProps {
   channelSetupTypes?: readonly string[];
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
-  /** This tab's daemon-registered client id, for QR-login attribution. */
-  clientId?: string;
-  /**
-   * The workspace this tab's session belongs to. The client id is registered
-   * with that workspace's bridge only, and the daemon validates the header
-   * against the *target* workspace's bridge — so sending it while managing a
-   * different workspace is a hard `400 invalid_client_id`.
-   */
-  sessionWorkspaceCwd?: string;
   initialWorkspaceCwd?: string;
   navigationRequest?: number;
 }
@@ -161,12 +153,11 @@ export function ChannelsManagerPage({
   channelSetupTypes,
   onClose,
   initialFocusRef,
-  clientId,
-  sessionWorkspaceCwd,
   initialWorkspaceCwd,
   navigationRequest,
 }: ChannelsManagerPageProps) {
   const { t } = useI18n();
+  const connection = useConnection();
   const workspace = useWorkspace();
   // WeChat login is process-global, so it uses the root client rather than the
   // workspace-scoped one the channel management calls go through.
@@ -261,14 +252,13 @@ export function ChannelsManagerPage({
     autoLoad: supportsManagement,
     enabled: supportsManagement,
     workspaceCwd: activeWorkspaceCwd,
-    // Attribute only when managing the workspace this tab's session lives on.
-    // Every managed workspace owns its own bridge, and the daemon checks the
-    // header against the target's — a foreign id is a hard 400, which would
-    // break a flow that worked while no header was sent at all.
+    // A cleared session can retain its client ID. Only its live workspace
+    // bridge can attribute a QR login to this tab.
     clientId:
+      connection.sessionId &&
       activeWorkspaceCwd !== undefined &&
-      activeWorkspaceCwd === sessionWorkspaceCwd
-        ? clientId
+      activeWorkspaceCwd === connection.workspaceCwd
+        ? connection.clientId
         : undefined,
   });
   const canManage =

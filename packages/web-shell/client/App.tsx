@@ -1693,9 +1693,8 @@ export interface WebShellProps {
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
   /**
-   * Channel type IDs offered for new connections on the Channels page.
-   * Omit to show all supported types, or pass [] to show only configured
-   * connections. Existing connections retain their management actions.
+   * Channel type IDs offered for new connections. Omit for all available types
+   * or pass [] to hide setup. Existing connections remain manageable.
    */
   channelSetupTypes?: readonly string[];
   /** Persistent chat header options. */
@@ -29087,13 +29086,6 @@ export function App({
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
-                        // A cleared session keeps clientId and workspaceCwd,
-                        // so the workspace comparison alone would still send
-                        // an id the daemon no longer knows (400).
-                        clientId={
-                          connection.sessionId ? connection.clientId : undefined
-                        }
-                        sessionWorkspaceCwd={connection.workspaceCwd}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
                       />

@@ -16,6 +16,7 @@ const {
   channelState,
   statusState,
   useChannelsMock,
+  useConnectionMock,
   useStatusReportMock,
   workspaceState,
 } = vi.hoisted(() => ({
@@ -76,6 +77,7 @@ const {
     },
   },
   useChannelsMock: vi.fn(),
+  useConnectionMock: vi.fn(),
   useStatusReportMock: vi.fn(),
   statusState: {
     current: {
@@ -112,6 +114,7 @@ const {
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: useConnectionMock,
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -229,6 +232,7 @@ beforeEach(() => {
   channelState.current.loading = false;
   channelState.current.error = undefined;
   useChannelsMock.mockReset();
+  useConnectionMock.mockReset().mockReturnValue({});
   useStatusReportMock.mockReset();
   statusState.current = {
     report: undefined,
@@ -920,10 +924,12 @@ describe('ChannelsManagerPage', () => {
         ],
       },
     };
-    await renderPage('en', {
+    useConnectionMock.mockReturnValue({
       clientId: 'tab-a',
-      sessionWorkspaceCwd: '/workspace/main',
+      sessionId: 'session-a',
+      workspaceCwd: '/workspace/main',
     });
+    await renderPage();
 
     expect(useChannelsMock).toHaveBeenLastCalledWith({
       autoLoad: true,
@@ -949,6 +955,22 @@ describe('ChannelsManagerPage', () => {
       autoLoad: true,
       enabled: true,
       workspaceCwd: '/workspace/secondary',
+      clientId: undefined,
+    });
+  });
+
+  it('withholds the QR client id when the session has ended in the selected workspace', async () => {
+    useConnectionMock.mockReturnValue({
+      clientId: 'tab-a',
+      sessionId: undefined,
+      workspaceCwd: '/workspace/demo',
+    });
+    await renderPage();
+
+    expect(useChannelsMock).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+      workspaceCwd: '/workspace/demo',
       clientId: undefined,
     });
   });
