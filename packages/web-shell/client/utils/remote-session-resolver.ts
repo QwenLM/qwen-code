@@ -14,69 +14,8 @@ import { getHostClient } from '../config/host-fanout';
 import { readRemoteConnections } from '../config/remote-connections';
 import { readWorkspaceHosts } from '../config/workspace-hosts';
 
-const PREFERRED_ORIGINS_STORAGE_KEY = 'qwen-remote-session-preferred-origins';
-
 export function remoteSessionTabId(target: RemoteSessionTarget): string {
   return `remote-session:${target.ownerId ?? ''}:${target.workspaceId}:${target.program}:${target.nativeSessionId}:${target.workspaceGeneration}`;
-}
-
-export function remoteSessionPreferenceKey(
-  target: Pick<
-    RemoteSessionTarget,
-    'ownerId' | 'workspaceId' | 'workspaceGeneration'
-  >,
-): string {
-  return `${target.ownerId ?? ''}:${target.workspaceId}:${target.workspaceGeneration}`;
-}
-
-function readPreferredOriginsMap(): Record<string, string> {
-  try {
-    const raw = window.localStorage.getItem(PREFERRED_ORIGINS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === 'string') {
-        result[key] = value;
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
-export function getPreferredRemoteOrigin(
-  target: Pick<
-    RemoteSessionTarget,
-    'ownerId' | 'workspaceId' | 'workspaceGeneration'
-  >,
-): string | undefined {
-  return readPreferredOriginsMap()[remoteSessionPreferenceKey(target)];
-}
-
-export function setPreferredRemoteOrigin(
-  target: Pick<
-    RemoteSessionTarget,
-    'ownerId' | 'workspaceId' | 'workspaceGeneration'
-  >,
-  origin: string,
-): void {
-  try {
-    const map = readPreferredOriginsMap();
-    map[remoteSessionPreferenceKey(target)] = origin;
-    // Keep the preference map bounded.
-    const entries = Object.entries(map).slice(-64);
-    window.localStorage.setItem(
-      PREFERRED_ORIGINS_STORAGE_KEY,
-      JSON.stringify(Object.fromEntries(entries)),
-    );
-  } catch {
-    // Storage unavailable (private mode / quota).
-  }
 }
 
 export interface RemoteSessionCandidateOrigin {
@@ -166,6 +105,12 @@ export async function resolveRemoteSessionTarget(
       reason: `Direct session view is not supported for program "${target.program}".`,
     };
   }
+  if (target.kind !== 'qwen-agent-session') {
+    return {
+      status: 'unavailable',
+      reason: 'Direct session view only supports hidden Qwen agent sessions.',
+    };
+  }
 
   const savedOrigins = collectOperatorSavedOrigins(options.activeOrigin);
   const covered: string[] = [];
@@ -239,8 +184,7 @@ export async function resolveRemoteSessionTarget(
 
   let selected = matched[0]!;
   if (matched.length > 1) {
-    const preferred =
-      options.preferredOrigin ?? getPreferredRemoteOrigin(target);
+    const preferred = options.preferredOrigin;
     const chosen = preferred
       ? matched.find((item) => item.origin === preferred)
       : undefined;
@@ -344,7 +288,7 @@ export interface RemoteTranscriptPage {
   nextCursor?: string;
   backwardCursor?: string;
   live: boolean;
-  accessMode: 'interactive' | 'read-only';
+  accessMode: 'read-only';
 }
 
 export async function fetchRemoteSessionTranscript(

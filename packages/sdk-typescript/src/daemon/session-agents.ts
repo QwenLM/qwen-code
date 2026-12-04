@@ -94,7 +94,7 @@ export type RemoteSessionTargetKind =
   | 'qwen-agent-session'
   | 'adapter-session';
 
-export type RemoteSessionAccessMode = 'interactive' | 'read-only';
+export type RemoteSessionAccessMode = 'read-only';
 
 export interface RemoteSessionCapabilities {
   readTranscript: boolean;

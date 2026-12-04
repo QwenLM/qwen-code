@@ -28,7 +28,6 @@ vi.mock('../../utils/remote-session-resolver', () => ({
   resolveRemoteSessionTarget: mocks.resolve,
   fetchRemoteSessionTranscript: mocks.transcript,
   subscribeRemoteSessionEvents: mocks.subscribe,
-  setPreferredRemoteOrigin: vi.fn(),
 }));
 
 it('renders persisted and live events using their daemon session-update envelopes', async () => {
@@ -72,7 +71,7 @@ it('renders persisted and live events using their daemon session-update envelope
     await act(async () =>
       root.render(
         <I18nProvider language="en">
-          <RemoteSessionPanel tabId="host" title="Host" target={target} />
+          <RemoteSessionPanel target={target} />
         </I18nProvider>,
       ),
     );

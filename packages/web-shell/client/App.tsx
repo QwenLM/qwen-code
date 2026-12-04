@@ -27150,9 +27150,6 @@ export function App({
             tab.kind !== 'remote-session',
         )
       : artifactPanelTabs,
-    liveHostRuns: sessionAgentRuns.runs,
-    onCancelHostRun: cancelSessionAgentRun,
-    onRespondHostPermission: respondToSessionAgentPermission,
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,

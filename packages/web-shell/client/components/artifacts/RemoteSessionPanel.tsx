@@ -5,59 +5,32 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  DaemonWorkspaceProvider,
-  useWorkspace,
-} from '@qwen-code/web-shell/daemon-react-sdk';
+import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonHttpError,
   type RemoteSessionResolutionResponse,
   type RemoteSessionTarget,
-  type SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
 import {
   AlertTriangleIcon,
   ExternalLinkIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
-  SquareIcon,
 } from 'lucide-react';
-import { getAllowedDaemonOrigin, getDaemonToken } from '../../config/daemon';
+import { getAllowedDaemonOrigin } from '../../config/daemon';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
-import { useI18n } from '../../i18n';
 import {
   fetchRemoteSessionTranscript,
   resolveRemoteSessionTarget,
-  setPreferredRemoteOrigin,
   subscribeRemoteSessionEvents,
   type RemoteSessionResolveResult,
   type RemoteTranscriptEvent,
 } from '../../utils/remote-session-resolver';
 import { Markdown } from '../messages/Markdown';
-import { ToolApproval } from '../messages/ToolApproval';
-import { toApprovalRequest } from '../workspace-agents/session-agent-live-runs';
 import { Button } from '../ui/button';
-import { SessionPanel } from './SessionPanel';
-
-export interface RemoteSessionHostRunContext {
-  sourceSessionId: string;
-  runId: string;
-  agentName: string;
-}
 
 export interface RemoteSessionPanelProps {
-  tabId: string;
-  title: string;
   target: RemoteSessionTarget;
-  hostRun?: RemoteSessionHostRunContext;
-  liveHostRuns?: readonly SessionAgentRunFrame[];
-  onCancelHostRun?: (runId: string) => Promise<void>;
-  onRespondHostPermission?: (
-    runId: string,
-    requestId: string,
-    optionId: string,
-  ) => Promise<void>;
-  onError?: (error: unknown, fallback: string) => void;
 }
 
 interface ProjectedMessage {
@@ -167,33 +140,16 @@ function projectTranscriptEvents(
 function ReadOnlyRemoteSessionView({
   origin,
   resolution,
-  hostRun,
-  liveHostRun,
-  onCancelHostRun,
-  onRespondHostPermission,
 }: {
   origin: string;
   resolution: RemoteSessionResolutionResponse;
-  hostRun?: RemoteSessionHostRunContext;
-  liveHostRun?: SessionAgentRunFrame;
-  onCancelHostRun?: (runId: string) => Promise<void>;
-  onRespondHostPermission?: (
-    runId: string,
-    requestId: string,
-    optionId: string,
-  ) => Promise<void>;
 }) {
-  const { t } = useI18n();
   const [events, setEvents] = useState<RemoteTranscriptEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>();
   const [staleReason, setStaleReason] = useState<string | undefined>();
   const [live, setLive] = useState(resolution.live);
   const [reloadTick, setReloadTick] = useState(0);
-  const [stopping, setStopping] = useState(false);
-  const [answeredRequestId, setAnsweredRequestId] = useState<
-    string | undefined
-  >();
 
   useEffect(() => {
     const abort = new AbortController();
@@ -258,16 +214,6 @@ function ReadOnlyRemoteSessionView({
   }, [error, live, loading, origin, resolution.target, staleReason]);
 
   const messages = useMemo(() => projectTranscriptEvents(events), [events]);
-  const isHostRunActive =
-    liveHostRun !== undefined &&
-    (liveHostRun.status === 'queued' ||
-      liveHostRun.status === 'running' ||
-      liveHostRun.status === 'awaiting_approval');
-  const pendingPermission =
-    liveHostRun?.permission &&
-    liveHostRun.permission.requestId !== answeredRequestId
-      ? liveHostRun.permission
-      : undefined;
 
   return (
     <div
@@ -290,22 +236,6 @@ function ReadOnlyRemoteSessionView({
           </span>
         </div>
         <div className="flex items-center gap-1">
-          {hostRun && isHostRunActive && onCancelHostRun && (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={stopping}
-              onClick={() => {
-                setStopping(true);
-                void onCancelHostRun(hostRun.runId).finally(() =>
-                  setStopping(false),
-                );
-              }}
-            >
-              <SquareIcon className="mr-1 h-3 w-3" />
-              {stopping ? 'Stopping…' : 'Stop'}
-            </Button>
-          )}
           <Button
             size="xs"
             variant="ghost"
@@ -371,23 +301,6 @@ function ReadOnlyRemoteSessionView({
           ))
         )}
       </div>
-
-      {hostRun && pendingPermission && onRespondHostPermission && (
-        <div className="border-t border-border p-3">
-          <ToolApproval
-            request={toApprovalRequest(pendingPermission, hostRun.agentName, t)}
-            keyboardActive={false}
-            onConfirm={(requestId, optionId) => {
-              setAnsweredRequestId(requestId);
-              void onRespondHostPermission(
-                hostRun.runId,
-                requestId,
-                optionId,
-              ).catch(() => setAnsweredRequestId(undefined));
-            }}
-          />
-        </div>
-      )}
     </div>
   );
 }
@@ -397,16 +310,7 @@ function ReadOnlyRemoteSessionView({
  * conversation and its daemon provider untouched while resolving and rendering
  * the validated target directly from browser-owned connections.
  */
-export function RemoteSessionPanel({
-  tabId,
-  title,
-  target,
-  hostRun,
-  liveHostRuns,
-  onCancelHostRun,
-  onRespondHostPermission,
-  onError,
-}: RemoteSessionPanelProps) {
+export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
   const sourceWorkspace = useWorkspace();
   const daemonTarget = useDaemonTargetOptional();
   const [preferredOrigin, setPreferredOrigin] = useState<string | undefined>();
@@ -447,14 +351,6 @@ export function RemoteSessionPanel({
     };
   }, [activeOrigin, attempt, coversOrigin, preferredOrigin, target]);
 
-  const liveHostRun = useMemo(
-    () =>
-      hostRun && liveHostRuns
-        ? liveHostRuns.find((run) => run.runId === hostRun.runId)
-        : undefined,
-    [hostRun, liveHostRuns],
-  );
-
   if (state.status === 'loading') {
     return (
       <div
@@ -486,7 +382,6 @@ export function RemoteSessionPanel({
               size="sm"
               className="justify-start"
               onClick={() => {
-                setPreferredRemoteOrigin(target, candidate.origin);
                 setPreferredOrigin(candidate.origin);
               }}
             >
@@ -574,52 +469,10 @@ export function RemoteSessionPanel({
     );
   }
 
-  if (state.resolution.accessMode === 'read-only') {
-    return (
-      <ReadOnlyRemoteSessionView
-        origin={state.origin}
-        resolution={state.resolution}
-        hostRun={hostRun}
-        liveHostRun={liveHostRun}
-        onCancelHostRun={onCancelHostRun}
-        onRespondHostPermission={onRespondHostPermission}
-      />
-    );
-  }
-
-  // Ordinary remote Qwen sub-session: mount an isolated DaemonWorkspaceProvider
-  // bound strictly to the validated target origin and workspace, omitting host
-  // panel callbacks so auxiliary previews never leak to the source daemon.
-  const targetToken = getDaemonToken(state.origin);
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-testid="remote-session-interactive-view"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-        <span className="truncate" title={state.origin}>
-          Remote: {state.origin}
-        </span>
-        <span className="truncate font-mono">
-          {state.resolution.workspaceCwd}
-        </span>
-      </div>
-      <div className="min-h-0 flex-1">
-        <DaemonWorkspaceProvider
-          key={`${state.origin}:${state.resolution.workspaceCwd}:${target.workspaceGeneration}`}
-          baseUrl={state.origin}
-          token={targetToken}
-          workspaceCwd={state.resolution.workspaceCwd}
-        >
-          <SessionPanel
-            tabId={tabId}
-            sessionId={target.nativeSessionId}
-            workspaceCwd={state.resolution.workspaceCwd}
-            title={title}
-            onError={onError}
-          />
-        </DaemonWorkspaceProvider>
-      </div>
-    </div>
+    <ReadOnlyRemoteSessionView
+      origin={state.origin}
+      resolution={state.resolution}
+    />
   );
 }

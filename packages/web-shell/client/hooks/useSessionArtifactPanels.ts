@@ -76,7 +76,9 @@ export function useSessionArtifactPanels({
   const openRemoteSessionPanel = useCallback(
     (run: SessionAgentRunFrame) => {
       const target = run.remoteTarget;
-      if (!target) return;
+      if (target?.kind !== 'qwen-agent-session' || target.program !== 'qwen') {
+        return;
+      }
       if (lockedWorkspaceCwd) {
         showWorkspaceLockedError();
         return;
@@ -86,11 +88,6 @@ export function useSessionArtifactPanels({
         kind: 'remote-session',
         title: run.author.name || target.nativeSessionId.slice(0, 8),
         target,
-        hostRun: {
-          sourceSessionId: run.sessionId,
-          runId: run.runId,
-          agentName: run.author.name,
-        },
       });
     },
     [lockedWorkspaceCwd, openTab, showWorkspaceLockedError],

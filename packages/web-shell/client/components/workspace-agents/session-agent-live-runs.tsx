@@ -356,7 +356,8 @@ function LiveRun({
         <span className={assistantStyles.authorName}>{run.author.name}</span>
         {onOpenRemoteSession &&
           run.remoteTarget &&
-          run.remoteTarget.kind !== 'adapter-session' && (
+          run.remoteTarget.kind === 'qwen-agent-session' &&
+          run.remoteTarget.program === 'qwen' && (
             <Button
               size="xs"
               variant="ghost"

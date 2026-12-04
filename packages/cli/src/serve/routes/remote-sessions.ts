@@ -27,7 +27,6 @@ import { replayTranscriptRecordPage } from '../../acp-integration/session/histor
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
-  isHiddenCatalogSource,
 } from '../../runtime/agent-session-source.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -42,10 +41,7 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import {
-  createWorkspaceRuntimeSessionService,
-  runWithWorkspaceRuntimeStorage,
-} from '../workspace-runtime-storage.js';
+import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { forceCloseSseResponse } from './sse-events.js';
 
 const MAX_ID_LENGTH = 256;
@@ -216,6 +212,14 @@ async function verifySessionOwnership(
       error: `Direct session view is not supported for program "${program}".`,
     };
   }
+  if (kind !== 'qwen-agent-session') {
+    return {
+      ok: false,
+      status: 422,
+      code: 'unsupported_session_kind',
+      error: 'Direct session view only supports hidden Qwen agent sessions.',
+    };
+  }
 
   let live = false;
   let liveSourceType: string | undefined;
@@ -229,103 +233,34 @@ async function verifySessionOwnership(
     }
   }
 
-  if (kind === 'qwen-agent-session') {
-    const liveHiddenOwned =
-      live &&
-      (liveSourceType === AGENT_SESSION_SOURCE_TYPE ||
-        liveSourceType === AGENT_HOST_SESSION_SOURCE_TYPE);
-    const storedOwned =
-      liveHiddenOwned ||
-      (await runWithWorkspaceRuntimeStorage(runtime, () =>
-        hasStoredQwenAgentSessionOwnership(
-          runtime.workspaceCwd,
-          nativeSessionId,
-        ),
-      ));
-    if (!storedOwned) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'session_not_found',
-        error: 'Hidden Qwen agent session ownership record was not found.',
-      };
-    }
+  const liveHiddenOwned =
+    live &&
+    (liveSourceType === AGENT_SESSION_SOURCE_TYPE ||
+      liveSourceType === AGENT_HOST_SESSION_SOURCE_TYPE);
+  const storedOwned =
+    liveHiddenOwned ||
+    (await runWithWorkspaceRuntimeStorage(runtime, () =>
+      hasStoredQwenAgentSessionOwnership(runtime.workspaceCwd, nativeSessionId),
+    ));
+  if (!storedOwned) {
     return {
-      ok: true,
-      accessMode: 'read-only',
-      live,
-      capabilities: {
-        readTranscript: true,
-        subscribeEvents: live,
-        answerQuestion: false,
-        approveTool: false,
-        stopTurn: false,
-        sendPrompt: false,
-      },
+      ok: false,
+      status: 404,
+      code: 'session_not_found',
+      error: 'Hidden Qwen agent session ownership record was not found.',
     };
-  }
-
-  // Ordinary remote Qwen sub-session: must exist in this workspace and must
-  // never be a hidden agent session.
-  if (live) {
-    if (isHiddenCatalogSource(liveSourceType)) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'reserved_session_source',
-        error: 'Hidden agent sessions require the read-only agent projection.',
-      };
-    }
-  } else {
-    const existsOnDisk = await runWithWorkspaceRuntimeStorage(
-      runtime,
-      async () => {
-        const service = createWorkspaceRuntimeSessionService(runtime);
-        const exists = await service.sessionExists(nativeSessionId);
-        if (!exists) return { exists: false as const, isHidden: false };
-        const item = await service
-          .getSessionListItem(nativeSessionId)
-          .catch(() => undefined);
-        const isHidden =
-          isHiddenCatalogSource(item?.sourceType) ||
-          (await hasStoredQwenAgentSessionOwnership(
-            runtime.workspaceCwd,
-            nativeSessionId,
-          ));
-        return {
-          exists: true as const,
-          isHidden,
-        };
-      },
-    );
-    if (!existsOnDisk.exists) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'session_not_found',
-        error: 'Session was not found in this workspace.',
-      };
-    }
-    if (existsOnDisk.isHidden) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'reserved_session_source',
-        error: 'Hidden agent sessions require the read-only agent projection.',
-      };
-    }
   }
 
   return {
     ok: true,
-    accessMode: 'interactive',
+    accessMode: 'read-only',
     live,
     capabilities: {
       readTranscript: true,
       subscribeEvents: live,
-      answerQuestion: live,
-      approveTool: live,
-      stopTurn: live,
+      answerQuestion: false,
+      approveTool: false,
+      stopTurn: false,
       sendPrompt: false,
     },
   };

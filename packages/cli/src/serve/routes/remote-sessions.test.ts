@@ -260,11 +260,11 @@ describe('registerRemoteSessionRoutes', () => {
     expect(untrusted.status).toBe(403);
   });
 
-  it('rejects a hidden agent session when requested as an ordinary qwen-session', async () => {
+  it('rejects ordinary session targets from the Host read-only endpoint', async () => {
     const nativeSessionId = '44444444-4444-4444-8444-444444444444';
     const entry = registry.getEntryByWorkspaceId('ws-secondary')!;
     const gen = entry.current!.workspaceGeneration!;
-    liveSessions.set(nativeSessionId, { source: { type: 'agent' } });
+    liveSessions.set(nativeSessionId, {});
 
     const res = await fetch(
       `${baseUrl}/workspaces/ws-secondary/remote-sessions/resolve`,
@@ -281,9 +281,9 @@ describe('registerRemoteSessionRoutes', () => {
         }),
       },
     );
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(422);
     const body = (await res.json()) as { code: string };
-    expect(body.code).toBe('reserved_session_source');
+    expect(body.code).toBe('unsupported_session_kind');
   });
 
   it('reads transcript for an owned hidden session and rejects unknown workspace without primary fallback', async () => {

@@ -44,7 +44,6 @@ vi.mock('../config/daemon', () => ({
 import {
   fetchRemoteSessionTranscript,
   resolveRemoteSessionTarget,
-  setPreferredRemoteOrigin,
 } from './remote-session-resolver';
 
 const TARGET: RemoteSessionTarget = {
@@ -60,7 +59,6 @@ describe('resolveRemoteSessionTarget', () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    window.localStorage.clear();
     mockGetHostClient.mockReset();
     mockReadRemoteConnections.mockReturnValue([]);
     mockReadWorkspaceHosts.mockReturnValue([]);
@@ -83,6 +81,22 @@ describe('resolveRemoteSessionTarget', () => {
       },
     );
     expect(result.status).toBe('unsupported_adapter');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects ordinary session targets without issuing network requests', async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const result = await resolveRemoteSessionTarget(
+      { ...TARGET, kind: 'qwen-session' },
+      {
+        activeOrigin: 'http://127.0.0.1:8080',
+        coversOrigin: () => true,
+      },
+    );
+    expect(result.status).toBe('unavailable');
+    expect(mockGetHostClient).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -135,8 +149,7 @@ describe('resolveRemoteSessionTarget', () => {
       ]);
     }
 
-    // Saving a preferred origin resolves directly using that origin's own token.
-    setPreferredRemoteOrigin(TARGET, 'https://host-b.example');
+    // Explicit selection uses that origin's own token.
     mockGetDaemonToken.mockImplementation((origin) =>
       origin === 'https://host-b.example' ? 'token-b' : 'token-other',
     );
@@ -163,6 +176,7 @@ describe('resolveRemoteSessionTarget', () => {
     const resolved = await resolveRemoteSessionTarget(TARGET, {
       activeOrigin: 'http://127.0.0.1:8080',
       coversOrigin: () => true,
+      preferredOrigin: 'https://host-b.example',
     });
     expect(resolved.status).toBe('ready');
     expect(fetchSpy).toHaveBeenCalledWith(
