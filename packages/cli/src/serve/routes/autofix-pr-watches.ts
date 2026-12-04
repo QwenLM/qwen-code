@@ -217,6 +217,42 @@ async function readSmallRegularFileAsync(
   }
 }
 
+async function isBareGitDirAsync(dir: string): Promise<boolean> {
+  try {
+    const [headStat, objectsStat, refsStat] = await Promise.all([
+      lstat(join(dir, 'HEAD')),
+      lstat(join(dir, 'objects')),
+      lstat(join(dir, 'refs')),
+    ]);
+    return (
+      headStat.isFile() && objectsStat.isDirectory() && refsStat.isDirectory()
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCommonDirFromGitDirAsync(
+  gitDir: string,
+): Promise<string | undefined> {
+  const commonFile = await readSmallRegularFileAsync(join(gitDir, 'commondir'));
+  if (commonFile.found) {
+    const commonPtr = (commonFile.text.split(/\r?\n/, 1)[0] ?? '').trim();
+    if (!commonPtr) return undefined;
+    try {
+      return await realpath(
+        isAbsolute(commonPtr) ? commonPtr : resolve(gitDir, commonPtr),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  if (commonFile.notFound) {
+    return gitDir;
+  }
+  return undefined;
+}
+
 /**
  * Best-effort async git common-dir resolution without spawning `git`, used to
  * group workspaces that belong to the same git clone before running
@@ -246,6 +282,13 @@ export async function resolveGitCommonDirAsync(
         err && typeof err === 'object' && 'code' in err ? err.code : undefined;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         return { realCwd };
+      }
+      // A bare repository (or a directory inside one) is itself the git dir
+      // and has no `.git` child; stop here so a bare clone nested inside an
+      // outer worktree is never grouped into the outer clone.
+      if (await isBareGitDirAsync(dir)) {
+        const commonDir = await resolveCommonDirFromGitDirAsync(dir);
+        return commonDir ? { realCwd, commonDir } : { realCwd };
       }
       const parent = dirname(dir);
       if (parent === dir) return { realCwd };
@@ -284,25 +327,8 @@ export async function resolveGitCommonDirAsync(
       } catch {
         return { realCwd };
       }
-      const commonFile = await readSmallRegularFileAsync(
-        join(gitDir, 'commondir'),
-      );
-      if (commonFile.found) {
-        const commonPtr = (commonFile.text.split(/\r?\n/, 1)[0] ?? '').trim();
-        if (!commonPtr) return { realCwd };
-        try {
-          const commonDir = await realpath(
-            isAbsolute(commonPtr) ? commonPtr : resolve(gitDir, commonPtr),
-          );
-          return { realCwd, commonDir };
-        } catch {
-          return { realCwd };
-        }
-      }
-      if (commonFile.notFound) {
-        return { realCwd, commonDir: gitDir };
-      }
-      return { realCwd };
+      const commonDir = await resolveCommonDirFromGitDirAsync(gitDir);
+      return commonDir ? { realCwd, commonDir } : { realCwd };
     }
 
     return { realCwd };
@@ -364,8 +390,9 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
     timeout: GIT_TIMEOUT_MS,
     windowsHide: true,
     // As the helpers run git: an exported `GIT_DIR` or `GIT_CONFIG_*` would
-    // point it at another repository.
-    env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+    // point it at another repository, and `LC_ALL: 'C'` keeps the non-repo
+    // diagnostic stable across localized daemons.
+    env: { ...sanitizedGitEnv(), LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
   };
   try {
     // NUL-delimited so a worktree path holding a newline cannot fabricate an
@@ -795,10 +822,36 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
       );
 
       if (controller.signal.aborted || res.writableEnded) return;
+
+      // Re-validate every surviving member's currency after all concurrent
+      // clone groups finish, so a workspace closed while another group was
+      // still scanning cannot be serialized as available, and prune any clone
+      // entry that is no longer referenced.
+      for (const target of activeTargets) {
+        const current = results[target.index];
+        if (current && !('error' in current) && !target.isCurrent()) {
+          results[target.index] = unavailable(target.workspace, target.entry);
+        }
+      }
+
+      const referencedClones: Record<string, AutofixPrWatchesView> =
+        Object.create(null) as Record<string, AutofixPrWatchesView>;
+      for (const member of results) {
+        if (
+          member &&
+          !('error' in member) &&
+          member.available &&
+          Object.hasOwn(clones, member.cloneKey) &&
+          !Object.hasOwn(referencedClones, member.cloneKey)
+        ) {
+          referencedClones[member.cloneKey] = clones[member.cloneKey]!;
+        }
+      }
+
       applyReadHeaders(res);
       res.status(200).json({
         v: 1,
-        clones,
+        clones: referencedClones,
         workspaces: results,
       } satisfies AutofixPrWatchesBatchResponse);
     } finally {

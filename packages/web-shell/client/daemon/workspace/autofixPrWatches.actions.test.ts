@@ -274,4 +274,77 @@ describe('autofix-pr watch workspace actions', () => {
     });
     expect(result2.has('ws-unexpected')).toBe(false);
   });
+
+  it('isolates a failing chunk in a multi-chunk batch so earlier and later chunks still succeed', async () => {
+    const ids = Array.from({ length: 201 }, (_, i) => `ws-${i}`);
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          v: 1,
+          clones: {
+            '/repo/chunk1': {
+              v: 1,
+              available: true,
+              root: '/repo/chunk1',
+              watches: [],
+            },
+          },
+          workspaces: ids.slice(0, 100).map((id) => ({
+            workspace: id,
+            workspaceId: id,
+            cwd: `/w/${id}`,
+            available: true,
+            cloneKey: '/repo/chunk1',
+          })),
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: 'Daemon overloaded' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          v: 1,
+          clones: {
+            '/repo/chunk3': {
+              v: 1,
+              available: true,
+              root: '/repo/chunk3',
+              watches: [],
+            },
+          },
+          workspaces: ids.slice(200, 201).map((id) => ({
+            workspace: id,
+            workspaceId: id,
+            cwd: `/w/${id}`,
+            available: true,
+            cloneKey: '/repo/chunk3',
+          })),
+        }),
+      });
+
+    const result = await makeActions().listAutofixPrWatchesBatch!(ids);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.get('ws-0')).toMatchObject({
+      ok: true,
+      list: { available: true, root: '/repo/chunk1' },
+    });
+    expect(result.get('ws-100')).toEqual({
+      ok: false,
+      error: 'POST /autofix-pr/watches: Daemon overloaded',
+    });
+    expect(result.get('ws-199')).toEqual({
+      ok: false,
+      error: 'POST /autofix-pr/watches: Daemon overloaded',
+    });
+    expect(result.get('ws-200')).toMatchObject({
+      ok: true,
+      list: { available: true, root: '/repo/chunk3' },
+    });
+  });
 });

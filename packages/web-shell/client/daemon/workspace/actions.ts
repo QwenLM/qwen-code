@@ -1071,29 +1071,48 @@ export function createDaemonWorkspaceActions({
       const out = new Map<string, DaemonAutofixPrWatchBatchEntry>();
       if (uniqueIds.length === 0) return out;
       const url = createDaemonRequestUrl(baseUrl, '/autofix-pr/watches');
+      const chunks: string[][] = [];
       for (
         let offset = 0;
         offset < uniqueIds.length;
         offset += AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE
       ) {
-        const chunk = uniqueIds.slice(
-          offset,
-          offset + AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE,
+        chunks.push(
+          uniqueIds.slice(offset, offset + AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE),
         );
-        const res = await withActionTimeout(
-          requestRest(url, {
-            method: 'POST',
-            headers: createDaemonJsonHeaders(token),
-            body: JSON.stringify({ workspaces: chunk }),
-          }),
-          'List autofix-pr watches timed out',
-        );
-        if (!res.ok) {
-          throw new Error(
-            await readDaemonError(res, 'POST /autofix-pr/watches'),
+      }
+
+      let anyChunkSucceeded = false;
+      let firstChunkError: Error | null = null;
+      for (const chunk of chunks) {
+        let rawPayload: unknown;
+        try {
+          const res = await withActionTimeout(
+            requestRest(url, {
+              method: 'POST',
+              headers: createDaemonJsonHeaders(token),
+              body: JSON.stringify({ workspaces: chunk }),
+            }),
+            'List autofix-pr watches timed out',
           );
+          if (!res.ok) {
+            throw new Error(
+              await readDaemonError(res, 'POST /autofix-pr/watches'),
+            );
+          }
+          rawPayload = await res.json();
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          firstChunkError ??= error;
+          if (chunks.length === 1) {
+            throw error;
+          }
+          for (const requestedId of chunk) {
+            out.set(requestedId, { ok: false, error: error.message });
+          }
+          continue;
         }
-        const rawPayload = await res.json();
+        anyChunkSucceeded = true;
         const payload = (
           rawPayload && typeof rawPayload === 'object' ? rawPayload : {}
         ) as {
@@ -1169,6 +1188,9 @@ export function createDaemonWorkspaceActions({
             });
           }
         }
+      }
+      if (!anyChunkSucceeded && firstChunkError) {
+        throw firstChunkError;
       }
       return out;
     },

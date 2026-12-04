@@ -148,6 +148,20 @@ describe('useAutofixPrWatches', () => {
     expect(actions.listAutofixPrWatches).toHaveBeenCalledWith(undefined);
     expect(actions.listAutofixPrWatchesBatch).not.toHaveBeenCalled();
 
+    // Multi-workspace with batchAvailable: false uses per-workspace GETs with
+    // exact workspace selectors (never hitting the batch endpoint).
+    actions.listAutofixPrWatches.mockClear();
+    await rerender({
+      enabled: true,
+      workspaceIds: [undefined, 'ws-2'],
+      batchAvailable: false,
+      primaryWorkspaceId: 'ws-primary',
+    });
+    expect(actions.listAutofixPrWatchesBatch).not.toHaveBeenCalled();
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
+    expect(actions.listAutofixPrWatches).toHaveBeenNthCalledWith(1, undefined);
+    expect(actions.listAutofixPrWatches).toHaveBeenNthCalledWith(2, 'ws-2');
+
     // Missing primaryWorkspaceId with undefined slot falls back to GET.
     actions.listAutofixPrWatches.mockClear();
     await rerender({
@@ -158,6 +172,8 @@ describe('useAutofixPrWatches', () => {
     });
     expect(actions.listAutofixPrWatchesBatch).not.toHaveBeenCalled();
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
+    expect(actions.listAutofixPrWatches).toHaveBeenNthCalledWith(1, undefined);
+    expect(actions.listAutofixPrWatches).toHaveBeenNthCalledWith(2, 'ws-2');
   });
 
   it('pauses background polling while document.hidden and catches up on visibility resume', async () => {
@@ -287,15 +303,104 @@ describe('useAutofixPrWatches', () => {
       vi.advanceTimersByTime(15_000);
     });
     expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(4);
+
+    // Relaxing activeView true -> false pushes the pending timer out from 15s to 60s.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    await rerender({
+      enabled: true,
+      workspaceIds: [undefined],
+      activeView: false,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(54_999);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(5);
   });
 
-  it('recovers after a transient batch failure and does not stall on backward clock jumps', async () => {
-    const recoveredList: DaemonAutofixPrWatchList = {
+  it('defaults omitted activeView to 15s, respects enabled transitions, and defers skipIfHidden reloads', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [],
+    });
+
+    // Boot disabled -> zero calls for 120s -> flip enabled -> loads immediately
+    // and polls on the default 15s cadence when activeView is omitted.
+    await mount({
+      enabled: false,
+      workspaceIds: [undefined],
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(actions.listAutofixPrWatches).not.toHaveBeenCalled();
+
+    await rerender({
+      enabled: true,
+      workspaceIds: [undefined],
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(1);
+    expect(latest?.loaded).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(14_999);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
+
+    // Calling reload({ skipIfHidden: true }) while hidden does not fetch;
+    // unhiding triggers the deferred reload immediately even inside the 15s window.
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      setDocumentHidden(true);
+    });
+    await act(async () => {
+      await latest?.reload({ skipIfHidden: true });
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      setDocumentHidden(false);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(3);
+
+    // Flipping enabled -> false clears the armed timer so no further polls run.
+    await rerender({
+      enabled: false,
+      workspaceIds: [undefined],
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(actions.listAutofixPrWatches).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves previously loaded lists across a transient batch failure, recovers, and does not stall on backward clock jumps', async () => {
+    const initialList: DaemonAutofixPrWatchList = {
       available: true,
       root: '/repo/main',
       watches: [],
     };
+    const recoveredList: DaemonAutofixPrWatchList = {
+      available: true,
+      root: '/repo/main',
+      now: '2026-12-05T00:00:00.000Z',
+      watches: [],
+    };
     actions.listAutofixPrWatchesBatch
+      .mockResolvedValueOnce(
+        new Map<string, DaemonAutofixPrWatchBatchEntry>([
+          ['ws-primary', { ok: true, list: initialList }],
+          ['ws-linked', { ok: true, list: initialList }],
+        ]),
+      )
       .mockRejectedValueOnce(new Error('transient 503'))
       .mockResolvedValueOnce(
         new Map<string, DaemonAutofixPrWatchBatchEntry>([
@@ -311,14 +416,26 @@ describe('useAutofixPrWatches', () => {
       batchAvailable: true,
       primaryWorkspaceId: 'ws-primary',
     });
-    expect(latest?.error).toBe('transient 503');
     expect(latest?.loaded).toBe(true);
+    expect(latest?.error).toBeNull();
+    expect(latest?.lists.size).toBe(2);
 
-    // Next 15s tick recovers cleanly.
+    // Second tick fails at request level: error is surfaced, but the previously
+    // loaded lists stay intact rather than wiping the map to empty.
     await act(async () => {
       vi.advanceTimersByTime(15_000);
     });
     expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(2);
+    expect(latest?.error).toBe('transient 503');
+    expect(latest?.lists.size).toBe(2);
+    expect(latest?.lists.get('')).toBe(initialList);
+    expect(latest?.lists.get('ws-linked')).toBe(initialList);
+
+    // Next 15s tick recovers cleanly and replaces the lists.
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(3);
     expect(latest?.error).toBeNull();
     expect(latest?.lists.get('')).toBe(recoveredList);
 
@@ -333,6 +450,6 @@ describe('useAutofixPrWatches', () => {
     await act(async () => {
       vi.advanceTimersByTime(15_000);
     });
-    expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(3);
+    expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(4);
   });
 });

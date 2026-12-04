@@ -2222,6 +2222,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
@@ -2392,6 +2393,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: () => void props.onNewWorktreeSession?.('/other'),
           },
           'new worktree session in other',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'open-scheduled-tasks',
+            type: 'button',
+            onClick: () => props.onOpenScheduledTasks?.(),
+          },
+          'open scheduled tasks',
         ),
         React.createElement(
           'button',

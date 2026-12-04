@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -30,6 +30,7 @@ import {
   WorkspaceGenerationClosedError,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { MAX_SELECTOR_CHARS } from '../workspace-route-runtime.js';
 import {
   autofixPrPaths,
   MAX_PUSHES,
@@ -607,33 +608,49 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
-  it('resolves the same git common dir for main checkout, subdirectory, and linked worktree', async () => {
-    const linked = join(dirname(root), 'linked-common-dir');
+  it('resolves the same git common dir for main checkout, subdirectory, linked worktree, and relative submodule pointer', async () => {
+    const linked = join(dirname(root), `${basename(root)}-common-dir`);
     const sub = join(root, 'nested', 'dir');
     const plain = mkdtempSync(join(tmpdir(), 'autofix-nogit-'));
+    // Relative gitdir pointer (git submodule shape) with workspace nested one
+    // level under the submodule root so resolve(dir, rawGitDir) != resolve(cwd, rawGitDir).
+    const submodRoot = join(dirname(root), `${basename(root)}-submod`);
+    const submodNested = join(submodRoot, 'pkg');
     mkdirSync(sub, { recursive: true });
+    mkdirSync(submodNested, { recursive: true });
+    writeFileSync(
+      join(submodRoot, '.git'),
+      `gitdir: ../${basename(root)}/.git\n`,
+    );
     git(root, 'worktree', 'add', '--detach', linked);
     try {
-      const [mainRes, subRes, linkedRes, plainRes] = await Promise.all([
-        resolveGitCommonDirAsync(root),
-        resolveGitCommonDirAsync(sub),
-        resolveGitCommonDirAsync(linked),
-        resolveGitCommonDirAsync(plain),
-      ]);
+      const [mainRes, subRes, linkedRes, submodRes, plainRes] =
+        await Promise.all([
+          resolveGitCommonDirAsync(root),
+          resolveGitCommonDirAsync(sub),
+          resolveGitCommonDirAsync(linked),
+          resolveGitCommonDirAsync(submodNested),
+          resolveGitCommonDirAsync(plain),
+        ]);
       expect(mainRes?.commonDir).toBeDefined();
       expect(subRes?.commonDir).toBe(mainRes?.commonDir);
       expect(linkedRes?.commonDir).toBe(mainRes?.commonDir);
+      expect(submodRes?.commonDir).toBe(mainRes?.commonDir);
       expect(plainRes?.commonDir).toBeUndefined();
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
+      rmSync(submodRoot, { recursive: true, force: true });
       rmSync(plain, { recursive: true, force: true });
     }
   });
 
   it('POST /autofix-pr/watches merges workspaces sharing a git clone into one git call and one scan', async () => {
-    const linked = join(dirname(root), 'linked-batch-shared');
-    const untrustedLinked = join(dirname(root), 'linked-batch-untrusted');
+    const linked = join(dirname(root), `${basename(root)}-batch-shared`);
+    const untrustedLinked = join(
+      dirname(root),
+      `${basename(root)}-batch-untrusted`,
+    );
     const sub = join(root, 'src');
     const secondRepo = mkdtempSync(join(tmpdir(), 'autofix-second-repo-'));
     const plainDir = mkdtempSync(join(tmpdir(), 'autofix-batch-nogit-'));
@@ -772,7 +789,7 @@ describe('autofix-pr watch routes', () => {
   });
 
   it('POST /autofix-pr/watches verifies worktree membership before sharing a clone scan across workspaces', async () => {
-    const linked = join(dirname(root), 'linked-real');
+    const linked = join(dirname(root), `${basename(root)}-real`);
     const spoofed = mkdtempSync(join(tmpdir(), 'autofix-spoofed-'));
     git(root, 'worktree', 'add', '--detach', linked);
     // Point spoofed/.git at root's genuine worktree admin dir so commonDir
@@ -814,7 +831,7 @@ describe('autofix-pr watch routes', () => {
   });
 
   it('POST /autofix-pr/watches fails closed per member when a runtime closes mid-flight and validates body shape', async () => {
-    const linked = join(dirname(root), 'linked-midflight');
+    const linked = join(dirname(root), `${basename(root)}-midflight`);
     git(root, 'worktree', 'add', '--detach', linked);
     const openGuard = createWorkspaceGenerationGuard();
     const closingGuard = createWorkspaceGenerationGuard();
@@ -864,6 +881,24 @@ describe('autofix-pr watch routes', () => {
           workspaces: Array.from({ length: 101 }, (_, i) => `ws-${i}`),
         });
       expect(badOverLimit.status).toBe(400);
+
+      // Unknown top-level field (.strict()) and over-long selector
+      // (MAX_SELECTOR_CHARS) are rejected with 400.
+      const badExtraField = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary'], extra: true });
+      expect(badExtraField.status).toBe(400);
+      expect(badExtraField.body.code).toBe(
+        'invalid_autofix_pr_watches_batch_request',
+      );
+
+      const badLongSelector = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['a'.repeat(MAX_SELECTOR_CHARS + 1)] });
+      expect(badLongSelector.status).toBe(400);
+      expect(badLongSelector.body.code).toBe(
+        'invalid_autofix_pr_watches_batch_request',
+      );
 
       // Closing sibling gets 503 while open sibling still succeeds.
       const res = await request(app)
@@ -918,16 +953,29 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
-  it('rejects symlinked or oversized .git pointers in resolveGitCommonDirAsync and falls back safely for bare repos', async () => {
-    const linked = join(dirname(root), 'linked-hardening');
+  it('rejects symlinked or oversized .git pointers in resolveGitCommonDirAsync and isolates bare repos nested inside an outer worktree', async () => {
+    const linked = join(dirname(root), `${basename(root)}-hardening`);
     const symDotGitDir = mkdtempSync(join(tmpdir(), 'autofix-sym-dotgit-'));
     const symCommonDir = mkdtempSync(join(tmpdir(), 'autofix-sym-commondir-'));
     const fakeAdmin = join(symCommonDir, 'admin');
     const oversizedDir = mkdtempSync(join(tmpdir(), 'autofix-oversized-'));
-    const bareRepo = mkdtempSync(join(tmpdir(), 'autofix-bare-'));
+    const outerSubdir = join(root, 'src-outer');
+    const nestedBareRepo = join(root, 'mirror.git');
     mkdirSync(fakeAdmin, { recursive: true });
+    mkdirSync(outerSubdir, { recursive: true });
+    mkdirSync(nestedBareRepo, { recursive: true });
     git(root, 'worktree', 'add', '--detach', linked);
-    git(bareRepo, 'init', '--bare');
+    git(nestedBareRepo, 'init', '--bare');
+    const barePaths = autofixPrPaths(nestedBareRepo, 11);
+    mkdirSync(dirname(barePaths.statePath), { recursive: true });
+    writeState(
+      barePaths.statePath,
+      watchState({
+        prNumber: 11,
+        branch: barePaths.branch,
+        worktreePath: barePaths.worktreePath,
+      }),
+    );
 
     try {
       // Symlinked .git file → refused (commonDir undefined).
@@ -950,46 +998,71 @@ describe('autofix-pr watch routes', () => {
       const oversizedRes = await resolveGitCommonDirAsync(oversizedDir);
       expect(oversizedRes?.commonDir).toBeUndefined();
 
-      // Bare repo has no `.git` entry → commonDir undefined, falls back cleanly
-      // in POST /autofix-pr/watches without throwing.
-      const bareRes = await resolveGitCommonDirAsync(bareRepo);
-      expect(bareRes?.commonDir).toBeUndefined();
+      // Nested bare repo resolves to ITSELF, never walking up into outer `root/.git`.
+      const bareRes = await resolveGitCommonDirAsync(nestedBareRepo);
+      const realBare = realpathSync(nestedBareRepo);
+      const realRoot = realpathSync(root);
+      expect(bareRes?.commonDir).toBe(realBare);
 
       const app = express();
       app.use(express.json());
       registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
         workspaceRegistry: createWorkspaceRegistry([
-          runtime('primary', root, true),
-          runtime('bare', bareRepo, true),
+          runtime('primary', outerSubdir, true),
+          runtime('bare', nestedBareRepo, true),
           runtime('oversized', oversizedDir, true),
         ]),
       });
-      const res = await request(app)
-        .post('/autofix-pr/watches')
-        .send({ workspaces: ['primary', 'bare', 'oversized'] });
-      expect(res.status).toBe(200);
-      expect(res.body.workspaces[0]).toMatchObject({
-        workspace: 'primary',
-        available: true,
-        cloneKey: realpathSync(root),
-      });
-      expect(res.body.workspaces[1].workspace).toBe('bare');
-      expect(res.body.workspaces[1].error).toBeUndefined();
-      expect(res.body.workspaces[2]).toMatchObject({
-        workspace: 'oversized',
-        available: false,
-      });
+
+      // Both orders (`primary` first and `bare` first) must keep the nested
+      // bare clone separate from the outer repo and return each clone's watches.
+      for (const order of [
+        ['primary', 'bare', 'oversized'],
+        ['bare', 'primary', 'oversized'],
+      ]) {
+        const res = await request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: order });
+        expect(res.status).toBe(200);
+        expect(Object.keys(res.body.clones).sort()).toEqual(
+          [realBare, realRoot].sort(),
+        );
+        expect(
+          res.body.clones[realRoot]?.watches.map((w: { pr: number }) => w.pr),
+        ).toEqual([7]);
+        expect(
+          res.body.clones[realBare]?.watches.map((w: { pr: number }) => w.pr),
+        ).toEqual([11]);
+        const byWs = new Map<string, Record<string, unknown>>(
+          res.body.workspaces.map((w: Record<string, unknown>) => [
+            String(w['workspace']),
+            w,
+          ]),
+        );
+        expect(byWs.get('primary')).toMatchObject({
+          available: true,
+          cloneKey: realRoot,
+        });
+        expect(byWs.get('bare')).toMatchObject({
+          available: true,
+          cloneKey: realBare,
+        });
+        expect(byWs.get('oversized')).toMatchObject({
+          available: false,
+        });
+      }
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
       rmSync(symDotGitDir, { recursive: true, force: true });
       rmSync(symCommonDir, { recursive: true, force: true });
       rmSync(oversizedDir, { recursive: true, force: true });
-      rmSync(bareRepo, { recursive: true, force: true });
+      rmSync(nestedBareRepo, { recursive: true, force: true });
+      rmSync(outerSubdir, { recursive: true, force: true });
     }
   });
 
-  it('POST /autofix-pr/watches skips git and scan work when members close before or after cloneWorktreesOf, and distinguishes 503 vs 500 on scan error', async () => {
+  it('POST /autofix-pr/watches skips git and scan work when members close before or after cloneWorktreesOf, re-validates currency before serialization, and distinguishes 503 vs 500 on scan error', async () => {
     // 1. Pre-cloneWorktreesOf closure: 5 independent repos fill the 4 workers;
     // the 1st repo's parse closes the 5th repo's guard before its worker starts,
     // so git is only invoked 4 times (not 5).
@@ -1001,7 +1074,7 @@ describe('autofix-pr watch routes', () => {
       git(dir, 'commit', '--allow-empty', '-m', 'init');
       return dir;
     });
-    const linked = join(dirname(root), 'linked-catch-path');
+    const linked = join(dirname(root), `${basename(root)}-catch-path`);
     git(root, 'worktree', 'add', '--detach', linked);
 
     try {
@@ -1114,6 +1187,72 @@ describe('autofix-pr watch routes', () => {
       } finally {
         vouchSpy3.mockRestore();
       }
+
+      // 4. Pre-serialization currency pass (R1-5 / P1-1): Group A finishes and
+      // records available:true while Group B is still scanning; Group A then
+      // closes before Group B resolves -> Group A is rewritten to 503 and its
+      // unreferenced clone is pruned from `clones` while Group B succeeds.
+      const groupAGuard = createWorkspaceGenerationGuard();
+      const groupBGuard = createWorkspaceGenerationGuard();
+      const origVouch = autofixPrState.vouchedScanRootsAsync;
+      let releaseGroupB!: () => void;
+      const groupBHeld = new Promise<void>((resolve) => {
+        releaseGroupB = resolve;
+      });
+      let notifyGroupAFinished!: () => void;
+      const groupAFinished = new Promise<void>((resolve) => {
+        notifyGroupAFinished = resolve;
+      });
+      const realRoot = realpathSync(root);
+      const realRepoB = realpathSync(extraRepos[0]!);
+      const vouchSpy4 = vi
+        .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+        .mockImplementation(async (roots) => {
+          const isGroupA = roots.some((r) => realpathSync(r) === realRoot);
+          if (isGroupA) {
+            const out = await origVouch(roots);
+            // Release after returning so Group A's `recordAvailable` completes first.
+            queueMicrotask(() => notifyGroupAFinished());
+            return out;
+          }
+          await groupAFinished;
+          // Yield a macrotask so Group A's recordAvailable definitely ran.
+          await new Promise((r) => setTimeout(r, 15));
+          groupAGuard.close();
+          releaseGroupB();
+          await groupBHeld;
+          return origVouch(roots);
+        });
+      try {
+        const app = express();
+        app.use(express.json());
+        registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+          workspaceRegistry: createWorkspaceRegistry([
+            { ...runtime('primary', root, true), generationGuard: groupAGuard },
+            {
+              ...runtime('groupB', extraRepos[0]!, true),
+              generationGuard: groupBGuard,
+            },
+          ]),
+        });
+        const res = await request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary', 'groupB'] });
+        expect(res.status).toBe(200);
+        expect(res.body.workspaces[0]).toMatchObject({
+          workspace: 'primary',
+          error: { code: 'workspace_runtime_unavailable', status: 503 },
+        });
+        expect(res.body.workspaces[1]).toMatchObject({
+          workspace: 'groupB',
+          available: true,
+          cloneKey: realRepoB,
+        });
+        expect(Object.keys(res.body.clones)).toEqual([realRepoB]);
+        expect(res.body.clones[realRoot]).toBeUndefined();
+      } finally {
+        vouchSpy4.mockRestore();
+      }
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
@@ -1123,7 +1262,7 @@ describe('autofix-pr watch routes', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'skips the fallback git worktree retry when git reports not a git repository',
+    'skips the fallback git worktree retry when git reports not a git repository, pinning LC_ALL=C',
     async () => {
       const shimDir = mkdtempSync(join(tmpdir(), 'autofix-git-shim-'));
       const plainDir = mkdtempSync(join(tmpdir(), 'autofix-plain-count-'));
@@ -1132,13 +1271,17 @@ describe('autofix-pr watch routes', () => {
         encoding: 'utf8',
       }).trim();
       const shimGit = join(shimDir, 'git');
+      // Emit a localized non-English error whenever LC_ALL is not pinned to C
+      // so removing `LC_ALL: 'C'` from cloneWorktreesOf causes a 2nd spawn.
       writeFileSync(
         shimGit,
-        `#!/bin/sh\necho "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+        `#!/bin/sh\necho "$*" >> "${logFile}"\nif [ "\${LC_ALL:-}" != "C" ]; then\n  echo "Schwerwiegend: Kein Git-Repository" >&2\n  exit 128\nfi\nexec "${realGit}" "$@"\n`,
       );
       chmodSync(shimGit, 0o755);
       const origPath = process.env['PATH'] ?? '';
+      const origLang = process.env['LANG'];
       process.env['PATH'] = `${shimDir}:${origPath}`;
+      process.env['LANG'] = 'de_DE.UTF-8';
       try {
         const view = await listAutofixPrWatches(plainDir);
         expect(view).toEqual({ v: 1, available: false, watches: [] });
@@ -1150,6 +1293,8 @@ describe('autofix-pr watch routes', () => {
         expect(calls[0]).toContain('-z');
       } finally {
         process.env['PATH'] = origPath;
+        if (origLang === undefined) delete process.env['LANG'];
+        else process.env['LANG'] = origLang;
         rmSync(shimDir, { recursive: true, force: true });
         rmSync(plainDir, { recursive: true, force: true });
       }

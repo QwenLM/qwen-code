@@ -124,7 +124,7 @@ export function AutofixPrWatchesDialog({
   const sharedReload = sharedWatches?.reload;
   useEffect(() => {
     if (sharedReload) {
-      void sharedReload();
+      void sharedReload({ skipIfHidden: true });
     }
   }, [sharedReload]);
   const { lists, error, loaded } = sharedWatches ?? localWatches;

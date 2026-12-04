@@ -1623,9 +1623,10 @@ watches refresh every 15 seconds; while chatting in other views, background
 badge polling slows to 60 seconds, and polling pauses whenever the browser
 tab is hidden (`document.hidden`), catching up when the tab becomes visible
 again. When polling multiple workspaces against a daemon advertising
-`autofix_pr_watches_batch`, the Web Shell sends a single
-`POST /autofix-pr/watches` batch request and falls back to per-workspace
-`GET` calls on older daemons. The cards read them only while a watch's task
+`autofix_pr_watches_batch`, the Web Shell sends one
+`POST /autofix-pr/watches` request per up-to-100 workspaces (one request for
+the common multi-workspace daemon) and falls back to per-workspace `GET`
+calls on older daemons. The cards read them only while a watch's task
 is listed, and only from a daemon advertising the tag. Unreadable state-file
 notices on the page are deduplicated per clone alongside the watch rows.
 
