@@ -340,9 +340,8 @@ import {
   useSessionAgentRuns,
 } from './components/workspace-agents/use-session-agent-runs';
 import {
-  PendingAgentMentions,
-  SessionAgentLiveRuns,
   StopAllAgentsButton,
+  useSessionAgentSurfaces,
   type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
@@ -26469,31 +26468,22 @@ export function App({
       submitAgentChat,
     ],
   );
-  const sessionAgentTail = useMemo(
-    () =>
-      sessionAgentRuns.runs.length > 0 ||
-      agentChatEntry.pendingMentions.length > 0 ? (
-        <>
-          <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
-          <SessionAgentLiveRuns
-            runs={sessionAgentRuns.runs}
-            focusRequest={currentRunFocus}
-            onFocusedCardRemoved={setRemovedRunFocus}
-            onCancel={cancelSessionAgentRun}
-            onRespond={respondToSessionAgentPermission}
-            onRetry={retrySessionAgentRun}
-          />
-        </>
-      ) : undefined,
-    [
-      agentChatEntry.pendingMentions,
-      cancelSessionAgentRun,
-      currentRunFocus,
-      respondToSessionAgentPermission,
-      retrySessionAgentRun,
-      sessionAgentRuns.runs,
-    ],
-  );
+  const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
+    sessionId: connection.sessionId,
+    runs: sessionAgentRuns.runs,
+    focusRequest: currentRunFocus,
+    onFocusedCardRemoved: setRemovedRunFocus,
+    onCancel: cancelSessionAgentRun,
+    onRespond: respondToSessionAgentPermission,
+    onRetry: retrySessionAgentRun,
+    mentions: agentChatEntry.pendingMentions,
+    daemonTarget,
+    locked: Boolean(lockedWorkspaceCwd || lockedWorkspaceCapability),
+    focusedHostOrigin,
+    ordinaryWorkspaces,
+    fanoutOrigins,
+    workspacesByOrigin,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -31340,6 +31330,7 @@ export function App({
             )}
               </div>
             </div>
+            {remoteAgentPanel}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}

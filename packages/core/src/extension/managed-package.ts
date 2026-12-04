@@ -71,6 +71,7 @@ export interface ManagedPackageSkill {
   assetDirectory: string;
   model_invocable: boolean;
   user_invocable: boolean;
+  allowedTools?: string[];
 }
 export interface ManagedPackageCommand {
   name: string;
@@ -423,6 +424,9 @@ export async function compileManagedExtensionPackage(
       assetDirectory: path.posix.dirname(file),
       model_invocable: skill.disableModelInvocation !== true,
       user_invocable: skill.userInvocable !== false,
+      ...(skill.allowedTools?.length
+        ? { allowedTools: [...skill.allowedTools] }
+        : {}),
     });
   }
   const commandRoots = resourceRoots(config, 'commands', 'commands');
@@ -531,10 +535,16 @@ export async function compileManagedExtensionPackage(
   }
   if (mcp !== undefined)
     contributions.mcpServers = Object.fromEntries(
-      Object.entries(object(mcp, 'mcpServers')).map(([name, recipe]) => [
-        name,
-        parseManagedMcpRecipe(recipe, { allowPlaceholders: true }),
-      ]),
+      Object.entries(object(mcp, 'mcpServers')).map(([name, recipe]) => {
+        if (!/^[A-Za-z0-9._-]{1,128}$/u.test(name))
+          throw new ManagedPackageCompatibilityError([
+            `mcpServers.${name}: invalid server name`,
+          ]);
+        return [
+          name,
+          parseManagedMcpRecipe(recipe, { allowPlaceholders: true }),
+        ];
+      }),
     );
   let hooks = config['hooks'];
   if (typeof hooks === 'string')

@@ -53087,6 +53087,8 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
     );
     const port = (handle.server.address() as { port: number }).port;
     const http = await import('node:http');
+    const writes = vi.spyOn(http.ServerResponse.prototype, 'write');
+    const watchdog = AbortSignal.timeout(12_000);
     const outcome = await new Promise<{
       sawEvicted: boolean;
       done: boolean;
@@ -53098,6 +53100,7 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
           port,
           path: '/session/sess-A/events',
           agent: false,
+          signal: watchdog,
         },
         (res) => {
           if (res.statusCode !== 200) {
@@ -53109,44 +53112,51 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
             res.resume();
             return;
           }
-          let buf = '';
+          let tail = '';
           let sawEvicted = false;
-          let resumed = false;
           res.pause();
-          setTimeout(() => {
-            resumed = true;
-            res.resume();
-          }, 600).unref();
-          res.on('data', (c) => {
-            if (!resumed) return;
-            buf += c.toString();
-            if (
-              buf.includes('event: client_evicted') &&
-              buf.includes('writer_idle_timeout')
-            ) {
-              sawEvicted = true;
-            }
+          // Resume after the real reaper queues the terminal frame. A fixed
+          // delay can resume the peer before the reaper runs on a loaded host.
+          void vi
+            .waitFor(
+              () => {
+                expect(
+                  writes.mock.calls.some(
+                    ([chunk]) =>
+                      typeof chunk === 'string' &&
+                      chunk.startsWith('event: client_evicted\n'),
+                  ),
+                ).toBe(true);
+              },
+              { timeout: 10_000 },
+            )
+            .then(
+              () => res.resume(),
+              () => req.destroy(new Error('terminal eviction was not queued')),
+            );
+          res.on('data', (chunk: Buffer) => {
+            const text = tail + chunk.toString();
+            sawEvicted ||=
+              text.includes('event: client_evicted') &&
+              text.includes('writer_idle_timeout');
+            tail = text.slice(-1024);
           });
           res.on('end', () => resolve({ sawEvicted, done: true }));
           res.on('error', (e) =>
-            resolve({ sawEvicted, done: false, error: e.code }),
+            resolve({ sawEvicted, done: false, error: e.code ?? e.message }),
           );
         },
       );
       req.on('error', (e) =>
-        resolve({ sawEvicted: false, done: false, error: e.code }),
+        resolve({ sawEvicted: false, done: false, error: e.code ?? e.message }),
       );
       req.end();
-      setTimeout(
-        () => resolve({ sawEvicted: false, done: false, error: 'timeout' }),
-        5000,
-      ).unref();
     });
     expect(outcome.error).toBeUndefined();
     expect(outcome.done).toBe(true);
     expect(outcome.sawEvicted).toBe(true);
     await expectSseSlotReleased(beforeActive);
-  });
+  }, 15_000);
 
   it('frees the slot via the 5s RST fallback when a buffered-frame eviction peer never resumes', async () => {
     // Graceful branch (review R2-1), driven by REAL kernel backpressure: an

@@ -38,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Work pull: hands released or never-placed Sessions to the Harness poller that claims them, and delivers its
@@ -61,7 +62,7 @@ public class HarnessWorkPoll {
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
-            "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced");
+            "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
     private static final Logger LOG = LoggerFactory.getLogger(HarnessWorkPoll.class);
 
     private final HarnessPlacementStore placements;
@@ -75,6 +76,10 @@ public class HarnessWorkPoll {
     // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
+    private final ReentrantLock claiming = new ReentrantLock();
+    // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
+    private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private DemandMark demand;
     private volatile PackagePreparationLinks links;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
@@ -371,14 +376,29 @@ public class HarnessWorkPoll {
         if (!acceptsNew || remaining <= 0) {
             return new Offers(offers, answer);
         }
-        for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
-            if (offers.size() >= poll.freeSlots()) {
-                break;
+        // Re-offers and requests still leave while another poll claims.
+        if (!claiming.tryLock()) {
+            claimsSkipped.set(true);
+            // The claimer may have ended without seeing the flag; then this poll claims itself.
+            if (!claiming.tryLock()) {
+                return new Offers(offers, answer);
             }
-            ClaimOffer offer = claim(poll, candidate);
-            if (offer != null) {
-                offers.add(offer);
-                answer = true;
+        }
+        try {
+            for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
+                if (offers.size() >= poll.freeSlots()) {
+                    break;
+                }
+                ClaimOffer offer = claim(poll, candidate);
+                if (offer != null) {
+                    offers.add(offer);
+                    answer = true;
+                }
+            }
+        } finally {
+            claiming.unlock();
+            if (claimsSkipped.getAndSet(false)) {
+                wake();
             }
         }
         return new Offers(offers, answer);
@@ -387,8 +407,8 @@ public class HarnessWorkPoll {
     /** Claims one candidate, or null when it is skipped. A candidate the claimer does not load is claimed with no load. */
     private ClaimOffer claim(Poll poll, Candidate candidate) {
         Placement current = candidate.placement();
-        // The load is built for the placement the claim will create, so a Session that cannot
-        // be loaded is never claimed; the takeover always advances the epoch by one.
+        // Preflight eligibility and any load before reserving. A same-boot lifecycle claim
+        // can retain the previous epoch, and lifecycle claims carry no poll-driven load.
         Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
                 poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
         if (!serves(next, candidate)) {

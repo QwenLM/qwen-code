@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.sql.DataSource;
 
@@ -19,5 +21,11 @@ public class HarnessPlacementMySqlIT extends HarnessPlacementStoreTest {
         if (database != null) {
             database.close();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLifecycleClaimNamesAHeldTenantGuardWithinItsBound(boolean placementGuard) throws Exception {
+        requireBoundedLifecycleGuardWait(placementGuard);
     }
 }

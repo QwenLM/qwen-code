@@ -460,15 +460,19 @@ class HarnessWorkPollTest {
     }
 
     @Test
-    void claimsASessionPendingCloseWithoutALoadAndSkipsAFencedOne() throws Exception {
+    void claimsASessionPendingCloseWithoutALoadAndSkipsAFencedOrContendedOne() throws Exception {
         var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
         var fenced = placement("fenced", 2);
+        var contended = placement("contended", 2);
         var closing = placement("closing", 2);
         when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(placements.findClaimCandidates(100)).thenReturn(List.of(
-                new Candidate(fenced, false, lifecycle), new Candidate(closing, false, lifecycle)));
+                new Candidate(fenced, false, lifecycle), new Candidate(contended, false, lifecycle),
+                new Candidate(closing, false, lifecycle)));
         when(placements.claimForLifecycle(fenced, lifecycle, "pod-b", "boot-b")).thenThrow(
                 new ManagedAgentException(409, "workspace_lifecycle_claim_fenced", "The claim moved."));
+        when(placements.claimForLifecycle(contended, lifecycle, "pod-b", "boot-b")).thenThrow(
+                new ManagedAgentException(503, "tenant_guard_contended", "A tenant guard is held."));
         when(placements.claimForLifecycle(closing, lifecycle, "pod-b", "boot-b")).thenReturn(
                 new Claim(new Placement("t", "closing", "ws", "pod-b", "boot-b", 3, "ACTIVE"), 99, false));
 
@@ -477,6 +481,47 @@ class HarnessWorkPollTest {
         assertThat(reply.claims()).containsExactly(new HarnessWorkPoll.ClaimOffer("t", "closing", 3, 99, null));
         verify(harness, never()).claimLoad(any(), any(), any());
         verify(placements, never()).claim(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anotherPollClaimsOnlyAfterTheClaimingOneEndsAndIsWokenThen() throws Exception {
+        when(harness.acceptsWorkPullClaims("pod-c", "boot-c")).thenReturn(true);
+        when(harness.acceptsWorkPullReoffers("pod-c", "boot-c")).thenReturn(true);
+        var one = placement("one", 2);
+        var two = placement("two", 5);
+        var claimedOne = new AtomicBoolean();
+        when(placements.findClaimCandidates(100)).thenAnswer(call -> claimedOne.get()
+                ? List.of(new Candidate(two, true))
+                : List.of(new Candidate(one, true), new Candidate(two, true)));
+        when(harness.claimLoad(eq("t"), anyString(), any()))
+                .thenAnswer(call -> Map.of("sessionId", call.getArgument(1)));
+        var claiming = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(placements.claim("t", "one", one, "pod-b", "boot-b")).thenAnswer(call -> {
+            claiming.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            claimedOne.set(true);
+            return claim("one", 3);
+        });
+        when(placements.claim("t", "one", one, "pod-c", "boot-c"))
+                .thenThrow(new ManagedAgentException(409, "harness_owner_still_live", "live"));
+        when(placements.claim("t", "two", two, "pod-c", "boot-c")).thenReturn(
+                new Claim(new Placement("t", "two", "ws", "pod-c", "boot-c", 6, "ACTIVE"), 99, true));
+
+        var first = work.poll("test-token", poll(1, 20_000));
+        assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
+        var second = work.poll("test-token",
+                new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
+        Thread.sleep(300);
+        assertThat(second).isNotDone();
+        release.countDown();
+
+        assertThat(first.get(2, TimeUnit.SECONDS).claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("one");
+        // Well before its own five-second recheck.
+        assertThat(second.get(2, TimeUnit.SECONDS).claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("two");
+        verify(placements, never()).claim(eq("t"), eq("one"), any(), eq("pod-c"), eq("boot-c"));
     }
 
     @Test
@@ -638,21 +683,23 @@ class HarnessWorkPollTest {
     void aSaturatedAttemptPoolDoesNotDelayAnUnrelatedWaiterDeadline() throws Exception {
         when(harness.acceptsWorkPullClaims(anyString(), anyString())).thenReturn(true);
         when(harness.acceptsWorkPullReoffers(anyString(), anyString())).thenReturn(true);
-        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        // Claims run one at a time, so blocked re-offer reads are what can saturate the pool.
         var queries = new AtomicInteger();
         var claimsEntered = new CountDownLatch(4);
         var releaseClaims = new CountDownLatch(1);
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenAnswer(call -> {
+            claimsEntered.countDown();
+            if (!releaseClaims.await(2, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("store release timed out");
+            }
+            return List.of();
+        });
         when(placements.findClaimCandidates(100))
                 .thenAnswer(call -> List.of(new Candidate(placement("blocked-" + queries.incrementAndGet(), 2), true)));
         when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
-        when(placements.claim(eq("t"), anyString(), any(), anyString(), anyString())).thenAnswer(call -> {
-            claimsEntered.countDown();
-            if (!releaseClaims.await(2, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("claim release timed out");
-            }
-            return new Claim(new Placement("t", call.getArgument(1), "ws", call.getArgument(3), call.getArgument(4),
-                    3, "ACTIVE"), 99, true);
-        });
+        when(placements.claim(eq("t"), anyString(), any(), anyString(), anyString())).thenAnswer(call ->
+                new Claim(new Placement("t", call.getArgument(1), "ws", call.getArgument(3), call.getArgument(4),
+                        3, "ACTIVE"), 99, true));
         List<CompletableFuture<HarnessWorkPoll.Reply>> blockedPolls = new ArrayList<>();
         for (int process = 0; process < 5; process++) {
             blockedPolls.add(work.poll("test-token", new HarnessWorkPoll.Poll(
