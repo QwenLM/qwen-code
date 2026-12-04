@@ -241,8 +241,6 @@ export interface QwenAgentMessageMeta {
 export const QWEN_AGENT_MESSAGE_META_KEY = 'qwenAgentMessage' as const;
 
 /**
- * In-flight state is NOT in the transcript. The daemon publishes it on the
-/**
  * Shared target identity for opening a delegated remote session directly in a
  * side panel (Phase 1 incremental mode uses workspaceId + workspaceGeneration +
  * nativeSessionId; durable ownerId is optional until Phase 2).
@@ -263,7 +261,7 @@ export interface RemoteSessionTarget {
 }
 
 /**
- * Live run frame from the workspace agent event stream.
+ * In-flight state is NOT in the transcript. The daemon publishes it on the
  * workspace agent event stream (`GET /workspaces/:ws/agent/session-events?sessionId=`) as `run`
  * frames, keyed by session. The browser renders these as live agent messages
  * at the bottom of the session and drops them once the terminal record lands.

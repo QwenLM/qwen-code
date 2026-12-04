@@ -6781,6 +6781,7 @@ describe('createServeApp', () => {
           primary: true,
           trusted: true,
           workflowsEnabled: false,
+          workspaceGeneration: expect.any(String),
         },
       ]);
 
@@ -6983,6 +6984,7 @@ describe('createServeApp', () => {
         trusted: true,
         workflowsEnabled: false,
         kind: 'live',
+        workspaceGeneration: expect.any(String),
       });
       expect(response.body.features).not.toContain('multi_workspace_sessions');
       expect(response.body.limits).toHaveProperty('maxSessionsPerWorkspace');
