@@ -153,7 +153,7 @@ export interface RipGrepToolParams {
   pattern: string;
 
   /**
-   * File or directory to search. If omitted, searches all workspace roots.
+   * File or directory to search. If omitted, searches all of this agent's workspace roots.
    */
   path?: string;
 
@@ -715,7 +715,7 @@ export class RipGrepTool extends BaseDeclarativeTool<
           path: {
             type: 'string',
             description:
-              'File or directory to search. Omit to search all workspace roots (including context.includeDirectories).',
+              "File or directory to search. Omit to search all of this agent's workspace roots.",
           },
           limit: {
             type: 'integer',

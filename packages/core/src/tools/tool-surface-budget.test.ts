@@ -262,6 +262,27 @@ describe('built-in tool surface budget (#12054)', () => {
  */
 describe('trimmed descriptions keep their load-bearing clauses (#12054)', () => {
   it.each([
+    ['glob', GlobTool],
+    ['grep_search (fallback)', GrepTool],
+    ['grep_search (ripgrep)', RipGrepTool],
+  ] as const)(
+    '%s describes the default search scope on the path parameter',
+    (_name, Tool) => {
+      expect(
+        new Tool(minimalConfig()).schema.parametersJsonSchema,
+      ).toMatchObject({
+        properties: {
+          path: {
+            description: expect.stringContaining(
+              "this agent's workspace roots",
+            ),
+          },
+        },
+      });
+    },
+  );
+
+  it.each([
     [
       'edit',
       (c: Config) => new EditTool(c),

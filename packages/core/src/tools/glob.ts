@@ -86,7 +86,7 @@ export interface GlobToolParams {
   pattern: string;
 
   /**
-   * Directory to search. If omitted, searches all workspace roots.
+   * Directory to search. If omitted, searches all of this agent's workspace roots.
    */
   path?: string;
 }
@@ -401,7 +401,7 @@ export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
           },
           path: {
             description:
-              'Specify a directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories. Omit the field instead of passing "undefined" or "null".',
+              'Directory to search. Omit to search all of this agent\'s workspace roots. Omit the field instead of passing "undefined" or "null".',
             type: 'string',
           },
         },
