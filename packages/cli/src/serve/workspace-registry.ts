@@ -115,7 +115,7 @@ function workspaceMemoryKey(workspaceCwd: string): string {
 }
 
 export interface WorkspaceGenerationGuard {
-  readonly id: string;
+  readonly id?: string;
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;

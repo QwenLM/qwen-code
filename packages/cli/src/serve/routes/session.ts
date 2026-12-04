@@ -8331,7 +8331,7 @@ export function registerSessionRoutes(
       }
       const { runtime } = target;
       const guard = runtime.generationGuard;
-      if (!guard || guard.closed || guard.id !== workspaceGeneration) {
+      if (!guard?.id || guard.closed || guard.id !== workspaceGeneration) {
         unavailable();
         return;
       }

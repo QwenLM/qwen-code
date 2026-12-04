@@ -1598,7 +1598,7 @@ async function connectAgentHost(
             assignment.program === 'qwen' &&
             event.nativeSessionId === nativeSessionId &&
             options.localWorkspaceId &&
-            options.generationGuard &&
+            options.generationGuard?.id &&
             !options.generationGuard.closed
           ) {
             pushEvent(turn, {
