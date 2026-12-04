@@ -13500,6 +13500,22 @@ describe('LlmChat', async () => {
         expect(hasChunkText(events, 'Recovered after EOF 400')).toBe(true);
       });
 
+      it('retries a bodyless 400 status code (no body) error during stream establishment', async () => {
+        const emptyBody400 = Object.assign(
+          new Error('400 status code (no body)'),
+          {
+            status: 400,
+            headers: new Headers({ 'x-request-id': 'req-empty-400' }),
+          },
+        );
+        const events = await retriedOnce(
+          emptyBody400,
+          'prompt-id-400-empty-body',
+          'Recovered after bodyless 400',
+        );
+        expect(hasChunkText(events, 'Recovered after bodyless 400')).toBe(true);
+      });
+
       it('should retry on 429 Rate Limit errors', async () => {
         const events = await retriedOnce(
           new ApiError({ message: 'Rate Limited', status: 429 }),

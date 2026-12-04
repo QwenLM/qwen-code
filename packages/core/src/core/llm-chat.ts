@@ -6588,20 +6588,13 @@ export class LlmChat {
         }
 
         const status = getErrorStatus(error);
-        if (status === 400) {
-          // A provider-body-less 400 wrapping a low-level network failure
-          // ("network error for request ...") classifies as transport and is
-          // transient; genuine client 400s stay kind 'http' and fail fast.
-          return (
-            classifyRetryError(error, { authType, extraRetryErrorCodes })
-              .kind === 'transport'
-          );
-        }
         if (status === 429) return true;
         if (status && status >= 500 && status < 600) return true;
 
-        // Everything an HTTP status cannot decide — provider rate-limit codes
-        // (e.g. DashScope), transport failures (ECONNRESET, ETIMEDOUT, …), and
+        // Everything an HTTP status cannot decide alone — bodyless 4xx errors
+        // ("400 status code (no body)" and 400-wrapped network failures, while
+        // genuine client 4xx stay fail-fast), provider rate-limit codes (e.g.
+        // DashScope), transport failures (ECONNRESET, ETIMEDOUT, …), and
         // upstream error bodies the provider traced with its own request id.
         // Shared with defaultShouldRetry, which a custom predicate like this
         // one bypasses, so the two paths cannot drift apart.
