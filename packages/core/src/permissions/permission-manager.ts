@@ -1543,6 +1543,15 @@ export class PermissionManager {
       rules.splice(idx, 1);
       return true;
     }
+    if (type === 'allow' && this.strippedAllowRules) {
+      const stashedIdx = this.strippedAllowRules.persistent.findIndex(
+        (r) => r.raw === raw,
+      );
+      if (stashedIdx !== -1) {
+        this.strippedAllowRules.persistent.splice(stashedIdx, 1);
+        return true;
+      }
+    }
     return false;
   }
 
