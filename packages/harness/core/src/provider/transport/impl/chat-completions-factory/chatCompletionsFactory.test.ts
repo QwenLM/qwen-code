@@ -846,6 +846,43 @@ describe('buildChatCompletionsStreamReq', () => {
     );
   });
 
+  it.each([
+    ['gpt-5.5', 'max_tokens'],
+    ['qwen-plus', 'max_completion_tokens'],
+  ])(
+    'models[] 为 %s 显式声明 maxTokensField=%s 时，经运行时投影后仍以声明为准',
+    (modelId, declared) => {
+      // 解析 → customModelFromRuntime → 请求体：显式声明要穿过投影，压过模型家族规则。
+      const parsed = parseCustomProviderSettings({
+        gateway: {
+          baseUrl: 'https://gateway.example/v1',
+          apiKey: 'secret-value',
+          model: modelId,
+          models: [
+            {
+              model: modelId,
+              maxTokensField: declared as 'max_tokens' | 'max_completion_tokens',
+            },
+          ],
+        },
+      });
+      expect(parsed.issues).toEqual([]);
+      const provider = parsed.providers[0]!;
+      const projected = customModelFromRuntime(
+        provider,
+        provider.models.get(modelId)!,
+      );
+      expect(projected.maxTokensField).toBe(declared);
+      const body = buildChatCompletionsStreamReq(
+        req({}, projected.defaultModelConfig, projected),
+      );
+      expect(body).toMatchObject({ [declared]: 32_000 });
+      expect(body).not.toHaveProperty(
+        declared === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens',
+      );
+    },
+  );
+
   it('显式关闭思考；无工具时不落 tool_choice；不支持思考的模型不落思考键', () => {
     const disabled = buildChatCompletionsStreamReq(
       req(
