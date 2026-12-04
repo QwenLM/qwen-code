@@ -273,12 +273,21 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins) {
+        return authorizeSession(tenant, workspace, sessionId, requestedPins, true);
+    }
+
+    public AuthorizationSnapshot authorizeSession(
+            String tenant,
+            String workspace,
+            String sessionId,
+            List<Pin> requestedPins,
+            boolean includeMcpTrust) {
         if (requestedPins != null && requestedPins.size() > 32) {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
         boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
-        boolean mcpTrustEnabled = policy.isMcpTrustEnabled();
+        boolean mcpTrustEnabled = includeMcpTrust && policy.isMcpTrustEnabled();
         if (!skillEnabled && !mcpTrustEnabled) {
             return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
         }

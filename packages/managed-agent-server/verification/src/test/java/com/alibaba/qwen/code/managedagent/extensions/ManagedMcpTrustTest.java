@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
+import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
@@ -14,8 +15,10 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -32,6 +35,7 @@ import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -265,5 +269,53 @@ class ManagedMcpTrustTest {
                     assertThat(error.getCode()).isEqualTo("unsupported_feature");
                 });
         verify(oldHarness, never()).applyExtensions(anyString(), anyString(), any());
+
+        // Mixed-fleet compatibility: a pre-PR Harness query omitting includeMcpTrust receives Skill grants
+        // with no mcpServers key even when mcp-trust-enabled=true, while includeMcpTrust=true receives both.
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("Read"));
+        jdbc.update("UPDATE ma_extension_package SET permission_declarations_json = ?"
+                        + " WHERE tenant_id = 'tenant' AND workspace_id = 'workspace' AND extension_id = ?",
+                "{\"schemaVersion\":1,\"skills\":{\"ops:diag\":[\"Read\"]},\"mcpTrust\":[\"browser\"]}",
+                pin.extensionId());
+        var jdbcStore = mock(JdbcManagedSessionStore.class);
+        var controller = new ManagedSessionStoreController(jdbcStore, null, null, null);
+        ReflectionTestUtils.setField(controller, "skillGrantAuthorizer", authorizer);
+        var tenant = new TenantContext("tenant", "operator");
+
+        var legacyQuery = json.readValue(
+                json.writeValueAsString(Map.of(
+                        "workspaceId", "workspace",
+                        "writerId", "writer-1",
+                        "writerGeneration", 1,
+                        "pins", List.of(pin))),
+                ManagedSessionStoreController.SkillGrantsQuery.class);
+        assertThat(legacyQuery.includeMcpTrust()).isNull();
+        var legacyResponse = (ManagedSkillGrantAuthorizer.AuthorizationSnapshot)
+                controller.skillGrants(tenant, "session-1", "writer-token", legacyQuery);
+        assertThat(legacyResponse.skills()).singleElement()
+                .satisfies(skill -> assertThat(skill.permittedRules()).containsExactly("Read"));
+        assertThat(legacyResponse.mcpServers()).isEmpty();
+        assertThat(json.writeValueAsString(legacyResponse)).doesNotContain("mcpServers");
+
+        var capableQuery = json.readValue(
+                json.writeValueAsString(Map.of(
+                        "workspaceId", "workspace",
+                        "writerId", "writer-1",
+                        "writerGeneration", 1,
+                        "pins", List.of(pin),
+                        "includeMcpTrust", true)),
+                ManagedSessionStoreController.SkillGrantsQuery.class);
+        assertThat(capableQuery.includeMcpTrust()).isTrue();
+        var capableResponse = (ManagedSkillGrantAuthorizer.AuthorizationSnapshot)
+                controller.skillGrants(tenant, "session-1", "writer-token", capableQuery);
+        assertThat(capableResponse.skills()).singleElement()
+                .satisfies(skill -> assertThat(skill.permittedRules()).containsExactly("Read"));
+        assertThat(capableResponse.mcpServers()).singleElement()
+                .satisfies(server -> {
+                    assertThat(server.serverName()).isEqualTo("browser");
+                    assertThat(server.trusted()).isTrue();
+                });
     }
 }
