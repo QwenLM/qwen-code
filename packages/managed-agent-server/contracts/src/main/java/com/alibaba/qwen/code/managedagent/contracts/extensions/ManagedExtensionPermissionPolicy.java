@@ -12,6 +12,7 @@ public interface ManagedExtensionPermissionPolicy {
     public static final String REASON_RULE_UNSUPPORTED = "rule_unsupported";
     public static final String REASON_DANGEROUS_RULE_REFUSED = "dangerous_rule_refused";
     public static final String REASON_RULE_NOT_PERMITTED = "rule_not_permitted";
+    public static final String REASON_MODE_NOT_PERMITTED = "mode_not_permitted";
 
     public record Context(String tenantId, String workspaceId, String sessionId) { }
 
@@ -23,6 +24,11 @@ public interface ManagedExtensionPermissionPolicy {
             String policyVersion,
             List<String> permittedRules,
             List<RefusedGrant> refusedGrants) { }
+
+    public record SubagentApprovalDecision(
+            String policyVersion,
+            String maxApprovalMode,
+            String refusedReason) { }
 
     /** Whether this policy may grant Skill {@code allowedTools} rules (shared with capability gates). */
     public default boolean isSkillAllowedToolsEnabled() {
@@ -39,4 +45,17 @@ public interface ManagedExtensionPermissionPolicy {
             Publisher publisher,
             String skillName,
             List<String> requestedRules);
+
+    /** Evaluates the maximum child approval mode an extension subagent declaration may acquire. */
+    public default SubagentApprovalDecision evaluateSubagentApprovalMode(
+            Context context,
+            ManagedExtensionPackages.Pin pin,
+            Publisher publisher,
+            String agentName,
+            String declaredMode) {
+        return new SubagentApprovalDecision(
+                version(context.tenantId(), context.workspaceId()),
+                "default",
+                REASON_POLICY_DISABLED);
+    }
 }

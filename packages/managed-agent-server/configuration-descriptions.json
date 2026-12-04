@@ -450,6 +450,22 @@
       "en": "Comma-separated portable `permission-rules/1` rules always denied for Skill `allowedTools` grants even when listed in `skill-grant-allowed-rules` or covered by `*`. Startup refuses invalid rule syntax.",
       "zh": "以逗号分隔的可移植 `permission-rules/1` 规则黑名单，即使在 `skill-grant-allowed-rules` 中列出或被 `*` 覆盖也会拒绝 Skill 授予。启动时拒绝非法规则语法。"
     },
+    "qwen.managed-agent.extensions.subagent-approval-mode-allowed-actors": {
+      "en": "Comma-separated publisher actor IDs trusted to request elevated extension subagent `approvalMode` values (above `default`); `*` trusts any publisher who currently holds Workspace OPERATOR access. Empty caps declared subagent modes to `default`.",
+      "zh": "以逗号分隔的发布者 actor ID 列表，允许其扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时声明的子 Agent 模式统一封顶为 `default`。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-allowed-sources": {
+      "en": "Comma-separated `ManagedExtensionSource` provider IDs trusted to request elevated extension subagent `approvalMode` values on source-bound packages, or `*` for all providers. Empty caps declared subagent modes to `default`.",
+      "zh": "以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包的扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任所有来源提供方。为空时统一封顶为 `default`。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-enabled": {
+      "en": "Whether authorized extension subagents declaring `approvalMode` may acquire child approval modes above `default` up to `subagent-approval-mode-max` (always capped by the parent Session's own approval mode). Default false (fail-closed: declared subagent modes cap at `default`, while undeclared subagents retain parent mode).",
+      "zh": "是否允许受信任扩展子 Agent 通过声明 `approvalMode` 获得高于 `default`、最高不超过 `subagent-approval-mode-max` 的子会话审批模式（始终受父会话自身审批模式封顶）。默认为 false（fail-closed：已声明的子 Agent 模式封顶为 `default`，未声明的子 Agent 沿用父会话模式）。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-max": {
+      "en": "Maximum child Session approval mode (`default`, `auto-edit`, or `yolo`) permitted when `subagent-approval-mode-enabled` is true for an authorized publisher; always capped by the parent Session's approval mode. Default `default`. Startup refuses unknown values.",
+      "zh": "开启 `subagent-approval-mode-enabled` 且发布者受信任时允许的子会话最高审批模式（`default`、`auto-edit` 或 `yolo`），始终受父会话自身审批模式封顶。默认为 `default`。启动时拒绝非法取值。"
+    },
     "qwen.managed-agent.harness.approval-mode": {
       "en": "The approval mode Hosted Sessions start with, case-insensitive: `yolo`, `default` or `auto-edit`, plus `plan` and `auto` while Workspace files are off. Unbound built-in Sessions follow the current value; Workspace-bound Sessions pin it at creation. While `qwen.managed-agent.harness.workspace-files-enabled` is true, startup refuses any mode but the first three, and with `qwen.managed-agent.harness.workspace-shell-enabled` it refuses `yolo` too. Any other value fails the Harness connector, at startup for a single Harness.",
       "zh": "新建 Hosted Session 的初始审批模式，不区分大小写：`yolo`、`default` 或 `auto-edit`；Workspace 文件关闭时还可用 `plan` 与 `auto`。未绑定 Workspace 的内置 Session 始终使用当前值，绑定 Workspace 的 Session 在创建时固定该值。`qwen.managed-agent.harness.workspace-files-enabled` 为 true 时，前三者以外的取值启动时拒绝；`qwen.managed-agent.harness.workspace-shell-enabled` 为 true 时，`yolo` 也会启动时拒绝。其他取值会使 Harness 连接器创建失败，单个 Harness 时在启动时失败。"

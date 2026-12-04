@@ -138,6 +138,7 @@ export function extensionAgentsOf(session: HostedSession) {
     return entry.contributions.agents.map((agent) => ({
       name: agent.name,
       ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.approvalMode ? { approvalMode: agent.approvalMode } : {}),
       ...(agent.tools ? { tools: agent.tools } : {}),
       ...(agent.disallowedTools
         ? { disallowedTools: agent.disallowedTools }

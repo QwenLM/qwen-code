@@ -29,6 +29,7 @@ import type {
   HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
 import type { HostedApprovalSettings } from './hosted-tool-approval.js';
+import type { HostedExtensionPackage } from './hosted-extension-session.js';
 import type { HostedSession } from './hosted-harness-session/session-state.js';
 
 const EMPTY_ACTIVATIONS: ManagedSkillActivationContent = Object.freeze({
@@ -44,6 +45,34 @@ export interface HostedSkillGrantRuntime {
     callId: string,
   ): Promise<ManagedSkillActivationEntry | undefined>;
   effectiveAllowRules(mode: HostedApprovalSettings['mode']): readonly string[];
+}
+
+export function hasExtensionSubagentApprovalMode(
+  packages: readonly HostedExtensionPackage[] | undefined,
+): boolean {
+  return (
+    packages?.some((pkg) =>
+      pkg.contributions.agents.some(
+        (agent) => agent.approvalMode !== undefined,
+      ),
+    ) ?? false
+  );
+}
+
+export function resolveSubagentPolicyMaxApprovalMode(
+  pin: ManagedExtensionPin,
+  agentName: string,
+  authorization: ManagedSessionSkillGrantAuthorization | undefined,
+): 'default' | 'auto-edit' | 'yolo' {
+  if (!authorization?.subagents?.length) return 'default';
+  const entry = authorization.subagents.find(
+    (item) =>
+      item.extensionId === pin.extensionId &&
+      item.packageRevision === pin.packageRevision &&
+      item.packageDigest === pin.packageDigest &&
+      item.agentName === agentName,
+  );
+  return entry?.maxApprovalMode ?? 'default';
 }
 
 export function hasExtensionSkillAllowedTools(
@@ -477,7 +506,8 @@ export async function refreshHostedSkillGrants(
   );
   if (
     !hasExtensionSkillAllowedTools(session.skills) &&
-    activations.activations.length === 0
+    activations.activations.length === 0 &&
+    !hasExtensionSubagentApprovalMode(session.extensionPackages)
   ) {
     session.skillGrantAuthorization = undefined;
     return undefined;

@@ -805,6 +805,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(409, "unsupported_feature",
                         "The Hosted Harness does not support Skill allowedTools.");
             }
+            if (!harness.supportsSubagentApprovalMode()
+                    && extensionPackages.requiresSubagentApprovalModeCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension subagent approvalMode.");
+            }
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());

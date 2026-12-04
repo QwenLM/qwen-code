@@ -179,6 +179,10 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `skill-grant-allowed-rules` | — | 列表 | — | 以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非高危可移植规则。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。 |
 | `skill-grant-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包授予 Skill `allowedTools`；`*` 表示信任所有来源提供方。为空时拒绝所有来源绑定包的 Skill 授权。 |
 | `skill-grant-denied-rules` | — | 列表 | — | 以逗号分隔的可移植 `permission-rules/1` 规则黑名单，即使在 `skill-grant-allowed-rules` 中列出或被 `*` 覆盖也会拒绝 Skill 授予。启动时拒绝非法规则语法。 |
+| `subagent-approval-mode-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表，允许其扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时声明的子 Agent 模式统一封顶为 `default`。 |
+| `subagent-approval-mode-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包的扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任所有来源提供方。为空时统一封顶为 `default`。 |
+| `subagent-approval-mode-enabled` | — | 布尔 | `false` | 是否允许受信任扩展子 Agent 通过声明 `approvalMode` 获得高于 `default`、最高不超过 `subagent-approval-mode-max` 的子会话审批模式（始终受父会话自身审批模式封顶）。默认为 false（fail-closed：已声明的子 Agent 模式封顶为 `default`，未声明的子 Agent 沿用父会话模式）。 |
+| `subagent-approval-mode-max` | — | 字符串 | `default` | 开启 `subagent-approval-mode-enabled` 且发布者受信任时允许的子会话最高审批模式（`default`、`auto-edit` 或 `yolo`），始终受父会话自身审批模式封顶。默认为 `default`。启动时拒绝非法取值。 |
 
 ## `qwen.managed-agent.harness`
 

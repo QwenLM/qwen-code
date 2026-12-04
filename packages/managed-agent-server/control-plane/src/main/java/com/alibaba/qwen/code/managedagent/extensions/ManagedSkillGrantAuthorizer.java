@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Publisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SubagentApprovalDecision;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
@@ -14,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -39,6 +41,8 @@ import java.util.Set;
 @Service
 public class ManagedSkillGrantAuthorizer {
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
+    public static final int MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
+    private static final int MAX_SUBAGENT_NAME_BYTES = 257;
 
     private final ExtensionPackageRepository repository;
     private final ManagedWorkspaceRegistry workspaces;
@@ -70,9 +74,22 @@ public class ManagedSkillGrantAuthorizer {
             List<String> permittedRules,
             List<RefusedGrant> refusedGrants) { }
 
+    public record SubagentApprovalEntry(
+            String agentName,
+            String extensionId,
+            long packageRevision,
+            String packageDigest,
+            String maxApprovalMode) { }
+
     public record AuthorizationSnapshot(
             String policyVersion,
-            List<SkillGrantEntry> skills) { }
+            List<SkillGrantEntry> skills,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY)
+            List<SubagentApprovalEntry> subagents) {
+        public AuthorizationSnapshot(String policyVersion, List<SkillGrantEntry> skills) {
+            this(policyVersion, skills, List.of());
+        }
+    }
 
     public boolean isPolicyEnabled() {
         return policy.isSkillAllowedToolsEnabled();
@@ -83,23 +100,40 @@ public class ManagedSkillGrantAuthorizer {
         if (descriptor == null || !descriptor.isObject()) {
             return null;
         }
-        JsonNode skills = descriptor.path("inspection").path("skills");
-        if (!skills.isArray()) {
-            return null;
-        }
         Map<String, List<String>> skillRules = new LinkedHashMap<>();
-        for (JsonNode skill : skills) {
-            String name = skill.path("name").textValue();
-            List<String> allowedTools = readStringList(skill.path("allowedTools"));
-            if (name != null && !allowedTools.isEmpty()) {
-                skillRules.put(name, allowedTools);
+        JsonNode skills = descriptor.path("inspection").path("skills");
+        if (skills.isArray()) {
+            for (JsonNode skill : skills) {
+                String name = skill.path("name").textValue();
+                List<String> allowedTools = readStringList(skill.path("allowedTools"));
+                if (name != null && !allowedTools.isEmpty()) {
+                    skillRules.put(name, allowedTools);
+                }
             }
         }
-        if (skillRules.isEmpty()) {
+        Map<String, String> subagentModes = new LinkedHashMap<>();
+        JsonNode subagents = descriptor.path("subagentApprovalModes");
+        if (subagents.isObject()) {
+            for (var field : subagents.properties()) {
+                String mode = field.getValue().textValue();
+                if (mode != null && !mode.isBlank()) {
+                    subagentModes.put(field.getKey(), mode);
+                }
+            }
+        }
+        if (skillRules.isEmpty() && subagentModes.isEmpty()) {
             return null;
         }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("schemaVersion", 1);
+        if (!skillRules.isEmpty()) {
+            payload.put("skills", skillRules);
+        }
+        if (!subagentModes.isEmpty()) {
+            payload.put("subagents", subagentModes);
+        }
         try {
-            return json.writeValueAsString(Map.of("schemaVersion", 1, "skills", skillRules));
+            return json.writeValueAsString(payload);
         } catch (IOException error) {
             throw new IllegalStateException("Cannot encode extension permission declarations", error);
         }
@@ -112,6 +146,19 @@ public class ManagedSkillGrantAuthorizer {
         for (Pin pin : pins) {
             Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
             if (saved.isPresent() && !decodeDeclaredSkillRules(saved.get().permissionDeclarationsJson()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean hasDeclaredSubagentApprovalMode(String tenant, String workspace, List<Pin> pins) {
+        if (pins == null || pins.isEmpty()) {
+            return false;
+        }
+        for (Pin pin : pins) {
+            Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
+            if (saved.isPresent() && !decodeDeclaredSubagentModes(saved.get().permissionDeclarationsJson()).isEmpty()) {
                 return true;
             }
         }
@@ -179,6 +226,22 @@ public class ManagedSkillGrantAuthorizer {
                 allowedTools);
     }
 
+    public SubagentApprovalDecision evaluatePackageSubagentApprovalMode(
+            String tenant,
+            String workspace,
+            String sessionId,
+            Pin pin,
+            String agentName,
+            String declaredMode) {
+        Publisher publisher = publisherForPin(tenant, workspace, pin);
+        return policy.evaluateSubagentApprovalMode(
+                new Context(tenant, workspace, sessionId),
+                pin,
+                publisher,
+                agentName,
+                declaredMode);
+    }
+
     public AuthorizationSnapshot authorizeSession(
             String tenant,
             String workspace,
@@ -191,10 +254,11 @@ public class ManagedSkillGrantAuthorizer {
         JsonNode activeBundle = readActiveBundle(tenant, sessionId);
         List<Pin> pins = requestedPins != null ? requestedPins : bundlePins(activeBundle);
         if (pins.isEmpty()) {
-            return new AuthorizationSnapshot(policyVersion, List.of());
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
         }
         Context context = new Context(tenant, workspace, sessionId);
         List<SkillGrantEntry> entries = new ArrayList<>();
+        List<SubagentApprovalEntry> subagentEntries = new ArrayList<>();
         Set<String> seenPins = new HashSet<>();
         for (Pin pin : pins) {
             if (pin == null || pin.extensionId() == null || pin.packageDigest() == null || pin.packageRevision() < 1) {
@@ -206,11 +270,15 @@ public class ManagedSkillGrantAuthorizer {
             Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
             Publisher publisher = saved.map(meta -> resolvePublisher(tenant, workspace, meta))
                     .orElseGet(() -> new Publisher(null, false, null));
-            Map<String, List<String>> declared = saved
-                    .map(meta -> decodeDeclaredSkillRules(meta.permissionDeclarationsJson()))
-                    .orElse(Map.of());
-            if (declared.isEmpty() && activeBundle != null) {
-                declared = declaredFromBundleContributions(tenant, sessionId, activeBundle, pin);
+            String rawDeclarations = saved.map(PackagePermissions::permissionDeclarationsJson).orElse(null);
+            Map<String, List<String>> declared = decodeDeclaredSkillRules(rawDeclarations);
+            Map<String, String> declaredSubagents = decodeDeclaredSubagentModes(rawDeclarations);
+            if (rawDeclarations == null && activeBundle != null) {
+                JsonNode contributions = readBundleContributions(tenant, sessionId, activeBundle, pin);
+                if (contributions != null) {
+                    declared = skillsFromContributions(contributions);
+                    declaredSubagents = subagentModesFromContributions(contributions);
+                }
             }
             for (var entry : declared.entrySet()) {
                 if (entry.getValue().isEmpty()) {
@@ -229,8 +297,27 @@ public class ManagedSkillGrantAuthorizer {
                         decision.permittedRules(),
                         decision.refusedGrants()));
             }
+            for (var entry : declaredSubagents.entrySet()) {
+                if (subagentEntries.size() >= MAX_SUBAGENT_AUTHORIZATION_ENTRIES) {
+                    break;
+                }
+                String agentName = entry.getKey();
+                if (agentName == null || agentName.isBlank()
+                        || agentName.getBytes(StandardCharsets.UTF_8).length > MAX_SUBAGENT_NAME_BYTES
+                        || agentName.chars().anyMatch(Character::isISOControl)) {
+                    continue;
+                }
+                SubagentApprovalDecision decision = policy.evaluateSubagentApprovalMode(
+                        context, pin, publisher, agentName, entry.getValue());
+                subagentEntries.add(new SubagentApprovalEntry(
+                        agentName,
+                        pin.extensionId(),
+                        pin.packageRevision(),
+                        pin.packageDigest(),
+                        decision.maxApprovalMode()));
+            }
         }
-        return new AuthorizationSnapshot(policyVersion, List.copyOf(entries));
+        return new AuthorizationSnapshot(policyVersion, List.copyOf(entries), List.copyOf(subagentEntries));
     }
 
     private Publisher resolvePublisher(String tenant, String workspace, PackagePermissions saved) {
@@ -255,6 +342,24 @@ public class ManagedSkillGrantAuthorizer {
             List<String> rules = readStringList(field.getValue());
             if (!rules.isEmpty()) {
                 result.put(field.getKey(), rules);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, String> decodeDeclaredSubagentModes(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        JsonNode root = ManagedExtensionRecordStore.parse(raw);
+        if (root == null || root.path("schemaVersion").asInt() != 1 || !root.path("subagents").isObject()) {
+            return Map.of();
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        for (var field : root.path("subagents").properties()) {
+            String mode = field.getValue().textValue();
+            if (mode != null && !mode.isBlank()) {
+                result.put(field.getKey(), mode);
             }
         }
         return result;
@@ -305,7 +410,7 @@ public class ManagedSkillGrantAuthorizer {
         return pins;
     }
 
-    private Map<String, List<String>> declaredFromBundleContributions(
+    private JsonNode readBundleContributions(
             String tenant,
             String sessionId,
             JsonNode bundle,
@@ -317,25 +422,40 @@ public class ManagedSkillGrantAuthorizer {
                     && target.packageDigest().equals(pinNode.path("packageDigest").textValue())) {
                 JsonNode contributionRef = pkg.get("contributionsRef");
                 if (contributionRef == null || contributionRef.isNull()) {
-                    return Map.of();
+                    return null;
                 }
                 try {
-                    JsonNode contributions = records.readExtensionContributions(tenant, sessionId, contributionRef);
-                    Map<String, List<String>> result = new LinkedHashMap<>();
-                    for (JsonNode skill : contributions.path("skills")) {
-                        String name = skill.path("name").textValue();
-                        List<String> rules = readStringList(skill.path("allowedTools"));
-                        if (name != null && !rules.isEmpty()) {
-                            result.put(name, rules);
-                        }
-                    }
-                    return result;
+                    return records.readExtensionContributions(tenant, sessionId, contributionRef);
                 } catch (RuntimeException ignored) {
-                    return Map.of();
+                    return null;
                 }
             }
         }
-        return Map.of();
+        return null;
+    }
+
+    private static Map<String, List<String>> skillsFromContributions(JsonNode contributions) {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        for (JsonNode skill : contributions.path("skills")) {
+            String name = skill.path("name").textValue();
+            List<String> rules = readStringList(skill.path("allowedTools"));
+            if (name != null && !rules.isEmpty()) {
+                result.put(name, rules);
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, String> subagentModesFromContributions(JsonNode contributions) {
+        Map<String, String> result = new LinkedHashMap<>();
+        for (JsonNode agent : contributions.path("agents")) {
+            String name = agent.path("name").textValue();
+            String mode = agent.path("approvalMode").textValue();
+            if (name != null && mode != null && !mode.isBlank()) {
+                result.put(name, mode);
+            }
+        }
+        return result;
     }
 
     private JsonNode readResourceJson(String tenant, String sessionId, JsonNode ref) {

@@ -65,18 +65,30 @@ export interface ManagedSessionSkillGrantEntry {
   readonly refusedGrants: readonly ManagedSkillRefusedGrant[];
 }
 
+export interface ManagedSessionSubagentApprovalEntry {
+  readonly agentName: string;
+  readonly extensionId: string;
+  readonly packageRevision: number;
+  readonly packageDigest: string;
+  readonly maxApprovalMode: 'default' | 'auto-edit' | 'yolo';
+}
+
 export interface ManagedSessionSkillGrantAuthorization {
   readonly policyVersion: string;
   readonly skills: readonly ManagedSessionSkillGrantEntry[];
+  readonly subagents?: readonly ManagedSessionSubagentApprovalEntry[];
 }
 
 const REASONS = new Set<string>(MANAGED_SKILL_GRANT_REFUSAL_REASONS);
+const CHILD_MODES = new Set<string>(['default', 'auto-edit', 'yolo']);
 const EXTENSION_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const MAX_ACTIVATIONS = 256;
 export const MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
+export const MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
 const MAX_RULES = 32;
 const MAX_SKILL_NAME_BYTES = 257;
+const MAX_SUBAGENT_NAME_BYTES = 257;
 const encoder = new TextEncoder();
 
 export function managedSkillActivationKey(
@@ -336,7 +348,16 @@ export function parseManagedSessionSkillGrantAuthorization(
   value: unknown,
 ): ManagedSessionSkillGrantAuthorization {
   const body = asObject(value, 'skill grant authorization');
-  checkKeys(body, ['policyVersion', 'skills'], 'skill grant authorization');
+  const keys = Object.keys(body);
+  if (
+    !Object.hasOwn(body, 'policyVersion') ||
+    !Object.hasOwn(body, 'skills') ||
+    keys.some(
+      (key) =>
+        key !== 'policyVersion' && key !== 'skills' && key !== 'subagents',
+    )
+  )
+    invalid('skill grant authorization');
   if (
     !boundedText(body['policyVersion'], 512) ||
     !Array.isArray(body['skills']) ||
@@ -393,8 +414,66 @@ export function parseManagedSessionSkillGrantAuthorization(
       ),
     });
   });
+  let subagents: readonly ManagedSessionSubagentApprovalEntry[] | undefined;
+  if (body['subagents'] !== undefined) {
+    if (
+      !Array.isArray(body['subagents']) ||
+      body['subagents'].length > MAX_SUBAGENT_AUTHORIZATION_ENTRIES
+    )
+      invalid('subagent approval authorization');
+    const seenAgents = new Set<string>();
+    subagents = Object.freeze(
+      body['subagents'].map((item): ManagedSessionSubagentApprovalEntry => {
+        const entry = asObject(item, 'subagent approval authorization entry');
+        checkKeys(
+          entry,
+          [
+            'agentName',
+            'extensionId',
+            'packageRevision',
+            'packageDigest',
+            'maxApprovalMode',
+          ],
+          'subagent approval authorization entry',
+        );
+        if (
+          !boundedText(entry['agentName'], MAX_SUBAGENT_NAME_BYTES) ||
+          typeof entry['extensionId'] !== 'string' ||
+          !EXTENSION_ID.test(entry['extensionId']) ||
+          typeof entry['packageRevision'] !== 'number' ||
+          !Number.isSafeInteger(entry['packageRevision']) ||
+          entry['packageRevision'] < 1 ||
+          typeof entry['packageDigest'] !== 'string' ||
+          !DIGEST.test(entry['packageDigest']) ||
+          typeof entry['maxApprovalMode'] !== 'string' ||
+          !CHILD_MODES.has(entry['maxApprovalMode'])
+        )
+          invalid('subagent approval authorization entry');
+        const key = managedSkillActivationKey(
+          entry['extensionId'],
+          entry['packageRevision'],
+          entry['packageDigest'],
+          entry['agentName'],
+        );
+        if (seenAgents.has(key))
+          invalid('duplicate subagent approval authorization entry');
+        seenAgents.add(key);
+        return Object.freeze({
+          agentName: entry['agentName'],
+          extensionId: entry['extensionId'],
+          packageRevision: entry['packageRevision'],
+          packageDigest: entry['packageDigest'],
+          maxApprovalMode: entry['maxApprovalMode'] as
+            | 'default'
+            | 'auto-edit'
+            | 'yolo',
+        });
+      }),
+    );
+  }
   return Object.freeze({
     policyVersion: body['policyVersion'],
     skills: Object.freeze(skills),
+    ...(subagents !== undefined ? { subagents } : {}),
   });
 }

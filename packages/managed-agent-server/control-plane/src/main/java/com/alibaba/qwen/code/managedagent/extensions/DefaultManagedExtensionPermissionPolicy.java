@@ -55,7 +55,11 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedActors())
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedSources())
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedRules())
-                + "\0" + new TreeSet<>(ext.getSkillGrantDeniedRules());
+                + "\0" + new TreeSet<>(ext.getSkillGrantDeniedRules())
+                + "\0" + ext.isSubagentApprovalModeEnabled()
+                + "\0" + new TreeSet<>(ext.getSubagentApprovalModeAllowedActors())
+                + "\0" + new TreeSet<>(ext.getSubagentApprovalModeAllowedSources())
+                + "\0" + ext.getSubagentApprovalModeMax();
         return "v1:" + DigestUtils.sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -113,20 +117,65 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
         return new SkillGrantDecision(policyVersion, List.copyOf(permitted), List.copyOf(refused));
     }
 
+    @Override
+    public SubagentApprovalDecision evaluateSubagentApprovalMode(
+            Context context,
+            Pin pin,
+            Publisher publisher,
+            String agentName,
+            String declaredMode) {
+        String policyVersion = version(context.tenantId(), context.workspaceId());
+        int requestedRank = subagentModeRank(declaredMode);
+        if (requestedRank == 0) {
+            return new SubagentApprovalDecision(policyVersion, "default", null);
+        }
+        var ext = properties.getExtensions();
+        if (!ext.isSubagentApprovalModeEnabled()) {
+            return new SubagentApprovalDecision(policyVersion, "default", REASON_POLICY_DISABLED);
+        }
+        if (!isPublisherAuthorized(
+                ext.getSubagentApprovalModeAllowedActors(),
+                ext.getSubagentApprovalModeAllowedSources(),
+                publisher)) {
+            return new SubagentApprovalDecision(policyVersion, "default", REASON_PUBLISHER_UNAUTHORIZED);
+        }
+        String maxMode = ext.getSubagentApprovalModeMax();
+        if (maxMode == null || !Set.of("default", "auto-edit", "yolo").contains(maxMode)) {
+            maxMode = "default";
+        }
+        String refusedReason = requestedRank > subagentModeRank(maxMode) ? REASON_MODE_NOT_PERMITTED : null;
+        return new SubagentApprovalDecision(policyVersion, maxMode, refusedReason);
+    }
+
+    private static int subagentModeRank(String mode) {
+        if ("yolo".equals(mode)) {
+            return 2;
+        }
+        if ("auto-edit".equals(mode)) {
+            return 1;
+        }
+        return 0;
+    }
+
     private static boolean isPublisherAuthorized(
             ManagedAgentSettings.Extensions ext,
+            Publisher publisher) {
+        return isPublisherAuthorized(ext.getSkillGrantAllowedActors(), ext.getSkillGrantAllowedSources(), publisher);
+    }
+
+    private static boolean isPublisherAuthorized(
+            List<String> allowedActors,
+            List<String> allowedSources,
             Publisher publisher) {
         if (publisher == null) {
             return false;
         }
         if (publisher.sourceProviderId() != null) {
-            List<String> allowedSources = ext.getSkillGrantAllowedSources();
             return allowedSources.contains("*") || allowedSources.contains(publisher.sourceProviderId());
         }
         if (publisher.actorId() == null || !publisher.actorHasOperatorAccess()) {
             return false;
         }
-        List<String> allowedActors = ext.getSkillGrantAllowedActors();
         return allowedActors.contains("*") || allowedActors.contains(publisher.actorId());
     }
 

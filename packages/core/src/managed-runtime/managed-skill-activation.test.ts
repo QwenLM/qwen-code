@@ -127,5 +127,28 @@ describe('managed-skill-activation', () => {
       'Read',
       'Bash(git status)',
     ]);
+
+    const withSubagents = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:sub',
+      skills: [],
+      subagents: [
+        {
+          agentName: 'sql:reviewer',
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'auto-edit',
+        },
+        {
+          agentName: `${'e'.repeat(128)}:${'a'.repeat(128)}`,
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'default',
+        },
+      ],
+    });
+    expect(withSubagents.subagents?.[0]?.maxApprovalMode).toBe('auto-edit');
+    expect(withSubagents.subagents?.[1]?.agentName).toHaveLength(257);
   });
 });
