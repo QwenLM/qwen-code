@@ -2168,6 +2168,13 @@ esac
       const deepEnvChain = buildChain('env', 12);
       const directChainOk = buildChain('direct', 4);
       const directChainTooDeep = buildChain('direct', 5);
+      // execvp skips a PATH entry it cannot execute and keeps looking, so the
+      // scan must too rather than stopping at the first name match.
+      const nonExecBin = join(root, 'nonexec-bin');
+      mkdirSync(nonExecBin);
+      const nonExecEcho = join(nonExecBin, 'echo');
+      writeFileSync(nonExecEcho, '#!/bin/sh\nexit 9\n');
+      chmodSync(nonExecEcho, 0o644);
       const injectionCanary = join(root, 'injection-canary');
       const shadowBin = join(root, 'shadow-bin');
       mkdirSync(shadowBin);
@@ -2292,6 +2299,29 @@ esac
           false,
           null,
         ],
+        // Without -S the tail is one argument, so an assignment there is not
+        // split off: env re-execs the script forever. Measured as a hang.
+        [
+          'env-no-S-assignment',
+          [script('f28', '#!/usr/bin/env FOO=1 sh\nexit 0\n')],
+          false,
+          null,
+        ],
+        // exec cannot run a builtin portably: dash refuses cd/eval/umask and
+        // bash refuses eval. `eval` has no external counterpart anywhere.
+        ['bare-builtin-no-external', ['eval'], false, null],
+        ...(existsSync('/usr/bin/echo')
+          ? [
+              [
+                'path-entry-not-executable',
+                ['echo', 'skipped-unexecutable'],
+                true,
+                0,
+                {},
+                `${nonExecBin}:/usr/bin:/bin`,
+              ],
+            ]
+          : []),
         // A leading NAME=VALUE is an assignment env applies, not the program.
         [
           'env-S-assignment',

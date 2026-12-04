@@ -1020,27 +1020,31 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        executable regular file, and an `env` shebang's target is resolved too.
        Without `-S` the kernel hands env the whole tail as one argument, so a
        multi-word tail names one program, not a program plus arguments. A
-       leading NAME=VALUE word is an assignment env applies, not the program.
-       An env target must be an external file: env execs through PATH and
-       cannot run a shell builtin, even though the wrapper's own command can.
-       A
-       shebang may carry at most one argument word: the kernel passes the tail
-       as a single argument, and whether an interpreter accepts several
-       options inside it is interpreter-specific, so the walker takes the
-       conservative side.
+       leading NAME=VALUE word is an assignment env applies, not the program,
+       but only past `-S`: without it the whole tail is one argument and env
+       re-execs the script forever. A shebang may carry at most one argument
+       word: the kernel passes the tail as a single argument, and whether an
+       interpreter accepts several options inside it is interpreter-specific,
+       so the walker takes the conservative side.
        Resolvability alone is not enough — a shell resolver accepts a script
-       with a missing interpreter, and some shells accept a directory. A
-       resolved name with no slash is a shell builtin and has no file to
-       inspect. Only then does the wrapper write `.verify-round-started` in the
+       with a missing interpreter, and some shells accept a directory. Every
+       position needs an external executable file, including the command after
+       `--`: a slashless name is looked up through PATH the way execvp does,
+       because running a builtin through exec is not portable — dash refuses
+       cd, eval, umask and command, and bash refuses eval. A name with an
+       external counterpart, such as true or echo, still resolves and runs.
+       Only then does the wrapper write `.verify-round-started` in the
        artifact directory and hand control to the command; the host clears any
        stale marker first and removes it afterwards. Exit codes 126/127 from a
        command that really ran are still certified.
-     - Four shapes are refused although they would run, because deciding them
-       needs another program's own grammar: an `env` option other than `-S` or
+     - Five shapes are refused although they would run. Four need another
+       program's own grammar: an `env` option other than `-S` or
        `--split-string` before the target; an option between `-S` and the
        program, such as `-u NAME`; an env -S string whose quotes span words;
        and two option words after a non-env interpreter. The last has a
-       one-word workaround — write perl -wT rather than perl -w -T.
+       one-word workaround — write perl -wT rather than perl -w -T. The fifth
+       is a builtin with no external counterpart (umask is one) that bash can
+       run through exec but dash cannot. Name an external program instead.
      - Two chain mechanisms are bounded differently. A direct shebang recurses
        inside one execve and the kernel refuses the sixth indirection, so the
        walker refuses it too. Each env -S hop is a fresh process whose
