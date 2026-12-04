@@ -63,6 +63,19 @@ describe('daemon-overload-copy', () => {
       for (const arg of ['4', '8']) {
         expect(sust, `${language}.sustainSuffix keeps ${arg}`).toContain(arg);
       }
+      // Retention alone cannot catch a locale that swaps the two values while
+      // keeping the labels (rendering 8 ticks / ~4 s). Pin the rendered order
+      // to the English suffix — the same source-of-truth pattern as the cutoff
+      // token. Both retention loops guarantee the digits exist, so the
+      // indexOf comparison cannot degenerate on a missing digit.
+      const enSust = enCopy.sustainSuffix(4, 8);
+      for (const arg of ['4', '8']) {
+        expect(enSust, `en.sustainSuffix keeps ${arg}`).toContain(arg);
+      }
+      expect(
+        sust.indexOf('4') < sust.indexOf('8'),
+        `${language}.sustainSuffix renders samples before seconds as English does`,
+      ).toBe(enSust.indexOf('4') < enSust.indexOf('8'));
       if (language !== 'en') {
         expect(trig).not.toBe(enCopy.triggerRecover(loadTrigger, loadRecover));
         expect(sust).not.toBe(enCopy.sustainSuffix(4, 8));
