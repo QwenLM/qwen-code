@@ -1431,9 +1431,8 @@ describeTui(SUITE, () => {
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
           return leaderWaiting.promise.then(async () => {
-            // The recorder creates and removes archive lock directories beside
-            // the transcript on each append. A recursive walk can enter a
-            // just-released lock and turn this reply into a 500.
+            // Recorder lock directories can disappear between directory
+            // reads. Select the transcripts without recursing into locks.
             await until(
               () =>
                 globSync('projects/*/chats/*.jsonl', {
