@@ -23,6 +23,11 @@ import {
   ListResourcesResultSchema,
   ListPromptsResultSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import {
+  MANAGED_MCP_MAX_DESCRIPTION_BYTES,
+  MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS,
+  MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/extension/managed-mcp-recipe.js';
 import { ManagedOperationGrantGate } from '@qwen-code/qwen-code-core/managed-runtime/managed-operation-grant-gate.js';
 import { parseOperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import {
@@ -51,6 +56,8 @@ export interface ManagedMcpDefinition {
   readonly url?: string;
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
+  readonly discoveryTimeoutMs?: number;
+  readonly description?: string;
 }
 
 export interface ManagedMcpManifest {
@@ -277,6 +284,8 @@ function parseManifest(value: unknown): ManagedMcpManifest {
       'url',
       'headers',
       'timeoutMs',
+      'discoveryTimeoutMs',
+      'description',
     ]);
     if (
       ['tenantId', 'workspaceId', 'serverId'].some(
@@ -293,6 +302,23 @@ function parseManifest(value: unknown): ManagedMcpManifest {
       definition['timeoutMs'] !== undefined &&
       (!positive(definition['timeoutMs']) ||
         Number(definition['timeoutMs']) > REQUEST_TIMEOUT_MS)
+    )
+      throw new ManagedMcpError('managed_mcp_manifest_invalid');
+    if (
+      definition['discoveryTimeoutMs'] !== undefined &&
+      (!positive(definition['discoveryTimeoutMs']) ||
+        Number(definition['discoveryTimeoutMs']) <
+          MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS ||
+        Number(definition['discoveryTimeoutMs']) >
+          MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS)
+    )
+      throw new ManagedMcpError('managed_mcp_manifest_invalid');
+    if (
+      definition['description'] !== undefined &&
+      (typeof definition['description'] !== 'string' ||
+        definition['description'].includes('\0') ||
+        Buffer.byteLength(definition['description'], 'utf8') >
+          MANAGED_MCP_MAX_DESCRIPTION_BYTES)
     )
       throw new ManagedMcpError('managed_mcp_manifest_invalid');
     const id = `${definition['tenantId']}\0${definition['workspaceId']}\0${definition['serverId']}\0${definition['serverRevision']}`;
@@ -1046,7 +1072,13 @@ export class ManagedMcpRuntime {
           void this.closeConnection(connection).catch(() => undefined);
       };
       try {
-        await client.connect(transport, { timeout: TIMEOUT_MS });
+        const discoveryDeadline =
+          connection.definition.discoveryTimeoutMs !== undefined
+            ? Date.now() + connection.definition.discoveryTimeoutMs
+            : undefined;
+        await client.connect(transport, {
+          timeout: Math.max(1, this.discoveryBudgetMs(discoveryDeadline)),
+        });
         const onmessage = transport.onmessage!;
         transport.onmessage = (
           message: import('@modelcontextprotocol/sdk/types.js').JSONRPCMessage,
@@ -1084,7 +1116,7 @@ export class ManagedMcpRuntime {
           }
           onmessage(message);
         };
-        await this.discover(connection);
+        await this.discover(connection, discoveryDeadline);
         for (const sibling of siblings) {
           sibling.retiring = true;
           if (sibling.pending.size === 0)
@@ -1110,8 +1142,9 @@ export class ManagedMcpRuntime {
         Object.values(connection.catalog.discovery).some(
           (state) => state === 'stale' || state === 'failed',
         )
-      )
+      ) {
         await this.discover(connection);
+      }
       this.settled(operation, { catalog: connection.catalog! });
     } else if (control.kind === 'mcp-release') {
       const connection = this.connection(operation, control);
@@ -1136,20 +1169,47 @@ export class ManagedMcpRuntime {
     }
   }
 
-  private async discover(connection: Connection): Promise<void> {
+  private discoveryBudgetMs(deadline: number | undefined): number {
+    return deadline === undefined ? TIMEOUT_MS : deadline - Date.now();
+  }
+
+  private async discover(
+    connection: Connection,
+    deadline?: number,
+  ): Promise<void> {
     connection.catalogWork = (connection.catalogWork ?? Promise.resolve()).then(
-      () => this.refreshCatalog(connection),
+      () => {
+        const effectiveDeadline =
+          deadline ??
+          (connection.definition.discoveryTimeoutMs !== undefined
+            ? Date.now() + connection.definition.discoveryTimeoutMs
+            : undefined);
+        return this.refreshCatalog(connection, effectiveDeadline);
+      },
     );
     return connection.catalogWork;
   }
 
-  private async refreshCatalog(connection: Connection): Promise<void> {
+  private async refreshCatalog(
+    connection: Connection,
+    deadline?: number,
+  ): Promise<void> {
     const previous = connection.catalog;
     const changes = { ...connection.catalogChanges };
     const lists = await Promise.all([
-      this.list(connection.client, 'tools', ListToolsResultSchema),
-      this.list(connection.client, 'resources', ListResourcesResultSchema),
-      this.list(connection.client, 'prompts', ListPromptsResultSchema),
+      this.list(connection.client, 'tools', ListToolsResultSchema, deadline),
+      this.list(
+        connection.client,
+        'resources',
+        ListResourcesResultSchema,
+        deadline,
+      ),
+      this.list(
+        connection.client,
+        'prompts',
+        ListPromptsResultSchema,
+        deadline,
+      ),
     ]);
     const values = lists.map((result, index) =>
       result.state === 'failed' &&
@@ -1167,6 +1227,11 @@ export class ManagedMcpRuntime {
           }
         : result,
     );
+    const description =
+      typeof connection.definition.description === 'string' &&
+      connection.definition.description.trim().length > 0
+        ? connection.definition.description
+        : undefined;
     const catalog: ManagedMcpCatalog = {
       serverId: connection.definition.serverId,
       serverRevision: connection.definition.serverRevision,
@@ -1174,6 +1239,7 @@ export class ManagedMcpRuntime {
       configRevision: connection.configRevision,
       connectionGeneration: connection.generation,
       catalogRevision: connection.catalog?.catalogRevision ?? 0,
+      ...(description !== undefined ? { description } : {}),
       tools: values[0].values as ManagedMcpCatalog['tools'],
       resources: values[1].values as ManagedMcpCatalog['resources'],
       prompts: values[2].values as ManagedMcpCatalog['prompts'],
@@ -1206,6 +1272,7 @@ export class ManagedMcpRuntime {
       | typeof ListToolsResultSchema
       | typeof ListResourcesResultSchema
       | typeof ListPromptsResultSchema,
+    deadline?: number,
   ) {
     const values: Array<Record<string, unknown>> = [];
     const cursors = new Set<string>();
@@ -1213,10 +1280,12 @@ export class ManagedMcpRuntime {
     try {
       do {
         if (cursors.size >= MAX_CATALOG_PAGES) throw new Error('pages');
+        const timeout = this.discoveryBudgetMs(deadline);
+        if (timeout <= 0) throw new Error('discovery_timeout');
         const result = await client.request(
           { method: `${kind}/list`, params: cursor ? { cursor } : {} },
           schema,
-          { timeout: TIMEOUT_MS },
+          { timeout },
         );
         const entries = (result as Record<string, unknown>)[kind] as Array<
           Record<string, unknown>
