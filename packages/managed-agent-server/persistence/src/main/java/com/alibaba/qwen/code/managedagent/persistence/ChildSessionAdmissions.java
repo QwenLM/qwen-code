@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -34,13 +35,14 @@ final class ChildSessionAdmissions {
     private final ManagedSessionModelConfigs modelConfigs;
     private final JdbcManagedSessionSkills creationSkills;
     private final JdbcManagedAgentDefinitionStore definitions;
+    private final ExtensionPackages extensionPackages;
     private final boolean workspaceFilesEnabled;
 
     ChildSessionAdmissions(JdbcTemplate jdbc, Clock clock, AgentStoreRows storeRows,
             AgentEventJournal eventJournal, AgentSessionCommands sessionCommands,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcManagedSessionSkills creationSkills, JdbcManagedAgentDefinitionStore definitions,
-            boolean workspaceFilesEnabled) {
+            ExtensionPackages extensionPackages, boolean workspaceFilesEnabled) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.storeRows = storeRows;
@@ -50,6 +52,7 @@ final class ChildSessionAdmissions {
         this.modelConfigs = modelConfigs;
         this.creationSkills = creationSkills;
         this.definitions = definitions;
+        this.extensionPackages = extensionPackages;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
     }
 
@@ -130,7 +133,7 @@ final class ChildSessionAdmissions {
                 if (configRecords == null) {
                     throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
                 }
-                ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot);
+                ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot, extensionPackages);
             }
             if (snapshot.path("modelRoute").has("origin")) {
                 var origin = snapshot.path("modelRoute").get("origin");

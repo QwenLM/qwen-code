@@ -13,6 +13,7 @@ import {
   compileManagedExtensionPackage,
   prepareManagedExtensionPackage,
   managedPackageRelativePath,
+  resolveManagedSubagentApprovalMode,
 } from './managed-package.js';
 import { findReleaseAsset } from './github.js';
 
@@ -239,6 +240,73 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('allowedTools');
   });
 
+  it('compiles extension subagent approvalMode and resolves parent/policy caps', async () => {
+    await file(
+      'agents/sql-reviewer.md',
+      [
+        '---',
+        'name: sql-reviewer',
+        'description: Review SQL',
+        'approvalMode: default',
+        '---',
+        'Review the supplied SQL and summarize the findings.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/auto-editor.md',
+      [
+        '---',
+        'name: auto-editor',
+        'description: Edit SQL',
+        'approvalMode: auto-edit',
+        '---',
+        'Edit SQL.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:sql-reviewer')?.approvalMode).toBe('default');
+    expect(byName.get('fixture:auto-editor')?.approvalMode).toBe('auto-edit');
+
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', undefined, 'default'),
+    ).toBe('yolo');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'default', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'auto-edit'),
+    ).toBe('auto-edit');
+    expect(resolveManagedSubagentApprovalMode('default', 'yolo', 'yolo')).toBe(
+      'default',
+    );
+    expect(resolveManagedSubagentApprovalMode('yolo', 'plan', 'yolo')).toBe(
+      'default',
+    );
+  });
+
+  it('rejects invalid subagent approvalMode values at compile time', async () => {
+    await file(
+      'agents/bad.md',
+      [
+        '---',
+        'name: bad',
+        'description: Bad approval mode',
+        'approvalMode: superuser',
+        '---',
+        'Body',
+      ].join('\n'),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('approvalMode: invalid');
+  });
+
   it('checks unsupported fields in source format before a converter can discard them', async () => {
     await fs.rm(path.join(root, 'qwen-extension.json'));
     await file(
@@ -363,5 +431,17 @@ describe('Managed raw package compiler', () => {
     expect(
       findReleaseAsset(assets, { platform: 'linux', arch: 'arm64' }),
     ).toBeUndefined();
+  });
+
+  it('rejects extension packages declaring more than 64 agents at compile time', async () => {
+    for (let i = 0; i < 65; i++) {
+      await file(
+        `agents/agent-${i}.md`,
+        `---\nname: agent-${i}\ndescription: Agent ${i}\napprovalMode: default\n---\nBody`,
+      );
+    }
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('component catalog limit exceeded');
   });
 });

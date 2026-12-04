@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Part } from '@google/genai';
+import { resolveManagedSubagentApprovalMode } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import {
@@ -28,8 +29,10 @@ import {
   findRecordedSkillActivation,
   formatSkillRefusedGrantsNotice,
   hasExtensionMcpTrust,
+  hasExtensionSubagentApprovalMode,
   readHostedSkillActivations,
   refreshHostedSkillGrants,
+  resolveSubagentPolicyMaxApprovalMode,
 } from './hosted-skill-grants.js';
 import type { HostedSession } from './hosted-harness-session/session-state.js';
 import type { HostedExtensionPackage } from './hosted-extension-session.js';
@@ -1222,6 +1225,155 @@ describe('hosted-skill-grants', () => {
       };
       const revoked = await refreshHostedSkillGrants(fakeSession);
       expect(revoked?.isMcpServerTrusted(serverId)).toBe(false);
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it('detects extension subagent approvalMode declarations and fails closed when policy is absent', () => {
+    const pkgWithMode: HostedExtensionPackage = {
+      extensionId: PIN_V1.extensionId,
+      contributions: {
+        skills: [],
+        commands: [],
+        agents: [
+          {
+            name: 'sql:reviewer',
+            description: 'Review SQL',
+            systemPrompt: 'Review SQL.',
+            approvalMode: 'auto-edit',
+          },
+        ],
+        context: [],
+        hooks: {},
+        settings: [],
+        mcpServers: {},
+      },
+    };
+    expect(hasExtensionSubagentApprovalMode([pkgWithMode])).toBe(true);
+    expect(
+      resolveSubagentPolicyMaxApprovalMode(PIN_V1, 'sql:reviewer', undefined),
+    ).toBe('default');
+    expect(
+      resolveSubagentPolicyMaxApprovalMode(PIN_V1, 'sql:reviewer', {
+        policyVersion: 'v1:sub',
+        skills: [],
+        subagents: [
+          {
+            agentName: 'sql:reviewer',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            maxApprovalMode: 'auto-edit',
+          },
+        ],
+      }),
+    ).toBe('auto-edit');
+    expect(
+      resolveSubagentPolicyMaxApprovalMode(PIN_V2, 'sql:reviewer', {
+        policyVersion: 'v1:sub',
+        skills: [],
+        subagents: [
+          {
+            agentName: 'sql:reviewer',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            maxApprovalMode: 'auto-edit',
+          },
+        ],
+      }),
+    ).toBe('default');
+  });
+
+  it('retains skillGrantAuthorization on refresh for a subagent-only package and composes effective child mode', async () => {
+    const sessionId = randomUUID();
+    const managed = await openSession(sessionId, true);
+    try {
+      const subagentOnlyPkg: HostedExtensionPackage = {
+        extensionId: PIN_V1.extensionId,
+        contributions: {
+          skills: [],
+          commands: [],
+          agents: [
+            {
+              name: 'sql:reviewer',
+              description: 'Review SQL',
+              systemPrompt: 'Review SQL.',
+              approvalMode: 'auto-edit',
+            },
+            {
+              name: 'sql:strict',
+              description: 'Strict SQL',
+              systemPrompt: 'Strict SQL.',
+              approvalMode: 'default',
+            },
+          ],
+          context: [],
+          hooks: {},
+          settings: [],
+          mcpServers: {},
+        },
+      };
+      const auth: ManagedSessionSkillGrantAuthorization = {
+        policyVersion: 'v1:sub-refresh',
+        skills: [],
+        subagents: [
+          {
+            agentName: 'sql:reviewer',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            maxApprovalMode: 'auto-edit',
+          },
+        ],
+      };
+      const skillGrantsSpy = vi.fn(async () => auth);
+      const fakeSession = {
+        managed,
+        skills: undefined,
+        extensionBundle: {
+          configRevision: 1,
+          packages: [{ pin: PIN_V1 }],
+        },
+        extensionPackages: [subagentOnlyPkg],
+        stores: { skillGrants: skillGrantsSpy },
+      } as unknown as HostedSession;
+
+      await refreshHostedSkillGrants(fakeSession);
+      expect(skillGrantsSpy).toHaveBeenCalledTimes(1);
+      expect(fakeSession.skillGrantAuthorization?.subagents).toHaveLength(1);
+      expect(
+        resolveManagedSubagentApprovalMode(
+          'yolo',
+          'default',
+          resolveSubagentPolicyMaxApprovalMode(
+            PIN_V1,
+            'sql:strict',
+            fakeSession.skillGrantAuthorization,
+          ),
+        ),
+      ).toBe('default');
+      expect(
+        resolveManagedSubagentApprovalMode(
+          'yolo',
+          'auto-edit',
+          resolveSubagentPolicyMaxApprovalMode(
+            PIN_V1,
+            'sql:reviewer',
+            fakeSession.skillGrantAuthorization,
+          ),
+        ),
+      ).toBe('auto-edit');
+      expect(
+        resolveManagedSubagentApprovalMode('auto-edit', 'yolo', 'yolo'),
+      ).toBe('auto-edit');
+
+      // Removing subagent approvalMode packages clears authorization without querying.
+      fakeSession.extensionPackages = [];
+      await refreshHostedSkillGrants(fakeSession);
+      expect(skillGrantsSpy).toHaveBeenCalledTimes(1);
+      expect(fakeSession.skillGrantAuthorization).toBeUndefined();
     } finally {
       await managed.close();
     }

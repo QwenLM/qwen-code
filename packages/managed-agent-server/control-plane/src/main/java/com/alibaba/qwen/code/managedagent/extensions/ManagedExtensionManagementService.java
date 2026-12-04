@@ -216,6 +216,11 @@ public class ManagedExtensionManagementService {
                         tenant, session.workspace().getWorkspaceId(), pins)) {
             throw unsupported();
         }
+        if (!harness.supportsSubagentApprovalMode()
+                && packages.requiresSubagentApprovalModeCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
         return invoke(() -> harness.applyExtensions(tenant, sessionId, request), sessionId, operationId);
     }
 

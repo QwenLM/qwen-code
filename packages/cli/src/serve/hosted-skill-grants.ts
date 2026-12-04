@@ -120,6 +120,34 @@ export function effectiveTrustedMcpServers(
   return trusted;
 }
 
+export function hasExtensionSubagentApprovalMode(
+  packages: readonly HostedExtensionPackage[] | undefined,
+): boolean {
+  return (
+    packages?.some((pkg) =>
+      pkg.contributions.agents.some(
+        (agent) => agent.approvalMode !== undefined,
+      ),
+    ) ?? false
+  );
+}
+
+export function resolveSubagentPolicyMaxApprovalMode(
+  pin: ManagedExtensionPin,
+  agentName: string,
+  authorization: ManagedSessionSkillGrantAuthorization | undefined,
+): 'default' | 'auto-edit' | 'yolo' {
+  if (!authorization?.subagents?.length) return 'default';
+  const entry = authorization.subagents.find(
+    (item) =>
+      item.extensionId === pin.extensionId &&
+      item.packageRevision === pin.packageRevision &&
+      item.packageDigest === pin.packageDigest &&
+      item.agentName === agentName,
+  );
+  return entry?.maxApprovalMode ?? 'default';
+}
+
 export function hasExtensionSkillAllowedTools(
   catalog: HostedSkillCatalog | undefined,
 ): boolean {
@@ -609,7 +637,8 @@ export async function refreshHostedSkillGrants(
   if (
     !hasExtensionSkillAllowedTools(session.skills) &&
     activations.activations.length === 0 &&
-    !hasExtensionMcpTrust(session.extensionPackages)
+    !hasExtensionMcpTrust(session.extensionPackages) &&
+    !hasExtensionSubagentApprovalMode(session.extensionPackages)
   ) {
     session.skillGrantAuthorization = undefined;
     return undefined;

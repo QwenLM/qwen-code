@@ -2265,6 +2265,7 @@ export class HostedWorkspaceToolTurn {
     model: string,
     route: PublicChildModelRoute,
     extensionAgent?: PublicChildExtensionAgent,
+    extensionApprovalMode?: string,
   ) => Promise<PublicChildLaunchSnapshot>;
   private childModelResolver?: (
     model: string,
@@ -2272,6 +2273,7 @@ export class HostedWorkspaceToolTurn {
   private readonly extensionAgents: ReadonlyArray<{
     name: string;
     model?: string;
+    approvalMode?: string;
     tools?: readonly string[];
     disallowedTools?: readonly string[];
     descriptor: PublicChildExtensionAgent;
@@ -2358,6 +2360,7 @@ export class HostedWorkspaceToolTurn {
           model: string,
           route: PublicChildModelRoute,
           extensionAgent?: PublicChildExtensionAgent,
+          extensionApprovalMode?: string,
         ) => Promise<PublicChildLaunchSnapshot>;
         readonly depth: number;
         /** #13753 I2: the host serves child Workspaces. */
@@ -2375,6 +2378,7 @@ export class HostedWorkspaceToolTurn {
       extensionAgents?: ReadonlyArray<{
         name: string;
         model?: string;
+        approvalMode?: string;
         tools?: readonly string[];
         disallowedTools?: readonly string[];
         descriptor: PublicChildExtensionAgent;
@@ -8479,6 +8483,7 @@ export class HostedWorkspaceToolTurn {
           childModel?.modelId ?? model,
           childModel!.route,
           descriptor,
+          extensionAgent?.approvalMode,
         )))
       : undefined;
     if (

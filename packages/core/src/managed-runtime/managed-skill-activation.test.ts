@@ -192,5 +192,36 @@ describe('managed-skill-activation', () => {
         ],
       }),
     ).toThrow('Invalid Managed mcp trust authorization entry.');
+    const withSubagents = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:sub',
+      skills: [],
+      subagents: [
+        {
+          agentName: 'sql:reviewer',
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'auto-edit',
+        },
+        {
+          agentName: `${'e'.repeat(128)}:${'a'.repeat(128)}`,
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'default',
+        },
+      ],
+    });
+    expect(withSubagents.subagents?.[0]?.maxApprovalMode).toBe('auto-edit');
+    expect(withSubagents.subagents?.[1]?.agentName).toHaveLength(257);
+
+    const combined = {
+      ...auth,
+      mcpServers: withMcp.mcpServers,
+      subagents: withSubagents.subagents,
+    };
+    expect(parseManagedSessionSkillGrantAuthorization(combined)).toEqual(
+      combined,
+    );
   });
 });

@@ -107,7 +107,7 @@ final class AgentSessionAdmissions {
         this.createdRoots = createdRoots;
         this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
                 storeRows, eventJournal, sessionCommands, configRecords,
-                modelConfigs, creationSkills, definitions, workspaceFilesEnabled);
+                modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
     }
 
     ChildSessionAdmissions childSessionAdmissions() {

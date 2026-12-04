@@ -80,6 +80,60 @@ export interface ManagedPackageCommand {
   argumentHint?: string;
   modelInvocable: boolean;
 }
+export const MANAGED_SUBAGENT_APPROVAL_MODES = [
+  'plan',
+  'default',
+  'auto-edit',
+  'auto',
+  'yolo',
+  'bubble',
+] as const;
+
+export type ManagedSubagentApprovalMode =
+  (typeof MANAGED_SUBAGENT_APPROVAL_MODES)[number];
+
+export type ManagedChildApprovalMode = 'default' | 'auto-edit' | 'yolo';
+
+const SUBAGENT_APPROVAL_MODES = new Set<string>(
+  MANAGED_SUBAGENT_APPROVAL_MODES,
+);
+
+const CHILD_APPROVAL_RANK: Record<ManagedChildApprovalMode, number> = {
+  default: 0,
+  'auto-edit': 1,
+  yolo: 2,
+};
+
+function childApprovalModeFromRank(rank: number): ManagedChildApprovalMode {
+  if (rank >= 2) return 'yolo';
+  if (rank === 1) return 'auto-edit';
+  return 'default';
+}
+
+function normalizeDeclaredChildApprovalMode(
+  declared: string,
+): ManagedChildApprovalMode {
+  if (declared === 'yolo') return 'yolo';
+  if (declared === 'auto-edit') return 'auto-edit';
+  return 'default';
+}
+
+export function resolveManagedSubagentApprovalMode(
+  parentMode: ManagedChildApprovalMode,
+  declaredMode: string | undefined,
+  policyMaxMode: ManagedChildApprovalMode = 'default',
+): ManagedChildApprovalMode {
+  if (!declaredMode) return parentMode;
+  const requested = normalizeDeclaredChildApprovalMode(declaredMode);
+  return childApprovalModeFromRank(
+    Math.min(
+      CHILD_APPROVAL_RANK[requested],
+      CHILD_APPROVAL_RANK[parentMode],
+      CHILD_APPROVAL_RANK[policyMaxMode],
+    ),
+  );
+}
+
 export interface ManagedPackageAgent {
   name: string;
   description: string;
@@ -87,6 +141,7 @@ export interface ManagedPackageAgent {
   tools?: string[];
   disallowedTools?: string[];
   model?: string;
+  approvalMode?: ManagedSubagentApprovalMode;
 }
 export interface ManagedPackageContributions {
   skills: ManagedPackageSkill[];
@@ -487,12 +542,30 @@ export async function compileManagedExtensionPackage(
         'isolation',
         'skills',
         'permissionMode',
-        'approvalMode',
         'background',
         'memory',
       ],
       file,
     );
+    let approvalMode: ManagedSubagentApprovalMode | undefined;
+    if (
+      metadata['approvalMode'] !== undefined &&
+      metadata['approvalMode'] !== null
+    ) {
+      if (typeof metadata['approvalMode'] !== 'string') {
+        throw new ManagedPackageCompatibilityError([
+          `${file}.approvalMode: invalid`,
+        ]);
+      }
+      if (metadata['approvalMode'] !== '') {
+        if (!SUBAGENT_APPROVAL_MODES.has(metadata['approvalMode'])) {
+          throw new ManagedPackageCompatibilityError([
+            `${file}.approvalMode: invalid`,
+          ]);
+        }
+        approvalMode = metadata['approvalMode'] as ManagedSubagentApprovalMode;
+      }
+    }
     const agent: ManagedPackageAgent = {
       name: `${name}:${text(metadata['name'] ?? path.posix.basename(file, '.md'), file, 128)}`,
       description: text(metadata['description'], `${file}.description`, 4096),
@@ -506,6 +579,7 @@ export async function compileManagedExtensionPackage(
       ...(metadata['model'] !== undefined
         ? { model: text(metadata['model'], `${file}.model`, 512) }
         : {}),
+      ...(approvalMode !== undefined ? { approvalMode } : {}),
     };
     contributions.agents.push(agent);
   }
@@ -637,6 +711,7 @@ export async function compileManagedExtensionPackage(
   }
   if (
     contributions.skills.length > 256 ||
+    contributions.agents.length > 64 ||
     Object.keys(contributions.mcpServers).length > 16 ||
     contributions.settings.length > 128
   )

@@ -977,6 +977,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSubagentApprovalMode() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return feature(HarnessFeature.PACKAGE_PREPARATION);
     }

@@ -936,6 +936,10 @@ public class ManagedAgentProperties
         private List<String> mcpTrustAllowedActors = List.of();
         private List<String> mcpTrustAllowedSources = List.of();
         private List<String> mcpTrustAllowedServers = List.of();
+        private boolean subagentApprovalModeEnabled;
+        private List<String> subagentApprovalModeAllowedActors = List.of();
+        private List<String> subagentApprovalModeAllowedSources = List.of();
+        private String subagentApprovalModeMax = "default";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -952,6 +956,13 @@ public class ManagedAgentProperties
         public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
 
         public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
+        public void setSubagentApprovalModeAllowedActors(List<String> value) {
+            subagentApprovalModeAllowedActors = List.copyOf(value);
+        }
+
+        public void setSubagentApprovalModeAllowedSources(List<String> value) {
+            subagentApprovalModeAllowedSources = List.copyOf(value);
+        }
 
         public void validate() {
             var rules = new SdkHarnessRules();
@@ -966,6 +977,12 @@ public class ManagedAgentProperties
                     throw new IllegalStateException(
                             "Invalid qwen.managed-agent.extensions.skill-grant-denied-rules entry: " + rule);
                 }
+            }
+            if (subagentApprovalModeMax == null
+                    || !Set.of("default", "auto-edit", "yolo").contains(subagentApprovalModeMax)) {
+                throw new IllegalStateException(
+                        "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
+                                + subagentApprovalModeMax);
             }
         }
     }

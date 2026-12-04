@@ -54,6 +54,11 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     @Override
+    public boolean isSubagentApprovalModeEnabled() {
+        return properties.getExtensions().isSubagentApprovalModeEnabled();
+    }
+
+    @Override
     public String version(String tenantId, String workspaceId) {
         var ext = properties.getExtensions();
         String canonical = ext.isSkillAllowedToolsEnabled()
@@ -64,7 +69,11 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
                 + "\0" + ext.isMcpTrustEnabled()
                 + "\0" + new TreeSet<>(ext.getMcpTrustAllowedActors())
                 + "\0" + new TreeSet<>(ext.getMcpTrustAllowedSources())
-                + "\0" + new TreeSet<>(ext.getMcpTrustAllowedServers());
+                + "\0" + new TreeSet<>(ext.getMcpTrustAllowedServers())
+                + "\0" + ext.isSubagentApprovalModeEnabled()
+                + "\0" + new TreeSet<>(ext.getSubagentApprovalModeAllowedActors())
+                + "\0" + new TreeSet<>(ext.getSubagentApprovalModeAllowedSources())
+                + "\0" + ext.getSubagentApprovalModeMax();
         return "v1:" + DigestUtils.sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -147,6 +156,46 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             return new McpTrustDecision(policyVersion, true, null);
         }
         return new McpTrustDecision(policyVersion, false, REASON_SERVER_NOT_PERMITTED);
+    }
+
+    @Override
+    public SubagentApprovalDecision evaluateSubagentApprovalMode(
+            Context context,
+            Pin pin,
+            Publisher publisher,
+            String agentName,
+            String declaredMode) {
+        String policyVersion = version(context.tenantId(), context.workspaceId());
+        int requestedRank = subagentModeRank(declaredMode);
+        if (requestedRank == 0) {
+            return new SubagentApprovalDecision(policyVersion, "default", null);
+        }
+        var ext = properties.getExtensions();
+        if (!ext.isSubagentApprovalModeEnabled()) {
+            return new SubagentApprovalDecision(policyVersion, "default", REASON_POLICY_DISABLED);
+        }
+        if (!isPublisherAuthorized(
+                ext.getSubagentApprovalModeAllowedActors(),
+                ext.getSubagentApprovalModeAllowedSources(),
+                publisher)) {
+            return new SubagentApprovalDecision(policyVersion, "default", REASON_PUBLISHER_UNAUTHORIZED);
+        }
+        String maxMode = ext.getSubagentApprovalModeMax();
+        if (maxMode == null || !Set.of("default", "auto-edit", "yolo").contains(maxMode)) {
+            maxMode = "default";
+        }
+        String refusedReason = requestedRank > subagentModeRank(maxMode) ? REASON_MODE_NOT_PERMITTED : null;
+        return new SubagentApprovalDecision(policyVersion, maxMode, refusedReason);
+    }
+
+    private static int subagentModeRank(String mode) {
+        if ("yolo".equals(mode)) {
+            return 2;
+        }
+        if ("auto-edit".equals(mode)) {
+            return 1;
+        }
+        return 0;
     }
 
     private static boolean isPublisherAuthorized(
