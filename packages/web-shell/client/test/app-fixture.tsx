@@ -1125,12 +1125,9 @@ const {
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
       > | null,
-      latestChannelsManagerProps: null as {
-        clientId?: string;
-        sessionWorkspaceCwd?: string;
-        initialWorkspaceCwd?: string;
-        navigationRequest?: number;
-      } | null,
+      latestChannelsManagerProps: null as React.ComponentProps<
+        typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
+      > | null,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -2223,6 +2220,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenChannels?: () => void;
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
+      onInspectOverload?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
@@ -2544,6 +2542,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
+            'data-testid': 'inspect-overload',
+            type: 'button',
+            onClick: props.onInspectOverload,
+          },
+          'inspect overload',
+        ),
+        React.createElement(
+          'button',
+          {
             'data-testid': 'open-sessions-overview',
             type: 'button',
             onClick: props.onOpenSessions,
@@ -2825,7 +2832,19 @@ vi.doMock('../components/skills/SkillsManagerPage', async () => {
 vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
   const React = await import('react');
   return {
-    DaemonStatusDialog: () => React.createElement('div'),
+    DaemonStatusDialog: (props: {
+      initialTab?: string;
+      tabRequestKey?: number;
+      overloadHint?: string;
+      overloadHintSource?: 'poll' | 'refusal';
+    }) =>
+      React.createElement('div', {
+        'data-testid': 'daemon-status-dialog',
+        'data-initial-tab': props.initialTab ?? '',
+        'data-tab-request-key': String(props.tabRequestKey ?? 0),
+        'data-overload-hint': props.overloadHint ?? '',
+        'data-overload-hint-source': props.overloadHintSource ?? '',
+      }),
     DaemonConnectionsSettings: () =>
       React.createElement('div', {
         'data-testid': 'daemon-connections-settings',
@@ -2876,12 +2895,9 @@ vi.doMock('../components/plugins/PluginManagerPage', async (importOriginal) => {
 vi.doMock('../components/channels/ChannelsManagerPage', async () => {
   const React = await import('react');
   return {
-    ChannelsManagerPage: (props: {
-      clientId?: string;
-      sessionWorkspaceCwd?: string;
-      initialWorkspaceCwd?: string;
-      navigationRequest?: number;
-    }) => {
+    ChannelsManagerPage: (
+      props: NonNullable<typeof testState.latestChannelsManagerProps>,
+    ) => {
       testState.latestChannelsManagerProps = props;
       return React.createElement('div', {
         'data-testid': 'channels-manager-page',

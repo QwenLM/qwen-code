@@ -37,6 +37,7 @@ import {
   assertOwnedBySession,
   parseWorktreePaths,
   vouchedScanRoots,
+  vouchedScanRootsAsync,
   withWatchLock,
   type AutofixPrState,
 } from './state.js';
@@ -99,6 +100,106 @@ describe('vouchedScanRoots', () => {
     const missing = join(dir, 'does-not-exist');
     const vouched = vouchedScanRoots([missing, foreign]);
     expect(vouched).toEqual([missing]);
+  });
+
+  it('drops roots nested in another root .qwen/tmp and keeps sync/async in parity', async () => {
+    const nestedExact = join(wt, '.qwen', 'tmp');
+    const nestedChild = join(wt, '.qwen', 'tmp', 'autofix-pr-7');
+    const nestedDeep = join(wt, '.qwen', 'tmp', 'a', 'b');
+    const siblingPrefix = join(wt, '.qwen', 'tmp2');
+    git(bare, 'worktree', 'add', '-q', '--detach', nestedChild);
+    git(bare, 'worktree', 'add', '-q', '--detach', siblingPrefix);
+    const roots = [
+      bare,
+      wt,
+      nestedExact,
+      nestedChild,
+      nestedDeep,
+      siblingPrefix,
+      foreign,
+    ];
+    const syncVouched = vouchedScanRoots(roots);
+    const asyncVouched = await vouchedScanRootsAsync(roots);
+    expect(syncVouched).toEqual([bare, wt, siblingPrefix]);
+    expect(asyncVouched).toEqual(syncVouched);
+    expect(
+      await vouchedScanRootsAsync([join(dir, 'missing'), foreign]),
+    ).toEqual([join(dir, 'missing')]);
+
+    // Adversarial failure-mode parity between sync and async trust validators:
+    const brokenSymlinkWt = join(dir, 'broken-symlink-wt');
+    mkdirSync(brokenSymlinkWt, { recursive: true });
+    symlinkSync(join(dir, 'nonexistent-git'), join(brokenSymlinkWt, '.git'));
+
+    const badPrefixWt = join(dir, 'bad-prefix-wt');
+    mkdirSync(badPrefixWt, { recursive: true });
+    writeFileSync(join(badPrefixWt, '.git'), 'not-a-gitdir-pointer\n');
+
+    const badTargetWt = join(dir, 'bad-target-wt');
+    mkdirSync(badTargetWt, { recursive: true });
+    writeFileSync(
+      join(badTargetWt, '.git'),
+      `gitdir: ${join(foreign, '.git')}\n`,
+    );
+
+    const mismatchedBackWt = join(dir, 'mismatched-back-wt');
+    mkdirSync(mismatchedBackWt, { recursive: true });
+    // Point to wt's genuine worktree admin entry, whose `gitdir` points back to wt, not mismatchedBackWt.
+    const wtGitPointer = readFileSync(join(wt, '.git'), 'utf8');
+    writeFileSync(join(mismatchedBackWt, '.git'), wtGitPointer);
+
+    const adversarial = [
+      bare,
+      wt,
+      brokenSymlinkWt,
+      badPrefixWt,
+      badTargetWt,
+      mismatchedBackWt,
+      join(dir, 'does-not-exist'),
+    ];
+    expect(vouchedScanRoots(adversarial)).toEqual([bare, wt]);
+    expect(await vouchedScanRootsAsync(adversarial)).toEqual([bare, wt]);
+  });
+
+  it('scales linearly with worktree count and yields to the event loop asynchronously', async () => {
+    const makeRoots = (n: number) => [
+      bare,
+      wt,
+      join(wt, '.qwen', 'tmp', 'autofix-pr-99'),
+      ...Array.from({ length: n }, (_, i) => join(dir, `wt-${i}`)),
+    ];
+    const smallRoots = makeRoots(100);
+    const largeRoots = makeRoots(1000);
+    // Warm up JIT before measuring scaling ratio (10x input -> ~10x linear vs ~100x quadratic).
+    expect(vouchedScanRoots(smallRoots)).toEqual([bare, wt]);
+
+    const tSmall = performance.now();
+    for (let i = 0; i < 5; i++) {
+      vouchedScanRoots(smallRoots);
+    }
+    const avgSmallMs = Math.max((performance.now() - tSmall) / 5, 0.05);
+
+    const tLarge = performance.now();
+    const syncResult = vouchedScanRoots(largeRoots);
+    const largeMs = performance.now() - tLarge;
+
+    expect(syncResult).toEqual([bare, wt]);
+    // 10x root count: linear O(N*depth) stays well below 40x; O(N^2) jumps ~100x.
+    expect(largeMs / avgSmallMs).toBeLessThan(40);
+
+    // Async path must yield back to the event loop before resolving.
+    let timerFiredBeforeResolve = false;
+    let resolved = false;
+    const asyncPromise = vouchedScanRootsAsync(smallRoots).then((res) => {
+      resolved = true;
+      return res;
+    });
+    setImmediate(() => {
+      if (!resolved) timerFiredBeforeResolve = true;
+    });
+    const asyncResult = await asyncPromise;
+    expect(asyncResult).toEqual([bare, wt]);
+    expect(timerFiredBeforeResolve).toBe(true);
   });
 });
 
