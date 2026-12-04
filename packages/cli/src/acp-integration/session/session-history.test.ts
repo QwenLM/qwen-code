@@ -1471,6 +1471,76 @@ describe('Session', () => {
         ['restored user stop', true, 'qwen:user-cancel', true, true],
         ['disabled restore', false, 'qwen:prompt-interrupted', false, true],
         [
+          'live session closed before abort',
+          false,
+          undefined,
+          true,
+          false,
+          false,
+          undefined,
+          'session_closed',
+        ],
+        [
+          'restored session closed before abort',
+          true,
+          undefined,
+          true,
+          false,
+          false,
+          undefined,
+          'session_closed',
+        ],
+        [
+          'disabled restore session close',
+          false,
+          undefined,
+          false,
+          true,
+          false,
+          undefined,
+          'session_closed',
+        ],
+        [
+          'explicit close before abort',
+          false,
+          undefined,
+          true,
+          true,
+          false,
+          undefined,
+          'agent_cancelled',
+        ],
+        [
+          'restored explicit close before abort',
+          true,
+          undefined,
+          true,
+          true,
+          false,
+          undefined,
+          'agent_cancelled',
+        ],
+        [
+          'closed mixed batch',
+          false,
+          undefined,
+          true,
+          true,
+          false,
+          ['ask_user_question', 'read_file'],
+          'session_closed',
+        ],
+        [
+          'closed sibling questions',
+          false,
+          undefined,
+          true,
+          false,
+          false,
+          ['ask_user_question', 'ask_user_question'],
+          'session_closed',
+        ],
+        [
           'interrupt then user stop',
           false,
           'qwen:prompt-interrupted',
@@ -1515,6 +1585,7 @@ describe('Session', () => {
           recordsDecline,
           escalate = false,
           toolNames = ['ask_user_question'],
+          permissionCancelReason?: string,
         ) => {
           const admission = new AbortController();
           const functionCalls = toolNames.map((name, index) => ({
@@ -1584,13 +1655,23 @@ describe('Session', () => {
           );
           vi.mocked(mockClient.requestPermission).mockImplementationOnce(
             async () => {
-              if (escalate) {
+              if (escalate && reason !== undefined) {
                 session.cancelPromptAdmission(admission, reason);
                 session.cancelPromptAdmission(admission, 'qwen:user-cancel');
-              } else {
+              } else if (reason !== undefined) {
                 await session.cancelPendingPrompt(reason);
               }
-              return { outcome: { outcome: 'cancelled' } };
+              return {
+                outcome: { outcome: 'cancelled' },
+                ...(permissionCancelReason
+                  ? {
+                      _meta: {
+                        'qwen.daemon.permissionCancelReason':
+                          permissionCancelReason,
+                      },
+                    }
+                  : {}),
+              };
             },
           );
           mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
@@ -1658,6 +1739,25 @@ describe('Session', () => {
         ],
         ['unattended timeout then interrupt', 'timeout', true, false],
         ['unattended close then interrupt', 'session_closed', true, false],
+        ['unattended close before abort', 'session_closed', false, false],
+        [
+          'timeout then user stop',
+          'timeout',
+          true,
+          true,
+          false,
+          1,
+          'stop' as const,
+        ],
+        [
+          'timeout then interrupt and user stop',
+          'timeout',
+          true,
+          true,
+          false,
+          1,
+          'escalate' as const,
+        ],
       ])(
         '%s retains the question decision before recording',
         async (
@@ -1667,7 +1767,9 @@ describe('Session', () => {
           recordsDecline,
           duringConfirmation = false,
           questionCount = 1,
+          cancellation: 'stop' | 'escalate' | undefined = undefined,
         ) => {
+          const admission = new AbortController();
           mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
           const functionCalls = Array.from(
             { length: questionCount },
@@ -1734,13 +1836,17 @@ describe('Session', () => {
             emitted();
             await emission;
           });
-          const running = session.prompt({
-            sessionId: 'test-session-id',
-            prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
-            ...(restored
-              ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
-              : {}),
-          });
+          const running = session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
+              ...(restored
+                ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
+                : {}),
+            },
+            undefined,
+            admission.signal,
+          );
           try {
             await emitting;
             expect(onConfirm).toHaveBeenCalledOnce();
@@ -1748,7 +1854,15 @@ describe('Session', () => {
               core.ToolConfirmationOutcome.Cancel,
               expect.anything(),
             );
-            if (interrupt) {
+            if (cancellation === 'stop') {
+              await session.cancelPendingPrompt('qwen:user-cancel');
+            } else if (cancellation === 'escalate') {
+              session.cancelPromptAdmission(
+                admission,
+                'qwen:prompt-interrupted',
+              );
+              session.cancelPromptAdmission(admission, 'qwen:user-cancel');
+            } else if (interrupt) {
               await session.cancelPendingPrompt('qwen:prompt-interrupted');
             }
           } finally {

@@ -163,7 +163,7 @@ export async function runAcpToolBatch(
     loop: Pick<SharedLoopRound, 'runBatch'>;
     signal: AbortSignal;
     /** Session owns lifecycle interruption versus explicit user cancellation. */
-    preserveInterruptedQuestion?: () => boolean;
+    preserveInterruptedQuestion?: (sessionClosed: boolean) => boolean;
     duplicates: AgentLoopDuplicateState;
     onFullTurnModel?: (model: string) => boolean;
     onShellMovable?: (
@@ -180,9 +180,10 @@ export async function runAcpToolBatch(
   const batchCallIds = new Set(options.requests.map(({ callId }) => callId));
   const { signal } = options;
   let questionDeclined = false;
+  let questionSessionClosed = false;
   const preservedQuestionCallIds = (results: AgentLoopToolResult[]) =>
     !questionDeclined &&
-    options.preserveInterruptedQuestion?.() === true &&
+    options.preserveInterruptedQuestion?.(questionSessionClosed) === true &&
     results.some((result) => result.status === 'cancelled')
       ? restorableAskUserQuestionCallIds({
           role: 'model',
@@ -383,6 +384,12 @@ export async function runAcpToolBatch(
       // Retain the user's decision before later awaits can race application exit.
       const cancelReason =
         output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+      if (
+        details.type === 'ask_user_question' &&
+        cancelReason === 'session_closed'
+      ) {
+        questionSessionClosed = true;
+      }
       if (
         details.type === 'ask_user_question' &&
         cancelReason !== 'timeout' &&

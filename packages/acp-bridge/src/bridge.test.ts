@@ -26752,6 +26752,66 @@ describe('createAcpSessionBridge', () => {
       return { bridge, session, conn: capturedConn!, handles };
     }
 
+    it.each([
+      'lifecycle close',
+      'user close',
+      'runtime stop',
+      'shutdown',
+    ] as const)(
+      'settles question intent before native %s',
+      async (operation) => {
+        let permission!: Promise<unknown>;
+        const agent = new FakeAgent({
+          extMethodImpl: async (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+              await permission;
+              return { closed: true };
+            }
+            return {};
+          },
+        });
+        const { bridge, session, conn } = await setupForPermission({}, agent);
+        try {
+          permission = conn.requestPermission({
+            sessionId: session.sessionId,
+            toolCall: {
+              toolCallId: 'question-before-close',
+              title: 'Choose an approach',
+              _meta: { qwenInteractionKind: 'user_question' },
+            },
+            options: [
+              { optionId: 'allow', name: 'Answer', kind: 'allow_once' },
+            ],
+          });
+          await vi.waitFor(() => expect(bridge.pendingPermissionCount).toBe(1));
+          if (operation === 'shutdown') {
+            await bridge.shutdown();
+          } else {
+            await bridge.closeSession(session.sessionId, undefined, {
+              ...(operation !== 'lifecycle close'
+                ? { cancelReason: 'user' as const }
+                : {}),
+              ...(operation === 'runtime stop'
+                ? { cause: 'workspace_runtime_stop' as const }
+                : {}),
+            });
+          }
+          await expect(permission).resolves.toMatchObject({
+            outcome: { outcome: 'cancelled' },
+            _meta: {
+              'qwen.daemon.permissionCancelReason':
+                operation === 'user close'
+                  ? 'agent_cancelled'
+                  : 'session_closed',
+            },
+          });
+          expect(bridge.pendingPermissionCount).toBe(0);
+        } finally {
+          await bridge.shutdown();
+        }
+      },
+    );
+
     it('disables the permission timer by default and honors an explicit timeout', async () => {
       const requestPermission = (
         conn: AgentSideConnection,

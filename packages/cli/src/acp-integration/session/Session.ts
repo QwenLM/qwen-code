@@ -977,6 +977,7 @@ type PendingToolResultRecord = {
   skipPersistence?: boolean;
   /** A question was explicitly declined before lifecycle interruption. */
   questionDeclined?: true;
+  questionSessionClosed?: true;
   metadata: Omit<Partial<ToolCallResponseInfo>, 'executionStatus'> & {
     status: 'success' | 'error' | 'cancelled';
     executionStatus: ToolExecutionStatus;
@@ -11858,14 +11859,16 @@ export class Session implements SessionContext {
   #shouldPreserveInterruptedAskUserQuestion(
     signal: AbortSignal,
     admissionSignal: AbortSignal | undefined,
+    sessionClosed = false,
   ): boolean {
     return (
       this.config.getRestoreAskUserQuestion?.() === true &&
-      signal.aborted &&
       !this.#isUserPromptCancellation(signal) &&
       !this.#isUserPromptCancellation(admissionSignal) &&
-      (signal.reason === INTERRUPTED_PROMPT_ABORT_REASON ||
-        signal.reason === SESSION_DISPOSE_ABORT_REASON)
+      (sessionClosed ||
+        (signal.aborted &&
+          (signal.reason === INTERRUPTED_PROMPT_ABORT_REASON ||
+            signal.reason === SESSION_DISPOSE_ABORT_REASON)))
     );
   }
 
@@ -16680,10 +16683,11 @@ export class Session implements SessionContext {
       requests,
       loop,
       signal: abortSignal,
-      preserveInterruptedQuestion: () =>
+      preserveInterruptedQuestion: (sessionClosed) =>
         this.#shouldPreserveInterruptedAskUserQuestion(
           abortSignal,
           admissionSignal,
+          sessionClosed,
         ),
       onShellMovable: (callId, promote) =>
         this.#trackMovableShell(callId, abortSignal, promote),
@@ -16917,6 +16921,7 @@ export class Session implements SessionContext {
         this.#shouldPreserveInterruptedAskUserQuestion(
           abortSignal,
           admissionSignal,
+          records.some((record) => record.questionSessionClosed === true),
         ) && records.some((record) => record.metadata.status === 'cancelled')
           ? restorableAskUserQuestionCallIds({
               role: 'model',
@@ -17789,6 +17794,7 @@ export class Session implements SessionContext {
     const callId = fc.id ?? generatedCallId ?? `${fc.name}-${Date.now()}`;
     const modelFacingToolName = fc.name ?? 'unknown_tool';
     let questionDeclined = false;
+    let questionSessionClosed = false;
     let args = (fc.args ?? {}) as Record<string, unknown>;
     let executionStatus: ToolExecutionStatus = 'not_started';
     let executionErrorType: ToolErrorType | undefined;
@@ -18115,6 +18121,9 @@ export class Session implements SessionContext {
         policyToolName: guardContext.policyToolName,
         ...(opts.skipPersistence === true ? { skipPersistence: true } : {}),
         ...(questionDeclined ? { questionDeclined: true as const } : {}),
+        ...(questionSessionClosed
+          ? { questionSessionClosed: true as const }
+          : {}),
         metadata: {
           callId,
           status: opts.status,
@@ -19817,6 +19826,11 @@ export class Session implements SessionContext {
               recordAutoModeFallbackResolution(outcome);
 
               // Retain a decline even if exit interrupts later awaits.
+              questionSessionClosed =
+                confirmationDetails.type === 'ask_user_question' &&
+                outcome === ToolConfirmationOutcome.Cancel &&
+                output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY] ===
+                  'session_closed';
               questionDeclined =
                 confirmationDetails.type === 'ask_user_question' &&
                 outcome === ToolConfirmationOutcome.Cancel &&

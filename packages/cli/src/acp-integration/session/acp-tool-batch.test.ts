@@ -245,6 +245,7 @@ describe('runAcpToolBatch', () => {
     ],
     ['unattended timeout then interrupt', 'timeout', true, false],
     ['unattended close then interrupt', 'session_closed', true, false],
+    ['unattended close before abort', 'session_closed', false, false],
   ])(
     '%s retains the question decision before deferred recording',
     async (
@@ -361,7 +362,8 @@ describe('runAcpToolBatch', () => {
         requests: questions,
         loop: round,
         signal: abort.signal,
-        preserveInterruptedQuestion: () => abort.signal.aborted,
+        preserveInterruptedQuestion: (sessionClosed: boolean) =>
+          sessionClosed || abort.signal.aborted,
         duplicates: { handled: new Map(), responded: new Set() },
       });
       try {
