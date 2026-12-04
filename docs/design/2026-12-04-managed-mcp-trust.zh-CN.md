@@ -25,7 +25,7 @@
   - `mcp-trust-allowed-actors`（默认空；精确 actor ID 或 `*`，始终复核发布者当前在目标 Workspace 具备 `OPERATOR` 权限）
   - `mcp-trust-allowed-sources`（默认空；精确 `ManagedExtensionSource.id()` 或 `*`，用于外部源绑定包）
   - `mcp-trust-allowed-servers`（默认空；精确服务名 `browser`、带扩展前缀的 `extensionId:browser` 或 `*`）
-- 在 writer 鉴权的 `/skill-grants:query` 响应中扩展可选 `mcpServers` 授权列表，Hosted Harness 每次 Turn/takeover 通过单次查询同步刷新 Skill 授权与 MCP 信任状态（当不存在 Skill `allowedTools`、历史激活记录或 MCP `trust: true` 时跳过查询）。
+- 在 writer 鉴权的 `/skill-grants:query` 请求中扩展可选能力标记 `includeMcpTrust`（新版本 Harness 显式传 `true`，缺省为 `false` 以确保仅校验固定键集的旧 Harness 不会收到 `mcpServers`），并在响应中扩展可选 `mcpServers` 授权列表（为空或未传 `includeMcpTrust: true` 时省略），使 Hosted Harness 每次 Turn/takeover 通过单次查询同步刷新 Skill 授权与 MCP 信任状态（当不存在 Skill `allowedTools`、历史激活记录或 MCP `trust: true` 时跳过查询）。
 - 在 `HostedWorkspaceToolTurn.permissionDecision` 中将已授权的 MCP `trust` 置于工具可用性、`disallowedTools`、Plan Mode、`PreToolUse` 钩子、Session `permissionRules.deny`/`ask`/`allow` 以及已激活 Skill 授权之后；扩展自身声明永不单独授予免确认。
 - 在包预览/检视（`trustGranted`、`refusedOptions: [{ option: "trust", reason }]`）和会话资源只读视图（`GET /v1/agents/sessions/{sessionId}/resources` 及 WebShell 查询接口，返回 `trustDeclared`、`trustGranted`、`refusedOptions`）中透出拒绝诊断。
 - 协商 `mcp-trust/1` Hosted Harness 能力（`HarnessFeature.MCP_TRUST`，依赖 `SESSION_EXTENSIONS`）；开启 `mcp-trust-enabled` 后，若在不支持该能力的旧 Harness 上创建会话或应用含 `trust: true` 的包，返回 `409 unsupported_feature`。

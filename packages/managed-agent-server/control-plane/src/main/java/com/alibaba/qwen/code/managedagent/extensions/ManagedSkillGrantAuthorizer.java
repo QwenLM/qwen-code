@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Evaluates extension Skill {@code allowedTools} declarations for package preview/inspection,
@@ -46,9 +47,9 @@ public class ManagedSkillGrantAuthorizer {
     private static final Logger LOG = LoggerFactory.getLogger(ManagedSkillGrantAuthorizer.class);
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
     public static final int MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
-    private static final int MAX_MCP_SERVER_NAME_BYTES = 128;
     public static final int MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
     private static final int MAX_SUBAGENT_NAME_BYTES = 257;
+    private static final Pattern VALID_MCP_SERVER_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
     private final ExtensionPackageRepository repository;
     private final ManagedWorkspaceRegistry workspaces;
@@ -326,15 +327,24 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins) {
+        return authorizeSession(tenant, workspace, sessionId, requestedPins, true);
+    }
+
+    public AuthorizationSnapshot authorizeSession(
+            String tenant,
+            String workspace,
+            String sessionId,
+            List<Pin> requestedPins,
+            boolean includeMcpTrust) {
         if (requestedPins != null && requestedPins.size() > 32) {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
         boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
-        boolean mcpTrustEnabled = policy.isMcpTrustEnabled();
+        boolean mcpTrustEnabled = includeMcpTrust && policy.isMcpTrustEnabled();
         boolean subagentEnabled = policy.isSubagentApprovalModeEnabled();
         if (!skillEnabled && !mcpTrustEnabled && !subagentEnabled) {
-            return new AuthorizationSnapshot(policyVersion, List.of());
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of(), List.of());
         }
         boolean activeBundleLoaded = false;
         JsonNode activeBundle = null;
@@ -347,7 +357,7 @@ public class ManagedSkillGrantAuthorizer {
             pins = bundlePins(activeBundle);
         }
         if (pins.isEmpty()) {
-            return new AuthorizationSnapshot(policyVersion, List.of());
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of(), List.of());
         }
         Context context = new Context(tenant, workspace, sessionId);
         List<SkillGrantEntry> entries = new ArrayList<>();
@@ -368,7 +378,7 @@ public class ManagedSkillGrantAuthorizer {
             Map<String, List<String>> declaredSkills = decodeDeclaredSkillRules(rawDeclarations);
             List<String> declaredMcpTrust = decodeDeclaredMcpTrust(rawDeclarations);
             Map<String, String> declaredSubagents = decodeDeclaredSubagentModes(rawDeclarations);
-            if (declaredSkills.isEmpty() && declaredMcpTrust.isEmpty() && declaredSubagents.isEmpty()) {
+            if (rawDeclarations == null) {
                 if (!activeBundleLoaded) {
                     activeBundle = readActiveBundle(tenant, sessionId);
                     activeBundleLoaded = true;
@@ -406,20 +416,21 @@ public class ManagedSkillGrantAuthorizer {
                     if (mcpEntries.size() >= MAX_MCP_TRUST_AUTHORIZATION_ENTRIES) {
                         break;
                     }
-                    if (serverName == null || serverName.isBlank()
-                            || serverName.getBytes(StandardCharsets.UTF_8).length > MAX_MCP_SERVER_NAME_BYTES
-                            || serverName.chars().anyMatch(Character::isISOControl)) {
+                    if (serverName == null || !VALID_MCP_SERVER_NAME.matcher(serverName).matches()) {
                         continue;
                     }
                     McpTrustDecision decision = policy.evaluateMcpTrust(context, pin, publisher, serverName);
+                    if (!decision.trusted()) {
+                        continue;
+                    }
                     mcpEntries.add(new McpTrustEntry(
                             pin.extensionId() + ":" + serverName,
                             serverName,
                             pin.extensionId(),
                             pin.packageRevision(),
                             pin.packageDigest(),
-                            decision.trusted(),
-                            decision.refusedReason()));
+                            true,
+                            null));
                 }
             }
             if (subagentEnabled) {
