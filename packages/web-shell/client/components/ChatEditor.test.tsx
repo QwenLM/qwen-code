@@ -386,12 +386,18 @@ const TestVoiceButton = forwardRef<
 
 const TestLiveVoiceButton: NonNullable<
   ComposerIntegrations['LiveVoiceButton']
-> = ({ open, onSupportedChange }) => {
+> = ({ open, onSupportedChange, hideInactiveTrigger = false }) => {
   const supported = liveVoiceState.supported;
   useEffect(() => {
     onSupportedChange?.(supported);
   }, [onSupportedChange, supported]);
-  return <span data-testid="live-voice-button" data-open={open} />;
+  return (
+    <span
+      data-testid="live-voice-button"
+      data-open={open}
+      data-hide-inactive-trigger={hideInactiveTrigger}
+    />
+  );
 };
 
 const TEST_COMPOSER_INTEGRATIONS: ComposerIntegrations = {
@@ -973,6 +979,25 @@ describe('ChatEditor simple composer', () => {
 });
 
 describe('ChatEditor voice toolbar integration', () => {
+  it.each([
+    ['simple', true],
+    ['default', false],
+  ] as const)(
+    'passes the idle Live Voice trigger visibility to the %s desktop composer integration',
+    (composerVariant, hideInactiveTrigger) => {
+      liveVoiceState.supported = true;
+      const container = renderChatEditor({
+        customization: { composerVariant },
+      });
+      const liveVoice = container.querySelector(
+        '[data-testid="live-voice-button"]',
+      );
+      expect(liveVoice?.getAttribute('data-hide-inactive-trigger')).toBe(
+        String(hideInactiveTrigger),
+      );
+    },
+  );
+
   it('keeps dictation and Live together when the host toolbar allows voice', () => {
     const defaults = renderChatEditor({});
     const voiceOnly = renderChatEditor({ visibleToolbarActions: ['voice'] });
