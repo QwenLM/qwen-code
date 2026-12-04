@@ -862,6 +862,16 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
     }
@@ -1126,15 +1136,19 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
+    public void pushEvents(String tenant, String session, String holderBoot, String turn, String prompt, String epoch,
+            long after, long deadlineNanos) {
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            throw new IllegalStateException("The Turn's dispatch deadline has passed");
+        }
         Selected selected = select(tenant, session, false);
-        if (selected == null) {
+        if (selected == null || !holderBoot.equals(selected.placement().bootId())) {
             throw new IllegalStateException("Original Harness placement is unavailable");
         }
-        call(selected, leaf -> {
-            leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
+        selected.channel().transport().beforeDeadline(deadlineNanos, () -> call(selected, leaf -> {
+            leaf.pushEvents(tenant, session, holderBoot, turn, prompt, epoch, after, deadlineNanos);
             return null;
-        });
+        }));
     }
 
     @Override

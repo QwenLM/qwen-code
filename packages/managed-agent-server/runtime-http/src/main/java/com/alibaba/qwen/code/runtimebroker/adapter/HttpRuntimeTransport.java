@@ -620,7 +620,13 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .toCompletableFuture();
         var active = new AtomicReference<CompletableFuture<?>>(attestation);
         CompletableFuture<T> result = new CompletableFuture<>();
-        result.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        // Keep the overall deadline in the same retryable error contract as the HTTP deadline.
+        var deadline = new CompletableFuture<Void>();
+        deadline.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS).exceptionally(error -> {
+            result.completeExceptionally(unavailable(unwrap(error)));
+            return null;
+        });
+        result.whenComplete((ignored, error) -> deadline.complete(null));
         result.whenCompleteAsync((ignored, error) -> {
             if (error != null || result.isCancelled()) {
                 active.get().cancel(true);

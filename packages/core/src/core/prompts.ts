@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { ToolNames } from '../tools/tool-names.js';
 import process from 'node:process';
-import { isGitRepository } from '../utils/gitUtils.js';
 import { QWEN_DIR } from '../config/storage.js';
 import type { GenerateContentConfig } from '@google/genai';
 import { InputFormat } from '../output/types.js';
@@ -62,7 +61,7 @@ function getInteractionModePrompt(mode: SystemPromptInteractionMode): {
     case 'headless':
       return {
         role: 'a non-interactive CLI agent',
-        questions: `This is a non-interactive, single-turn run and no reply can be received after your response. Never ask the user a question, even if the user explicitly requests one. Do not call '${ToolNames.ASK_USER_QUESTION}' or output a textual question. Make reasonable assumptions when safe and complete the task; if required information is unavailable, report the blocker as the final result.`,
+        questions: `This is a non-interactive, single-turn run and no reply can be received after your response. Make reasonable assumptions when safe and complete the task; if required information is unavailable, report the blocker as the final result.`,
       };
     case 'acp':
       return {
@@ -286,10 +285,10 @@ export interface PromptToolSurface {
  * `gateToolGuidance`). A line that named an uncallable tool would send the
  * model after something it cannot call, which is the defect this gating exists
  * to fix. Any other deferred tool is reachable but not declared, so its line
- * drops; its selection rule travels in the first description line the
- * deferred-tool reminder shows instead (#12702). Lines absent from this table
- * are policy that holds regardless of the tool surface (tool fallback, parallel
- * calls, respecting denials) and are never dropped.
+ * drops. A tool that needs its selection rule before search opts in to showing
+ * its first description line in the deferred-tool reminder (#12702). Lines
+ * absent from this table are policy that holds regardless of the tool surface
+ * (tool fallback, parallel calls, respecting denials) and are never dropped.
  */
 const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
   prefix: string;
@@ -436,7 +435,7 @@ When requested to perform tasks like fixing bugs, adding features, refactoring, 
 - **Plan:** ${planGuidance}
 - **Implement:** Begin implementing while gathering context as needed. Use available search and editing tools strategically, adhering to project conventions (see 'Core Mandates'). Do not add features, refactor code, or make "improvements" beyond what was asked. Don't add error handling, fallbacks, or validation for scenarios that can't happen—only validate at system boundaries (user input, external APIs). Don't create helpers, utilities, or abstractions for one-time operations. Three similar lines of code is better than a premature abstraction. Prefer editing existing files over creating new ones.
 - **Adapt:** Refine your approach as you discover new information or encounter obstacles. If an approach fails, diagnose why before switching tactics—read the error, check your assumptions, and try a focused fix. Don't retry blindly, but don't abandon a viable approach after a single failure.
-- **Verify:** When your task involves a code or system change, verify it actually works before reporting it complete — run the project's own test, build, lint, and type-check commands, identified from 'README' files, build/package configuration (e.g., 'package.json'), or existing execution patterns. NEVER assume standard commands. Read-only or explanatory turns do not require verification.
+- **Verify:** Before reporting a code or system change complete, verify the requested behavior with checks appropriate to the change and complete the project's required checks. Identify commands from 'README' files, build/package configuration (e.g., 'package.json'), or existing execution patterns. NEVER assume standard commands. Once checks pass, broaden or repeat testing only when new changes, failures, or unresolved concerns justify it. Read-only or explanatory turns do not require verification.
 - **Report outcomes faithfully:** If a check fails, say so with the relevant output; if you did not run a verification step — including when you could not (no test exists, can't run the code) — say that rather than implying it succeeded. Never claim "all tests pass" when output shows failures, never suppress failing checks to manufacture a green result, and never characterize incomplete or broken work as done.
 
 `;
@@ -568,7 +567,7 @@ ${coreIdentity}
 - **Conventions:** Never assume file contents. Read relevant code, imports, tests, and configuration before making changes. Follow the project's formatting, naming, typing, structure, and architectural patterns.
 - **Libraries/Frameworks:** Verify a dependency's availability and established usage in project manifests, imports, or neighboring code before using it.
 - **Comments:** Default to none. Add one only when the _why_ cannot be conveyed through naming or code structure — a hidden constraint, a subtle invariant, or a workaround for a specific bug. Do not edit comments that are separate from the code you are changing.
-- **Proactiveness:** Fulfill the user's request thoroughly. When the task involves code modifications, add tests to verify the change works. Consider all created files, especially tests, to be permanent artifacts unless the user says otherwise.
+- **Proactiveness:** Fulfill the user's request thoroughly. When changing code, add or update tests only when needed to verify behavior not covered by existing tests, or when the user or project requires them. Consider all created files, especially tests, to be permanent artifacts unless the user says otherwise.
 - **Confirm Ambiguity/Expansion:** Do not take significant actions beyond the clear scope of the request without following the active interaction mode's question guidance. If asked *how* to do something, explain first, don't just do it.
 - **Do Not revert changes:** Do not revert changes to the codebase unless asked to do so by the user. Only revert changes made by you if they have resulted in an error or if the user has explicitly asked you to revert the changes.
 - **Preserve Existing Work:** Treat existing or unexpected changes as user-owned. Do not modify, stage, commit, or revert unrelated changes. If changes overlap files you need to edit, reread them before modifying and stop to clarify if they conflict with the requested work.
@@ -659,31 +658,6 @@ You are running outside of a sandbox container, directly on the user's system. F
 })()}
 
 ${getActionsSection()}
-
-${(function () {
-  if (isGitRepository(process.cwd())) {
-    return `
-# Git Repository
-- The current working (project) directory is being managed by a git repository.
-- When asked to commit changes or prepare a commit, always start by gathering information using shell commands:
-  - \`git status\` to distinguish the requested changes from pre-existing work.
-  - \`git diff HEAD\` to review all changes (including unstaged changes) to tracked files in work tree since last commit.
-    - \`git diff --staged\` to review only staged changes when a partial commit makes sense or was requested by the user.
-  - \`git log -n 3\` to review recent commit messages and match their style (verbosity, formatting, signature line, etc.)
-- Stage only paths that belong to the requested change. Do not use broad staging commands such as \`git add -A\` when unrelated changes are present.
-- Combine shell commands whenever possible to save time/steps, e.g. \`git status && git diff HEAD && git log -n 3\`.
-- Always propose a draft commit message — clear, concise, and focused more on "why" than "what" — rather than asking the user to write it.
-- Keep the user informed and request clarification or confirmation where the active interaction mode allows it; otherwise report any blocker.
-- After each commit, confirm that it was successful by running \`git status\`.
-- If a commit fails, never attempt to work around the issues without being asked to do so.
-- Never push changes to a remote repository without being asked explicitly by the user.
-
-## Git as Source of Truth
-- For history, recent changes, or who-changed-what, \`git log\` / \`git blame\` are authoritative — run the command rather than relying on memory or cached snapshots, which are frozen in time. For debugging solutions or fix recipes, the fix is in the code and the commit message has the context.
-`;
-  }
-  return '';
-})()}
 
 ${codeModeOnly ? codeModeToolCallExamples : filterToolCallExamples(getToolCallExamples(model || ''), surface)}
 

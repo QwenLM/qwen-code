@@ -29,7 +29,6 @@ import {
   type OutputStyleDefinition,
 } from './output-styles.js';
 import { InputFormat } from '../output/types.js';
-import { isGitRepository } from '../utils/gitUtils.js';
 import { ToolNames } from '../tools/tool-names.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,9 +49,6 @@ vi.mock('../tools/shell', () => ({
 }));
 vi.mock('../tools/write-file', () => ({
   WriteFileTool: { Name: 'write_file' },
-}));
-vi.mock('../utils/gitUtils', () => ({
-  isGitRepository: vi.fn(),
 }));
 vi.mock('node:fs');
 
@@ -290,7 +286,7 @@ describe('Core System Prompt (prompts.ts)', () => {
     [
       'headless',
       'a non-interactive CLI agent',
-      'Never ask the user a question',
+      'no reply can be received after your response',
     ],
     [
       'acp',
@@ -308,7 +304,6 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('does not tell headless runs to wait for user input', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     const prompt = unsandboxed({ mode: 'headless' });
     expectText(
       prompt,
@@ -355,12 +350,9 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('instructs the model to preserve unrelated existing work', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     expectText(unsandboxed(), [
       'Treat existing or unexpected changes as user-owned',
       'Do not modify, stage, commit, or revert unrelated changes',
-      'Stage only paths that belong to the requested change',
-      'Do not use broad staging commands such as `git add -A` when unrelated changes are present',
     ]);
   });
 
@@ -551,24 +543,6 @@ describe('Core System Prompt (prompts.ts)', () => {
       ['# Outside of Sandbox'],
       ['# Sandbox', '# macOS Seatbelt'],
     );
-    expect(prompt).toMatchSnapshot();
-  });
-
-  it('should include git instructions when in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
-    const prompt = unsandboxed();
-    expect(prompt).toContain('# Git Repository');
-    expect(prompt).toContain('## Git as Source of Truth');
-    expect(prompt).toContain('`git log` / `git blame` are authoritative');
-    expect(prompt).toMatchSnapshot();
-  });
-
-  it('should not include git instructions when not in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    const prompt = unsandboxed();
-    expect(prompt).not.toContain('# Git Repository');
-    expect(prompt).not.toContain('Git as Source of Truth');
-    expect(prompt).not.toMatch(/\bgit (?:log|blame|status|diff|show|add)\b/);
     expect(prompt).toMatchSnapshot();
   });
 
@@ -1249,9 +1223,8 @@ describe('Model-specific tool call formats', () => {
     vi.stubEnv('SANDBOX', undefined);
   });
 
-  /** The prompt for `model` outside a git repo. */
+  /** The prompt for `model`. */
   function modelPrompt(model?: string, memory?: string) {
-    vi.mocked(isGitRepository).mockReturnValue(false);
     return getCoreSystemPrompt(memory, model);
   }
 
@@ -1405,7 +1378,6 @@ describe('resident tool gating (#12032)', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
     vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
-    vi.mocked(isGitRepository).mockReturnValue(false);
   });
 
   const promptFor = (declaredTools?: ReadonlySet<string>) =>
@@ -1758,7 +1730,6 @@ describe('resident tool gating (#12032)', () => {
 describe('CodeModeOnly tool guidance', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
-    vi.mocked(isGitRepository).mockReturnValue(false);
   });
 
   const codeModePrompt = (model = 'gpt-4') =>
@@ -2037,7 +2008,6 @@ describe('New Applications workflow deferred to skill', () => {
   });
 
   it('system prompt does not contain the full New Applications workflow', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
     expectText(
       getCoreSystemPrompt(),
       [],
@@ -2050,7 +2020,6 @@ describe('New Applications workflow deferred to skill', () => {
   });
 
   it('system prompt references the new-app skill', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
     expectText(getCoreSystemPrompt(), ['new-app', '## New Applications']);
   });
 });

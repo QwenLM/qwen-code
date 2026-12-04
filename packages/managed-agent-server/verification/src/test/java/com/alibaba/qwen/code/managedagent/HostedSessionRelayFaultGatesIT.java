@@ -780,10 +780,21 @@ class HostedSessionRelayFaultGatesIT {
         long mark = harnessLogMark();
         refuse(name, "INSERT", "NEW.session_id = '" + alice
                 + "' AND NEW.domain = 'session_command'");
+        // The Harness can report its local block before SIGKILL. Once Java
+        // accepts that marker, its read-only park intentionally skips takeover.
+        // Hold the marker at the wire so this case cuts before that acknowledgement.
+        String park = "outbound-recovery-block";
+        storeProxy.arm(HostedSessionRelayForwardingProxy.Rule.swallow(
+                (method, path, body) -> "POST".equals(method)
+                        && path.endsWith("/sessions/" + alice + "/events:ingest")
+                        && body.contains("\"end\":\"recovery_blocked\""), park));
         openSend();
         awaitRefusals(name);
         awaitHarnessLog(mark, "is recovery blocked: "
                 + "ManagedSessionAppendUnsettledError");
+        waiting().atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
+                        assertThat(countOps(storeProxy, "swallowing " + park)).isEqualTo(1));
         String turn = onlyTurn(alice);
         // Unsettled, not answered: no entry, no ledger row, no answer, and
         // the Turn stays open rather than settling over its call.
@@ -791,8 +802,10 @@ class HostedSessionRelayFaultGatesIT {
         assertThat(deliveryRows()).isZero();
         assertThat(sendAnswers(alice)).isEmpty();
         assertThat(turnStatus(alice, turn)).isEqualTo("RUNNING");
-        dropRefusals();
-        restartHarness(alice);
+        restartHarness(alice, () -> {
+            dropRefusals();
+            storeProxy.release(park);
+        });
         awaitTurnStatus(alice, turn, "COMPLETED");
         assertThat(sendAnswers(alice)).containsExactly(
                 "The leader did not take the command before the wait ended;"
