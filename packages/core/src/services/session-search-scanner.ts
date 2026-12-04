@@ -1,0 +1,873 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { hasVerifiableInode } from '../utils/file-identity.js';
+import * as jsonl from '../utils/jsonl-utils.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
+import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js';
+import type { ChatRecord } from './chatRecordingService.js';
+import {
+  isRustSessionScanDisabled,
+  resolveSessionScanner,
+} from './session-scanner.js';
+import type {
+  SessionContentSearchHit,
+  SessionContentSearchOptions,
+} from './sessionService.js';
+
+export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
+export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
+const MAX_SEARCH_LINE_BYTES = 64 * 1024 * 1024;
+const SEARCH_TIMEOUT_MS = 30_000;
+const SESSION_SEARCH_CANCEL_YIELD_INTERVAL = 64;
+const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
+
+/** Characters of context kept before/after the match in a search snippet. */
+const SEARCH_SNIPPET_CONTEXT = 40;
+
+const HAS_LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const failedSearchBinaryPaths = new Set<string>();
+
+export type SessionSearchSpawn = typeof spawn;
+let spawnImpl: SessionSearchSpawn = spawn;
+
+export function setSessionSearchSpawnForTesting(
+  fn: SessionSearchSpawn | undefined,
+): void {
+  spawnImpl = fn ?? spawn;
+}
+
+export function resetSessionSearchScannerForTesting(): void {
+  failedSearchBinaryPaths.clear();
+  spawnImpl = spawn;
+}
+
+export function isRustSessionSearchDisabled(): boolean {
+  if (isRustSessionScanDisabled()) return true;
+  const value = process.env['QWEN_DISABLE_RUST_SESSION_SEARCH']?.trim();
+  return value === '1' || value?.toLowerCase() === 'true';
+}
+
+export function getRustSessionSearchMinFiles(): number {
+  const raw = process.env['QWEN_SESSION_SEARCH_MIN_FILES']?.trim();
+  if (!raw) return RUST_SESSION_SEARCH_DEFAULT_MIN_FILES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_SESSION_SEARCH_DEFAULT_MIN_FILES;
+}
+
+export function getRustSessionSearchMinBytes(): number {
+  const raw = process.env['QWEN_SESSION_SEARCH_MIN_BYTES']?.trim();
+  if (!raw) return RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES;
+}
+
+/**
+ * Unicode case folding maps Σ/σ/ς to σ, but only whole-string lowercasing
+ * applies the context-sensitive word-final Σ → ς mapping — a per-code-point
+ * fold produces σ instead, so the two forms disagree on Greek text ending
+ * in sigma. Unify ς → σ on both sides before matching; it is
+ * length-preserving, so the UTF-16 index mapping below stays valid.
+ */
+export function normalizeSigma(text: string): string {
+  return text.replace(/ς/g, 'σ');
+}
+
+export function normalizeSessionSearchQuery(query: string): string {
+  return normalizeSigma(query.trim().replace(/\s+/g, ' ').toLowerCase());
+}
+
+/**
+ * Case-insensitive indexOf returning the match position in the ORIGINAL
+ * string's UTF-16 index space. Lowercasing can change string length (e.g.
+ * U+0130 folds to two code units), so an index found in the lowercased
+ * string cannot be used to slice the original directly. The per-code-point
+ * fold keeps supplementary-plane case pairs (Deseret, Adlam, ...) matching.
+ * A native whole-string pre-filter keeps the common no-match path off the
+ * JS-level fold; the lone-surrogate skip is required because a per-unit /
+ * whole-string fold disagree on those inputs.
+ */
+export function indexOfCaseInsensitive(
+  text: string,
+  lowerQuery: string,
+): number {
+  if (
+    !HAS_LONE_SURROGATE.test(lowerQuery) &&
+    !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
+  ) {
+    return -1;
+  }
+  let folded = '';
+  const indexMap: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const char = String.fromCodePoint(text.codePointAt(i)!);
+    const foldedChar = normalizeSigma(char.toLowerCase());
+    folded += foldedChar;
+    for (let j = 0; j < foldedChar.length; j++) indexMap.push(i);
+    i += char.length;
+  }
+  const index = folded.indexOf(lowerQuery);
+  return index === -1 ? -1 : (indexMap[index] ?? -1);
+}
+
+/**
+ * Builds a single-line excerpt around the first occurrence of `lowerQuery`.
+ * `collapsed` must already be whitespace-collapsed; `matchIndex` must come
+ * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
+ * surrogate-pair splits so no lone surrogate lands at a snippet edge.
+ */
+export function buildSearchSnippet(
+  collapsed: string,
+  lowerQuery: string,
+  matchIndex: number,
+): string {
+  let start = Math.max(0, matchIndex - SEARCH_SNIPPET_CONTEXT);
+  let end = Math.min(
+    collapsed.length,
+    matchIndex + lowerQuery.length + SEARCH_SNIPPET_CONTEXT * 2,
+  );
+  if (start > 0) {
+    const code = collapsed.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
+  }
+  if (end > start && end < collapsed.length) {
+    const code = collapsed.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  let snippet = collapsed.slice(start, end);
+  if (start > 0) snippet = `...${snippet}`;
+  if (end < collapsed.length) snippet = `${snippet}...`;
+  return snippet;
+}
+
+function joinTextParts(parts: readonly unknown[]): string {
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (
+      typeof part === 'object' &&
+      part !== null &&
+      'text' in part &&
+      typeof (part as { text: unknown }).text === 'string'
+    ) {
+      texts.push((part as { text: string }).text);
+    }
+  }
+  return texts.join('\n');
+}
+
+/**
+ * Text a session-content search matches against for one record, mirroring
+ * the user-visible display projection: the authoritative prompt display
+ * text when present (an empty string is meaningful), otherwise the text
+ * parts with any trailing hook-submit-context part stripped. Subtype
+ * records (slash commands, telemetry, ...) are skipped like they are for
+ * first-prompt extraction.
+ */
+export function extractRecordSearchText(record: ChatRecord): string {
+  if (record.type !== 'user' && record.type !== 'assistant') return '';
+  if (record.subtype !== undefined) return '';
+  if (record.type === 'user') {
+    const projection = projectUserTranscriptForDisplay(record);
+    if (projection.displayText !== undefined) return projection.displayText;
+    return joinTextParts(projection.parts);
+  }
+  return joinTextParts(record.message?.parts ?? []);
+}
+
+export type ProjectMembershipCheck = (
+  sessionId: string,
+  cwd: string,
+  signal?: AbortSignal,
+) => Promise<boolean>;
+
+async function openRegularTranscriptForSearch(
+  filePath: string,
+): Promise<FileHandle | undefined> {
+  const handle = await openNoFollow(filePath, { nonBlocking: true }).catch(
+    async (error: unknown) => {
+      if (!isUnverifiableIdentityError(error)) throw error;
+      return fs.promises.open(
+        filePath,
+        fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+      );
+    },
+  );
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
+      await handle.close();
+      return undefined;
+    }
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
+  }
+}
+
+export async function searchSessionFileForQuery(
+  filePath: string,
+  lowerQuery: string,
+  belongsToProject: ProjectMembershipCheck,
+  signal?: AbortSignal,
+): Promise<SessionContentSearchHit | undefined> {
+  let handle: FileHandle | undefined;
+  let fileStream: fs.ReadStream | undefined;
+  let rl: readline.Interface | undefined;
+  try {
+    signal?.throwIfAborted();
+    handle = await openRegularTranscriptForSearch(filePath);
+    if (!handle) return undefined;
+    signal?.throwIfAborted();
+
+    fileStream = handle.createReadStream({ autoClose: false });
+    rl = readline.createInterface({
+      input: fileStream,
+      crlfDelay: Infinity,
+    });
+    let checkedProject = false;
+    let lineCount = 0;
+    for await (const line of rl) {
+      if ((++lineCount & 1023) === 0) signal?.throwIfAborted();
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      for (const record of jsonl.parseLineTolerant<ChatRecord>(
+        trimmed,
+        filePath,
+      )) {
+        if (!checkedProject) {
+          checkedProject = true;
+          if (!(await belongsToProject(record.sessionId, record.cwd, signal))) {
+            return undefined;
+          }
+        }
+        const collapsed = extractRecordSearchText(record)
+          .replace(/\s+/g, ' ')
+          .trim();
+        const matchIndex = collapsed
+          ? indexOfCaseInsensitive(collapsed, lowerQuery)
+          : -1;
+        if (matchIndex === -1) continue;
+        return {
+          sessionId: record.sessionId,
+          snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
+        };
+      }
+    }
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return undefined;
+  } finally {
+    rl?.close();
+    fileStream?.destroy();
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+interface RustSearchMatchEntry {
+  type: 'match';
+  name: string;
+  sessionId: string;
+  cwd: string;
+  lineOffset: number;
+  lineLength: number;
+  fileSize: number;
+  dev?: bigint;
+  ino?: bigint;
+}
+
+type RustSearchStreamEvent =
+  | { type: 'header'; version: 1 }
+  | { type: 'done' }
+  | { type: 'fallback'; name: string }
+  | RustSearchMatchEntry;
+
+const UNSIGNED_INT_STRING_PATTERN = /^\d+$/;
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseOptionalBigIntId(value: unknown): bigint | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && UNSIGNED_INT_STRING_PATTERN.test(value)) {
+    return BigInt(value);
+  }
+  if (isSafeNonNegativeInt(value)) {
+    return BigInt(value);
+  }
+  return null;
+}
+
+function parseRustSearchStreamLine(
+  rawLine: string,
+): RustSearchStreamEvent | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawLine);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const obj = parsed as Record<string, unknown>;
+  const type = obj['type'];
+  if (type === 'header') {
+    return obj['version'] === 1 ? { type: 'header', version: 1 } : undefined;
+  }
+  if (type === 'done') {
+    return { type: 'done' };
+  }
+  if (type === 'fallback') {
+    const name = obj['name'];
+    if (typeof name !== 'string' || !SESSION_FILE_PATTERN.test(name)) {
+      return undefined;
+    }
+    return { type: 'fallback', name };
+  }
+  if (type === 'match') {
+    const name = obj['name'];
+    const sessionId = obj['sessionId'];
+    const cwd = obj['cwd'];
+    const lineOffset = obj['lineOffset'];
+    const lineLength = obj['lineLength'];
+    const fileSize = obj['fileSize'];
+    const dev = parseOptionalBigIntId(obj['dev']);
+    const ino = parseOptionalBigIntId(obj['ino']);
+    if (
+      typeof name !== 'string' ||
+      !SESSION_FILE_PATTERN.test(name) ||
+      typeof sessionId !== 'string' ||
+      typeof cwd !== 'string' ||
+      !isSafeNonNegativeInt(lineOffset) ||
+      !isSafeNonNegativeInt(lineLength) ||
+      lineLength === 0 ||
+      lineLength > MAX_SEARCH_LINE_BYTES ||
+      !isSafeNonNegativeInt(fileSize) ||
+      lineOffset + lineLength > fileSize
+    ) {
+      return undefined;
+    }
+    if (dev === null || ino === null) {
+      return undefined;
+    }
+    return {
+      type: 'match',
+      name,
+      sessionId,
+      cwd,
+      lineOffset,
+      lineLength,
+      fileSize,
+      ...(dev !== undefined ? { dev } : {}),
+      ...(ino !== undefined ? { ino } : {}),
+    };
+  }
+  return undefined;
+}
+
+function isLineBreakByte(byte: number): boolean {
+  return byte === 0x0a || byte === 0x0d;
+}
+
+async function readAndConfirmMatchedLine(
+  filePath: string,
+  entry: RustSearchMatchEntry,
+  lowerQuery: string,
+  signal?: AbortSignal,
+): Promise<SessionContentSearchHit | undefined> {
+  let handle: FileHandle | undefined;
+  try {
+    signal?.throwIfAborted();
+    handle = await openRegularTranscriptForSearch(filePath);
+    if (!handle) return undefined;
+    signal?.throwIfAborted();
+
+    const stats = await handle.stat({ bigint: true });
+    const requiredEnd = BigInt(entry.lineOffset) + BigInt(entry.lineLength);
+    if (stats.size < requiredEnd) {
+      return undefined;
+    }
+    if (
+      entry.dev !== undefined &&
+      entry.ino !== undefined &&
+      hasVerifiableInode(stats.ino) &&
+      (stats.dev !== entry.dev || stats.ino !== entry.ino)
+    ) {
+      return undefined;
+    }
+
+    const hasPrevSentinel = entry.lineOffset > 0;
+    const hasNextSentinel = requiredEnd < stats.size;
+    const readStart = hasPrevSentinel ? entry.lineOffset - 1 : entry.lineOffset;
+    const readLen =
+      entry.lineLength + (hasPrevSentinel ? 1 : 0) + (hasNextSentinel ? 1 : 0);
+    const buf = Buffer.allocUnsafe(readLen);
+
+    let totalRead = 0;
+    while (totalRead < readLen) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await handle.read(
+        buf,
+        totalRead,
+        readLen - totalRead,
+        readStart + totalRead,
+      );
+      if (bytesRead === 0) return undefined;
+      totalRead += bytesRead;
+    }
+
+    if (hasPrevSentinel && !isLineBreakByte(buf[0]!)) {
+      return undefined;
+    }
+    if (hasNextSentinel && !isLineBreakByte(buf[readLen - 1]!)) {
+      return undefined;
+    }
+
+    const sliceStart = hasPrevSentinel ? 1 : 0;
+    const lineText = buf
+      .subarray(sliceStart, sliceStart + entry.lineLength)
+      .toString('utf8')
+      .trim();
+    if (!lineText) return undefined;
+
+    for (const record of jsonl.parseLineTolerant<ChatRecord>(
+      lineText,
+      filePath,
+    )) {
+      const collapsed = extractRecordSearchText(record)
+        .replace(/\s+/g, ' ')
+        .trim();
+      const matchIndex = collapsed
+        ? indexOfCaseInsensitive(collapsed, lowerQuery)
+        : -1;
+      if (matchIndex === -1) continue;
+      return {
+        sessionId: record.sessionId,
+        snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
+      };
+    }
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return undefined;
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+function killHelperChild(child: ReturnType<SessionSearchSpawn>): void {
+  if (child.killed || child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  try {
+    child.kill();
+  } catch {
+    // Process already exited.
+  }
+}
+
+export async function searchSessionsWithRust(options: {
+  chatsDir: string;
+  lowerQuery: string;
+  maxFiles: number;
+  maxResults: number;
+  belongsToProject: ProjectMembershipCheck;
+  signal?: AbortSignal;
+  binaryPath?: string;
+}): Promise<SessionContentSearchHit[] | undefined> {
+  const {
+    chatsDir,
+    lowerQuery,
+    maxFiles,
+    maxResults,
+    belongsToProject,
+    signal,
+    binaryPath,
+  } = options;
+  signal?.throwIfAborted();
+
+  const binary = resolveSessionScanner(binaryPath);
+  if (!binary || failedSearchBinaryPaths.has(binary)) {
+    return undefined;
+  }
+
+  const args = [
+    'search-sessions',
+    chatsDir,
+    '--query-stdin',
+    '--max-files',
+    String(Math.max(1, maxFiles)),
+  ];
+
+  let child: ReturnType<SessionSearchSpawn>;
+  try {
+    child = spawnImpl(binary, args, {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      code === 'ENOENT' ||
+      code === 'EACCES' ||
+      code === 'ENOEXEC' ||
+      code === 'EPERM'
+    ) {
+      failedSearchBinaryPaths.add(binary);
+    }
+    return undefined;
+  }
+
+  let spawnError: NodeJS.ErrnoException | undefined;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let timedOut = false;
+
+  const exitPromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    child.once('error', (err) => {
+      spawnError = err as NodeJS.ErrnoException;
+      finish();
+    });
+    child.once('close', (code, sig) => {
+      exitCode = code;
+      exitSignal = sig;
+      finish();
+    });
+  });
+
+  let rl: readline.Interface | undefined;
+
+  const onAbort = () => {
+    killHelperChild(child);
+    rl?.close();
+    child.stdout?.destroy();
+    child.stdin?.destroy();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    killHelperChild(child);
+    rl?.close();
+    child.stdout?.destroy();
+  }, SEARCH_TIMEOUT_MS);
+  timeoutTimer.unref?.();
+
+  child.stdin?.on('error', () => {
+    // Ignore EPIPE when the helper exits before consuming stdin.
+  });
+  child.stdin?.end(lowerQuery, 'utf8');
+
+  const hits: SessionContentSearchHit[] = [];
+  let sawHeader = false;
+  let sawDone = false;
+  let stoppedEarly = false;
+  let protocolInvalid = false;
+
+  try {
+    if (!child.stdout) {
+      return undefined;
+    }
+    child.stdout.on('error', () => {
+      // Handled via stream termination and exit status checks below.
+    });
+    rl = readline.createInterface({
+      input: child.stdout,
+      crlfDelay: Infinity,
+    });
+
+    for await (const rawLine of rl) {
+      signal?.throwIfAborted();
+      if (!rawLine) continue;
+      const event = parseRustSearchStreamLine(rawLine);
+      if (!event) {
+        protocolInvalid = true;
+        break;
+      }
+      if (!sawHeader) {
+        if (event.type !== 'header') {
+          protocolInvalid = true;
+          break;
+        }
+        sawHeader = true;
+        continue;
+      }
+      if (event.type === 'done') {
+        sawDone = true;
+        break;
+      }
+      if (event.type === 'header') {
+        protocolInvalid = true;
+        break;
+      }
+      if (event.type === 'fallback') {
+        const hit = await searchSessionFileForQuery(
+          path.join(chatsDir, event.name),
+          lowerQuery,
+          belongsToProject,
+          signal,
+        );
+        if (hit) {
+          hits.push(hit);
+          if (hits.length >= maxResults) {
+            stoppedEarly = true;
+            break;
+          }
+        }
+        continue;
+      }
+      if (!(await belongsToProject(event.sessionId, event.cwd, signal))) {
+        continue;
+      }
+      const filePath = path.join(chatsDir, event.name);
+      const confirmed =
+        (await readAndConfirmMatchedLine(
+          filePath,
+          event,
+          lowerQuery,
+          signal,
+        )) ??
+        (await searchSessionFileForQuery(
+          filePath,
+          lowerQuery,
+          belongsToProject,
+          signal,
+        ));
+      if (confirmed) {
+        hits.push(confirmed);
+        if (hits.length >= maxResults) {
+          stoppedEarly = true;
+          break;
+        }
+      }
+    }
+
+    signal?.throwIfAborted();
+    if (stoppedEarly) {
+      killHelperChild(child);
+      return hits;
+    }
+    if (protocolInvalid || timedOut) {
+      killHelperChild(child);
+      return undefined;
+    }
+
+    await exitPromise;
+    signal?.throwIfAborted();
+
+    if (spawnError) {
+      const code = spawnError.code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        code === 'ENOEXEC' ||
+        code === 'EPERM'
+      ) {
+        failedSearchBinaryPaths.add(binary);
+      }
+      return undefined;
+    }
+    if (exitCode === 126 || exitCode === 127) {
+      failedSearchBinaryPaths.add(binary);
+      return undefined;
+    }
+    if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+      return undefined;
+    }
+    return hits;
+  } catch (error) {
+    if (signal?.aborted) {
+      throw signal.reason ?? error;
+    }
+    return undefined;
+  } finally {
+    clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onAbort);
+    rl?.close();
+    child.stdout?.destroy();
+    child.stdin?.destroy();
+    killHelperChild(child);
+  }
+}
+
+export async function searchSessionContentInDir(options: {
+  chatsDir: string;
+  query: string;
+  searchOptions?: SessionContentSearchOptions;
+  belongsToProject: ProjectMembershipCheck;
+  binaryPath?: string;
+}): Promise<SessionContentSearchHit[]> {
+  const {
+    chatsDir,
+    query,
+    searchOptions = {},
+    belongsToProject,
+    binaryPath,
+  } = options;
+  const { maxFiles = 200, maxResults = 20, signal } = searchOptions;
+
+  // Normalize whitespace the same way snippets collapse it, so matching
+  // and excerpting see the same text (`a  b` matches "a b" and the query
+  // `a  b` matches both). normalizeSigma keeps the query's fold aligned
+  // with the per-code-point text fold (Greek final sigma).
+  const lowerQuery = normalizeSessionSearchQuery(query);
+  if (!lowerQuery) return [];
+  signal?.throwIfAborted();
+  if (!(maxResults > 0) || Number.isNaN(maxFiles)) return [];
+
+  let fileNames: string[];
+  try {
+    fileNames = fs.readdirSync(chatsDir);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  signal?.throwIfAborted();
+
+  let sessionFileCount = 0;
+  for (const name of fileNames) {
+    if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
+  }
+  if (sessionFileCount === 0) return [];
+
+  const effectiveMaxFiles = Number.isFinite(maxFiles)
+    ? Math.max(1, Math.trunc(maxFiles))
+    : Math.max(1, sessionFileCount);
+  const canTryRust =
+    !isRustSessionSearchDisabled() &&
+    !HAS_LONE_SURROGATE.test(lowerQuery) &&
+    resolveSessionScanner(binaryPath) !== undefined;
+
+  let preStattedFiles: Array<{ name: string; mtime: number }> | undefined;
+  let shouldTryRust = false;
+
+  if (canTryRust) {
+    const minFiles = getRustSessionSearchMinFiles();
+    if (sessionFileCount >= minFiles) {
+      shouldTryRust = true;
+    } else {
+      const minBytes = getRustSessionSearchMinBytes();
+      const collected: Array<{ name: string; mtime: number }> = [];
+      let totalBytes = 0;
+      for (const [index, name] of fileNames.entries()) {
+        if (SESSION_FILE_PATTERN.test(name)) {
+          try {
+            const st = fs.lstatSync(path.join(chatsDir, name));
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+            collected.push({ name, mtime: st.mtimeMs });
+            totalBytes += st.size;
+          } catch {
+            // Skip files we can't stat
+          }
+        }
+        if (
+          signal &&
+          (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0
+        ) {
+          signal.throwIfAborted();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          signal.throwIfAborted();
+        }
+      }
+      if (totalBytes >= minBytes) {
+        shouldTryRust = true;
+      } else {
+        preStattedFiles = collected;
+      }
+    }
+  }
+
+  if (shouldTryRust) {
+    const rustHits = await searchSessionsWithRust({
+      chatsDir,
+      lowerQuery,
+      maxFiles: effectiveMaxFiles,
+      maxResults,
+      belongsToProject,
+      signal,
+      binaryPath,
+    });
+    if (rustHits !== undefined) {
+      return rustHits;
+    }
+    signal?.throwIfAborted();
+  }
+
+  let files: Array<{ name: string; mtime: number }>;
+  if (preStattedFiles !== undefined) {
+    files = preStattedFiles;
+  } else {
+    files = [];
+    for (const [index, name] of fileNames.entries()) {
+      if (SESSION_FILE_PATTERN.test(name)) {
+        try {
+          const st = fs.lstatSync(path.join(chatsDir, name));
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          files.push({
+            name,
+            mtime: st.mtimeMs,
+          });
+        } catch {
+          // Skip files we can't stat
+        }
+      }
+      // Mirror listSessions: the chats dir can hold thousands of sessions
+      // shared across projects, so yield and honor aborts mid-loop.
+      if (signal && (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal.throwIfAborted();
+      }
+    }
+  }
+
+  files.sort((a, b) => b.mtime - a.mtime);
+  files = files.slice(0, effectiveMaxFiles);
+  signal?.throwIfAborted();
+
+  const hits: SessionContentSearchHit[] = [];
+  for (const [index, file] of files.entries()) {
+    signal?.throwIfAborted();
+    if (hits.length >= maxResults) break;
+    if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      signal?.throwIfAborted();
+    }
+    const hit = await searchSessionFileForQuery(
+      path.join(chatsDir, file.name),
+      lowerQuery,
+      belongsToProject,
+      signal,
+    );
+    if (hit) hits.push(hit);
+  }
+  return hits;
+}
