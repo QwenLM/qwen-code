@@ -22,6 +22,7 @@ import {
 // pin it against the resolver here so the prompt and the per-turn reminder
 // cannot drift apart.
 import { getMainSessionBaseSystemPrompt } from './client.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   BUILT_IN_OUTPUT_STYLES,
   getBuiltInOutputStyle,
@@ -1079,6 +1080,24 @@ describe('main-session style: reminder decision matches prompt section', () => {
       "Ordinary tools exist only inside 'exec'",
     );
   });
+
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'leaves evaluator-specific guidance to the tool declaration (%s)',
+    (mode) => {
+      const session = mode === 'repl' ? new CodeModeSession() : undefined;
+      const config = {
+        ...makeConfig({
+          interactive: true,
+          acp: false,
+          codeModeOnly: mode !== 'direct',
+        }),
+        getCodeModeSession: () => session,
+      };
+      const prompt = getMainSessionBaseSystemPrompt(config);
+      expect(prompt).not.toContain('text(rows.length);');
+      expect(prompt).not.toContain('Reuse data across calls');
+    },
+  );
 
   it('forwards the todo_write setting to the base prompt', () => {
     const config = { ...headlessConfig(), isTodoWriteEnabled: () => true };

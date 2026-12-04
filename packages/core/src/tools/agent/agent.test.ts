@@ -680,10 +680,8 @@ describe('AgentTool', () => {
 
     it('rejects code mode before starting a container, including when validation is bypassed', async () => {
       config.getCodeModeOnly = () => true;
-      expect(agentTool.validateToolParams(params)).toContain(
-        'tools.codeModeOnly',
-      );
-      await expectRefused('tools.codeModeOnly', true);
+      expect(agentTool.validateToolParams(params)).toContain('tools.mode');
+      await expectRefused('tools.mode', true);
     });
 
     it('rejects nested launch rather than defaulting to host tools', async () => {
