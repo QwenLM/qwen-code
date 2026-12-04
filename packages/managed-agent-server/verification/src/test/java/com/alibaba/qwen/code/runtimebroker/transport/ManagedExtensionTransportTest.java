@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.transport;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -18,6 +19,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
@@ -141,6 +143,39 @@ class ManagedExtensionTransportTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"204,1,supported", "404,,unsupported", "405,,unsupported", "204,,invalid", "401,,invalid", "503,,invalid"})
+    void negotiatesFetchOnlyOnAnExplicitPrivateWorkerResponse(int status, String marker, String outcome) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var probe = new AtomicReference<List<String>>();
+        server.createContext("/", exchange -> {
+            var headers = exchange.getRequestHeaders();
+            probe.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(),
+                    headers.getFirst("Authorization"), headers.getFirst("X-Qwen-Managed-Lease-Id"),
+                    headers.getFirst("X-Qwen-Managed-Lease-Epoch")));
+            if (marker != null) {
+                exchange.getResponseHeaders().set("X-Qwen-Managed-Extension-Fetch", marker);
+            }
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            var result = new HttpRuntimeTransport().supportsExtensionFetch(binding).toCompletableFuture();
+            if ("invalid".equals(outcome)) {
+                assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+            } else {
+                assertEquals("supported".equals(outcome), result.get(5, TimeUnit.SECONDS));
+            }
+            assertEquals(List.of("HEAD", "/internal/managed-runtime/v3/extensions/packages/fetch-capability", "Bearer token", "lease", "1"), probe.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void streamsBinaryBytesAndInjectsPrivateSettingsOnEveryExactPreparation(@TempDir Path directory) throws Exception {
         AtomicReference<byte[]> requestBytes = new AtomicReference<>();
@@ -180,6 +215,18 @@ class ManagedExtensionTransportTest {
             assertEquals("/internal/managed-runtime/v3/extensions/packages/" + digest, path.get());
             assertEquals("application/gzip", contentType.get());
             assertArrayEquals(binary, requestBytes.get());
+
+            var signed = new SignedDownload(URI.create("https://storage.example/archive?signature=test"), binary.length);
+            transport.fetchExtensionPackage(binding, digest, signed).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals("POST", method.get());
+            assertEquals("/internal/managed-runtime/v3/extensions/packages/" + digest + "/fetch", path.get());
+            assertEquals("application/json", contentType.get());
+            assertEquals(Map.of("signedGetUrl", signed.signedGetUrl().toString(), "expectedBytes", binary.length),
+                    JSON.readValue(requestBytes.get(), Map.class));
+            response.set(JsonCodec.encode(Map.of("protocolVersion", 1, "packageDigest", "0".repeat(64))));
+            var rejected = assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                    transport.fetchExtensionPackage(binding, digest, signed).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals("Extension package installation digest conflicts.", rejected.getCause().getMessage());
 
             AtomicInteger resolutions = new AtomicInteger();
             transport.configureExtensionPreparation((owner, harness, operation) -> {

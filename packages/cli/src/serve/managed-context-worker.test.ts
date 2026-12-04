@@ -381,6 +381,175 @@ describe('Managed context worker boot', () => {
     ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'imports a bounded package through the startup CLI and requires cleanup before acknowledging it',
+    async () => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'package-fetch-'),
+      );
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+        fs.rmSync(directory, { recursive: true, force: true });
+      });
+      const archive = path.join(directory, 'source.tgz');
+      fs.writeFileSync(path.join(directory, 'asset.txt'), 'package asset');
+      await tar.c({ cwd: directory, file: archive, gzip: true }, ['asset.txt']);
+      const bytes = fs.readFileSync(archive);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const signedGetUrl =
+        'https://objects.example.test/archive?signature=example';
+      const cli = path.join(directory, 'suite.cjs');
+      fs.writeFileSync(
+        cli,
+        `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+assert.deepEqual(args.slice(0, 1), ['suite']);
+assert.equal(args.length, 2);
+assert.ok(Number(process.env.TEST_FETCH_TIMEOUT_MS) > 0);
+assert.equal(process.env.TEST_PARENT_SECRET, undefined);
+assert.equal(process.cwd(), input.cwd);
+assert.equal(fs.statSync(input.cwd).mode & 0o777, 0o700);
+assert.match(input.attemptId, /^[a-f0-9-]{36}$/);
+const archive = path.join(input.cwd, input.attemptId);
+fs.appendFileSync(path.join(__dirname, 'calls'), args[1] + '\\n');
+if (args[1] === 'fetch') {
+  assert.equal(input.signedGetUrl, ${JSON.stringify(signedGetUrl)});
+  fs.copyFileSync(path.join(__dirname, 'source.tgz'), archive);
+  if (fs.existsSync(path.join(__dirname, 'fail-fetch'))) {
+    console.error(input.signedGetUrl);
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ path: archive, bytes: fs.statSync(archive).size }));
+} else {
+  assert.equal(args[1], 'cleanup');
+  assert.deepEqual(Object.keys(input).sort(), ['attemptId', 'cwd']);
+  fs.writeFileSync(path.join(__dirname, 'last-stage'), input.cwd);
+  if (!fs.existsSync(path.join(__dirname, 'skip-cleanup'))) fs.unlinkSync(archive);
+  console.log(JSON.stringify({ path: archive }));
+}
+`,
+        { mode: 0o700 },
+      );
+      vi.stubEnv(
+        'QWEN_MANAGED_EXTENSION_FETCH_ORIGINS',
+        'https://objects.example.test',
+      );
+      vi.stubEnv('QWEN_MANAGED_EXTENSION_FETCH_CLI', cli);
+      vi.stubEnv(
+        'QWEN_MANAGED_EXTENSION_FETCH_TIMEOUT_ENV',
+        'TEST_FETCH_TIMEOUT_MS',
+      );
+      vi.stubEnv('TEST_PARENT_SECRET', 'private');
+      const boot: ManagedContextBoot = {
+        ...BOOT,
+        mountRoot: workspace(),
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'cache'),
+        },
+      };
+      const origin = await startWorker(boot);
+      vi.stubEnv('QWEN_MANAGED_EXTENSION_FETCH_CLI', '/unavailable');
+      const probe = (
+        worker: string,
+        headers: Record<string, string> = HEADERS,
+      ) =>
+        fetch(
+          `${worker}/internal/managed-runtime/v3/extensions/packages/fetch-capability`,
+          {
+            method: 'HEAD',
+            headers,
+          },
+        );
+      const capable = await probe(origin);
+      expect(capable.status).toBe(204);
+      expect(capable.headers.get('X-Qwen-Managed-Extension-Fetch')).toBe('1');
+      const unauthorizedProbe = await probe(origin, {
+        ...HEADERS,
+        authorization: 'Bearer invalid',
+      });
+      expect(unauthorizedProbe.status).toBe(401);
+      expect(
+        unauthorizedProbe.headers.get('X-Qwen-Managed-Extension-Fetch'),
+      ).toBeNull();
+      vi.stubEnv('QWEN_MANAGED_EXTENSION_FETCH_CLI', cli);
+      vi.stubEnv('QWEN_MANAGED_EXTENSION_FETCH_ORIGINS', undefined);
+      const legacy = await startWorker({ ...boot, mountRoot: workspace() });
+      const unavailable = await probe(legacy);
+      expect(unavailable.status).toBe(404);
+      expect(
+        unavailable.headers.get('X-Qwen-Managed-Extension-Fetch'),
+      ).toBeNull();
+      const route = `/internal/managed-runtime/v3/extensions/packages/${digest}/fetch`;
+      const body = { signedGetUrl, expectedBytes: bytes.length };
+      const unauthorized = await post(origin, route, body, {
+        ...HEADERS,
+        authorization: 'Bearer invalid',
+      });
+      expect(unauthorized.status).toBe(401);
+      for (const invalid of [
+        { ...body, expectedBytes: 32 * 1024 * 1024 + 1 },
+        { ...body, signedGetUrl: 'http://objects.example.test/archive' },
+        {
+          ...body,
+          signedGetUrl: 'https://other.example.test/archive?signature=example',
+        },
+        {
+          ...body,
+          signedGetUrl:
+            'https://user@objects.example.test/archive?signature=example',
+        },
+        { ...body, cwd: directory },
+      ]) {
+        expect((await post(origin, route, invalid)).status).toBe(400);
+      }
+      const calls = path.join(directory, 'calls');
+      expect(fs.existsSync(calls)).toBe(false);
+      const wrongDigest = route.replace(digest, '0'.repeat(64));
+      expect((await post(origin, wrongDigest, body)).status).toBe(400);
+      expect(
+        (
+          await post(origin, route, {
+            ...body,
+            expectedBytes: bytes.length + 1,
+          })
+        ).status,
+      ).toBe(400);
+      const failFetch = path.join(directory, 'fail-fetch');
+      fs.writeFileSync(failFetch, '');
+      const failed = await post(origin, route, body);
+      expect(failed.status).toBe(400);
+      expect(await failed.json()).toEqual({
+        code: 'managed_extension_package_invalid',
+      });
+      fs.unlinkSync(failFetch);
+      const fetched = await post(origin, route, body);
+      expect(fetched.status).toBe(200);
+      expect(await fetched.json()).toEqual({
+        protocolVersion: 1,
+        packageDigest: digest,
+      });
+      fs.writeFileSync(path.join(directory, 'skip-cleanup'), '');
+      const incomplete = await post(origin, route, body);
+      expect(incomplete.status).toBe(400);
+      expect(await incomplete.json()).toEqual({
+        code: 'managed_extension_package_invalid',
+      });
+      const lastStage = fs.readFileSync(
+        path.join(directory, 'last-stage'),
+        'utf8',
+      );
+      expect(fs.existsSync(lastStage)).toBe(false);
+      expect(fs.readFileSync(calls, 'utf8')).toBe('fetch\ncleanup\n'.repeat(5));
+    },
+  );
+
   it.skipIf(process.platform !== 'darwin')(
     'routes exact extension assets read-only and native Shell with private settings through the selected worker',
     async () => {

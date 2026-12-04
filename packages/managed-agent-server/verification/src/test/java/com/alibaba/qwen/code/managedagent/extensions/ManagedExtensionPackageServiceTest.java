@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages.SignedPackage;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
@@ -34,12 +36,14 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -230,6 +234,25 @@ class ManagedExtensionPackageServiceTest {
         sourceProvider();
         assertThat(service.importSource("tenant", "operator", "workspace", "source", command)).isEqualTo(imported);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void externalFetchResolvesThePublishedArchiveOfAnImportedSource() throws Exception {
+        sourceProvider();
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
+        var imported = service.importSource("tenant", "operator", "workspace", "source", command);
+        archives = mock(ManagedExtensionArchiveStore.class);
+        var download = new SignedDownload(URI.create("https://storage.example/archive?signature=test"), bytes.length);
+        when(archives.signedDownload("tenant", "workspace", DigestUtils.sha256Hex(bytes), bytes.length)).thenReturn(Optional.of(download));
+        service = service();
+
+        try (var prepared = service.resolveExternalPin("tenant", "workspace", imported.pin())) {
+            assertThat(prepared).isInstanceOfSatisfying(SignedPackage.class, signed -> {
+                assertThat(signed.download()).isEqualTo(download);
+                assertThat(signed.descriptor().pin()).isEqualTo(imported.pin());
+                assertThat(signed.descriptor().source().sourceDigest()).isEqualTo(DigestUtils.sha256Hex("source-1"));
+            });
+        }
     }
 
     @Test

@@ -696,9 +696,30 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     public ResolvedPackage resolvePin(String tenant, String workspace, Pin pin) throws IOException {
         Package saved = repository.get(tenant, workspace, pin);
-        Map<String, String> settings = pin.settingsRevision() == null ? Map.of()
-                : repository.settingsValues(tenant, workspace, pin.extensionId(), pin.settingsRevision());
+        return stagedPin(tenant, workspace, pin, saved);
+    }
+
+    @Override
+    public boolean supportsSignedDownload() { return archives.supportsSignedDownload(); }
+
+    @Override
+    public PreparedPackage resolveExternalPin(String tenant, String workspace, Pin pin) throws IOException {
+        Package saved = repository.get(tenant, workspace, pin);
+        var download = archives.signedDownload(tenant, workspace, pin.packageDigest(), saved.byteLength());
+        if (download.isPresent()) {
+            return new SignedPackage(saved, download.get(), pinSettings(tenant, workspace, pin));
+        }
+        return stagedPin(tenant, workspace, pin, saved);
+    }
+
+    private ResolvedPackage stagedPin(String tenant, String workspace, Pin pin, Package saved) throws IOException {
+        var settings = pinSettings(tenant, workspace, pin);
         return new ResolvedPackage(saved, archives.verify(tenant, workspace, pin.packageDigest(), saved.byteLength()), settings);
+    }
+
+    private Map<String, String> pinSettings(String tenant, String workspace, Pin pin) {
+        return pin.settingsRevision() == null ? Map.of()
+                : repository.settingsValues(tenant, workspace, pin.extensionId(), pin.settingsRevision());
     }
 
     private void requireAccess(String tenant, String actor, String workspace, boolean write) {
