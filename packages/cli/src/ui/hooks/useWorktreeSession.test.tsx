@@ -56,6 +56,14 @@ function makeMockConfig(sidecarPath: string): Config {
   } as unknown as Config;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const sample: WorktreeSession = {
   slug: 'my-feature',
   worktreePath: '/repo/.qwen/worktrees/my-feature',
@@ -176,10 +184,10 @@ describe('useWorktreeSession', () => {
   it('does not let a late older read publish an active worktree over a retained binding', async () => {
     await writeWorktreeSession(sidecarPath, sample);
     const readActual = WorktreeSessionService.readWorktreeSession;
-    const firstRead = Promise.withResolvers<WorktreeSession | null>();
-    const releaseFirst = Promise.withResolvers<void>();
-    const watcherBlocked = Promise.withResolvers<void>();
-    const releaseWatcher = Promise.withResolvers<void>();
+    const firstRead = deferred<WorktreeSession | null>();
+    const releaseFirst = deferred<void>();
+    const watcherBlocked = deferred<void>();
+    const releaseWatcher = deferred<void>();
     watcherGate.active = {
       directory: path.dirname(sidecarPath),
       started: watcherBlocked.resolve,
