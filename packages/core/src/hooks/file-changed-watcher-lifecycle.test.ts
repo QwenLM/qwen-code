@@ -166,10 +166,13 @@ describe('FileChangedWatcher lifecycle', () => {
     const running = path.join(root, 'running.md');
     const replacementRoot = path.resolve('replacement');
     const replacement = path.join(replacementRoot, 'replacement.md');
-    const finishFirst = Promise.withResolvers<void>();
+    let finishFirst!: () => void;
+    const firstCallback = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
     const notify = vi
       .fn()
-      .mockImplementationOnce(() => finishFirst.promise)
+      .mockImplementationOnce(() => firstCallback)
       .mockResolvedValue(undefined);
     watcher = new FileChangedWatcher(notify);
     try {
@@ -187,14 +190,14 @@ describe('FileChangedWatcher lifecycle', () => {
       await reconfigure;
       expect(notify.mock.calls[0]![2].aborted).toBe(false);
       nativeWatchers[1].emit('all', 'add', replacement);
-      finishFirst.resolve();
+      finishFirst();
       await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
       expect(notify.mock.calls.map(([file]) => file)).toEqual([
         running,
         replacement,
       ]);
     } finally {
-      finishFirst.resolve();
+      finishFirst();
     }
   });
 
