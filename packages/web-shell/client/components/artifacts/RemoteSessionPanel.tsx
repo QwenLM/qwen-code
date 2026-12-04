@@ -149,6 +149,7 @@ function ReadOnlyRemoteSessionView({
 }) {
   const [events, setEvents] = useState<RemoteTranscriptEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [staleReason, setStaleReason] = useState<string | undefined>();
   const [live, setLive] = useState(resolution.live);
@@ -167,6 +168,7 @@ function ReadOnlyRemoteSessionView({
       .then((page) => {
         if (abort.signal.aborted) return;
         setEvents(page.events ?? []);
+        setHasEarlierMessages(page.hasMore === true);
         setLive(page.live);
         setLoading(false);
       })
@@ -208,8 +210,9 @@ function ReadOnlyRemoteSessionView({
           setLive(false);
           setStaleReason(reason);
         },
-        onError: () => {
+        onError: (streamError) => {
           setLive(false);
+          setStaleReason(streamError.message);
         },
         onClose: () => {
           setLive(false);
@@ -272,6 +275,11 @@ function ReadOnlyRemoteSessionView({
       )}
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
+        {hasEarlierMessages && (
+          <div className="text-xs text-muted-foreground">
+            Showing the most recent transcript records.
+          </div>
+        )}
         {loading && messages.length === 0 ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <LoaderCircleIcon className="h-3.5 w-3.5 animate-spin" />

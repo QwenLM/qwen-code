@@ -459,12 +459,11 @@ export async function findSessionAgentBinding(
 }
 
 /**
- * Whether this workspace has a stored Qwen agent-session ownership record
- * (live or completed) pointing at `nativeSessionId`. Used by the read-only
- * remote-session projection so hidden Host sessions are authorized from
- * stored ownership rather than a bare session catalog hit.
+ * Whether this workspace has a stored Qwen Host ownership record pointing at
+ * `nativeSessionId`. The Host persists `remotePersona` when it binds the
+ * session to a coordinator assignment, and keeps it after the turn ends.
  */
-export async function hasStoredQwenAgentSessionOwnership(
+export async function hasStoredQwenHostSessionOwnership(
   projectRoot: string,
   nativeSessionId: string | undefined,
 ): Promise<boolean> {
@@ -484,6 +483,7 @@ export async function hasStoredQwenAgentSessionOwnership(
     for (const binding of Object.values(file.bindings)) {
       if (
         binding.nativeSessionId === nativeSessionId &&
+        binding.remotePersona !== undefined &&
         (binding.program === undefined || binding.program === 'qwen')
       ) {
         return true;

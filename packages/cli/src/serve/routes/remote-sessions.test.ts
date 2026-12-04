@@ -144,6 +144,7 @@ describe('registerRemoteSessionRoutes', () => {
             agentId: 'agent-1',
             nativeSessionId,
             program: 'qwen',
+            remotePersona: { name: 'Host test agent' },
           };
         },
       ),
@@ -284,6 +285,10 @@ describe('registerRemoteSessionRoutes', () => {
     expect(res.status).toBe(422);
     const body = (await res.json()) as { code: string };
     expect(body.code).toBe('unsupported_session_kind');
+    const unsupported = await fetch(
+      `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session`,
+    );
+    expect(unsupported.status).toBe(404);
   });
 
   it('reads transcript for an owned hidden session and rejects unknown workspace without primary fallback', async () => {
@@ -300,41 +305,42 @@ describe('registerRemoteSessionRoutes', () => {
             agentId: 'agent-1',
             nativeSessionId,
             program: 'qwen',
+            remotePersona: { name: 'Host test agent' },
           };
         },
       ),
     );
 
-    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, async () => {
-      const filePath = new SessionTranscriptReader(
-        secondaryCwd,
-      ).getSessionFilePath(nativeSessionId);
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      await fs.writeFile(
-        filePath,
-        `${JSON.stringify({
-          uuid: 'u1',
-          parentUuid: null,
-          sessionId: nativeSessionId,
-          timestamp: '2026-12-04T00:00:00.000Z',
-          type: 'user',
-          provenance: 'real_user',
-          cwd: secondaryCwd,
-          version: '1.0.0',
-          message: {
-            role: 'user',
-            parts: [{ text: 'Persisted Host conversation' }],
-          },
-        })}\n`,
-      );
-    });
-
-    const ok = await fetch(
-      `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen`,
+    const reader = runWithWorkspaceRuntimeStorage(
+      entry.current!.runtime,
+      () => new SessionTranscriptReader(secondaryCwd),
     );
+    const filePath = reader.getSessionFilePath(nativeSessionId);
+    const archivePath = reader.getSessionFilePath(nativeSessionId, 'archived');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const records = [
+      'Earlier Host conversation',
+      'Persisted Host conversation',
+    ].map((text, index) => ({
+      uuid: `u${index + 1}`,
+      parentUuid: index === 0 ? null : 'u1',
+      sessionId: nativeSessionId,
+      timestamp: `2026-12-04T00:00:0${index}.000Z`,
+      type: 'user',
+      cwd: secondaryCwd,
+      message: { role: 'user', parts: [{ text }] },
+    }));
+    await fs.writeFile(
+      filePath,
+      records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    );
+
+    const url = `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen&limit=1`;
+    const ok = await fetch(url);
     expect(ok.status).toBe(200);
     const body = (await ok.json()) as {
       events: unknown[];
+      nextCursor: string;
       accessMode: string;
       live: boolean;
     };
@@ -352,6 +358,34 @@ describe('registerRemoteSessionRoutes', () => {
     );
     expect(body).not.toHaveProperty('records');
     expect(body).not.toHaveProperty('filePath');
+    expect(body.nextCursor).toEqual(expect.any(String));
+    const nextUrl = `${url}&cursor=${encodeURIComponent(body.nextCursor)}`;
+    const next = await fetch(nextUrl);
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({
+      hasMore: false,
+      events: expect.arrayContaining([
+        expect.objectContaining({
+          data: expect.objectContaining({
+            content: { type: 'text', text: 'Earlier Host conversation' },
+          }),
+        }),
+      ]),
+    });
+
+    await fs.mkdir(path.dirname(archivePath), { recursive: true });
+    await fs.rename(filePath, archivePath);
+    const unavailable = await fetch(nextUrl);
+    expect(unavailable.status).toBe(409);
+    expect(await unavailable.json()).toMatchObject({
+      code: 'transcript_snapshot_unavailable',
+    });
+    const archived = await fetch(url);
+    expect(archived.status).toBe(409);
+    expect(await archived.json()).toMatchObject({ code: 'session_archived' });
+    await fs.unlink(archivePath);
+    const missing = await fetch(url);
+    expect(missing.status).toBe(404);
 
     // Unknown workspace must return 404, never fall back to primary.
     const unknown = await fetch(
@@ -388,6 +422,7 @@ describe('registerRemoteSessionRoutes', () => {
     try {
       const initial = await fetch(url, { signal: controller.signal });
       expect(initial.status).toBe(200);
+      expect(initial.headers.get('x-accel-buffering')).toBe('no');
       expect(getSseOccupancy().total).toBe(1);
       const refused = await fetch(url, { signal: controller.signal });
       expect(refused.status).toBe(503);
@@ -436,6 +471,7 @@ describe('registerRemoteSessionRoutes', () => {
             agentId: 'agent-1',
             nativeSessionId,
             program: 'qwen',
+            remotePersona: { name: 'Host test agent' },
           };
         },
       ),

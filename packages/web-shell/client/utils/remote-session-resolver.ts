@@ -284,9 +284,7 @@ export interface RemoteTranscriptEvent {
 export interface RemoteTranscriptPage {
   events: RemoteTranscriptEvent[];
   hasMore?: boolean;
-  hasMoreBackward?: boolean;
   nextCursor?: string;
-  backwardCursor?: string;
   live: boolean;
   accessMode: 'read-only';
 }

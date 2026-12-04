@@ -6,17 +6,17 @@
 
 import { once } from 'node:events';
 import type { Application, Request, Response } from 'express';
-import { hasStoredQwenAgentSessionOwnership } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import { hasStoredQwenHostSessionOwnership } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type {
   RemoteSessionTarget,
   RemoteSessionTargetKind,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
   encodeSessionTranscriptCursor,
-  InvalidSessionTranscriptCursorError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptReader,
+  SessionTranscriptSnapshotUnavailableError,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type {
   RemoteSessionAccessMode,
@@ -29,12 +29,17 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
 } from '../../runtime/agent-session-source.js';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
+import {
+  SessionArchivedError,
+  SessionConflictError,
+  SessionNotFoundError,
+} from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   resolveWriterIdleBudgetMs,
   type SseAdmissionCaps,
 } from '../daemon-status.js';
+import { sendBridgeError } from '../server/error-response.js';
 import { omitSkillDetailsForSdkSurface } from '../skill-details-redaction.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type {
@@ -42,12 +47,17 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { resolveWorkspaceEntryBySelector } from '../workspace-route-runtime.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
 import { forceCloseSseResponse } from './sse-events.js';
 
 const MAX_ID_LENGTH = 256;
 const DEFAULT_TRANSCRIPT_LIMIT = 100;
 const GENERATION_WATCH_INTERVAL_MS = 2_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
 
 export interface RemoteSessionRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
@@ -111,9 +121,10 @@ function resolveStrictWorkspaceBinding(
   expectedGeneration: string,
   res: Response,
 ): ValidatedWorkspaceBinding | undefined {
-  const entry =
-    deps.workspaceRegistry.getEntryByWorkspaceId(workspaceParam) ??
-    deps.workspaceRegistry.getEntryByWorkspaceCwd(workspaceParam);
+  const entry = resolveWorkspaceEntryBySelector(
+    deps.workspaceRegistry,
+    workspaceParam,
+  );
   if (!entry || entry.state === 'removed') {
     res.status(404).json({
       error: 'Workspace not found.',
@@ -234,16 +245,16 @@ async function verifySessionOwnership(
     }
   }
 
-  const liveHiddenOwned =
-    live &&
-    (liveSourceType === AGENT_SESSION_SOURCE_TYPE ||
-      liveSourceType === AGENT_HOST_SESSION_SOURCE_TYPE);
-  const storedOwned =
-    liveHiddenOwned ||
-    (await runWithWorkspaceRuntimeStorage(runtime, () =>
-      hasStoredQwenAgentSessionOwnership(runtime.workspaceCwd, nativeSessionId),
-    ));
-  if (!storedOwned) {
+  const hiddenOwned = live
+    ? liveSourceType === AGENT_SESSION_SOURCE_TYPE ||
+      liveSourceType === AGENT_HOST_SESSION_SOURCE_TYPE
+    : await runWithWorkspaceRuntimeStorage(runtime, () =>
+        hasStoredQwenHostSessionOwnership(
+          runtime.workspaceCwd,
+          nativeSessionId,
+        ),
+      );
+  if (!hiddenOwned) {
     return {
       ok: false,
       status: 404,
@@ -409,16 +420,15 @@ export function registerRemoteSessionRoutes(
             try {
               const records = await reader.readPage(sessionId, {
                 limit,
-                direction: 'backward',
-                ...(cursor !== undefined ? { cursor } : {}),
+                ...(cursor !== undefined
+                  ? { cursor }
+                  : { direction: 'backward' }),
                 maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
               });
               if (
                 records.records.some((record) => record.sessionId !== sessionId)
               ) {
-                throw new Error(
-                  'Transcript contains records from another session.',
-                );
+                throw new SessionTranscriptSnapshotUnavailableError(sessionId);
               }
               const replay = await replayTranscriptRecordPage({
                 sessionId,
@@ -443,12 +453,21 @@ export function registerRemoteSessionRoutes(
               };
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                return {
-                  events: [],
-                  hasMore: false,
-                  hasMoreBackward: false,
-                  hasMoreForward: false,
-                };
+                if (cursor !== undefined) {
+                  throw new SessionTranscriptSnapshotUnavailableError(
+                    sessionId,
+                  );
+                }
+                const service = createWorkspaceRuntimeSessionService(
+                  binding.runtime,
+                );
+                const location = await service.getSessionLocation(sessionId);
+                if (location === 'archived')
+                  throw new SessionArchivedError(sessionId);
+                if (location === 'conflict')
+                  throw new SessionConflictError(sessionId);
+                if (ownership.live) return { events: [], hasMore: false };
+                throw new SessionNotFoundError(sessionId);
               }
               throw error;
             }
@@ -464,20 +483,15 @@ export function registerRemoteSessionRoutes(
             live: ownership.live,
           });
       } catch (error) {
-        if (error instanceof InvalidSessionTranscriptCursorError) {
-          res.status(400).json({
-            error: error.message,
-            code: 'invalid_transcript_cursor',
-          });
-          return;
-        }
-        res.status(500).json({
-          error:
-            error instanceof Error
-              ? error.message
-              : 'Failed to read remote session transcript.',
-          code: 'internal_error',
-        });
+        sendBridgeError(
+          res,
+          error,
+          {
+            route: 'GET /workspaces/:workspace/remote-sessions/:id/transcript',
+            sessionId,
+          },
+          deps.daemonLog,
+        );
       }
     },
   );
@@ -598,12 +612,14 @@ export function registerRemoteSessionRoutes(
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
 
       let closed = false;
       const closeStream = (staleReason?: string) => {
         if (closed) return;
         closed = true;
         clearInterval(generationTimer);
+        clearInterval(heartbeatTimer);
         releaseSseCount();
         abort.abort();
         if (res.destroyed || res.writableEnded) return;
@@ -647,6 +663,28 @@ export function registerRemoteSessionRoutes(
       }, GENERATION_WATCH_INTERVAL_MS);
       generationTimer.unref?.();
 
+      const writeFrame = async (frame: string): Promise<void> => {
+        if (closed || res.destroyed || res.writableEnded || res.write(frame)) {
+          return;
+        }
+        const timer =
+          writerIdleBudgetMs > 0
+            ? setTimeout(() => forceCloseSseResponse(res), writerIdleBudgetMs)
+            : undefined;
+        timer?.unref();
+        try {
+          await once(res, 'drain', { signal: abort.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const heartbeatTimer = setInterval(() => {
+        if (!res.writableNeedDrain) {
+          void writeFrame(': heartbeat\n\n').catch(() => closeStream());
+        }
+      }, HEARTBEAT_INTERVAL_MS);
+      heartbeatTimer.unref();
+
       res.once('close', () => {
         closeStream();
       });
@@ -664,21 +702,7 @@ export function registerRemoteSessionRoutes(
           }
           const ev = omitSkillDetailsForSdkSurface(next.value);
           const id = typeof ev.id === 'number' ? `id: ${ev.id}\n` : '';
-          if (!res.write(`${id}data: ${JSON.stringify(ev)}\n\n`)) {
-            const timer =
-              writerIdleBudgetMs > 0
-                ? setTimeout(
-                    () => forceCloseSseResponse(res),
-                    writerIdleBudgetMs,
-                  )
-                : undefined;
-            timer?.unref();
-            try {
-              await once(res, 'drain', { signal: abort.signal });
-            } finally {
-              clearTimeout(timer);
-            }
-          }
+          await writeFrame(`${id}data: ${JSON.stringify(ev)}\n\n`);
         }
       } catch {
         // Abort / teardown ends the stream cleanly.

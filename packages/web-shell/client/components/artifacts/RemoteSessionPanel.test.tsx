@@ -201,54 +201,67 @@ it('links a CSP-blocked origin through fanout without switching the focused daem
   }
 });
 
-it('marks the read-only view persisted when the live stream closes normally', async () => {
-  const target: RemoteSessionTarget = {
-    version: 1,
-    kind: 'qwen-agent-session',
-    workspaceId: 'host',
-    workspaceGeneration: 'generation',
-    program: 'qwen',
-    nativeSessionId: 'hidden-session',
-  };
-  const origin = 'https://host.example';
-  mocks.resolve.mockResolvedValue({
-    status: 'ready',
-    origin,
-    resolution: {
-      target,
-      workspaceCwd: '/host',
+it.each(['onClose', 'onError'] as const)(
+  'distinguishes a clean live stream end from an error (%s)',
+  async (event) => {
+    const target: RemoteSessionTarget = {
+      version: 1,
+      kind: 'qwen-agent-session',
+      workspaceId: 'host',
+      workspaceGeneration: 'generation',
+      program: 'qwen',
+      nativeSessionId: 'hidden-session',
+    };
+    const origin = 'https://host.example';
+    mocks.resolve.mockResolvedValue({
+      status: 'ready',
+      origin,
+      resolution: {
+        target,
+        workspaceCwd: '/host',
+        live: true,
+        accessMode: 'read-only',
+      },
+    });
+    mocks.transcript.mockResolvedValue({
       live: true,
       accessMode: 'read-only',
-    },
-  });
-  mocks.transcript.mockResolvedValue({
-    live: true,
-    accessMode: 'read-only',
-    events: [],
-  });
-  mocks.subscribe.mockReturnValue(() => undefined);
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  try {
-    await act(async () =>
-      root.render(
-        <I18nProvider language="en">
-          <RemoteSessionPanel target={target} />
-        </I18nProvider>,
-      ),
-    );
-    const badge = () =>
-      Array.from(container.querySelectorAll('span')).find(
-        (el) => el.textContent === 'Live' || el.textContent === 'Persisted',
+      events: [],
+    });
+    mocks.subscribe.mockReturnValue(() => undefined);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <RemoteSessionPanel target={target} />
+          </I18nProvider>,
+        ),
       );
-    expect(badge()?.textContent).toBe('Live');
-    const handlers = mocks.subscribe.mock.calls.at(-1)?.[2] as
-      | RemoteSessionStreamHandlers
-      | undefined;
-    expect(typeof handlers?.onClose).toBe('function');
-    await act(async () => handlers?.onClose?.());
-    expect(badge()?.textContent).toBe('Persisted');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
+      const badge = () =>
+        Array.from(container.querySelectorAll('span')).find((el) =>
+          ['Live', 'Persisted', 'Stale'].includes(el.textContent ?? ''),
+        );
+      expect(badge()?.textContent).toBe('Live');
+      const handlers = mocks.subscribe.mock.calls.at(-1)?.[2] as
+        | RemoteSessionStreamHandlers
+        | undefined;
+      expect(typeof handlers?.[event]).toBe('function');
+      if (event === 'onClose') {
+        await act(async () => handlers?.onClose?.());
+        expect(badge()?.textContent).toBe('Persisted');
+      } else {
+        await act(async () =>
+          handlers?.onError(new Error('connection closed')),
+        );
+        expect(badge()?.textContent).toBe('Stale');
+        expect(
+          container.querySelector('[role="status"]')?.textContent,
+        ).toContain('connection closed');
+      }
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);
