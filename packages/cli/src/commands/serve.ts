@@ -1485,6 +1485,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             serverUrl: hostTarget.serverUrl,
             workspaceId: hostTarget.workspaceId,
             workspaceCwd: runtime.workspaceCwd,
