@@ -2645,7 +2645,7 @@ fn cmd_search_sessions(
         candidates.push((name, system_time_to_ms(modified)));
     }
 
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let limit = max_files.max(1);
     if candidates.len() > limit {
         candidates.truncate(limit);

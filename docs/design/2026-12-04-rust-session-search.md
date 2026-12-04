@@ -50,7 +50,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
   - Reads `<chats_dir>` (`ENOENT` yields empty stream + exit 0; other errors exit 1 so TypeScript falls back to JS and rethrows).
   - Filters entries matching `/^[0-9a-fA-F-]{32,36}\.jsonl$/`.
   - Uses `symlink_metadata` (`lstat`) and `open_regular_nofollow` (`O_NOFOLLOW | O_NONBLOCK` + `fstat().is_file()` + Unix `dev/ino` check) so symlinks, FIFOs, sockets, and directories are skipped safely without blocking or disclosing files outside `chats_dir`.
-  - Stably sorts regular files by `mtimeMs DESC` (preserving directory order on equal mtimes, matching V8 `Array.prototype.sort`) and truncates to `max_files.max(1)`.
+  - Sorts regular files deterministically by `(mtimeMs DESC, filename ASC)` (matching the TypeScript comparator) and truncates to `max_files.max(1)`.
 - **Parallel work-stealing scan with ordered NDJSON streaming**:
   - Worker threads (`std::thread::scope`, bounded 2–16) pull file indices `0..total` dynamically via an `AtomicUsize` work queue so large 100–450 MiB files do not stall other threads.
   - Results flow through a lightweight `Mutex<BTreeMap<usize, FileSearchResult>>` reorder buffer that emits NDJSON lines in strict `mtime DESC` order and flushes stdout after each contiguous batch:
@@ -78,7 +78,7 @@ To comply with `scripts/ts-file-size-ratchet.json` (`sessionService.ts` cap: 7,6
 
 - **Authoritative business predicates remain in TypeScript**:
   - `sessionBelongsToCurrentProject(sessionId, cwd, signal)` is evaluated in TS on every Rust `"match"` entry before opening the file; foreign-project hits are discarded without counting toward `maxResults`.
-  - For each belonging `"match"`, TS opens the file via `openNoFollow` (matching `usageHistoryService.ts`'s `isUnverifiableIdentityError` fallback), checks `dev`/`ino` (when verifiable) and `size >= lineOffset + lineLength`, reads the exact physical line plus 1-byte boundary sentinels before/after (`\n` or `\r`), and runs the authoritative TS `jsonl.parseLineTolerant` → `extractRecordSearchText` → whitespace collapse → `indexOfCaseInsensitive` → `buildSearchSnippet`.
+  - For each belonging `"match"`, TS opens the file via `openNoFollow` (failing closed and skipping the file on `EUNVERIFIABLE` / `ELOOP` / non-regular files without a path-based re-open), checks `dev`/`ino` (when verifiable) and `size >= lineOffset + lineLength`, reads the exact physical line plus 1-byte boundary sentinels before/after (`\n` or `\r`), and runs the authoritative TS `jsonl.parseLineTolerant` → `extractRecordSearchText` → whitespace collapse → `indexOfCaseInsensitive` → `buildSearchSnippet`.
   - Any boundary mismatch, concurrent truncation/rewrite, parse/match disagreement, or Rust `"fallback"` entry transparently falls back to `searchSessionFileForQuery` for that single file.
   - Once `hits.length >= maxResults`, TS terminates the Rust child process immediately and returns `hits`.
   - If the Rust process exits abnormally or closes stdout before emitting `{"type":"done"}` (and before `hits.length >= maxResults`), TS falls back cleanly to the pure JS directory scan.

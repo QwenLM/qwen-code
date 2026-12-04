@@ -50,7 +50,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
   - 读取 `<chats_dir>`（`ENOENT` 输出空流并退出 0；其他错误退出 1 交由 TypeScript 回退 JS 原样抛错）。
   - 按 `/^[0-9a-fA-F-]{32,36}\.jsonl$/` 过滤会话文件。
   - 使用 `symlink_metadata`（`lstat`）与 `open_regular_nofollow`（`O_NOFOLLOW | O_NONBLOCK` + `fstat().is_file()` + Unix `dev/ino` 一致性校验），安全跳过符号链接、FIFO、socket 与目录，不阻塞也不泄露目录外文件。
-  - 按 `mtimeMs DESC` 稳定排序（同修改时间保持目录遍历顺序，对齐 V8 `Array.prototype.sort`）并截断至 `max_files.max(1)`。
+  - 按 `(mtimeMs DESC, filename ASC)` 确定性排序（与 TypeScript 比较器完全一致），并截断至 `max_files.max(1)`。
 - **动态任务窃取多线程扫描 + 有序 NDJSON 流式输出**：
   - 工作线程（`std::thread::scope`，2–16 线程）通过共享 `AtomicUsize` 动态领取 `0..total` 文件下标，避免 100–450 MiB 大文件拖慢其他线程。
   - 通过轻量 `Mutex<BTreeMap<usize, FileSearchResult>>` 重排缓冲严格按 `mtime DESC` 顺序向 stdout 流式输出并及时 `flush`：
@@ -78,7 +78,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 - **业务权威判定全部留在 TypeScript**：
   - 每收到一条 Rust `"match"`，TS 先执行 `sessionBelongsToCurrentProject(sessionId, cwd, signal)`；非当前项目直接忽略且不计入 `maxResults`。
-  - 属于当前项目的命中行由 TS 经 `openNoFollow`（含与 `usageHistoryService.ts` 一致的 `isUnverifiableIdentityError` 降级）打开文件，校验 `dev`/`ino`（可验证时）与 `size >= lineOffset + lineLength`，读取精确物理行及前后各 1 字节换行边界哨兵，再执行权威的 `jsonl.parseLineTolerant` → `extractRecordSearchText` → 空白折叠 → `indexOfCaseInsensitive` → `buildSearchSnippet`。
+  - 属于当前项目的命中行由 TS 经 `openNoFollow` 打开文件（遇到 `EUNVERIFIABLE` / `ELOOP` / 非常规文件时严格 fail-closed 跳过，不按路径二次普通打开），校验 `dev`/`ino`（可验证时）与 `size >= lineOffset + lineLength`，读取精确物理行及前后各 1 字节换行边界哨兵，再执行权威的 `jsonl.parseLineTolerant` → `extractRecordSearchText` → 空白折叠 → `indexOfCaseInsensitive` → `buildSearchSnippet`。
   - 凡边界校验失败、文件并发截断/重写、解析或复核未命中，或 Rust 返回 `"fallback"` 的单文件，均对该单文件无缝回退至 `searchSessionFileForQuery`。
   - 一旦确认 `hits.length >= maxResults`，TS 立刻终止 Rust 子进程并返回 `hits`。
   - 若 Rust 进程异常退出或在收到 `{"type":"done"}` 之前流被截断（且尚未凑满 `maxResults`），TS 无缝回退至纯 JS 路径重新扫描。

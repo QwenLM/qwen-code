@@ -197,25 +197,36 @@ export type ProjectMembershipCheck = (
   signal?: AbortSignal,
 ) => Promise<boolean>;
 
+type OpenTranscriptResult =
+  | { status: 'opened'; handle: FileHandle }
+  | { status: 'refused' };
+
 async function openRegularTranscriptForSearch(
   filePath: string,
-): Promise<FileHandle | undefined> {
-  const handle = await openNoFollow(filePath, { nonBlocking: true }).catch(
-    async (error: unknown) => {
-      if (!isUnverifiableIdentityError(error)) throw error;
-      return fs.promises.open(
-        filePath,
-        fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
-      );
-    },
-  );
+): Promise<OpenTranscriptResult> {
+  let handle: FileHandle;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      isUnverifiableIdentityError(error) ||
+      code === 'ELOOP' ||
+      code === 'ENOENT' ||
+      code === 'ENOTDIR' ||
+      code === 'EISDIR'
+    ) {
+      return { status: 'refused' };
+    }
+    throw error;
+  }
   try {
     const stats = await handle.stat();
     if (!stats.isFile()) {
       await handle.close();
-      return undefined;
+      return { status: 'refused' };
     }
-    return handle;
+    return { status: 'opened', handle };
   } catch (error) {
     await handle.close().catch(() => {});
     throw error;
@@ -233,8 +244,9 @@ export async function searchSessionFileForQuery(
   let rl: readline.Interface | undefined;
   try {
     signal?.throwIfAborted();
-    handle = await openRegularTranscriptForSearch(filePath);
-    if (!handle) return undefined;
+    const opened = await openRegularTranscriptForSearch(filePath);
+    if (opened.status !== 'opened') return undefined;
+    handle = opened.handle;
     signal?.throwIfAborted();
 
     fileStream = handle.createReadStream({ autoClose: false });
@@ -389,23 +401,29 @@ function isLineBreakByte(byte: number): boolean {
   return byte === 0x0a || byte === 0x0d;
 }
 
+type ConfirmMatchedLineResult =
+  | { kind: 'hit'; hit: SessionContentSearchHit }
+  | { kind: 'refused' }
+  | { kind: 'stale' };
+
 async function readAndConfirmMatchedLine(
   filePath: string,
   entry: RustSearchMatchEntry,
   lowerQuery: string,
   signal?: AbortSignal,
-): Promise<SessionContentSearchHit | undefined> {
+): Promise<ConfirmMatchedLineResult> {
   let handle: FileHandle | undefined;
   try {
     signal?.throwIfAborted();
-    handle = await openRegularTranscriptForSearch(filePath);
-    if (!handle) return undefined;
+    const opened = await openRegularTranscriptForSearch(filePath);
+    if (opened.status !== 'opened') return { kind: 'refused' };
+    handle = opened.handle;
     signal?.throwIfAborted();
 
     const stats = await handle.stat({ bigint: true });
     const requiredEnd = BigInt(entry.lineOffset) + BigInt(entry.lineLength);
     if (stats.size < requiredEnd) {
-      return undefined;
+      return { kind: 'stale' };
     }
     if (
       entry.dev !== undefined &&
@@ -413,7 +431,7 @@ async function readAndConfirmMatchedLine(
       hasVerifiableInode(stats.ino) &&
       (stats.dev !== entry.dev || stats.ino !== entry.ino)
     ) {
-      return undefined;
+      return { kind: 'stale' };
     }
 
     const hasPrevSentinel = entry.lineOffset > 0;
@@ -432,15 +450,15 @@ async function readAndConfirmMatchedLine(
         readLen - totalRead,
         readStart + totalRead,
       );
-      if (bytesRead === 0) return undefined;
+      if (bytesRead === 0) return { kind: 'stale' };
       totalRead += bytesRead;
     }
 
     if (hasPrevSentinel && !isLineBreakByte(buf[0]!)) {
-      return undefined;
+      return { kind: 'stale' };
     }
     if (hasNextSentinel && !isLineBreakByte(buf[readLen - 1]!)) {
-      return undefined;
+      return { kind: 'stale' };
     }
 
     const sliceStart = hasPrevSentinel ? 1 : 0;
@@ -448,7 +466,7 @@ async function readAndConfirmMatchedLine(
       .subarray(sliceStart, sliceStart + entry.lineLength)
       .toString('utf8')
       .trim();
-    if (!lineText) return undefined;
+    if (!lineText) return { kind: 'stale' };
 
     for (const record of jsonl.parseLineTolerant<ChatRecord>(
       lineText,
@@ -462,14 +480,17 @@ async function readAndConfirmMatchedLine(
         : -1;
       if (matchIndex === -1) continue;
       return {
-        sessionId: record.sessionId,
-        snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
+        kind: 'hit',
+        hit: {
+          sessionId: record.sessionId,
+          snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
+        },
       };
     }
-    return undefined;
+    return { kind: 'stale' };
   } catch (error) {
     if (signal?.aborted) throw error;
-    return undefined;
+    return { kind: 'stale' };
   } finally {
     if (handle) {
       await handle.close().catch(() => {});
@@ -543,6 +564,7 @@ export async function searchSessionsWithRust(options: {
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
   let timedOut = false;
+  let rl: readline.Interface | undefined;
 
   const exitPromise = new Promise<void>((resolve) => {
     let settled = false;
@@ -553,6 +575,8 @@ export async function searchSessionsWithRust(options: {
     };
     child.once('error', (err) => {
       spawnError = err as NodeJS.ErrnoException;
+      rl?.close();
+      child.stdout?.destroy();
       finish();
     });
     child.once('close', (code, sig) => {
@@ -561,8 +585,6 @@ export async function searchSessionsWithRust(options: {
       finish();
     });
   });
-
-  let rl: readline.Interface | undefined;
 
   const onAbort = () => {
     killHelperChild(child);
@@ -647,19 +669,24 @@ export async function searchSessionsWithRust(options: {
         continue;
       }
       const filePath = path.join(chatsDir, event.name);
+      const result = await readAndConfirmMatchedLine(
+        filePath,
+        event,
+        lowerQuery,
+        signal,
+      );
+      if (result.kind === 'refused') {
+        continue;
+      }
       const confirmed =
-        (await readAndConfirmMatchedLine(
-          filePath,
-          event,
-          lowerQuery,
-          signal,
-        )) ??
-        (await searchSessionFileForQuery(
-          filePath,
-          lowerQuery,
-          belongsToProject,
-          signal,
-        ));
+        result.kind === 'hit'
+          ? result.hit
+          : await searchSessionFileForQuery(
+              filePath,
+              lowerQuery,
+              belongsToProject,
+              signal,
+            );
       if (confirmed) {
         hits.push(confirmed);
         if (hits.length >= maxResults) {
@@ -758,9 +785,10 @@ export async function searchSessionContentInDir(options: {
   }
   if (sessionFileCount === 0) return [];
 
-  const effectiveMaxFiles = Number.isFinite(maxFiles)
-    ? Math.max(1, Math.trunc(maxFiles))
-    : Math.max(1, sessionFileCount);
+  const effectiveMaxFiles =
+    maxFiles === Number.POSITIVE_INFINITY
+      ? Math.max(1, sessionFileCount)
+      : Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(maxFiles)));
   const canTryRust =
     !isRustSessionSearchDisabled() &&
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
@@ -849,7 +877,10 @@ export async function searchSessionContentInDir(options: {
     }
   }
 
-  files.sort((a, b) => b.mtime - a.mtime);
+  files.sort(
+    (a, b) =>
+      b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  );
   files = files.slice(0, effectiveMaxFiles);
   signal?.throwIfAborted();
 
