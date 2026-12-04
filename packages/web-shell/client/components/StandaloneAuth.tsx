@@ -87,7 +87,7 @@ interface AuthCopy {
 const EN_COPY: AuthCopy = {
   pairingFailed:
     'Pairing failed or the QR code expired. Scan a fresh QR code, or enter the daemon token.',
-  heading: 'Connect to Qwen Code',
+  heading: 'Connect to Meduza Coder',
   connecting: 'Connecting…',
   starting: 'Daemon is starting…',
   unreachable: 'Cannot reach the daemon. Retrying…',
@@ -127,7 +127,7 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
   'zh-TW': {
     pairingFailed:
       '配對失敗或二維碼已過期。請掃描新的二維碼，或輸入 daemon 令牌。',
-    heading: '連線到 Qwen Code',
+    heading: '連線到 Meduza Coder',
     connecting: '正在連線…',
     starting: '守護程序正在啟動…',
     unreachable: '無法訪問守護程序，正在重試…',
@@ -160,7 +160,7 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
   'zh-CN': {
     pairingFailed:
       '配对失败或二维码已过期。请扫描新的二维码，或输入 daemon 令牌。',
-    heading: '连接到 Qwen Code',
+    heading: '连接到 Meduza Coder',
     connecting: '正在连接…',
     starting: '守护进程正在启动…',
     unreachable: '无法访问守护进程，正在重试…',
@@ -193,7 +193,7 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
   ru: {
     pairingFailed:
       'Сопряжение не удалось или QR-код истёк. Отсканируйте новый QR-код или введите токен демона.',
-    heading: 'Подключение к Qwen Code',
+    heading: 'Подключение к Meduza Coder',
     connecting: 'Подключение…',
     starting: 'Демон запускается…',
     unreachable: 'Не удаётся связаться с демоном. Повторная попытка…',
@@ -231,7 +231,7 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
   ar: {
     pairingFailed:
       'فشل الاقتران أو انتهت صلاحية رمز QR. امسح رمز QR جديداً، أو أدخل رمز الخادم الخفي.',
-    heading: 'الاتصال بـ Qwen Code',
+    heading: 'الاتصال بـ Meduza Coder',
     connecting: 'جارٍ الاتصال…',
     starting: 'الخادم الخفي قيد التشغيل…',
     unreachable: 'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة…',

@@ -625,7 +625,7 @@ it('renders the zh-CN copy for an invalid token', async () => {
     vi.fn().mockResolvedValue(stubResponse({ status: 401 })),
   );
   await mount('wrong', 'zh-CN');
-  expect(container.textContent).toContain('连接到 Qwen Code');
+  expect(container.textContent).toContain('连接到 Meduza Coder');
   expect(container.textContent).toContain('令牌无效或已过期');
   expect(container.textContent).not.toContain('Invalid or expired');
   // The token-safety hint is the only in-UI warning distinguishing the real
@@ -642,7 +642,7 @@ it('renders Arabic RTL copy for an invalid token', async () => {
   const gate = container.querySelector('[data-web-shell-root]');
   expect(gate?.getAttribute('lang')).toBe('ar');
   expect(gate?.getAttribute('dir')).toBe('rtl');
-  expect(container.textContent).toContain('الاتصال بـ Qwen Code');
+  expect(container.textContent).toContain('الاتصال بـ Meduza Coder');
   expect(container.textContent).toContain('الرمز غير صالح أو منتهي الصلاحية');
   expect(container.textContent).not.toContain('Invalid or expired');
 });
@@ -653,7 +653,7 @@ it('renders the zh-TW copy for an invalid token', async () => {
     vi.fn().mockResolvedValue(stubResponse({ status: 401 })),
   );
   await mount('wrong', 'zh-TW');
-  expect(container.textContent).toContain('連線到 Qwen Code');
+  expect(container.textContent).toContain('連線到 Meduza Coder');
   expect(container.textContent).toContain('令牌無效或已過期');
   expect(container.textContent).not.toContain('Invalid or expired');
   expect(container.textContent).toContain('完整訪問權限');

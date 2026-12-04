@@ -936,7 +936,10 @@ jobs:
             exit 1
           fi
 
-      - if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+      # Make dry-run installers downloadable from forked Meduza builds too.
+      # The upload includes AppImage and DEB artifacts; publishing remains
+      # restricted to the upstream repository by the publish job below.
+      - name: 'Upload desktop artifacts'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'desktop-${{ matrix.artifact_suffix }}'

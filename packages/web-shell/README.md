@@ -1,6 +1,6 @@
-# @qwen-code/web-shell
+# Meduza Coder Web Shell
 
-Qwen Code Web Shell 是面向浏览器的 daemon 会话终端 UI，可以作为 React
+Meduza Coder Web Shell 是面向浏览器的 daemon 会话终端 UI，可以作为 React
 组件嵌入到其他项目中。
 
 ## 场景推荐与输入历史

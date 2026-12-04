@@ -234,8 +234,8 @@ describe('React performance measure guard', () => {
 });
 
 describe('brand pre-paint script', () => {
-  const BUILT_IN_TITLE = 'Qwen Code Web chat';
-  const BUILT_IN_ICON = 'data:image/svg+xml,BUILT-IN';
+  const BUILT_IN_TITLE = 'Meduza Coder Web chat';
+  const BUILT_IN_ICON = '/assets/icon.svg';
 
   function runBrandScript(stored: string | null): {
     title: string;
@@ -304,16 +304,14 @@ describe('built-in brand document contract', () => {
   // pre-paint script and main.tsx fall back to, so they are pinned here rather
   // than left to a visual diff.
   it('ships the built-in document title', () => {
-    expect(readIndexHtml()).toContain('<title>Qwen Code Web chat</title>');
+    expect(readIndexHtml()).toContain('<title>Meduza Coder Web chat</title>');
   });
 
-  it('ships the built-in favicon as an inline data URI', () => {
+  it('ships the built-in Meduza SVG favicon', () => {
     const html = readIndexHtml();
     const href = /rel="icon"[^>]*href="([^"]+)"/s.exec(html)?.[1];
 
-    expect(href?.startsWith('data:image/svg+xml,')).toBe(true);
-    // The Qwen mark's blue, percent-encoded.
-    expect(href).toContain('%23082DFF');
+    expect(href).toBe('/assets/icon.svg');
   });
 
   // The brand script swaps the icon link's href, so it must run after that

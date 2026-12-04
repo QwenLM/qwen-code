@@ -1,16 +1,16 @@
 .themeDark {
-  --background: #0d0d0d;
-  --foreground: #fafafa;
-  --muted: #161616;
-  --muted-foreground: #808598;
-  --secondary: #1e1e1e;
-  --border: #2a2a2a;
-  --agent-blue-500: #6785ff;
+  --background: #0b1115;
+  --foreground: #edf5f4;
+  --muted: #131e22;
+  --muted-foreground: #879a9d;
+  --secondary: #18262b;
+  --border: #293a3e;
+  --agent-blue-500: #54deca;
   /* Chart series colors — mirror App.module.css .themeDark. DialogShell portals
      to document.body, outside the app root that defines these, so the dialog's
      own theme scope must carry them or SVG strokes resolve to `none`. */
-  --agent-blue-400: #8aa0ff;
-  --primary: #fafafa;
+  --agent-blue-400: #79ead9;
+  --primary: #54deca;
   --success-color: #48bb78;
   --warning-color: #ecc94b;
   --error-color: #fc8181;
@@ -29,10 +29,10 @@
   --muted-foreground: #a3a3a5;
   --secondary: #f3f3f5;
   --border: #e3e4e6;
-  --agent-blue-500: #0033ff;
+  --agent-blue-500: #087c72;
   /* Chart series colors — mirror App.module.css .themeLight (see .themeDark). */
-  --agent-blue-400: #335cff;
-  --primary: #151517;
+  --agent-blue-400: #15988c;
+  --primary: #087c72;
   --success-color: #1f7a3a;
   --warning-color: #9a6a00;
   --error-color: #c0362c;
