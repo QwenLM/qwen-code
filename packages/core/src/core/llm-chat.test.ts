@@ -13516,6 +13516,21 @@ describe('LlmChat', async () => {
         expect(hasChunkText(events, 'Recovered after bodyless 400')).toBe(true);
       });
 
+      it('should not retry a bodyless 401 status code (no body) error during stream establishment', async () => {
+        await expectNotRetried(
+          Object.assign(new Error('401 status code (no body)'), {
+            status: 401,
+            headers: new Headers({ 'x-request-id': 'req-empty-401' }),
+          }),
+          'prompt-id-401-empty-body',
+        );
+        streamMock().mockClear();
+        await expectNotRetried(
+          new Error('401 status code (no body)'),
+          'prompt-id-401-empty-body-statusless',
+        );
+      });
+
       it('should retry on 429 Rate Limit errors', async () => {
         const events = await retriedOnce(
           new ApiError({ message: 'Rate Limited', status: 429 }),
