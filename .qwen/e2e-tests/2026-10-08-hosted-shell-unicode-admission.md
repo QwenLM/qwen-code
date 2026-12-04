@@ -1,8 +1,8 @@
 # Hosted Shell Unicode E2E
 
 This guide covers the real-process gate for the fix described in the
-[English design](/docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.md)
-and the [Chinese design](/docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.zh-CN.md).
+[English design](../../docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.md)
+and the [Chinese design](../../docs/design/managed-agents/2026-10-08-hosted-shell-unicode-admission.zh-CN.md).
 It covers one behavior: a Hosted Shell call that carries an unpaired UTF-16
 surrogate is refused before Workspace admission, the refusal is durable, and the
 model can correct the call in the same turn.
