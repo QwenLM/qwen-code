@@ -25889,6 +25889,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       'Bash(ruby:*)',
       'Bash(perl:*)',
     ]);
+    settingsA.setValue(SettingScope.User, 'permissions.deny', [
+      'Bash(rm:*)',
+      'Bash(curl:*)',
+    ]);
+    settingsA.setValue(SettingScope.User, 'permissions.ask', [
+      'Read(/secret.txt)',
+      'Read(/public.txt)',
+    ]);
     (settingsA.merged as Record<string, unknown>)['tools'] = {
       allowed: ['Bash(python:*)'],
     };
@@ -25896,6 +25904,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const settingsB = makeCoreSettings();
     settingsB.setValue(SettingScope.Workspace, 'permissions.allow', [
       'Bash(perl:*)',
+    ]);
+    settingsB.setValue(SettingScope.Workspace, 'permissions.deny', [
+      'Bash(rm:*)',
+    ]);
+    settingsB.setValue(SettingScope.Workspace, 'permissions.ask', [
+      'Read(/secret.txt)',
     ]);
     (settingsB.merged as Record<string, unknown>)['tools'] = {
       allowed: ['Bash(ruby:*)'],
@@ -25917,6 +25931,202 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           'Bash(ruby:*)',
           'Bash(perl:*)',
         ],
+        getPermissionsAsk: () => ['Read(/secret.txt)', 'Read(/public.txt)'],
+        getPermissionsDeny: () => ['Bash(rm:*)', 'Bash(curl:*)'],
+        getCoreTools: () => undefined,
+        getProjectRoot: () => root,
+        getCwd: () => root,
+        getApprovalMode: () => 'auto',
+      } as unknown as ConstructorParameters<
+        (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+      >[0]);
+      pm.initialize();
+      return pm;
+    };
+    const pmA = makeAutoPm(rootA);
+    const pmB = makeAutoPm(worktreeB);
+    const barePmB = makeAutoPm(worktreeB);
+
+    const bootstrapConfig = {
+      ...mockConfig,
+      getTargetDir: vi.fn().mockReturnValue(bootstrapRoot),
+    } as unknown as Config;
+    const agentPromise = runAcpAgent(
+      bootstrapConfig,
+      bootstrapSettings,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const sessions = (agent as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    sessions.set('session-a', {
+      getId: () => 'session-a',
+      getConfig: () => ({
+        ...mockConfig,
+        // Live cwd relocated into a subdirectory; retention must key on storage.getProjectRoot().
+        getTargetDir: vi.fn().mockReturnValue(`${rootA}/packages/sub`),
+        storage: { getProjectRoot: () => rootA },
+        getPermissionManager: () => pmA,
+      }),
+    });
+    sessions.set('session-b', {
+      getId: () => 'session-b',
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(`${worktreeB}/packages/sub`),
+        storage: { getProjectRoot: () => worktreeB },
+        getBareMode: () => false,
+        isSafeMode: () => false,
+        getPermissionManager: () => pmB,
+      }),
+    });
+    sessions.set('session-b-bare', {
+      getId: () => 'session-b-bare',
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(`${worktreeB}/packages/sub`),
+        storage: { getProjectRoot: () => worktreeB },
+        getBareMode: () => true,
+        isSafeMode: () => false,
+        getPermissionManager: () => barePmB,
+      }),
+    });
+
+    try {
+      for (const ruleType of ['allow', 'deny', 'ask'] as const) {
+        await agent.extMethod('qwen/permissions/setRules', {
+          sessionId: 'session-a',
+          scope: 'user',
+          ruleType,
+          rules: [],
+        });
+      }
+
+      // Foreign-workspace loads stay request-local and do not overwrite the bootstrap cache.
+      expect((agent as unknown as { settings: LoadedSettings }).settings).toBe(
+        bootstrapSettings,
+      );
+
+      pmA.restoreDangerousRules();
+      pmB.restoreDangerousRules();
+      barePmB.restoreDangerousRules();
+
+      // Session A keeps Bash(python:*) via A's tools.allowed, and purges B-only grants.
+      expect(
+        await pmA.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('allow');
+      expect(
+        await pmA.evaluate({
+          toolName: 'run_shell_command',
+          command: 'ruby foo.rb',
+        }),
+      ).toBe('ask');
+      expect(
+        await pmA.evaluate({
+          toolName: 'run_shell_command',
+          command: 'perl foo.pl',
+        }),
+      ).toBe('ask');
+
+      // Session B purges A-only Bash(python:*) (no fail-open), while keeping its own
+      // tools.allowed grant (Bash(ruby:*)) and workspace permissions.{allow,deny,ask}.
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('ask');
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'ruby foo.rb',
+        }),
+      ).toBe('allow');
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'perl foo.pl',
+        }),
+      ).toBe('allow');
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'rm foo',
+        }),
+      ).toBe('deny');
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'curl https://example.com',
+        }),
+      ).toBe('ask');
+      expect(
+        await pmB.evaluate({
+          toolName: 'read_file',
+          filePath: `${worktreeB}/secret.txt`,
+        }),
+      ).toBe('ask');
+      expect(
+        await pmB.evaluate({
+          toolName: 'read_file',
+          filePath: `${worktreeB}/public.txt`,
+        }),
+      ).toBe('default');
+
+      // Bare-mode session in worktreeB distrusts workspace permissions.{deny,ask}.
+      expect(
+        await barePmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'rm foo',
+        }),
+      ).toBe('ask');
+      expect(
+        await barePmB.evaluate({
+          toolName: 'read_file',
+          filePath: `${worktreeB}/secret.txt`,
+        }),
+      ).toBe('default');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('qwen/permissions/setRules purges removed rules and applies added rules when a foreign workspace settings load throws', async () => {
+    const bootstrapRoot = '/work/bootstrap';
+    const rootA = '/work/project-a';
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+
+    const bootstrapSettings = makeCoreSettings();
+    const settingsA = makeCoreSettings();
+    settingsA.setValue(SettingScope.User, 'permissions.allow', [
+      'Bash(python:*)',
+    ]);
+
+    vi.mocked(loadSettings).mockImplementation((cwd?: string) => {
+      if (cwd === rootA) return settingsA;
+      if (cwd === worktreeB) {
+        throw new Error(
+          `Error in ${worktreeB}/.qwen/settings.json: settings is not a valid JSON object.`,
+        );
+      }
+      return bootstrapSettings;
+    });
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const makeAutoPm = (root: string) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => ['Bash(python:*)'],
         getPermissionsAsk: () => [],
         getPermissionsDeny: () => [],
         getCoreTools: () => undefined,
@@ -25953,8 +26163,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       getId: () => 'session-a',
       getConfig: () => ({
         ...mockConfig,
-        // Live cwd relocated into a subdirectory; retention must key on storage.getProjectRoot().
-        getTargetDir: vi.fn().mockReturnValue(`${rootA}/packages/sub`),
+        getTargetDir: vi.fn().mockReturnValue(rootA),
         storage: { getProjectRoot: () => rootA },
         getPermissionManager: () => pmA,
       }),
@@ -25963,7 +26172,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       getId: () => 'session-b',
       getConfig: () => ({
         ...mockConfig,
-        getTargetDir: vi.fn().mockReturnValue(`${worktreeB}/packages/sub`),
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
         storage: { getProjectRoot: () => worktreeB },
         getPermissionManager: () => pmB,
       }),
@@ -25974,57 +26183,88 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         sessionId: 'session-a',
         scope: 'user',
         ruleType: 'allow',
-        rules: [],
+        rules: ['Agent(coder)'],
       });
-
-      // Foreign-workspace loads stay request-local and do not overwrite the bootstrap cache.
-      expect((agent as unknown as { settings: LoadedSettings }).settings).toBe(
-        bootstrapSettings,
-      );
 
       pmA.restoreDangerousRules();
       pmB.restoreDangerousRules();
 
-      // Session A keeps Bash(python:*) via A's tools.allowed, and purges B-only grants.
       expect(
-        await pmA.evaluate({
+        await pmB.evaluate({
           toolName: 'run_shell_command',
           command: 'python foo.py',
         }),
+      ).toBe('ask');
+      expect(
+        await pmB.evaluate({
+          toolName: 'agent',
+          specifier: 'coder',
+        }),
       ).toBe('allow');
-      expect(
-        await pmA.evaluate({
-          toolName: 'run_shell_command',
-          command: 'ruby foo.rb',
-        }),
-      ).toBe('ask');
-      expect(
-        await pmA.evaluate({
-          toolName: 'run_shell_command',
-          command: 'perl foo.pl',
-        }),
-      ).toBe('ask');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 
-      // Session B purges A-only Bash(python:*) (no fail-open), while keeping its own
-      // tools.allowed grant (Bash(ruby:*)) and workspace permissions.allow grant (Bash(perl:*)).
+  it('qwen/permissions/setRules purges a whitespace-padded persistent allow rule from the AUTO stash', async () => {
+    const settings = makeCoreSettings();
+    settings.setValue(SettingScope.User, 'permissions.allow', [
+      ' Bash(python:*) ',
+    ]);
+    vi.mocked(settings.setValue).mockClear();
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const realPm = new PermissionManager({
+      getPermissionsAllow: () => [' Bash(python:*) '],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getCoreTools: () => undefined,
+      getProjectRoot: () => '/tmp',
+      getCwd: () => '/tmp',
+      getApprovalMode: () => 'auto',
+    } as unknown as ConstructorParameters<
+      (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+    >[0]);
+    realPm.initialize();
+
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const agentPromise = runAcpAgent(mockConfig, settings, mockArgv);
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      'padded-session',
+      {
+        getId: () => 'padded-session',
+        getConfig: () => ({
+          ...mockConfig,
+          getTargetDir: vi.fn().mockReturnValue('/tmp'),
+          storage: { getProjectRoot: () => '/tmp' },
+          getPermissionManager: () => realPm,
+        }),
+      },
+    );
+
+    try {
+      await agent.extMethod('qwen/permissions/setRules', {
+        scope: 'user',
+        ruleType: 'allow',
+        rules: [],
+      });
+
+      realPm.restoreDangerousRules();
       expect(
-        await pmB.evaluate({
+        await realPm.evaluate({
           toolName: 'run_shell_command',
           command: 'python foo.py',
         }),
       ).toBe('ask');
-      expect(
-        await pmB.evaluate({
-          toolName: 'run_shell_command',
-          command: 'ruby foo.rb',
-        }),
-      ).toBe('allow');
-      expect(
-        await pmB.evaluate({
-          toolName: 'run_shell_command',
-          command: 'perl foo.pl',
-        }),
-      ).toBe('allow');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

@@ -8347,17 +8347,59 @@ class QwenAgent implements Agent {
     strict = false,
     mergedSettings: unknown = this.settings.merged,
   ): void {
+    const normalizeList = (rules: readonly string[]): string[] =>
+      rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0);
+
+    const deltas = PERMISSION_RULE_TYPES.map((ruleType) => {
+      const beforeNormalized = normalizeList(before[ruleType]);
+      const afterNormalized = normalizeList(after[ruleType]);
+      const oldRules = new Set(beforeNormalized);
+      const newRules = new Set(afterNormalized);
+      return {
+        ruleType,
+        removed: beforeNormalized.filter((rule) => !newRules.has(rule)),
+        added: afterNormalized.filter((rule) => !oldRules.has(rule)),
+      };
+    }).filter((delta) => delta.removed.length > 0 || delta.added.length > 0);
+
+    if (deltas.length === 0) return;
+
     const canonicalSettingsCwd = this.canonicalWorkspacePath(settingsCwd);
     const foreignMergedByWorkspace = new Map<string, unknown>();
+    if (deltas.some((delta) => delta.removed.length > 0)) {
+      const removedSummary = deltas
+        .flatMap((d) => d.removed.map((r) => `${d.ruleType}:${r}`))
+        .join(', ');
+      for (const session of this.sessions.values()) {
+        const sessionConfig = session.getConfig();
+        const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
+        const canonicalSessionWorkspace =
+          this.canonicalWorkspacePath(sessionWorkspace);
+        if (
+          settingScope === SettingScope.Workspace ||
+          canonicalSessionWorkspace === canonicalSettingsCwd ||
+          !sessionConfig.getPermissionManager?.() ||
+          foreignMergedByWorkspace.has(canonicalSessionWorkspace)
+        ) {
+          continue;
+        }
+        try {
+          foreignMergedByWorkspace.set(
+            canonicalSessionWorkspace,
+            this.loadRequestSettings(sessionWorkspace).merged,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Failed to load settings for foreign workspace ${sessionWorkspace} while syncing removed rules [${removedSummary}]; treating workspace retention as empty: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          foreignMergedByWorkspace.set(canonicalSessionWorkspace, undefined);
+        }
+      }
+    }
 
-    for (const ruleType of PERMISSION_RULE_TYPES) {
-      const oldRules = new Set(before[ruleType]);
-      const newRules = new Set(after[ruleType]);
-      const removed = before[ruleType].filter((rule) => !newRules.has(rule));
-      const added = after[ruleType].filter((rule) => !oldRules.has(rule));
-
-      if (removed.length === 0 && added.length === 0) continue;
-
+    for (const { ruleType, removed, added } of deltas) {
       for (const session of this.sessions.values()) {
         const sessionConfig = session.getConfig();
         const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
@@ -8375,18 +8417,10 @@ class QwenAgent implements Agent {
         // Isolate per-session failures so a broken manager does not abort sync.
         try {
           if (removed.length > 0) {
-            let sessionMergedSettings = mergedSettings;
-            if (canonicalSessionWorkspace !== canonicalSettingsCwd) {
-              if (!foreignMergedByWorkspace.has(canonicalSessionWorkspace)) {
-                foreignMergedByWorkspace.set(
-                  canonicalSessionWorkspace,
-                  this.loadRequestSettings(sessionWorkspace).merged,
-                );
-              }
-              sessionMergedSettings = foreignMergedByWorkspace.get(
-                canonicalSessionWorkspace,
-              );
-            }
+            const sessionMergedSettings =
+              canonicalSessionWorkspace === canonicalSettingsCwd
+                ? mergedSettings
+                : foreignMergedByWorkspace.get(canonicalSessionWorkspace);
             const bareOrSafeMode = Boolean(
               sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
             );
@@ -8402,16 +8436,15 @@ class QwenAgent implements Agent {
               !bareOrSafeMode &&
               canonicalSessionWorkspace !== canonicalSettingsCwd
                 ? new Set(
-                    readPermissionRuleSet(sessionMergedSettings)
-                      [ruleType].map((r) => r.trim())
-                      .filter((r) => r.length > 0),
+                    normalizeList(
+                      readPermissionRuleSet(sessionMergedSettings)[ruleType],
+                    ),
                   )
                 : undefined;
             for (const rule of removed) {
-              const normalized = rule.trim();
               if (
-                nonPermissionRetained?.has(normalized) ||
-                foreignPermissionRetained?.has(normalized)
+                nonPermissionRetained?.has(rule) ||
+                foreignPermissionRetained?.has(rule)
               ) {
                 continue;
               }
