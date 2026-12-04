@@ -3429,11 +3429,11 @@ describe('standalone release packaging', () => {
     ).toHaveLength(3);
   });
 
-  it('tracks committed E2E plans but not internal design documents', () => {
+  it('does not whitelist internal planning documents in gitignore', () => {
     const gitignore = readScript('.gitignore');
 
     expect(gitignore).not.toContain('!.qwen/design/');
-    expect(gitignore).toContain('!.qwen/e2e-tests/\n');
+    expect(gitignore).not.toContain('!.qwen/e2e-tests/');
   });
 
   it('documents optional native module parity for standalone installs', () => {
