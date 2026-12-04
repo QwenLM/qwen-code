@@ -1044,7 +1044,7 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        — write perl -wT rather than perl -w -T.
      - Several of those refusals are deliberate over-refusals: the workload
        would run, and the conservative side is taken so a round that never
-       started is never certified. Any `env` option other than `-S` is one —
+       started is never certified. Under `-S`, these are over-refusals —
        `-i`, `-v`, `--debug`, `--unset=NAME` and `--chdir=DIR` all run. So are
        two option words after a non-env interpreter, with the one-word
        workaround above, and a builtin with no external counterpart that bash
