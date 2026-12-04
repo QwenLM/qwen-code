@@ -10,7 +10,10 @@ import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
+
+const debugLogger = createDebugLogger('SESSION_PR');
 
 /**
  * Persisted GitHub pull request binding for a session. Written by the daemon
@@ -137,7 +140,8 @@ function hasControlCharacter(value: string): boolean {
  * bounded, and free of control characters (the bridge interpolates it into
  * a stderr audit line, where a control character would forge log lines).
  * Every writer that persists a caller-supplied url must apply it: the
- * reader fails the WHOLE list closed on one invalid entry. PR and issue
+ * reader fails the WHOLE list closed on one invalid PR url, and drops any
+ * derived `issues` snapshot containing an invalid issue url. PR and issue
  * urls share the rule.
  */
 export function isValidSessionPrUrl(url: string): boolean {
@@ -237,9 +241,26 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
   );
 }
 
-/** Runtime shape check for one entry. */
-function isValidSessionPr(value: unknown): value is SessionPr {
-  if (value === null || typeof value !== 'object') return false;
+function isValidSessionPrIssues(value: unknown): value is SessionPrIssue[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= SESSION_PR_ISSUE_LIST_LIMIT &&
+    value.every(isValidSessionPrIssue)
+  );
+}
+
+/**
+ * Runtime shape check for authoritative binding fields (`number`, `url`,
+ * `createdAt`, `state`, `source`, `role`). Any failure voids the whole sidecar
+ * so corrupt identity or routing fields never pass through or look like an
+ * authoritative unbind.
+ */
+function isValidSessionPrCore(
+  value: unknown,
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['number'] === 'number' &&
@@ -251,30 +272,77 @@ function isValidSessionPr(value: unknown): value is SessionPr {
       v['state'] === 'open' ||
       v['state'] === 'merged' ||
       v['state'] === 'closed') &&
-    (v['activity'] === undefined || isValidActivity(v['activity'])) &&
     (v['source'] === undefined ||
       v['source'] === 'create' ||
       v['source'] === 'worktree' ||
       v['source'] === 'review') &&
-    (v['role'] === undefined || isSessionPrRole(v['role'])) &&
-    (v['issues'] === undefined ||
-      (Array.isArray(v['issues']) &&
-        v['issues'].length <= SESSION_PR_ISSUE_LIST_LIMIT &&
-        v['issues'].every(isValidSessionPrIssue)))
+    (v['role'] === undefined || isSessionPrRole(v['role']))
+  );
+}
+
+/** Runtime shape check for one entry (strict — used on write boundaries). */
+function isValidSessionPr(value: unknown): value is SessionPr {
+  if (!isValidSessionPrCore(value)) return false;
+  return (
+    (value['activity'] === undefined || isValidActivity(value['activity'])) &&
+    (value['issues'] === undefined || isValidSessionPrIssues(value['issues']))
   );
 }
 
 /**
- * Runtime shape check for a parsed sidecar object. Guards against partial
- * writes and manual edits (same rationale as the worktree sidecar check).
- * An EMPTY list is a valid shape: replaceSessionPrs's explicit empty plan
- * clears the bindings by writing {prs: []}, and that clear must read back
+ * Runtime shape check for a parsed sidecar object on read. Guards against
+ * partial writes and manual edits (same rationale as the worktree sidecar
+ * check). An EMPTY list is a valid shape: replaceSessionPrs's explicit empty
+ * plan clears the bindings by writing {prs: []}, and that clear must read back
  * as an authoritative "no bindings", not as corruption.
+ *
+ * Authoritative binding fields (`number`, `url`, `createdAt`, `state`,
+ * `source`, `role`) still fail the whole list closed on any violation.
+ * Daemon-derived, re-fetchable snapshot fields (`activity`, `issues`) degrade
+ * gracefully on read: a malformed snapshot is dropped (`undefined`) so valid
+ * PR bindings stay usable and the next refresh sweep or write self-heals the
+ * sidecar without letting unsafe issue URLs or invalid data reach callers.
  */
-function isValidSessionPrList(value: unknown): value is SessionPrList {
-  if (value === null || typeof value !== 'object') return false;
+function parseSessionPrListOnRead(
+  value: unknown,
+  filePath: string,
+): SessionPr[] | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
   const prs = (value as Record<string, unknown>)['prs'];
-  return Array.isArray(prs) && prs.every(isValidSessionPr);
+  if (!Array.isArray(prs)) return null;
+  const result: SessionPr[] = [];
+  const droppedNotes: string[] = [];
+  for (const item of prs) {
+    if (!isValidSessionPrCore(item)) return null;
+    const badActivity =
+      item['activity'] !== undefined && !isValidActivity(item['activity']);
+    const badIssues =
+      item['issues'] !== undefined && !isValidSessionPrIssues(item['issues']);
+    if (!badActivity && !badIssues) {
+      result.push(item as unknown as SessionPr);
+      continue;
+    }
+    const dropped: string[] = [];
+    const sanitized: Record<string, unknown> = { ...item };
+    if (badActivity) {
+      delete sanitized['activity'];
+      dropped.push('activity');
+    }
+    if (badIssues) {
+      delete sanitized['issues'];
+      dropped.push('issues');
+    }
+    droppedNotes.push(`#${String(item['number'])} (${dropped.join(', ')})`);
+    result.push(sanitized as unknown as SessionPr);
+  }
+  if (droppedNotes.length > 0) {
+    debugLogger.warn(
+      `Dropped malformed derived PR snapshot field(s) in ${filePath}: ${droppedNotes.join('; ')}`,
+    );
+  }
+  return result;
 }
 
 export type SessionPrsReadResult =
@@ -285,7 +353,7 @@ export type SessionPrsReadResult =
 /**
  * Read the sidecar, distinguishing an ABSENT file (the session was never
  * bound, or its last binding was removed — an authoritative "no bindings")
- * from an INVALID one (bad JSON or failed shape check — the bindings are
+ * from an INVALID one (bad JSON or failed core shape check — the bindings are
  * unknown, not empty). A well-formed EMPTY list is a valid clear, not
  * corruption: it reads back as ok with no entries, the same authoritative
  * "no bindings" as an absent file. Callers that project bindings into
@@ -320,8 +388,9 @@ export async function readSessionPrsDetailed(
     return { status: 'invalid' };
   }
   options.signal?.throwIfAborted();
-  if (!isValidSessionPrList(parsed)) return { status: 'invalid' };
-  return { status: 'ok', prs: parsed.prs };
+  const prs = parseSessionPrListOnRead(parsed, filePath);
+  if (prs === null) return { status: 'invalid' };
+  return { status: 'ok', prs };
 }
 
 /**
