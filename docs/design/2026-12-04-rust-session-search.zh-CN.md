@@ -2,9 +2,9 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **状态：** 已实现（`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台二进制均已同步至 `cc4dd3cf9c25`）
+- **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台二进制均已同步至 `cc4dd3cf9c25`）
 - **日期：** 2026-12-04
-- **关联 PR / Issue：** PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
+- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
 ## 背景与问题
 

@@ -2,9 +2,9 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **Status:** Implemented (`x64-linux`, `arm64-linux`, and `arm64-darwin` binaries synced to `cc4dd3cf9c25`)
+- **Status:** Implemented (merged via PR #19167 in `4e48cc22f75e`; `x64-linux`, `arm64-linux`, and `arm64-darwin` binaries synced to `cc4dd3cf9c25`)
 - **Date:** 2026-12-04
-- **Related PRs / Issues:** Follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
+- **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200; follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
 
 ## Problem Statement
 
