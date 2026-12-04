@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -216,6 +217,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         throw new UnsupportedOperationException("Managed package preparation is unavailable");
+    }
+
+    public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return preparePackage(metadata, source);
     }
 
     public default Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {

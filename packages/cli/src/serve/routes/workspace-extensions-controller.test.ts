@@ -745,7 +745,7 @@ describe('createExtensionsController', () => {
         use: noop,
         locals: {},
       } as unknown as Parameters<typeof registerWorkspaceExtensionRoutes>[0];
-      registerWorkspaceExtensionRoutes(app, {
+      const stopPreparation = registerWorkspaceExtensionRoutes(app, {
         boundWorkspace: '/work/bound',
         bridge: {},
         workspace: {},
@@ -755,6 +755,7 @@ describe('createExtensionsController', () => {
         sendBridgeError: noop,
         env: runtimeEnv,
       } as unknown as RoutesDeps);
+      await stopPreparation();
 
       expect(controllerDepsSeen).toEqual([
         expect.objectContaining({ env: runtimeEnv }),

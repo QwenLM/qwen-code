@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
@@ -30,8 +31,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -74,7 +78,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private final QwenHostedHarnessConnector sessionProfiles;
     private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
     // One per holder, so a holder that does not answer its negotiation delays no claim of another one.
-    private final Map<Owner, Object> channelLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Owner, ChannelLock> channelLocks = new ConcurrentHashMap<>();
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private final HolderWaits waits;
     private final ScheduledExecutorService maintenance;
@@ -104,6 +108,11 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport,
             HarnessContract contract) {
+    }
+
+    private static final class ChannelLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int waiters;
     }
 
     private record Selected(Placement placement, Channel channel, QwenHostedHarnessConnector.PoolCall call) {
@@ -175,11 +184,39 @@ public class HarnessPoolConnector implements HarnessConnector {
         syncContract();
         holderPollers.values().removeIf(polled -> !fresh(polled));
         for (var entry : List.copyOf(channels.entrySet())) {
-            if (!placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())
-                    && channels.remove(entry.getKey(), entry.getValue())) {
-                entry.getValue().connector().close();
-                entry.getValue().transport().close();
-                channelLocks.remove(entry.getKey());
+            if (!placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())) {
+                if (channels.remove(entry.getKey(), entry.getValue())) {
+                    entry.getValue().connector().close();
+                    entry.getValue().transport().close();
+                }
+            } else {
+                evictStaleAttachments(entry.getKey(), entry.getValue().connector());
+            }
+        }
+    }
+
+    private void evictStaleAttachments(Owner owner, QwenHostedHarnessConnector connector) {
+        var snapshot = connector.snapshotCachedAttachments();
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        Set<SessionKey> sessionKeys = new HashSet<>(snapshot.size());
+        for (var key : snapshot.keySet()) {
+            sessionKeys.add(new SessionKey(key.tenantId(), key.sessionId()));
+        }
+        Map<SessionKey, Long> activeEpochs;
+        try {
+            activeEpochs = placements.findActivePlacementEpochs(owner.instanceId(), owner.bootId(), sessionKeys);
+        } catch (RuntimeException failure) {
+            LOG.debug("Hosted Harness stale attachment lookup failed for {}:{}: {}",
+                    owner.instanceId(), owner.bootId(), failure.getMessage(), failure);
+            return;
+        }
+        for (var entry : snapshot.entrySet()) {
+            var key = entry.getKey();
+            Long activeEpoch = activeEpochs.get(new SessionKey(key.tenantId(), key.sessionId()));
+            if (activeEpoch == null || activeEpoch.longValue() != key.placementEpoch()) {
+                connector.evictCachedAttachment(key, entry.getValue());
             }
         }
     }
@@ -268,7 +305,13 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (existing != null) {
             return verifiedChannel(existing);
         }
-        synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
+        ChannelLock slot = channelLocks.compute(owner, (ignored, held) -> {
+            ChannelLock nextLock = held == null ? new ChannelLock() : held;
+            nextLock.waiters++;
+            return nextLock;
+        });
+        slot.lock.lock();
+        try {
             if (closed) {
                 throw unavailable();
             }
@@ -314,6 +357,10 @@ public class HarnessPoolConnector implements HarnessConnector {
                 transport.close();
                 throw failure;
             }
+        } finally {
+            slot.lock.unlock();
+            channelLocks.compute(owner, (ignored, held) ->
+                    held == null || --held.waiters == 0 ? null : held);
         }
     }
 
@@ -833,6 +880,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return linkedPreparation().prepare(metadata, source, deadline);
+    }
+
+    @Override
     public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
         return linkedPreparation().inspect(metadata, source);
     }
@@ -1075,7 +1127,11 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
-        call(tenant, session, leaf -> {
+        Selected selected = select(tenant, session, false);
+        if (selected == null) {
+            throw new IllegalStateException("Original Harness placement is unavailable");
+        }
+        call(selected, leaf -> {
             leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
             return null;
         });

@@ -5,7 +5,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS,
+  hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  isHostedHarnessPullMode,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 
@@ -107,10 +110,25 @@ describe('Hosted Harness profile', () => {
     );
     afterEach(() => vi.unstubAllEnvs());
 
-    it('accepts a pool member with a work URL', () => {
+    it('accepts a pool member with a work URL without binding a loopback hostname', () => {
       vi.stubEnv('QWEN_MANAGED_HARNESS_WORK_URL', 'http://127.0.0.1:8081');
       vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'pod-a');
-      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(isHostedHarnessPullMode(hosted)).toBe(true);
+      expect(() =>
+        validateHostedHarnessProfile({ ...hosted, hostname: '0.0.0.0' }),
+      ).not.toThrow();
+    });
+
+    it('validates QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', () => {
+      expect(hostedHarnessDrainTimeoutMs()).toBe(
+        DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS,
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', '30000');
+      expect(hostedHarnessDrainTimeoutMs()).toBe(30_000);
+      vi.stubEnv('QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', '0');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS must be a positive integer',
+      );
     });
 
     it('accepts a remote HTTP work URL only with the explicit opt-in', () => {

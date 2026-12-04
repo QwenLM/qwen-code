@@ -84,6 +84,51 @@ const pendingWork = new Map<
     postFailureCancellationLoad: boolean;
   }
 >();
+type InjectedReply = {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+};
+const injectedWork: Array<{
+  requestId: string;
+  tenantId: string;
+  sessionId: string | null;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string | null;
+}> = [];
+const injectedReplies = new Map<string, (reply: InjectedReply) => void>();
+
+function sendPullWork(
+  method: string,
+  reqPath: string,
+  headers: Record<string, string>,
+  body?: Buffer,
+): Promise<InjectedReply> {
+  const requestId = `fixture-${randomUUID()}`;
+  return new Promise<InjectedReply>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      injectedReplies.delete(requestId);
+      reject(
+        new Error(`Timed out waiting for pull reply to ${method} ${reqPath}`),
+      );
+    }, 30_000);
+    injectedReplies.set(requestId, (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    injectedWork.push({
+      requestId,
+      tenantId: config.tenantId,
+      sessionId: config.sessionId,
+      method,
+      path: reqPath,
+      headers,
+      body: body && body.length > 0 ? body.toString('base64') : null,
+    });
+  });
+}
 let releaseFollowupModel!: () => void;
 const followupModel = new Promise<void>((resolve) => {
   releaseFollowupModel = resolve;
@@ -156,6 +201,22 @@ const proxy = createServer(async (req, res) => {
       let outgoingBody: Buffer = body;
       if (
         req.method === 'POST' &&
+        url.pathname === '/internal/managed-harness-work/v1/poll'
+      ) {
+        if (injectedWork.length > 0) {
+          const requests = injectedWork.splice(0, injectedWork.length);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ claims: [], requests }));
+          return;
+        }
+        if (typeof fields.waitMillis === 'number' && fields.waitMillis > 250) {
+          outgoingBody = Buffer.from(
+            JSON.stringify({ ...fields, waitMillis: 250 }),
+          );
+        }
+      }
+      if (
+        req.method === 'POST' &&
         url.pathname.startsWith(
           '/internal/managed-harness-work/v1/requests/',
         ) &&
@@ -167,6 +228,25 @@ const proxy = createServer(async (req, res) => {
             -':reply'.length,
           ),
         );
+        const injectedResolver = injectedReplies.get(requestId);
+        if (injectedResolver) {
+          injectedReplies.delete(requestId);
+          const reply = fields as {
+            status: number;
+            headers?: Record<string, string>;
+            body?: string | null;
+          };
+          injectedResolver({
+            status: reply.status,
+            headers: reply.headers ?? {},
+            body: reply.body
+              ? Buffer.from(reply.body, 'base64').toString()
+              : '',
+          });
+          res.writeHead(204);
+          res.end();
+          return;
+        }
         const meta = pendingWork.get(requestId);
         pendingWork.delete(requestId);
         const reply = fields as {
@@ -264,7 +344,7 @@ const proxy = createServer(async (req, res) => {
       const upstream = await fetch(url, {
         method: req.method,
         headers,
-        ...(outgoingBody.length ? { body: outgoingBody } : {}),
+        ...(outgoingBody.length ? { body: new Uint8Array(outgoingBody) } : {}),
         signal: AbortSignal.timeout(40_000),
       });
       const bytes = Buffer.from(await upstream.arrayBuffer());
@@ -599,6 +679,20 @@ const model = await startFakeOpenAIServer(async () => {
 
 async function json(route: string, body?: unknown, expected = 200) {
   if (proxyFailure) throw proxyFailure;
+  if (settlement) {
+    const reply = await sendPullWork(
+      body === undefined ? 'GET' : 'POST',
+      route,
+      {
+        ...cli.headers(clientId),
+        'Content-Type': 'application/json',
+      },
+      body === undefined ? undefined : Buffer.from(JSON.stringify(body)),
+    );
+    assert.equal(reply.status, expected, reply.body + cli.output);
+    if (proxyFailure) throw proxyFailure;
+    return reply.body ? JSON.parse(reply.body) : undefined;
+  }
   const response = await cli.request(route, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
@@ -934,12 +1028,13 @@ async function runRecoverySettlement() {
     originalCancel,
     'the original input cancellation must have been captured',
   );
-  const delayedCancel = await fetch(new URL(originalCancel.path, cli.baseUrl), {
-    method: 'POST',
-    headers: originalCancel.headers,
-    body: originalCancel.body,
-  });
-  assert.equal(delayedCancel.status, 204, await delayedCancel.text());
+  const delayedCancel = await sendPullWork(
+    'POST',
+    originalCancel.path,
+    originalCancel.headers,
+    originalCancel.body,
+  );
+  assert.equal(delayedCancel.status, 204, delayedCancel.body);
   report.lateCancelReplays++;
   releaseFollowupModel();
   await waitUntil(async () => {
