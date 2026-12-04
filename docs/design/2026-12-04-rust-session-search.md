@@ -74,18 +74,18 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ### 2. TypeScript Orchestration Module (`session-search-scanner.ts`)
 
-To comply with `scripts/ts-file-size-ratchet.json` (`sessionService.ts` cap: 7,693 lines) and avoid touching `session-scanner.ts` (PR #19163), all search helpers and dual-track orchestration live in a dedicated sibling module `packages/core/src/services/session-search-scanner.ts`:
+To comply with `scripts/ts-file-size-ratchet.json` (lowering the `sessionService.ts` ceiling from `7,693` to `7,473` lines after extraction) and avoid touching `session-scanner.ts` (PR #19163), all search helpers and dual-track orchestration live in a dedicated sibling module `packages/core/src/services/session-search-scanner.ts`:
 
 - **Authoritative business predicates remain in TypeScript**:
   - `sessionBelongsToCurrentProject(sessionId, cwd, signal)` is evaluated in TS on every Rust `"match"` entry before opening the file; foreign-project hits are discarded without counting toward `maxResults`.
   - For each belonging `"match"`, TS opens the file via `openNoFollow` (failing closed and skipping the file on `EUNVERIFIABLE` / `ELOOP` / non-regular files without a path-based re-open), checks `dev`/`ino` (when verifiable) and `size >= lineOffset + lineLength`, reads the exact physical line plus 1-byte boundary sentinels before/after (`\n` or `\r`), and runs the authoritative TS `jsonl.parseLineTolerant` → `extractRecordSearchText` → whitespace collapse → `indexOfCaseInsensitive` → `buildSearchSnippet`.
   - Any boundary mismatch, concurrent truncation/rewrite, parse/match disagreement, or Rust `"fallback"` entry transparently falls back to `searchSessionFileForQuery` for that single file.
   - Once `hits.length >= maxResults`, TS terminates the Rust child process immediately and returns `hits`.
-  - If the Rust process exits abnormally or closes stdout before emitting `{"type":"done"}` (and before `hits.length >= maxResults`), TS falls back cleanly to the pure JS directory scan.
+  - If the Rust process exits abnormally, closes stdout before emitting `{"type":"done"}` (and before `hits.length >= maxResults`), emits a malformed stream line, or makes no stream progress for `30 s` (no-progress inactivity guard reset on every parsed stream event, logged via `debugLogger.warn`), TS falls back cleanly to the pure JS directory scan. Incompatible binaries that exit with usage code `2` (or `126`/`127`, or permanent spawn errors `ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`) are retired in-process with a `debugLogger.warn` line so subsequent searches do not repeatedly respawn them, while I/O exit code `1` stays transient.
 - **Activation thresholds and kill switches**:
   - `QWEN_DISABLE_RUST_SESSION_SEARCH=1` (or global `QWEN_DISABLE_RUST_SESSION_SCAN=1`) forces the pure JS path.
   - Queries containing lone UTF-16 surrogates bypass Rust directly (UTF-8 stdin cannot losslessly encode lone surrogates).
-  - Small-workspace fast bypass: when active session file count `< RUST_SESSION_SEARCH_DEFAULT_MIN_FILES` (default `16`, env `QWEN_SESSION_SEARCH_MIN_FILES`) **and** total bytes `< RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES` (default `1 MiB`, env `QWEN_SESSION_SEARCH_MIN_BYTES`), stays in-process in JS using the already-collected `stat` metadata (avoiding ~2–3 ms subprocess spawn overhead on tiny test/empty workspaces, while still accelerating workspaces with even a single multi-MB session).
+  - Small-workspace fast bypass: when active session file count `< RUST_SESSION_SEARCH_DEFAULT_MIN_FILES` (default `16`, env `QWEN_SESSION_SEARCH_MIN_FILES`) **and** total bytes `< RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES` (default `1 MiB`, env `QWEN_SESSION_SEARCH_MIN_BYTES`), stays in-process in JS using the already-collected `lstat` metadata (avoiding ~2–3 ms subprocess spawn overhead on tiny test/empty workspaces, while still accelerating workspaces with even a single multi-MB session).
   - JS fallback `searchSessionFileForQuery` also adopts `openNoFollow` (`O_NONBLOCK` + `isFile()`) so both tracks uniformly refuse symlinks and non-regular files (FIFOs) without hanging.
 
 ## Design Decisions and Rationale
@@ -93,16 +93,17 @@ To comply with `scripts/ts-file-size-ratchet.json` (`sessionService.ts` cap: 7,6
 | Decision            | Choice                                                                                      | Rationale                                                                                                                                                      |
 | ------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Helper binary       | New `search-sessions` subcommand in `qwen-session-scan`                                     | Zero new binary distribution/packaging pipelines; reuses `resolveSessionScanner` and `verify-session-scan-helper.yml`.                                         |
-| TS module placement | New `session-search-scanner.ts` + thin delegation in `sessionService.ts`                    | Keeps `sessionService.ts` under the 7,693-line TS ratchet and avoids touching `session-scanner.ts` while PR #19163 is open.                                    |
+| TS module placement | New `session-search-scanner.ts` + thin delegation in `sessionService.ts`                    | Lowers the `sessionService.ts` TS ratchet ceiling from 7,693 to 7,473 lines and avoids touching `session-scanner.ts` while PR #19163 is open.                  |
 | Query transport     | `--query-stdin`                                                                             | Prevents leaking query text in `ps` argv, avoids flag parsing ambiguity and `ARG_MAX` limits.                                                                  |
 | Output transport    | Ordered streaming NDJSON with `(lineOffset, lineLength)`                                    | Enables immediate early-stop when TS reaches `maxResults`, avoids stdout buffer blowup on huge lines, and keeps snippet construction 100% authoritative in TS. |
 | Unicode parity      | Exact 25-char ECMA-262 whitespace + `char::to_lowercase()` + `ς→σ`, TS confirms every match | Proven 0-diff across all 1,114,112 code points; TS re-confirmation guarantees byte-identical snippets even if future Unicode versions diverge.                 |
 
 ## Constraints and Risks
 
-- **Multi-platform prebuilt binaries**: This Linux x64 host rebuilds `x64-linux/qwen-session-scan`; `arm64-linux` and `arm64-darwin` prebuilt binaries are produced and verified by `.github/workflows/verify-session-scan-helper.yml` and synced before moving the PR ready for review (unsupported/stale targets automatically fall back to JS).
+- **Multi-platform prebuilt binaries**: `x64-linux`, `arm64-linux`, and `arm64-darwin` prebuilt binaries are all synced to the current source digest and verified by `.github/workflows/verify-session-scan-helper.yml` (unsupported or stale targets automatically fall back to JS, and incompatible exit-2 helpers are retired after one warning log).
+- **No-progress inactivity fallback**: A 30 s inactivity timer resets on every parsed stream event so slow filesystems (e.g. NFS/CIFS) or large corpora that keep producing matches are not prematurely aborted; only a silent 30 s stall terminates the helper, logs a debug warning, and falls back to JS.
 - **Concurrent PR #19163 coordination**: Both PRs touch `qwen-session-scan.rs`, `verify-session-scan-helper.yml`, `.github/workflows/.size-baseline`, and prebuilt binaries; keeping `search-sessions` self-contained in `qwen-session-scan.rs` minimizes conflict to the `main()` dispatch match arm and a binary rebuild after merge.
-- **Symlink/FIFO safety**: Both Rust and JS tracks refuse symlinks and non-regular files (`O_NOFOLLOW | O_NONBLOCK` + `isFile()`), aligning with `scan-catalog` and `usageHistoryService`.
+- **Symlink/FIFO safety**: Both Rust and JS tracks refuse symlinks, non-regular files (`O_NOFOLLOW | O_NONBLOCK` + `isFile()`), and `EUNVERIFIABLE` file identities fail-closed without re-opening by path.
 
 ## Validation Plan and Acceptance Criteria
 

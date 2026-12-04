@@ -74,35 +74,36 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ### 2. TypeScript 编排模块（`session-search-scanner.ts`）
 
-为满足 `scripts/ts-file-size-ratchet.json`（`sessionService.ts` 行数上限 7,693 行）并避开与 PR #19163 在 `session-scanner.ts` 上的直接冲突，将全部搜索辅助函数与双轨编排收拢至独立模块 `packages/core/src/services/session-search-scanner.ts`：
+为满足 `scripts/ts-file-size-ratchet.json`（抽离后将 `sessionService.ts` 行数上限从 `7,693` 下调至 `7,473` 行）并避开与 PR #19163 在 `session-scanner.ts` 上的直接冲突，将全部搜索辅助函数与双轨编排收拢至独立模块 `packages/core/src/services/session-search-scanner.ts`：
 
 - **业务权威判定全部留在 TypeScript**：
   - 每收到一条 Rust `"match"`，TS 先执行 `sessionBelongsToCurrentProject(sessionId, cwd, signal)`；非当前项目直接忽略且不计入 `maxResults`。
   - 属于当前项目的命中行由 TS 经 `openNoFollow` 打开文件（遇到 `EUNVERIFIABLE` / `ELOOP` / 非常规文件时严格 fail-closed 跳过，不按路径二次普通打开），校验 `dev`/`ino`（可验证时）与 `size >= lineOffset + lineLength`，读取精确物理行及前后各 1 字节换行边界哨兵，再执行权威的 `jsonl.parseLineTolerant` → `extractRecordSearchText` → 空白折叠 → `indexOfCaseInsensitive` → `buildSearchSnippet`。
   - 凡边界校验失败、文件并发截断/重写、解析或复核未命中，或 Rust 返回 `"fallback"` 的单文件，均对该单文件无缝回退至 `searchSessionFileForQuery`。
   - 一旦确认 `hits.length >= maxResults`，TS 立刻终止 Rust 子进程并返回 `hits`。
-  - 若 Rust 进程异常退出或在收到 `{"type":"done"}` 之前流被截断（且尚未凑满 `maxResults`），TS 无缝回退至纯 JS 路径重新扫描。
+  - 若 Rust 进程异常退出、在收到 `{"type":"done"}` 之前流被截断（且尚未凑满 `maxResults`）、输出非法协议行，或连续 `30 s` 无任何流进展（无进展守卫在每条有效流事件到达时重置，触发时通过 `debugLogger.warn` 记录），TS 无缝回退至纯 JS 路径重新扫描。对返回用法退出码 `2`（或 `126`/`127`、永久派生错误 `ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`）的不兼容二进制，进程内永久淘汰并输出一条 `debugLogger.warn` 日志，避免重复派生；I/O 退出码 `1` 保持瞬时语义。
 - **启用阈值与紧急开关**：
   - `QWEN_DISABLE_RUST_SESSION_SEARCH=1`（或全局 `QWEN_DISABLE_RUST_SESSION_SCAN=1`）强制走纯 JS 路径。
   - 查询词含孤立 UTF-16 代理对时直接走 JS 路径（UTF-8 标准输入无法无损编码孤立代理对）。
-  - 小工作区直通阈值：当活跃会话文件数 `< RUST_SESSION_SEARCH_DEFAULT_MIN_FILES`（默认 `16`，可通过 `QWEN_SESSION_SEARCH_MIN_FILES` 覆盖）**且**总字节数 `< RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES`（默认 `1 MiB`，可通过 `QWEN_SESSION_SEARCH_MIN_BYTES` 覆盖）时，复用已采集的 `stat` 留在进程内 JS 执行（免除小目录 2–3 ms 派生开销，同时保证单文件数 MB 以上的大会话仍能命中 Rust 快路径）。
+  - 小工作区直通阈值：当活跃会话文件数 `< RUST_SESSION_SEARCH_DEFAULT_MIN_FILES`（默认 `16`，可通过 `QWEN_SESSION_SEARCH_MIN_FILES` 覆盖）**且**总字节数 `< RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES`（默认 `1 MiB`，可通过 `QWEN_SESSION_SEARCH_MIN_BYTES` 覆盖）时，复用已采集的 `lstat` 留在进程内 JS 执行（免除小目录 2–3 ms 派生开销，同时保证单文件数 MB 以上的大会话仍能命中 Rust 快路径）。
   - JS 回退路径 `searchSessionFileForQuery` 同步改用 `openNoFollow`（`O_NONBLOCK` + `isFile()`），确保双轨一致拒绝软链与 FIFO 且不挂起。
 
 ## 设计决策与权衡
 
-| 决策项         | 选定方案                                                                 | 理由                                                                                               |
-| -------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| 辅助二进制形态 | 复用 `qwen-session-scan` 新增 `search-sessions` 子命令                   | 零新增打包/权限/发布流水线，直接复用 `resolveSessionScanner` 与 `verify-session-scan-helper.yml`。 |
-| TS 模块拆分    | 独立 `session-search-scanner.ts` + `sessionService.ts` 薄委托            | 使 `sessionService.ts` 低于 7,693 行棘轮上限，且在 PR #19163 开放期间不触碰 `session-scanner.ts`。 |
-| 查询词传输     | `--query-stdin`                                                          | 不在 `ps` 参数中泄露搜索词，避免 `-` 开头参数歧义与 `ARG_MAX` 上限。                               |
-| 输出协议       | 带 `(lineOffset, lineLength)` 的有序流式 NDJSON                          | 凑满 `maxResults` 立刻早停、避免大行打爆 stdout 缓冲，且摘要裁剪 100% 留在 TS 权威路径。           |
-| Unicode 保真   | 显式 25 码点 ECMA-262 空白 + `char::to_lowercase()` + `ς→σ`，TS 逐条复核 | 全量 1,114,112 码点实测 0 差异；TS 复核兜底保证即便未来 Unicode 版本演进也逐字节一致。             |
+| 决策项         | 选定方案                                                                 | 理由                                                                                                            |
+| -------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| 辅助二进制形态 | 复用 `qwen-session-scan` 新增 `search-sessions` 子命令                   | 零新增打包/权限/发布流水线，直接复用 `resolveSessionScanner` 与 `verify-session-scan-helper.yml`。              |
+| TS 模块拆分    | 独立 `session-search-scanner.ts` + `sessionService.ts` 薄委托            | 将 `sessionService.ts` 棘轮上限从 7,693 行下调至 7,473 行，且在 PR #19163 开放期间不触碰 `session-scanner.ts`。 |
+| 查询词传输     | `--query-stdin`                                                          | 不在 `ps` 参数中泄露搜索词，避免 `-` 开头参数歧义与 `ARG_MAX` 上限。                                            |
+| 输出协议       | 带 `(lineOffset, lineLength)` 的有序流式 NDJSON                          | 凑满 `maxResults` 立刻早停、避免大行打爆 stdout 缓冲，且摘要裁剪 100% 留在 TS 权威路径。                        |
+| Unicode 保真   | 显式 25 码点 ECMA-262 空白 + `char::to_lowercase()` + `ς→σ`，TS 逐条复核 | 全量 1,114,112 码点实测 0 差异；TS 复核兜底保证即便未来 Unicode 版本演进也逐字节一致。                          |
 
 ## 约束与风险
 
-- **多平台预编译二进制**：本机为 Linux x64，先重编 `x64-linux/qwen-session-scan`；`arm64-linux` 与 `arm64-darwin` 二进制由 `.github/workflows/verify-session-scan-helper.yml` 构建并同步回仓库后再转正式评审（未覆盖或过期平台自动回退 JS 轨）。
+- **多平台预编译二进制**：`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台预编译二进制均已同步至当前源码摘要，并由 `.github/workflows/verify-session-scan-helper.yml` 校验（未覆盖或过期平台自动回退 JS 轨，不兼容的退出码 2 二进制经一条告警日志后永久淘汰）。
+- **无进展超时回退**：30 秒无进展守卫在每条有效流事件到达时重置，避免 NFS/CIFS 慢盘或超大历史持续流式产出结果时被误杀并触发更慢的 JS 重扫；仅当静默卡住满 30 秒时才终止子进程、输出 debug 告警并回退 JS。
 - **与并发 PR #19163 协同**：两者共享 `qwen-session-scan.rs`、`verify-session-scan-helper.yml`、`.github/workflows/.size-baseline` 及预编译二进制；`search-sessions` 独立成块放置在 `qwen-session-scan.rs` 内，合并时仅需合并 `main()` 1 行分派并重编一次二进制。
-- **符号链接与 FIFO 安全**：Rust 与 JS 双轨统一使用 `O_NOFOLLOW | O_NONBLOCK` + `isFile()` 拒绝软链与非常规文件，与 `scan-catalog` 和 `usageHistoryService` 安全姿态一致。
+- **符号链接与 FIFO 安全**：Rust 与 JS 双轨统一使用 `O_NOFOLLOW | O_NONBLOCK` + `isFile()` 拒绝软链、非常规文件与 `EUNVERIFIABLE` 文件身份（fail-closed，不按路径二次打开）。
 
 ## 验证计划与验收标准
 

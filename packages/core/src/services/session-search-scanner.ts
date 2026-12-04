@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -39,7 +40,17 @@ const SEARCH_SNIPPET_CONTEXT = 40;
 const HAS_LONE_SURROGATE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+const debugLogger = createDebugLogger('SESSION_SEARCH');
+
 const failedSearchBinaryPaths = new Set<string>();
+
+function retireSearchBinary(binary: string, reason: string): void {
+  if (failedSearchBinaryPaths.has(binary)) return;
+  failedSearchBinaryPaths.add(binary);
+  debugLogger.warn(
+    `Retiring Rust session-search helper ${binary} (${reason}); falling back to JS.`,
+  );
+}
 
 export type SessionSearchSpawn = typeof spawn;
 let spawnImpl: SessionSearchSpawn = spawn;
@@ -157,7 +168,20 @@ export function buildSearchSnippet(
   return snippet;
 }
 
-function joinTextParts(parts: readonly unknown[]): string {
+function normalizePartsForSearch(message: unknown): unknown[] {
+  if (
+    typeof message !== 'object' ||
+    message === null ||
+    Array.isArray(message)
+  ) {
+    return [];
+  }
+  const parts = (message as { parts?: unknown }).parts;
+  return Array.isArray(parts) ? parts : [];
+}
+
+function joinTextParts(parts: unknown): string {
+  if (!Array.isArray(parts)) return '';
   const texts: string[] = [];
   for (const part of parts) {
     if (
@@ -178,17 +202,27 @@ function joinTextParts(parts: readonly unknown[]): string {
  * text when present (an empty string is meaningful), otherwise the text
  * parts with any trailing hook-submit-context part stripped. Subtype
  * records (slash commands, telemetry, ...) are skipped like they are for
- * first-prompt extraction.
+ * first-prompt extraction. Malformed non-object `message` or non-array
+ * `message.parts` are treated as empty rather than throwing, matching the
+ * Rust scanner.
  */
 export function extractRecordSearchText(record: ChatRecord): string {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return '';
   if (record.type !== 'user' && record.type !== 'assistant') return '';
   if (record.subtype !== undefined) return '';
+  const parts = normalizePartsForSearch(record.message);
   if (record.type === 'user') {
-    const projection = projectUserTranscriptForDisplay(record);
+    const safeRecord = Array.isArray(record.message?.parts)
+      ? record
+      : ({
+          ...record,
+          message: { role: 'user', parts },
+        } as ChatRecord);
+    const projection = projectUserTranscriptForDisplay(safeRecord);
     if (projection.displayText !== undefined) return projection.displayText;
     return joinTextParts(projection.parts);
   }
-  return joinTextParts(record.message?.parts ?? []);
+  return joinTextParts(parts);
 }
 
 export type ProjectMembershipCheck = (
@@ -555,7 +589,7 @@ export async function searchSessionsWithRust(options: {
       code === 'ENOEXEC' ||
       code === 'EPERM'
     ) {
-      failedSearchBinaryPaths.add(binary);
+      retireSearchBinary(binary, code);
     }
     return undefined;
   }
@@ -594,13 +628,24 @@ export async function searchSessionsWithRust(options: {
   };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const timeoutTimer = setTimeout(() => {
-    timedOut = true;
-    killHelperChild(child);
-    rl?.close();
-    child.stdout?.destroy();
-  }, SEARCH_TIMEOUT_MS);
-  timeoutTimer.unref?.();
+  // No-progress inactivity guard: resets on every parsed stream event so slow
+  // disks or large histories that keep streaming results are not prematurely
+  // killed only to re-run the slower JS scan.
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetInactivityTimer = () => {
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      debugLogger.warn(
+        `Rust session-search helper ${binary} made no stream progress for ${SEARCH_TIMEOUT_MS}ms; killing and falling back to JS.`,
+      );
+      killHelperChild(child);
+      rl?.close();
+      child.stdout?.destroy();
+    }, SEARCH_TIMEOUT_MS);
+    timeoutTimer.unref?.();
+  };
+  resetInactivityTimer();
 
   child.stdin?.on('error', () => {
     // Ignore EPIPE when the helper exits before consuming stdin.
@@ -633,6 +678,7 @@ export async function searchSessionsWithRust(options: {
         protocolInvalid = true;
         break;
       }
+      resetInactivityTimer();
       if (!sawHeader) {
         if (event.type !== 'header') {
           protocolInvalid = true;
@@ -717,12 +763,12 @@ export async function searchSessionsWithRust(options: {
         code === 'ENOEXEC' ||
         code === 'EPERM'
       ) {
-        failedSearchBinaryPaths.add(binary);
+        retireSearchBinary(binary, code);
       }
       return undefined;
     }
-    if (exitCode === 126 || exitCode === 127) {
-      failedSearchBinaryPaths.add(binary);
+    if (exitCode === 2 || exitCode === 126 || exitCode === 127) {
+      retireSearchBinary(binary, `exit code ${exitCode}`);
       return undefined;
     }
     if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
@@ -735,7 +781,7 @@ export async function searchSessionsWithRust(options: {
     }
     return undefined;
   } finally {
-    clearTimeout(timeoutTimer);
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
     signal?.removeEventListener('abort', onAbort);
     rl?.close();
     child.stdout?.destroy();
