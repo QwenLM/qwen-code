@@ -1182,6 +1182,35 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('loads turn metadata after replay without animation frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_turn_navigation'],
+    });
+    const session = createMockSession({
+      replaySnapshot: createTextReplaySnapshot('restored transcript'),
+    });
+    sdkMocks.sessions.push(session);
+    let navigation: DaemonTurnNavigationSnapshot | undefined;
+
+    function Harness() {
+      navigation = useDaemonTurnNavigationState();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await act(async () => {
+      await vi.waitFor(() => expect(navigation?.mode).toBe('ready'));
+    });
+
+    expect(navigation?.sessionId).toBe(session.sessionId);
+    expect(session.getTurnIndexPage).toHaveBeenCalledExactlyOnceWith({
+      limit: 200,
+    });
+  });
+
   it('accepts a refreshed turn index while a peer deletion reloads history', async () => {
     vi.stubGlobal(
       'fetch',
@@ -23911,7 +23940,6 @@ describe('DaemonSessionProvider', () => {
   it.each(['idle_timeout', 'last_client_detached'] as const)(
     'does NOT stop reconnect on session_closed with reason "%s"',
     async (reason) => {
-      const onReconnect = createDeferred<void>();
       let subscriptions = 0;
       // session_closed with idle_timeout or last_client_detached should
       // NOT prevent reconnection — these are server-initiated closes,
@@ -23922,7 +23950,6 @@ describe('DaemonSessionProvider', () => {
           opts: { signal?: AbortSignal } = {},
         ) {
           if (subscriptions++ > 0) {
-            onReconnect.resolve();
             await untilAborted(opts.signal);
             return;
           }
@@ -23953,7 +23980,11 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       await act(async () => {
-        await onReconnect.promise;
+        // A failed reconnect must reject inside act, before the test runner
+        // times out and leaves an open act scope for the remaining cases.
+        await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+          timeout: 5_000,
+        });
         await flushPromises();
       });
 
@@ -23968,14 +23999,12 @@ describe('DaemonSessionProvider', () => {
     // Defensive: if the server sends session_closed without a reason
     // field (older daemon versions), treat it as non-client_close and
     // let the normal reconnect path handle it.
-    const onReconnect = createDeferred<void>();
     let subscriptions = 0;
     const session = createMockSession({
       events: async function* noReasonEvents(
         opts: { signal?: AbortSignal } = {},
       ) {
         if (subscriptions++ > 0) {
-          onReconnect.resolve();
           await untilAborted(opts.signal);
           return;
         }
@@ -24006,7 +24035,9 @@ describe('DaemonSessionProvider', () => {
       await flushPromises();
     });
     await act(async () => {
-      await onReconnect.promise;
+      await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+        timeout: 5_000,
+      });
       await flushPromises();
     });
 

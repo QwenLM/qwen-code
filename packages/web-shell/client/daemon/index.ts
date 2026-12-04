@@ -195,6 +195,7 @@ export type {
   DaemonStatusReportSection,
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
+  DaemonSlowRouteSummary,
   DaemonWorkspaceAgentDetail,
   DaemonWorkspaceAgentSummary,
   DaemonWorkspaceGenerationEvent,

@@ -946,6 +946,61 @@ describe('web-shell ru locale', () => {
     }
   });
 
+  it('translates sidebar multiselect delete and select-all copy across every shipped language', () => {
+    const en = getTranslator('en');
+    const checks: Array<{
+      key: string;
+      vars?: Record<string, string | number>;
+      includes?: string;
+    }> = [
+      { key: 'sidebar.selectAll' },
+      { key: 'sidebar.deselectAll' },
+      {
+        key: 'sidebar.selectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.deselectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmTitle',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmDescription',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      { key: 'sidebar.bulkDeleteIncludesCurrent' },
+      {
+        key: 'sidebar.bulkDeleteSkippedNote',
+        vars: { count: 5 },
+        includes: '5',
+      },
+    ];
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      for (const { key, vars, includes } of checks) {
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') {
+          expect(value).not.toBe(en(key, vars));
+        }
+        if (includes !== undefined) {
+          expect(value).toContain(includes);
+        }
+      }
+    }
+    const ru = getTranslator('ru');
+    expect(ru('sidebar.bulkDeleteConfirmDescription', { count: 1 })).toContain(
+      '1 выбранная сессия',
+    );
+  });
+
   it('normalizes Arabic locale tags and settings without colliding with prefix neighbors', () => {
     for (const value of [
       'ar',

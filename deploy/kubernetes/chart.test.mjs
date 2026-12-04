@@ -381,6 +381,40 @@ test('supports independent multi-replica scaling and fails closed on invalid rep
   }
 });
 
+test('passes an optional resident Session limit to Harness Pods and fails closed on invalid limits', async () => {
+  const limit = async (args) =>
+    env(
+      find(await render(args), 'Deployment', 'fixture-harness').spec.template
+        .spec.containers[0],
+    ).QWEN_HOSTED_HARNESS_MAX_SESSIONS;
+
+  for (const args of [
+    [],
+    ['--set', 'harness.maxSessions=null'],
+    ['--set', 'harness.maxSessions='],
+  ])
+    assert.equal(await limit(args), undefined);
+  assert.deepEqual(await limit(['--set', 'harness.maxSessions=500']), {
+    name: 'QWEN_HOSTED_HARNESS_MAX_SESSIONS',
+    value: '500',
+  });
+
+  for (const [flag, value] of [
+    ['--set', '0'],
+    ['--set', '-1'],
+    ['--set', '1.5'],
+    ['--set', '1000000000'],
+    ['--set', 'true'],
+    ['--set-string', '200'],
+    ['--set-string', 'abc'],
+  ]) {
+    await assert.rejects(
+      render([flag, `harness.maxSessions=${value}`]),
+      /Set harness\.maxSessions to an integer between 1 and 999999999, or leave it empty\./,
+    );
+  }
+});
+
 test('generates a CA-signed internal TLS Secret with cluster DNS SANs and supports existingSecret', async () => {
   const objects = await render();
   const tlsSecret = find(objects, 'Secret', 'fixture-internal-tls');

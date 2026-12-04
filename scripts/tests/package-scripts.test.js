@@ -57,7 +57,12 @@ const heapCap = (value) => value?.match(/--max-old-space-size=(\d+)/)?.[1];
  * a packer pick the tree up, and optionally
  * `vendor/landlock-run/<platform>/qwen-landlock-run` binaries.
  */
-function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
+function writeVendoredBinaryFixture(
+  directory,
+  platforms,
+  landlock = {},
+  sessionScan = {},
+) {
   writeFileSync(
     path.join(directory, 'package.json'),
     JSON.stringify({
@@ -75,6 +80,12 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
   }
   for (const [platform, mode] of Object.entries(landlock)) {
     binaries.push([`vendor/landlock-run/${platform}/qwen-landlock-run`, mode]);
+  }
+  for (const [platform, mode] of Object.entries(sessionScan)) {
+    binaries.push([
+      `vendor/session-scan/${platform}/${platform.endsWith('-win32') ? 'qwen-session-scan.exe' : 'qwen-session-scan'}`,
+      mode,
+    ]);
   }
   for (const [relative, mode] of binaries) {
     const binary = path.join(directory, relative);
@@ -1198,6 +1209,35 @@ describe('package scripts', () => {
     // and install-time paths. A raise on the root entry point intended for
     // that compile must be mirrored here.
     expect(Number(pnpmCap)).toBeGreaterThanOrEqual(Number(buildCap));
+  });
+
+  it('routes hoisted tsc CLI calls to TypeScript 7 while keeping TypeScript 5.x JS API available', () => {
+    const pkg = readPackageJson();
+    expect(pkg.devDependencies?.['typescript-7']).toMatch(
+      /^npm:typescript@7\./,
+    );
+    expect(pkg.devDependencies?.typescript).toBeUndefined();
+    expect(pkg.dependencies?.typescript).toBeUndefined();
+
+    const isWindows = process.platform === 'win32';
+    const tscBin = isWindows
+      ? '.\\node_modules\\.bin\\tsc.cmd'
+      : path.join(root, 'node_modules', '.bin', 'tsc');
+    const result = spawnSync(tscBin, ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      shell: isWindows,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^Version 7\./);
+
+    const jsApiPkg = JSON.parse(
+      readFileSync(
+        path.join(root, 'node_modules', 'typescript', 'package.json'),
+        'utf8',
+      ),
+    );
+    expect(jsApiPkg.version).toMatch(/^5\./);
   });
 
   it('keeps the web-shell build heap cap wrapping the whole build chain', () => {
@@ -3139,12 +3179,21 @@ describe('package scripts', () => {
             'x64-win32': 0o644,
           },
           { 'x64-linux': 0o755 },
+          {
+            'x64-linux': 0o755,
+            'arm64-linux': 0o755,
+            'arm64-darwin': 0o755,
+            'x64-win32': 0o644,
+          },
         );
         const { entries } = checkReleaseTarballExecBits(fixture);
         expect(entries.map(([name]) => name)).toEqual([
           'package/vendor/landlock-run/x64-linux/qwen-landlock-run',
           'package/vendor/ripgrep/arm64-darwin/rg',
           'package/vendor/ripgrep/x64-linux/rg',
+          'package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+          'package/vendor/session-scan/arm64-linux/qwen-session-scan',
+          'package/vendor/session-scan/x64-linux/qwen-session-scan',
         ]);
         for (const [name, mode] of entries) {
           expect(mode & 0o111, name).toBe(0o111);
@@ -3164,6 +3213,7 @@ describe('package scripts', () => {
           fixture,
           { 'x64-linux': 0o755 },
           { 'x64-linux': 0o644 },
+          { 'x64-linux': 0o755 },
         );
         expect(() => checkReleaseTarballExecBits(fixture)).toThrow(
           /package\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run: 0644 lacks an exec bit/,
@@ -3176,6 +3226,7 @@ describe('package scripts', () => {
           writeVendoredBinaryFixture(
             shrunk,
             { 'arm64-linux': 0o755 },
+            { 'x64-linux': 0o755 },
             { 'x64-linux': 0o755 },
           );
           mkdirSync(path.join(shrunk, 'vendor', 'ripgrep', 'x64-linux'), {
@@ -3196,6 +3247,9 @@ describe('package scripts', () => {
             recursive: true,
           });
           mkdirSync(path.join(empty, 'vendor', 'landlock-run'), {
+            recursive: true,
+          });
+          mkdirSync(path.join(empty, 'vendor', 'session-scan'), {
             recursive: true,
           });
           expect(() => checkReleaseTarballExecBits(empty)).toThrow(

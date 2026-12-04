@@ -161,7 +161,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).not.toBeNull();
     expect(h.portal.contains(h.card)).toBe(true);
     expect(h.card!.textContent).toContain('0.0%');
-    expect(h.card!.querySelector('dl')?.textContent).toContain('1,000 tokens');
+    expect(h.card!.querySelector('dl')?.textContent).toContain(
+      `${(1_000).toLocaleString()} tokens`,
+    );
     expect(h.card!.querySelectorAll('button')).toHaveLength(0);
     await act(async () => h.trigger.click());
     expect(h.card).toBeNull();
@@ -198,7 +200,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).toBeNull();
     await advance(1);
     expect(h.card?.getAttribute('role')).toBe('dialog');
-    expect(h.card?.textContent).toContain('Remaining40,000 tokens');
+    expect(h.card?.textContent).toContain(
+      `Remaining${(40_000).toLocaleString()} tokens`,
+    );
     expect(h.card?.querySelector('[role="status"], [role="alert"]')).toBeNull();
     expect(document.activeElement).toBe(h.draft);
     pointer(h.trigger, 'pointerout', document.body);
