@@ -7,13 +7,18 @@ run-name: 'Qwen Triage — PR/Issue #${{ github.event.pull_request.number || git
 on:
   issues:
     types: ['opened', 'edited', 'reopened']
-  # `synchronize` and `reopened` carry the automatic verify lane only — the
-  # triage job keeps its original opened/ready_for_review surface (see the
-  # action guard in authorize's permission step). They are listed here because
-  # GitHub cannot filter `pull_request_target` by head repository or author at
-  # the trigger level: a fork push starts a run whose every job skips.
+  # The Actions event policy allows pull_request_target on this file. Route
+  # other PR automations as reusable workflows so they receive GitHub's event
+  # payload and use workflow definitions from the same trusted commit.
   pull_request_target:
-    types: ['opened', 'synchronize', 'reopened', 'ready_for_review']
+    types:
+      - 'opened'
+      - 'synchronize'
+      - 'reopened'
+      - 'ready_for_review'
+      - 'edited'
+      - 'review_requested'
+      - 'closed'
   issue_comment:
     types: ['created']
   workflow_dispatch:
@@ -38,6 +43,84 @@ permissions:
   pull-requests: 'write'
 
 jobs:
+  approval-gate:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      pull-requests: 'read'
+      statuses: 'write'
+    uses: './.github/workflows/approval-gate.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
+  assign-pr-owner:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      issues: 'read'
+      pull-requests: 'write'
+    uses: './.github/workflows/assign-pr-owner.yml'
+
+  pr-self-report-label:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","edited","reopened","synchronize"]'), github.event.action)
+    uses: './.github/workflows/pr-self-report-label.yml'
+
+  pr-force-push-reminder:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'synchronize'"
+    uses: './.github/workflows/pr-force-push-reminder.yml'
+
+  pr-lifecycle-review:
+    name: 'PR lifecycle review'
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      (contains(fromJSON('["opened","synchronize","reopened","ready_for_review","closed"]'), github.event.action) ||
+       (github.event.action == 'review_requested' &&
+        github.event.requested_reviewer.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')))
+    # A push replaces the pending review without interrupting the active one.
+    # A close cancels it. Requested reviews get their own group because an
+    # unauthorized requester must not evict a pending lifecycle review.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request_target' &&
+        github.event.action != 'review_requested' &&
+        format('qwen-pr-review-pr-{0}', github.event.pull_request.number) ||
+        format('qwen-pr-review-run-{0}', github.run_id) }}
+      cancel-in-progress: "${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}"
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
+    uses: './.github/workflows/qwen-code-pr-review.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+      REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
+      REVIEW_OPENAI_API_KEY_CANARY: '${{ secrets.REVIEW_OPENAI_API_KEY_CANARY }}'
+      REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
+
+  cancel-verify-on-close:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
+    permissions:
+      actions: 'write'
+      issues: 'read'
+      pull-requests: 'read'
+    uses: './.github/workflows/qwen-verify-cancel-on-close.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
+  cleanup-pr-assets:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
+    permissions:
+      contents: 'read'
+    uses: './.github/workflows/web-shell-visuals-cleanup.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
   precheck-pr:
     # Only the two actions that carry the TRIAGE lane need the fork screen.
     # The automatic verify lane is same-repo-only (authorize enforces it), so a
@@ -80,7 +163,8 @@ jobs:
       (github.event_name != 'pull_request_target' ||
        github.event.pull_request.head.repo.full_name == github.repository ||
        needs.precheck-pr.outputs.decision == 'allow_triage') &&
-      (github.event_name == 'pull_request_target' ||
+      ((github.event_name == 'pull_request_target' &&
+        contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)) ||
        (github.event_name == 'issue_comment' &&
         github.event.issue.state == 'open' &&
         (startsWith(github.event.comment.body, '@qwen-code /triage') ||

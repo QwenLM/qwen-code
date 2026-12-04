@@ -2445,7 +2445,7 @@ describe('report-step stale-base hold while review-pr is in flight (#10110)', ()
     // check and the runs fallback is event-scoped (af-156).
     expect(reviewAddressReportStep).toContain('<<< "${ROLLUP_R}"');
     expect(reviewAddressReportStep).toContain(
-      'actions/workflows/qwen-code-pr-review.yml',
+      'actions/workflows/qwen-triage.yml/runs?event=pull_request_target',
     );
     // The update runs only on a falsy probe — fail-open: a probe error must
     // not wedge stale-base recovery, so errors read as "no review live".

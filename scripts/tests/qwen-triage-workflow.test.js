@@ -17918,12 +17918,29 @@ describe('qwen-triage automatic verify on push', () => {
   // ecs-verify-pr pool. The manual /verify comment path is unchanged.
   const doc = () => parse(workflow);
 
+  it('queues approval recomputation independently of triage and verification', () => {
+    const gate = doc().jobs['approval-gate'];
+    expect(gate).toMatchObject({
+      uses: './.github/workflows/approval-gate.yml',
+      permissions: {
+        contents: 'read',
+        'pull-requests': 'read',
+        statuses: 'write',
+      },
+      if: "github.event_name == 'pull_request_target' && contains(fromJSON('[\"opened\",\"synchronize\",\"reopened\",\"ready_for_review\"]'), github.event.action)",
+    });
+    expect(gate.needs).toBeUndefined();
+  });
+
   it('starts a round on every push while triage keeps its original surface', () => {
     expect(doc().on.pull_request_target.types).toEqual([
       'opened',
       'synchronize',
       'reopened',
       'ready_for_review',
+      'edited',
+      'review_requested',
+      'closed',
     ]);
     // The fork screen serves the TRIAGE lane only. Listing every action here
     // would spend a precheck on every external push for a run whose jobs all
@@ -17939,6 +17956,9 @@ describe('qwen-triage automatic verify on push', () => {
     // rather than leaving it implicit — if the clause ever stops consulting
     // the decision, a fork push would reach authorize unscreened.
     const authorizeIf = doc().jobs.authorize.if;
+    expect(authorizeIf).toContain(
+      'contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    );
     expect(authorizeIf).toContain(
       "needs.precheck-pr.outputs.decision == 'allow_triage'",
     );

@@ -1,14 +1,16 @@
 name: '🧐 Qwen Pull Request Review'
 
 on:
-  pull_request_target:
-    types:
-      - 'opened'
-      - 'synchronize'
-      - 'reopened'
-      - 'ready_for_review'
-      - 'review_requested'
-      - 'closed'
+  workflow_call:
+    secrets:
+      CI_BOT_PAT:
+        required: false
+      REVIEW_OPENAI_API_KEY:
+        required: false
+      REVIEW_OPENAI_API_KEY_CANARY:
+        required: false
+      REVIEW_OPENAI_BASE_URL:
+        required: false
   issue_comment:
     types: ['created']
   pull_request_review_comment:
@@ -47,47 +49,6 @@ on:
         required: false
         default: false
         type: 'boolean'
-
-concurrency:
-  # PR lifecycle events share a PR-scoped group so a closed PR stops any
-  # in-flight lifecycle review and a new push queues behind one instead of
-  # racing it. Every review_requested
-  # run — the bot-directed one included — gets a per-run group: membership is
-  # decided here, before `authorize` runs, but whether a bot request reviews
-  # anything is `authorize`'s call on the REQUESTER's write permission. A
-  # requester without write produces a guaranteed all-skipped run, and as a
-  # shared-group member that no-op can supersede a lifecycle run sitting
-  # PENDING behind a still-terminating review — a pending run is replaced by
-  # any newer run in the group, cancel-in-progress notwithstanding. That is
-  # the exact race that lost the automatic review on PR #9091, left open for
-  # anyone who can request the bot without write permission. The per-run group
-  # costs only an occasional duplicate review when an authorized bot request
-  # lands while the lifecycle run for the same head still queues: compute,
-  # never a lost review. Comment/review events use per-run groups to avoid
-  # cancelling active reviews.
-  #
-  # cancel-in-progress fires on `closed` ONLY (#10110). It used to fire on
-  # `synchronize` too, and that discarded whole reviews no matter how close
-  # to done they were: on PR #9729 a push cancelled run 32726618419 4h06m in,
-  # minutes from posting, and the replacement started the same work from
-  # zero (~7h41m of cancelled review time across that one PR). A declarative
-  # cancel cannot weigh the in-flight run's progress, so the supersede
-  # decision moves INTO the run: a synchronize run now queues PENDING in this
-  # group (the latest push replaces the pending slot) while the in-flight
-  # run's supersede watcher in "Run review" notices the head move and either
-  # ends the attempt early — little invested; the queued run reviews the new
-  # head from scratch — or, past the salvage threshold, finishes and posts
-  # against the head it reviewed as a historical-head review. Accepted cost:
-  # rapid pushes during the delay window now wait out the superseded run's
-  # remaining delay (~10 minutes) plus teardown instead of cancelling it
-  # instantly; the superseded run's review-pr exits on its stale-head guard
-  # without spending review budget.
-  group: >-
-    ${{ github.event_name == 'pull_request_target' &&
-    github.event.action != 'review_requested' &&
-    format('qwen-pr-review-pr-{0}', github.event.pull_request.number) ||
-    format('qwen-pr-review-run-{0}', github.run_id) }}
-  cancel-in-progress: "${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}"
 
 env:
   # Dedup marker for the review-failure fallback comments. The in-job step
@@ -4255,7 +4216,7 @@ jobs:
             never_started="false"
           elif [ "$REVIEW_PR_RESULT" = "failure" ] || [ "$REVIEW_PR_RESULT" = "cancelled" ]; then
             never_started="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:?}/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "review-pr")] | if length == 0 then "unknown" elif all(.[]; (.runner_name // "") == "" and ((.steps // []) | length) == 0) then "true" else "false" end' 2>/dev/null)" || never_started="unknown"
+              --jq '[.jobs[] | select(.name == "review-pr" or .name == "PR lifecycle review / review-pr")] | if length == 0 then "unknown" elif all(.[]; (.runner_name // "") == "" and ((.steps // []) | length) == 0) then "true" else "false" end' 2>/dev/null)" || never_started="unknown"
             if [ "$never_started" = "true" ]; then
               echo "review-pr in run ${GITHUB_RUN_ID} was never started by a runner; posting the never-started body." >> "$GITHUB_STEP_SUMMARY"
             fi

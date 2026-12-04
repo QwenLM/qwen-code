@@ -484,6 +484,15 @@ describe('qwen-autofix workflow', () => {
     expect(
       run([
         {
+          name: 'PR lifecycle review / review-pr',
+          workflowName: 'Qwen Triage',
+          status: 'IN_PROGRESS',
+        },
+      ]),
+    ).toBe('true');
+    expect(
+      run([
+        {
           name: 'review-pr',
           workflowName: 'Other',
           status: 'IN_PROGRESS',
