@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { TaskListTool } from './task-list.js';
 import { createTask, updateTask } from '../agents/team/tasks.js';
 import type { TeamManager } from '../agents/team/TeamManager.js';
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 
 vi.mock('../config/storage.js', () => {
   let mockDir = '/tmp/test';
@@ -81,7 +82,10 @@ describe('TaskListTool', () => {
       }) as unknown as TeamManager;
 
     const invocation = new TaskListTool(config).build({ status: 'completed' });
-    const result = await invocation.execute(new AbortController().signal);
+    const result = await runWithCodeModeFields(() =>
+      invocation.execute(new AbortController().signal),
+    );
+    expect(result.codeModeData).toEqual({ fields: { tasks: [] } });
     expect(result.llmContent).toContain('No tasks found.');
     expect(result.llmContent).toContain('The dependency is ready.');
     expect(getLeaderMessages).toHaveBeenCalledOnce();

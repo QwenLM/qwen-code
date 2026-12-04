@@ -344,7 +344,7 @@ const proxy = createServer(async (req, res) => {
       const upstream = await fetch(url, {
         method: req.method,
         headers,
-        ...(outgoingBody.length ? { body: outgoingBody } : {}),
+        ...(outgoingBody.length ? { body: new Uint8Array(outgoingBody) } : {}),
         signal: AbortSignal.timeout(40_000),
       });
       const bytes = Buffer.from(await upstream.arrayBuffer());

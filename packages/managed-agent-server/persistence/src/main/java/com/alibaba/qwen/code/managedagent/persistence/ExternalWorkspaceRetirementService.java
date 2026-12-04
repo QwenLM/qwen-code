@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -118,7 +119,7 @@ public final class ExternalWorkspaceRetirementService {
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(2, request, identity)), "proof_json", encode(proof),
                     "proof_digest", cancellationDigest(request, proof), "fenced_version", released.getVersion(), "resumed", true));
-            return cancellationReceipt(request, operations.find(KIND, request.retirementId(), true));
+            return cancellationReceipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
@@ -244,7 +245,7 @@ public final class ExternalWorkspaceRetirementService {
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(1, request, identity)), "proof_json", encode(proof),
                     "proof_digest", digest, "fenced_version", released.getVersion(), "resumed", false));
-            return terminalReceipt(request, operations.find(KIND, request.retirementId(), true));
+            return terminalReceipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
@@ -273,17 +274,16 @@ public final class ExternalWorkspaceRetirementService {
                     + " AND workspace_generation = ? AND state = 'DRAINING'", request.tenantId(), request.workspaceId(),
                     request.workspaceGeneration()) == 1);
             operations.update(KIND, request.retirementId(), WorkspaceOperations.values("resumed", true));
-            return receipt(request, operations.find(KIND, request.retirementId(), true));
+            return receipt(request, operations.find(KIND, request.retirementId(), false));
         });
     }
 
     private void lock(Request request) {
         WorkspaceMigrationAdmission.lockTenant(jdbc, request.tenantId(), 10);
         ToolPublicationRetentionStore.lockTenant(jdbc, request.tenantId(), 10);
-        JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, request.tenantId(), 10);
         require(jdbc.queryForList("SELECT role FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
-                + " AND actor_id = ? FOR UPDATE", String.class, request.tenantId(), request.workspaceId(),
-                request.ownerUserId())
+                + " AND actor_id = ?" + JdbcLockClauses.share(jdbc), String.class, request.tenantId(),
+                request.workspaceId(), request.ownerUserId())
                 .equals(List.of("OWNER")));
     }
 
@@ -331,9 +331,11 @@ public final class ExternalWorkspaceRetirementService {
     }
 
     private void requireIdle(Request request, boolean historicalExtensionWorker) {
+        String shareLock = JdbcLockClauses.share(jdbc);
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
-                + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id FOR UPDATE",
+                + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id"
+                + shareLock,
                 (row, index) -> com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows.read(row),
                 request.tenantId(), request.workspaceId());
         for (var member : members) {
@@ -403,13 +405,13 @@ public final class ExternalWorkspaceRetirementService {
         // 孤立 head 不能当作没有成员；常规 Hosted 写入在同一 placement guard 后串行提交。
         empty("SELECT h.session_id FROM ma_session_head h LEFT JOIN ma_session s ON s.tenant_id = h.tenant_id"
                 + " AND s.session_id = h.session_id AND s.workspace_id = h.workspace_id WHERE h.tenant_id = ?"
-                + " AND h.workspace_id = ? AND s.session_id IS NULL LIMIT 1 FOR UPDATE", request.tenantId(), request.workspaceId());
+                + " AND h.workspace_id = ? AND s.session_id IS NULL LIMIT 1" + shareLock, request.tenantId(), request.workspaceId());
         empty("SELECT r.binding_id FROM ma_runtime_session r JOIN ma_runtime_binding b ON b.binding_id = r.binding_id"
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND r.session_state NOT IN ('RELEASED', 'FAILED')"
-                + " LIMIT 1 FOR UPDATE", request.tenantId(), request.workspaceId());
+                + " LIMIT 1" + shareLock, request.tenantId(), request.workspaceId());
         empty("SELECT r.binding_id FROM ma_tool_execution r JOIN ma_runtime_binding b ON b.binding_id = r.binding_id"
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND r.execution_state NOT IN ('SETTLED', 'ABANDONED')"
-                + " LIMIT 1 FOR UPDATE", request.tenantId(), request.workspaceId());
+                + " LIMIT 1" + shareLock, request.tenantId(), request.workspaceId());
         var registered = storage.find(request.tenantId(), request.workspaceId()).orElseThrow(ExternalWorkspaceRetirementService::blocked);
         var owners = WorkspaceOperations.rows(jdbc, "SELECT holder_id, binding_id, runtime_generation, runtime_session_id,"
                 + " maintenance_id, maintenance_generation FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE",
@@ -428,7 +430,8 @@ public final class ExternalWorkspaceRetirementService {
 
     private void requireNoOtherBinding(Request request, String allowed) {
         var active = jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding WHERE tenant_id = ? AND workspace_id = ?"
-                + " AND binding_state <> 'RELEASED' FOR UPDATE", String.class, request.tenantId(), request.workspaceId());
+                + " AND binding_state <> 'RELEASED'" + JdbcLockClauses.share(jdbc),
+                String.class, request.tenantId(), request.workspaceId());
         require(active.stream().allMatch(id -> id.equals(allowed)));
     }
     // The full JDBC row mapping is unnecessary here; the operation columns are

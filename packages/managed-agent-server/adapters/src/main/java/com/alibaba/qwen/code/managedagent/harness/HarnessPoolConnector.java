@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -44,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -76,7 +78,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private final QwenHostedHarnessConnector sessionProfiles;
     private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
     // One per holder, so a holder that does not answer its negotiation delays no claim of another one.
-    private final Map<Owner, Object> channelLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Owner, ChannelLock> channelLocks = new ConcurrentHashMap<>();
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private final HolderWaits waits;
     private final ScheduledExecutorService maintenance;
@@ -106,6 +108,11 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private record Channel(Owner owner, QwenHostedHarnessConnector connector, HarnessRequestChannel transport,
             HarnessContract contract) {
+    }
+
+    private static final class ChannelLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int waiters;
     }
 
     private record Selected(Placement placement, Channel channel, QwenHostedHarnessConnector.PoolCall call) {
@@ -181,7 +188,6 @@ public class HarnessPoolConnector implements HarnessConnector {
                 if (channels.remove(entry.getKey(), entry.getValue())) {
                     entry.getValue().connector().close();
                     entry.getValue().transport().close();
-                    channelLocks.remove(entry.getKey());
                 }
             } else {
                 evictStaleAttachments(entry.getKey(), entry.getValue().connector());
@@ -299,7 +305,13 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (existing != null) {
             return verifiedChannel(existing);
         }
-        synchronized (channelLocks.computeIfAbsent(owner, ignored -> new Object())) {
+        ChannelLock slot = channelLocks.compute(owner, (ignored, held) -> {
+            ChannelLock nextLock = held == null ? new ChannelLock() : held;
+            nextLock.waiters++;
+            return nextLock;
+        });
+        slot.lock.lock();
+        try {
             if (closed) {
                 throw unavailable();
             }
@@ -345,6 +357,10 @@ public class HarnessPoolConnector implements HarnessConnector {
                 transport.close();
                 throw failure;
             }
+        } finally {
+            slot.lock.unlock();
+            channelLocks.compute(owner, (ignored, held) ->
+                    held == null || --held.waiters == 0 ? null : held);
         }
     }
 
@@ -861,6 +877,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         return linkedPreparation().prepare(metadata, source);
+    }
+
+    @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return linkedPreparation().prepare(metadata, source, deadline);
     }
 
     @Override

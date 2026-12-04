@@ -92,6 +92,10 @@ CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_pr
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
 
+CREATE INDEX idx_ma_session_parent_child_run ON ma_session (tenant_id, parent_session_id, parent_child_run_id);
+
+CREATE INDEX idx_ma_session_workspace ON ma_session (tenant_id, workspace_id, session_id);
+
 CREATE TABLE ma_user_message_queue (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
@@ -1001,7 +1005,7 @@ CREATE TABLE ma_runtime_binding (
         COMMENT 'Generated flag indicating durable provisioning seed evidence.',
     credential_key_id VARBINARY(2048) COMMENT 'Encryption key identifier for the provisioning seed.',
     resource_handle_version INT UNSIGNED COMMENT 'Version of the provisioner resource-handle format.',
-    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
+    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 OR (provisioner_kind = 'local-process' AND resource_handle_version = 3) THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
         COMMENT 'Generated eligibility for ordered Runtime recovery discovery.',
     resource_handle_json LONGTEXT COMMENT 'Durable provisioner resource handle for lookup, stop, and recovery.',
     loss_evidence_json LONGTEXT COMMENT 'Evidence that the original Runtime was lost.',
@@ -1451,6 +1455,8 @@ CREATE INDEX idx_ma_hook_definition ON ma_session_record (tenant_id, session_id,
 CREATE INDEX idx_ma_runtime_retention ON ma_runtime_binding (binding_state, last_active_at, binding_id);
 
 CREATE INDEX idx_ma_runtime_tenant_state ON ma_runtime_binding (tenant_id, binding_state);
+
+CREATE INDEX idx_ma_runtime_workspace ON ma_runtime_binding (tenant_id, workspace_id, binding_state, binding_id);
 
 CREATE INDEX idx_ma_capture_execution ON ma_output_capture (execution_call_id);
 

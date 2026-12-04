@@ -841,7 +841,12 @@ export default {
   Settings: 'الإعدادات',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'لرؤية التغييرات، يجب إعادة تشغيل Qwen Code. اضغط r للخروج وتطبيق التغييرات الآن.',
-  'Code Mode Only (Experimental)': 'وضع الكود فقط (تجريبي)',
+  'Tool Mode': 'وضع استدعاء الأدوات',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية. يستخدم الوضع الآمن والوضع المجرّد استدعاء الأدوات المباشر.',
+  Direct: 'استدعاء مباشر',
+  'Code Mode': 'وضع الكود',
+  'Persistent REPL': 'REPL مستمر',
   'Mods (Experimental)': 'التعديلات Mods (تجريبي)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'تفعيل Mods التجريبية من الإضافات المفعّلة في جلسات الطرفية المحلية الموثوقة والجلسات غير التفاعلية وجلسات ACP. يتطلب إعادة التشغيل.',
@@ -1918,10 +1923,6 @@ export default {
   'Press any key to return to authentication type selection.':
     'اضغط أي مفتاح للعودة إلى اختيار نوع المصادقة.',
   'Waiting for Qwen OAuth authentication...': 'في انتظار مصادقة Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'انتهت مهلة المصادقة. يرجى المحاولة مرة أخرى.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'في انتظار المصادقة... (اضغط ESC أو CTRL+C للإلغاء)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'مفتاح API لمصادقة OpenAI-compatible مفقود. اضبط settings.security.auth.apiKey، أو عيّن متغير البيئة {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':

@@ -8,6 +8,7 @@
  * task_list tool — list tasks with optional filters.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolInvocation,
   ToolResult,
@@ -167,7 +168,13 @@ class TaskListInvocation extends BaseToolInvocation<
     }
 
     const llmContent = lines.join('\n');
-    if (tasks.length === 0) return { llmContent, returnDisplay: emptyDisplay };
+    if (tasks.length === 0) {
+      return {
+        ...codeModeFields(() => ({ tasks: [] })),
+        llmContent,
+        returnDisplay: emptyDisplay,
+      };
+    }
 
     const display: TaskListResultDisplay = {
       type: 'task_list',
@@ -179,7 +186,11 @@ class TaskListInvocation extends BaseToolInvocation<
       })),
     };
 
-    return { llmContent, returnDisplay: display };
+    return {
+      ...codeModeFields(() => ({ tasks: display.tasks })),
+      llmContent,
+      returnDisplay: display,
+    };
   }
 }
 
@@ -187,6 +198,8 @@ export class TaskListTool extends BaseDeclarativeTool<
   TaskListParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'tasks?: Array<{ id: string; subject: string; status: string; owner?: string }>; truncated?: boolean';
   static readonly Name = ToolNames.TASK_LIST;
 
   constructor(private config: Config) {

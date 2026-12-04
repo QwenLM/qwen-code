@@ -1499,7 +1499,9 @@ export const ZH: Messages = {
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
@@ -2868,6 +2870,19 @@ export const ZH: Messages = {
   'sidebar.selectSessions': '多选对话',
   'sidebar.exitSelection': '退出多选',
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
+  'sidebar.selectAll': '全选',
+  'sidebar.deselectAll': '全不选',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `删除 ${v?.count ?? 0} 个对话？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
   'sidebar.sessionGroup': '分组',
   'sidebar.moveToWorkspace': '移动到 workspace…',
