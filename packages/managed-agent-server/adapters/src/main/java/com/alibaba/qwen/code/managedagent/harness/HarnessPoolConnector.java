@@ -862,6 +862,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
     }

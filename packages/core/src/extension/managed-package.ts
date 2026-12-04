@@ -71,6 +71,7 @@ export interface ManagedPackageSkill {
   assetDirectory: string;
   model_invocable: boolean;
   user_invocable: boolean;
+  allowedTools?: string[];
 }
 export interface ManagedPackageCommand {
   name: string;
@@ -423,6 +424,9 @@ export async function compileManagedExtensionPackage(
       assetDirectory: path.posix.dirname(file),
       model_invocable: skill.disableModelInvocation !== true,
       user_invocable: skill.userInvocable !== false,
+      ...(skill.allowedTools?.length
+        ? { allowedTools: [...skill.allowedTools] }
+        : {}),
     });
   }
   const commandRoots = resourceRoots(config, 'commands', 'commands');

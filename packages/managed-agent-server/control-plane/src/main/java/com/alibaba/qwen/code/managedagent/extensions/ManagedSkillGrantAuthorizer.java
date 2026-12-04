@@ -1,0 +1,362 @@
+package com.alibaba.qwen.code.managedagent.extensions;
+
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Context;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Publisher;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
+import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository.PackagePermissions;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Evaluates extension Skill {@code allowedTools} declarations for package preview/inspection,
+ * Session resources diagnostics, and the internal Harness {@code /skill-grants:query} route.
+ */
+@Service
+public class ManagedSkillGrantAuthorizer {
+    public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
+
+    private final ExtensionPackageRepository repository;
+    private final ManagedWorkspaceRegistry workspaces;
+    private final ManagedExtensionRecordStore records;
+    private final ManagedExtensionPermissionPolicy policy;
+    private final ManagedAgentSettings properties;
+    private final ObjectMapper json;
+
+    public ManagedSkillGrantAuthorizer(
+            ExtensionPackageRepository repository,
+            ManagedWorkspaceRegistry workspaces,
+            @Lazy ManagedExtensionRecordStore records,
+            ManagedExtensionPermissionPolicy policy,
+            ManagedAgentSettings properties,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+        this.repository = repository;
+        this.workspaces = workspaces;
+        this.records = records;
+        this.policy = policy;
+        this.properties = properties;
+        this.json = json;
+    }
+
+    public record SkillGrantEntry(
+            String skillName,
+            String extensionId,
+            long packageRevision,
+            String packageDigest,
+            List<String> permittedRules,
+            List<RefusedGrant> refusedGrants) { }
+
+    public record AuthorizationSnapshot(
+            String policyVersion,
+            List<SkillGrantEntry> skills) { }
+
+    public boolean isPolicyEnabled() {
+        return policy.isSkillAllowedToolsEnabled();
+    }
+
+    /** Extracts a compact permission declarations JSON document from a prepared package descriptor. */
+    public String extractPermissionDeclarationsJson(JsonNode descriptor) {
+        if (descriptor == null || !descriptor.isObject()) {
+            return null;
+        }
+        JsonNode skills = descriptor.path("inspection").path("skills");
+        if (!skills.isArray()) {
+            return null;
+        }
+        Map<String, List<String>> skillRules = new LinkedHashMap<>();
+        for (JsonNode skill : skills) {
+            String name = skill.path("name").textValue();
+            List<String> allowedTools = readStringList(skill.path("allowedTools"));
+            if (name != null && !allowedTools.isEmpty()) {
+                skillRules.put(name, allowedTools);
+            }
+        }
+        if (skillRules.isEmpty()) {
+            return null;
+        }
+        try {
+            return json.writeValueAsString(Map.of("schemaVersion", 1, "skills", skillRules));
+        } catch (IOException error) {
+            throw new IllegalStateException("Cannot encode extension permission declarations", error);
+        }
+    }
+
+    public boolean hasDeclaredSkillAllowedTools(String tenant, String workspace, List<Pin> pins) {
+        if (pins == null || pins.isEmpty()) {
+            return false;
+        }
+        for (Pin pin : pins) {
+            Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
+            if (saved.isPresent() && !decodeDeclaredSkillRules(saved.get().permissionDeclarationsJson()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Publisher publisherForPreview(String tenant, String actor, String workspace) {
+        boolean operator = actor != null
+                && workspaces.accessOf(tenant, actor, workspace).atLeast(WorkspaceAccess.OPERATOR);
+        return new Publisher(actor, operator, null);
+    }
+
+    public Publisher publisherForPin(String tenant, String workspace, Pin pin) {
+        Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
+        if (saved.isEmpty()) {
+            return new Publisher(null, false, null);
+        }
+        return resolvePublisher(tenant, workspace, saved.get());
+    }
+
+    public JsonNode annotateInspection(
+            String tenant,
+            String workspace,
+            Pin pin,
+            Publisher publisher,
+            JsonNode inspection) {
+        if (inspection == null || !inspection.isObject() || !inspection.path("skills").isArray()) {
+            return inspection;
+        }
+        ObjectNode copy = inspection.deepCopy();
+        Context context = new Context(tenant, workspace, null);
+        for (JsonNode skillNode : copy.path("skills")) {
+            if (!skillNode.isObject()) {
+                continue;
+            }
+            List<String> allowedTools = readStringList(skillNode.path("allowedTools"));
+            if (allowedTools.isEmpty()) {
+                continue;
+            }
+            SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
+                    context, pin, publisher, skillNode.path("name").asText(), allowedTools);
+            if (!decision.refusedGrants().isEmpty()) {
+                ArrayNode refused = ((ObjectNode) skillNode).putArray("refusedGrants");
+                for (RefusedGrant item : decision.refusedGrants()) {
+                    refused.addObject().put("rule", item.rule()).put("reason", item.reason());
+                }
+            }
+        }
+        return copy;
+    }
+
+    public SkillGrantDecision evaluatePackageSkill(
+            String tenant,
+            String workspace,
+            String sessionId,
+            Pin pin,
+            String skillName,
+            List<String> allowedTools) {
+        Publisher publisher = publisherForPin(tenant, workspace, pin);
+        return policy.evaluateSkillAllowedTools(
+                new Context(tenant, workspace, sessionId),
+                pin,
+                publisher,
+                skillName,
+                allowedTools);
+    }
+
+    public AuthorizationSnapshot authorizeSession(
+            String tenant,
+            String workspace,
+            String sessionId,
+            List<Pin> requestedPins) {
+        if (requestedPins != null && requestedPins.size() > 32) {
+            throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
+        }
+        String policyVersion = policy.version(tenant, workspace);
+        JsonNode activeBundle = readActiveBundle(tenant, sessionId);
+        List<Pin> pins = requestedPins != null ? requestedPins : bundlePins(activeBundle);
+        if (pins.isEmpty()) {
+            return new AuthorizationSnapshot(policyVersion, List.of());
+        }
+        Context context = new Context(tenant, workspace, sessionId);
+        List<SkillGrantEntry> entries = new ArrayList<>();
+        Set<String> seenPins = new HashSet<>();
+        for (Pin pin : pins) {
+            if (pin == null || pin.extensionId() == null || pin.packageDigest() == null || pin.packageRevision() < 1) {
+                continue;
+            }
+            if (!seenPins.add(pin.extensionId() + "\0" + pin.packageRevision() + "\0" + pin.packageDigest())) {
+                continue;
+            }
+            Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
+            Publisher publisher = saved.map(meta -> resolvePublisher(tenant, workspace, meta))
+                    .orElseGet(() -> new Publisher(null, false, null));
+            Map<String, List<String>> declared = saved
+                    .map(meta -> decodeDeclaredSkillRules(meta.permissionDeclarationsJson()))
+                    .orElse(Map.of());
+            if (declared.isEmpty() && activeBundle != null) {
+                declared = declaredFromBundleContributions(tenant, sessionId, activeBundle, pin);
+            }
+            for (var entry : declared.entrySet()) {
+                if (entry.getValue().isEmpty()) {
+                    continue;
+                }
+                if (entries.size() >= MAX_SKILL_AUTHORIZATION_ENTRIES) {
+                    break;
+                }
+                SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
+                        context, pin, publisher, entry.getKey(), entry.getValue());
+                entries.add(new SkillGrantEntry(
+                        entry.getKey(),
+                        pin.extensionId(),
+                        pin.packageRevision(),
+                        pin.packageDigest(),
+                        decision.permittedRules(),
+                        decision.refusedGrants()));
+            }
+        }
+        return new AuthorizationSnapshot(policyVersion, List.copyOf(entries));
+    }
+
+    private Publisher resolvePublisher(String tenant, String workspace, PackagePermissions saved) {
+        if (saved.sourceProviderId() != null) {
+            return new Publisher(saved.publisherActorId(), false, saved.sourceProviderId());
+        }
+        boolean operator = saved.publisherActorId() != null
+                && workspaces.accessOf(tenant, saved.publisherActorId(), workspace).atLeast(WorkspaceAccess.OPERATOR);
+        return new Publisher(saved.publisherActorId(), operator, null);
+    }
+
+    private Map<String, List<String>> decodeDeclaredSkillRules(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        JsonNode root = ManagedExtensionRecordStore.parse(raw);
+        if (root == null || root.path("schemaVersion").asInt() != 1 || !root.path("skills").isObject()) {
+            return Map.of();
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        for (var field : root.path("skills").properties()) {
+            List<String> rules = readStringList(field.getValue());
+            if (!rules.isEmpty()) {
+                result.put(field.getKey(), rules);
+            }
+        }
+        return result;
+    }
+
+    private JsonNode readActiveBundle(String tenant, String sessionId) {
+        Optional<JsonNode> configRef = records.diagnosticConfigRef(tenant, sessionId);
+        if (configRef.isEmpty()) {
+            return null;
+        }
+        JsonNode current = readResourceJson(tenant, sessionId, configRef.get());
+        if (current == null || !ManagedConfigInstall.isPackageConfig(current)) {
+            return null;
+        }
+        for (int step = 0; step < 64; step++) {
+            if ("active".equals(current.path("phase").asText())) {
+                JsonNode bundleRef = current.get("bundleRef");
+                return bundleRef == null || bundleRef.isNull() ? null : readResourceJson(tenant, sessionId, bundleRef);
+            }
+            JsonNode previous = current.get("previousRecordRef");
+            if (previous == null || previous.isNull()) {
+                JsonNode prevBundleRef = current.get("previousBundleRef");
+                return prevBundleRef == null || prevBundleRef.isNull()
+                        ? null : readResourceJson(tenant, sessionId, prevBundleRef);
+            }
+            current = readResourceJson(tenant, sessionId, previous);
+            if (current == null || !ManagedConfigInstall.isPackageConfig(current)) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private List<Pin> bundlePins(JsonNode bundle) {
+        if (bundle == null || !bundle.path("packages").isArray()) {
+            return List.of();
+        }
+        List<Pin> pins = new ArrayList<>();
+        for (JsonNode pkg : bundle.path("packages")) {
+            JsonNode pinNode = pkg.path("pin");
+            String extId = pinNode.path("extensionId").textValue();
+            long rev = pinNode.path("packageRevision").asLong(0);
+            String digest = pinNode.path("packageDigest").textValue();
+            if (extId != null && rev >= 1 && digest != null) {
+                pins.add(new Pin(extId, rev, digest, null));
+            }
+        }
+        return pins;
+    }
+
+    private Map<String, List<String>> declaredFromBundleContributions(
+            String tenant,
+            String sessionId,
+            JsonNode bundle,
+            Pin target) {
+        for (JsonNode pkg : bundle.path("packages")) {
+            JsonNode pinNode = pkg.path("pin");
+            if (target.extensionId().equals(pinNode.path("extensionId").textValue())
+                    && target.packageRevision() == pinNode.path("packageRevision").asLong(0)
+                    && target.packageDigest().equals(pinNode.path("packageDigest").textValue())) {
+                JsonNode contributionRef = pkg.get("contributionsRef");
+                if (contributionRef == null || contributionRef.isNull()) {
+                    return Map.of();
+                }
+                try {
+                    JsonNode contributions = records.readExtensionContributions(tenant, sessionId, contributionRef);
+                    Map<String, List<String>> result = new LinkedHashMap<>();
+                    for (JsonNode skill : contributions.path("skills")) {
+                        String name = skill.path("name").textValue();
+                        List<String> rules = readStringList(skill.path("allowedTools"));
+                        if (name != null && !rules.isEmpty()) {
+                            result.put(name, rules);
+                        }
+                    }
+                    return result;
+                } catch (RuntimeException ignored) {
+                    return Map.of();
+                }
+            }
+        }
+        return Map.of();
+    }
+
+    private JsonNode readResourceJson(String tenant, String sessionId, JsonNode ref) {
+        try {
+            var stored = records.readCommittedResource(tenant, sessionId, ref);
+            return ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    public static List<String> readStringList(JsonNode node) {
+        if (node == null || !node.isArray() || node.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (JsonNode item : node) {
+            if (item.isTextual()) {
+                values.add(item.textValue());
+            }
+        }
+        return List.copyOf(values);
+    }
+}

@@ -1,0 +1,323 @@
+package com.alibaba.qwen.code.managedagent.extensions;
+
+import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
+import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Context;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Publisher;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.NullNode;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ManagedSkillAllowedToolsTest {
+    private static final String DIGEST = "a".repeat(64);
+
+    @TempDir
+    Path directory;
+
+    private JdbcTemplate jdbc;
+    private DataSourceTransactionManager txManager;
+    private ManagedAgentProperties properties;
+    private JdbcManagedWorkspaceRegistry workspaces;
+    private JdbcExtensionPackageRepository repository;
+    private JdbcManagedExtensionRecordStore recordStore;
+    private DefaultManagedExtensionPermissionPolicy policy;
+    private ManagedSkillGrantAuthorizer authorizer;
+    private ManagedExtensionPackageService packageService;
+    private final ObjectMapper json = new ObjectMapper();
+    private final SdkHarnessRules harnessRules = new SdkHarnessRules();
+
+    @BeforeEach
+    void setup() {
+        var source = new DriverManagerDataSource(
+                "jdbc:h2:mem:skill_grants_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+                "sa", "");
+        ManagedSchema.initialize(source);
+        jdbc = new ManagedSchemaJdbcTemplate(source);
+        txManager = new DataSourceTransactionManager(source);
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
+                + " config_ref, policy_ref, state) VALUES ('tenant', 'workspace', 1, 'storage', 'Workspace', 'config', 'policy', 'ACTIVE')");
+        properties = new ManagedAgentProperties();
+        properties.getExtensions().setEnabled(true);
+        properties.getExtensions().setSelfServiceEnabled(true);
+        properties.getExtensions().setArtifactDirectory(directory.toString());
+        properties.getExtensions().setAllowedActors(List.of("operator"));
+        workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        when(workspaces.accessOf(anyString(), anyString(), anyString())).thenReturn(WorkspaceAccess.NONE);
+        when(workspaces.accessOf("tenant", "operator", "workspace")).thenReturn(WorkspaceAccess.OPERATOR);
+        var beans = new DefaultListableBeanFactory();
+        repository = new JdbcExtensionPackageRepository(jdbc, txManager, json,
+                beans.getBeanProvider(com.alibaba.qwen.code.runtimebroker.security.SecretProtector.class));
+        recordStore = new JdbcManagedExtensionRecordStore(jdbc);
+        policy = new DefaultManagedExtensionPermissionPolicy(properties, harnessRules);
+        authorizer = new ManagedSkillGrantAuthorizer(repository, workspaces, recordStore, policy, properties, json);
+        var archives = new ManagedExtensionArchiveStore(properties);
+        packageService = new ManagedExtensionPackageService(repository, workspaces, properties, archives, json);
+        packageService.configureSkillGrantAuthorizer(authorizer);
+    }
+
+    @Test
+    void defaultPolicyFailsClosedAndEvaluatesActorsSourcesRulesAndDangerousWildcards() {
+        var context = new Context("tenant", "workspace", "session-1");
+        var pin = new Pin("ext_" + UUID.randomUUID(), 1, DIGEST, null);
+        var directOperator = new Publisher("operator", true, null);
+        var revokedOperator = new Publisher("operator", false, null);
+        var sourceBound = new Publisher("operator", true, "corp-catalog");
+
+        // Disabled by default: portable -> policy_disabled, non-portable -> rule_unsupported.
+        var disabled = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag",
+                List.of("Read", "Bash(git status)", "Edit(src/**)"));
+        assertThat(disabled.permittedRules()).isEmpty();
+        assertThat(disabled.refusedGrants()).containsExactly(
+                new RefusedGrant("Read", ManagedExtensionPermissionPolicy.REASON_POLICY_DISABLED),
+                new RefusedGrant("Bash(git status)", ManagedExtensionPermissionPolicy.REASON_POLICY_DISABLED),
+                new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
+        String v0 = disabled.policyVersion();
+
+        // Enable policy with wildcard allowed rules and explicit deny rule.
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        properties.getExtensions().setSkillGrantAllowedSources(List.of("corp-catalog"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
+
+        var enabled = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag",
+                List.of("Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)",
+                        "Bash(git push*)", "Bash", "Bash(python *)", "Bash(/usr/bin/python3 *)",
+                        "Bash(python:)", "Bash(npm *)", "Bash(make *)", "Agent", "Edit(src/**)"));
+        assertThat(enabled.policyVersion()).isNotEqualTo(v0);
+        assertThat(enabled.permittedRules()).containsExactly(
+                "Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)");
+        assertThat(enabled.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash(git push*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(python *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(/usr/bin/python3 *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(python:)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(npm *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(make *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Agent", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
+
+        // Publisher whose Workspace OPERATOR role was revoked is refused.
+        var revoked = policy.evaluateSkillAllowedTools(
+                context, pin, revokedOperator, "ops:diag", List.of("Read"));
+        assertThat(revoked.permittedRules()).isEmpty();
+        assertThat(revoked.refusedGrants()).containsExactly(
+                new RefusedGrant("Read", ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED));
+
+        // Source-bound package trusts allowedSources authoritatively.
+        var sourced = policy.evaluateSkillAllowedTools(
+                context, pin, sourceBound, "ops:diag", List.of("Read"));
+        assertThat(sourced.permittedRules()).containsExactly("Read");
+        var untrustedSource = policy.evaluateSkillAllowedTools(
+                context, pin, new Publisher("operator", true, "untrusted-source"), "ops:diag", List.of("Read"));
+        assertThat(untrustedSource.permittedRules()).isEmpty();
+        assertThat(untrustedSource.refusedGrants()).containsExactly(
+                new RefusedGrant("Read", ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED));
+    }
+
+    @Test
+    void persistsPublisherAndPermissionDeclarationsAndAuthorizesSessionAndPreview() throws Exception {
+        byte[] archiveBytes = "archive-bytes".getBytes(StandardCharsets.UTF_8);
+        String packageDigest = DigestUtils.sha256Hex(archiveBytes);
+        String sourceDigest = DigestUtils.sha256Hex("raw-source".getBytes(StandardCharsets.UTF_8));
+        var manifest = new Manifest(1, 1, "ops", "1.0.0", new Target("linux", "any"), List.of("skills"));
+        Map<String, Object> inspectionMap = Map.of(
+                "manifest", json.convertValue(manifest, Map.class),
+                "fileCount", 1,
+                "files", List.of("skills/diag/SKILL.md"),
+                "truncated", false,
+                "skills", List.of(Map.of(
+                        "name", "ops:diag",
+                        "description", "Run diagnostics",
+                        "allowedTools", List.of("Read", "Bash(git status)", "Edit(src/**)"))),
+                "mcpServers", List.of(),
+                "settings", List.of());
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        when(harness.previewPackage(anyMap(), any())).thenReturn(inspectionMap);
+        when(harness.inspectPackage(anyMap(), any())).thenReturn(inspectionMap);
+        when(harness.preparePackage(anyMap(), any())).thenAnswer(invocation -> new HarnessConnector.PreparedPackage(
+                Map.of("packageDigest", packageDigest, "manifest", json.convertValue(manifest, Map.class),
+                        "inspection", inspectionMap),
+                new ByteArrayInputStream(archiveBytes)));
+        packageService.configurePreparation(harness);
+
+        String encodedMeta = json.writeValueAsString(
+                new ImportMetadata("skill", new Target("linux", "any"), sourceDigest, 1, null));
+
+        // Preview while policy is disabled annotates refusedGrants.
+        JsonNode preview = packageService.preview(
+                "tenant", "operator", "workspace", encodedMeta,
+                new ByteArrayInputStream("raw-source".getBytes(StandardCharsets.UTF_8)), 10);
+        assertThat(preview.at("/skills/0/refusedGrants")).hasSize(3);
+        assertThat(preview.at("/skills/0/refusedGrants/0/reason").asText())
+                .isEqualTo(ManagedExtensionPermissionPolicy.REASON_POLICY_DISABLED);
+        assertThat(preview.at("/skills/0/refusedGrants/2/reason").asText())
+                .isEqualTo(ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED);
+
+        // Import persists publisher_actor_id and permission_declarations_json even while policy is off.
+        var op = packageService.importPackage(
+                "tenant", "operator", "workspace", null, "import-key-1", encodedMeta,
+                new ByteArrayInputStream("raw-source".getBytes(StandardCharsets.UTF_8)), 10);
+        var pin = new Pin(op.extensionId(), op.revision(), op.packageDigest(), null);
+
+        var storedPerms = repository.findPackagePermissions("tenant", "workspace", pin);
+        assertThat(storedPerms).isPresent();
+        assertThat(storedPerms.get().publisherActorId()).isEqualTo("operator");
+        assertThat(storedPerms.get().permissionDeclarationsJson()).contains("Bash(git status)");
+
+        // Enable policy -> authorizeSession grants portable allowed rules and inspection reflects remaining refusals.
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("Read", "Bash(git status)"));
+
+        var auth = authorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin, pin));
+        assertThat(auth.skills()).hasSize(1);
+        assertThat(auth.skills().getFirst().permittedRules()).containsExactly("Read", "Bash(git status)");
+        assertThat(auth.skills().getFirst().refusedGrants()).containsExactly(
+                new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
+
+        JsonNode inspected = packageService.inspection("tenant", "operator", "workspace", pin);
+        assertThat(inspected.at("/skills/0/refusedGrants")).hasSize(1);
+        assertThat(inspected.at("/skills/0/refusedGrants/0/rule").asText()).isEqualTo("Edit(src/**)");
+
+        // Older Harness lacking skill-allowed-tools/1 is rejected when policy is enabled and package declares allowedTools.
+        var sessionStore = mock(SessionPolicyStore.class);
+        var sessions = mock(ManagedAgentService.class);
+        var sessionRecord = mock(SessionRecord.class);
+        var binding = mock(ContextBinding.class);
+        when(binding.getWorkspaceId()).thenReturn("workspace");
+        when(sessionRecord.workspace()).thenReturn(binding);
+        when(sessionStore.requireExtensionManagement(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
+                .thenReturn(sessionRecord);
+        var oldHarness = mock(HarnessConnector.class);
+        when(oldHarness.supportsSessionExtensions()).thenReturn(true);
+        when(oldHarness.supportsSkillAllowedTools()).thenReturn(false);
+        var management = new ManagedExtensionManagementService(
+                sessionStore, sessions, recordStore, packageService, json, oldHarness);
+        var applyCommand = json.createObjectNode().put("expectedConfigRevision", 0);
+        applyCommand.putArray("extensions").addObject()
+                .put("extensionId", pin.extensionId())
+                .put("packageRevision", pin.packageRevision())
+                .put("packageDigest", pin.packageDigest());
+        assertThatThrownBy(() -> management.submit("tenant", "operator", "session-1", "apply-key-1", applyCommand))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                });
+        verify(oldHarness, never()).applyExtensions(anyString(), anyString(), any());
+
+        // Custom ManagedExtensionPermissionPolicy SPI replaces default policy and drives capability gating cleanly.
+        properties.getExtensions().setSkillAllowedToolsEnabled(false);
+        ManagedExtensionPermissionPolicy customPolicy = new ManagedExtensionPermissionPolicy() {
+            @Override
+            public boolean isSkillAllowedToolsEnabled() {
+                return true;
+            }
+
+            @Override
+            public String version(String tenantId, String workspaceId) {
+                return "custom:v2";
+            }
+
+            @Override
+            public SkillGrantDecision evaluateSkillAllowedTools(
+                    Context ctx, Pin p, Publisher pub, String skillName, List<String> rules) {
+                return new SkillGrantDecision("custom:v2", List.of("Read"), List.of());
+            }
+        };
+        var customAuthorizer = new ManagedSkillGrantAuthorizer(
+                repository, workspaces, recordStore, customPolicy, properties, json);
+        assertThat(customAuthorizer.isPolicyEnabled()).isTrue();
+        var customAuth = customAuthorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(customAuth.policyVersion()).isEqualTo("custom:v2");
+        assertThat(customAuth.skills().getFirst().permittedRules()).containsExactly("Read");
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+
+        // Internal writer-authenticated /skill-grants:query controller delegates after writer auth.
+        var jdbcStore = mock(JdbcManagedSessionStore.class);
+        var controller = new ManagedSessionStoreController(jdbcStore, null, null, null);
+        var tenant = new TenantContext("tenant", "operator");
+        var query = new ManagedSessionStoreController.SkillGrantsQuery("workspace", "writer-1", 1, List.of(pin));
+        assertThat(controller.skillGrants(tenant, "session-1", "writer-token", query))
+                .isEqualTo(NullNode.getInstance());
+        ReflectionTestUtils.setField(controller, "skillGrantAuthorizer", authorizer);
+        assertThat(controller.skillGrants(tenant, "session-1", "writer-token", query)).isEqualTo(auth);
+        verify(jdbcStore, org.mockito.Mockito.times(2))
+                .authorizeOrdinary(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void startupPropertyValidationRejectsMalformedRulesAndAllowsWildcardAllowRule() {
+        var valid = new ManagedAgentProperties();
+        valid.getExtensions().setSkillGrantAllowedRules(List.of("*", "Read", "Bash(git status)"));
+        valid.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
+        valid.getExtensions().validate();
+
+        var invalidAllow = new ManagedAgentProperties();
+        invalidAllow.getExtensions().setSkillGrantAllowedRules(List.of("Edit(src/**)"));
+        assertThatThrownBy(() -> invalidAllow.getExtensions().validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("skill-grant-allowed-rules");
+
+        var invalidDeny = new ManagedAgentProperties();
+        invalidDeny.getExtensions().setSkillGrantDeniedRules(List.of("*"));
+        assertThatThrownBy(() -> invalidDeny.getExtensions().validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("skill-grant-denied-rules");
+    }
+}

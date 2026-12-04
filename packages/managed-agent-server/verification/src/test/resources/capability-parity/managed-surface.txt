@@ -203,6 +203,7 @@ STORE_SIDE_QUERY POST /internal/managed-session-store/v1/sessions/{sessionId}/si
 STORE_SIDE_QUERY POST /internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/result internal
 STORE_SIDE_QUERY POST /internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/running internal
 STORE_SIDE_QUERY POST /internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/transactions internal
+STORE_SKILL_GRANTS_QUERY POST /internal/managed-session-store/v1/sessions/{sessionId}/skill-grants:query internal
 STORE_TOOL_RESULT_PUBLISH POST /internal/managed-session-store/v1/sessions/{sessionId}/tool-results:publish internal
 STORE_TRANSACTION_COMMIT POST /internal/managed-session-store/v1/sessions/{sessionId}/transactions:commit internal
 STORE_TRANSACTION_COMMIT POST /internal/managed-session-store/v1/sessions/{sessionId}/transactions:commit-v2 internal
