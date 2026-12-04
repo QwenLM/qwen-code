@@ -77,7 +77,7 @@ Hosted 路径没有文件夹信任信号，因此所有 Hosted Skill 授权一�
 | `policy_disabled`        | 部署总开关 `skill-allowed-tools-enabled` 未开启，或 Workspace 策略禁用了 Skill 授权。                                          |
 | `publisher_unauthorized` | 发布者 actor 或外部 `ManagedExtensionSource` 提供方未被策略授权，或发布者当前已失去该 Workspace 的 `OPERATOR` / `OWNER` 权限。 |
 | `rule_unsupported`       | 规则在本地语法合法，但超出 Hosted `permission-rules/1` 可移植范围（如文件路径限定）。                                          |
-| `dangerous_rule_refused` | 规则因过于宽泛的高危模式被策略拒绝。                                                                                           |
+| `dangerous_rule_refused` | 规则在通配符 `*` 下被拒绝（所有 Shell/Monitor 规则及 `Agent`、`Skill`、`Exec` 均须通过显式白名单授权）。                       |
 | `rule_not_permitted`     | 可移植规则命中策略拒绝名单或不在策略允许名单内。                                                                               |
 
 默认 `@ConditionalOnMissingBean` 实现读取 `ManagedAgentProperties.Extensions`（完全沿用 `allowed-actors` 的“空=全拒、`*`=全放、具体项=白名单”语义）：
@@ -85,7 +85,7 @@ Hosted 路径没有文件夹信任信号，因此所有 Hosted Skill 授权一�
 - `qwen.managed-agent.extensions.skill-allowed-tools-enabled`（默认 `false`）
 - `qwen.managed-agent.extensions.skill-grant-allowed-actors`（默认空；具体 actor ID 或 `*`；始终复核发布者当前在目标 Workspace 具备 `WorkspaceAccess >= OPERATOR`）
 - `qwen.managed-agent.extensions.skill-grant-allowed-sources`（默认空；具体 `ManagedExtensionSource.id()` 或 `*`，用于校验带 `source_json` 的外部源包）
-- `qwen.managed-agent.extensions.skill-grant-allowed-rules`（默认空；具体 `permission-rules/1` 规则或 `*`）
+- `qwen.managed-agent.extensions.skill-grant-allowed-rules`（默认空；具体 `permission-rules/1` 规则，或 `*` 允许非 Shell、非高危规则；Shell、Monitor、`Agent`、`Skill`、`Exec` 规则始终需显式列出）
 - `qwen.managed-agent.extensions.skill-grant-denied-rules`（默认空；具体 `permission-rules/1` 规则，优先级高于 `allowed-rules`）
 
 上层宿主产品可通过注入自定义 `ManagedExtensionPermissionPolicy` Spring Bean 接入自身的工作空间策略存储，无需修改核心执行与 Harness 协议。

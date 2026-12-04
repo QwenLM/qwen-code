@@ -23940,7 +23940,6 @@ describe('DaemonSessionProvider', () => {
   it.each(['idle_timeout', 'last_client_detached'] as const)(
     'does NOT stop reconnect on session_closed with reason "%s"',
     async (reason) => {
-      const onReconnect = createDeferred<void>();
       let subscriptions = 0;
       // session_closed with idle_timeout or last_client_detached should
       // NOT prevent reconnection — these are server-initiated closes,
@@ -23951,7 +23950,6 @@ describe('DaemonSessionProvider', () => {
           opts: { signal?: AbortSignal } = {},
         ) {
           if (subscriptions++ > 0) {
-            onReconnect.resolve();
             await untilAborted(opts.signal);
             return;
           }
@@ -23982,7 +23980,11 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       await act(async () => {
-        await onReconnect.promise;
+        // A failed reconnect must reject inside act, before the test runner
+        // times out and leaves an open act scope for the remaining cases.
+        await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+          timeout: 5_000,
+        });
         await flushPromises();
       });
 
@@ -23997,14 +23999,12 @@ describe('DaemonSessionProvider', () => {
     // Defensive: if the server sends session_closed without a reason
     // field (older daemon versions), treat it as non-client_close and
     // let the normal reconnect path handle it.
-    const onReconnect = createDeferred<void>();
     let subscriptions = 0;
     const session = createMockSession({
       events: async function* noReasonEvents(
         opts: { signal?: AbortSignal } = {},
       ) {
         if (subscriptions++ > 0) {
-          onReconnect.resolve();
           await untilAborted(opts.signal);
           return;
         }
@@ -24035,7 +24035,9 @@ describe('DaemonSessionProvider', () => {
       await flushPromises();
     });
     await act(async () => {
-      await onReconnect.promise;
+      await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+        timeout: 5_000,
+      });
       await flushPromises();
     });
 
