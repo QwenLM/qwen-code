@@ -362,14 +362,14 @@ applicable.
 
 ## Project Directories
 
-Design docs and implementation plans are committed under `docs/` so they are
+Design docs, implementation plans, and E2E test plans are committed so they are
 tracked in version control:
 
-| Directory          | Purpose                          |
-| ------------------ | ------------------------------- |
-| `docs/design/`     | Design docs for planned features |
-| `docs/plans/`      | Implementation plans             |
-| `.qwen/e2e-tests/` | E2E test plans and results       |
+| Directory          | Purpose                              |
+| ------------------ | ------------------------------------ |
+| `docs/design/`     | Design docs for planned features     |
+| `docs/plans/`      | Implementation plans                 |
+| `.qwen/e2e-tests/` | E2E test plans and reproducible runs |
 
 Other working artifacts live under `.qwen/` and remain git-ignored:
 

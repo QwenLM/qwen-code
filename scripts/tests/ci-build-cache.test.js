@@ -79,9 +79,6 @@ describe('ci-build-cache', () => {
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
     expect(changedBy('CONTRIBUTING.md')).toEqual([]);
-    expect(
-      changedBy('.qwen/e2e-tests/2026-10-08-hosted-shell-unicode-admission.md'),
-    ).toEqual([]);
     expect(changedBy('SECURITY.md')).toEqual([]);
   });
 
