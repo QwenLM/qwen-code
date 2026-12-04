@@ -13458,7 +13458,7 @@ describe('LlmChat', async () => {
       });
 
       /** Every request rejects with `error`: one call, no retry. */
-      async function expectNotRetried(error: ApiError, promptId: string) {
+      async function expectNotRetried(error: Error, promptId: string) {
         streamMock().mockRejectedValue(error);
         const stream = await send('test', promptId);
         await expect(drain(stream)).rejects.toThrow(error);
@@ -13516,7 +13516,7 @@ describe('LlmChat', async () => {
         expect(hasChunkText(events, 'Recovered after bodyless 400')).toBe(true);
       });
 
-      it('should not retry a bodyless 401 status code (no body) error during stream establishment', async () => {
+      it('should not retry bodyless 401/403 errors unless configured in retryErrorCodes', async () => {
         await expectNotRetried(
           Object.assign(new Error('401 status code (no body)'), {
             status: 401,
@@ -13529,6 +13529,30 @@ describe('LlmChat', async () => {
           new Error('401 status code (no body)'),
           'prompt-id-401-empty-body-statusless',
         );
+        streamMock().mockClear();
+        await expectNotRetried(
+          Object.assign(new Error('403 status code (no body)'), {
+            status: 403,
+            headers: new Headers({ 'x-request-id': 'req-empty-403' }),
+          }),
+          'prompt-id-403-empty-body',
+        );
+        streamMock().mockClear();
+        vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+          model: 'gemini-pro',
+          authType: AuthType.USE_GEMINI,
+          retryErrorCodes: [401],
+        });
+        const events = await retriedOnce(
+          Object.assign(new Error('401 status code (no body)'), {
+            status: 401,
+          }),
+          'prompt-id-401-configured-retry',
+          'Recovered when 401 is in retryErrorCodes',
+        );
+        expect(
+          hasChunkText(events, 'Recovered when 401 is in retryErrorCodes'),
+        ).toBe(true);
       });
 
       it('should retry on 429 Rate Limit errors', async () => {

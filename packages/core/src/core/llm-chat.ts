@@ -6588,7 +6588,6 @@ export class LlmChat {
         }
 
         const status = getErrorStatus(error);
-        if (status === 401 || status === 403) return false;
         if (status === 400) {
           // A provider-body-less 400 ("network error for request ..." or
           // "400 status code (no body)") classifies as retryable; genuine
