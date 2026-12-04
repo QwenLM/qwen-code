@@ -2550,6 +2550,7 @@ export class ChatRecordingService {
     );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
+    this.assistantToolBatch = undefined;
     this.turnParentUuids = [...state.turnParentUuids];
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
@@ -2854,12 +2855,17 @@ export class ChatRecordingService {
    * A failed write permanently degrades this recorder; already-queued
    * descendants are skipped and later fire-and-forget calls become no-ops.
    */
+  private canAcceptRecordWrites(): boolean {
+    return (
+      !this.writeFailure && this.acceptingWrites && this.state === 'active'
+    );
+  }
+
   private appendRecord(
     record: ChatRecord,
     options?: StrictRecordAppendOptions,
   ): void {
-    if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
-      return;
+    if (!this.canAcceptRecordWrites()) return;
     if (this.refusesManagedRecord(record)) {
       debugLogger.warn(
         `Managed session ${record.sessionId} dropped a ${record.type} record${
@@ -4204,7 +4210,9 @@ export class ChatRecordingService {
         ),
       );
       this.assistantToolBatch =
-        callIds.size > 0
+        callIds.size > 0 &&
+        this.canAcceptRecordWrites() &&
+        !this.refusesManagedRecord(record)
           ? { uuid: record.uuid, sessionId: record.sessionId, callIds }
           : undefined;
 
@@ -4230,10 +4238,19 @@ export class ChatRecordingService {
     | ((callId: string) => Promise<void>)
     | undefined {
     const batch = this.assistantToolBatch;
-    if (!batch || this.managedSink || getCurrentAgentId()) return undefined;
+    if (
+      !batch ||
+      !this.canAcceptRecordWrites() ||
+      this.managedSink ||
+      getCurrentAgentId()
+    ) {
+      return undefined;
+    }
     const branchGeneration = this.branchGeneration;
     return async (callId) => {
       if (
+        !this.canAcceptRecordWrites() ||
+        this.managedSink ||
         this.assistantToolBatch !== batch ||
         this.getSessionId() !== batch.sessionId ||
         this.branchGeneration !== branchGeneration ||

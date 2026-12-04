@@ -893,6 +893,78 @@ describe('message group deletion', () => {
 
     expect(kept.map((item) => item.uuid)).toEqual(['u1', 's1', 'a1', 'anchor']);
   });
+
+  it('deletes a turn together with its tool_execution_receipt records without orphaning them', () => {
+    const records = [
+      user('u1', null),
+      record('a1', 'u1', 'assistant', {
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'call-1', name: 'run_shell', args: {} } },
+          ],
+        },
+      }),
+      record('r1', 'a1', 'system', {
+        subtype: 'tool_execution_receipt',
+        systemPayload: { assistantUuid: 'a1', callId: 'call-1' },
+      }),
+      record('tr1', 'r1', 'tool_result', {
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-1',
+                name: 'run_shell',
+                response: { output: 'ok' },
+              },
+            },
+          ],
+        },
+      }),
+      user('u2', 'tr1'),
+      record('a2', 'u2', 'assistant', {
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'call-2', name: 'read_file', args: {} } },
+          ],
+        },
+      }),
+      record('r2', 'a2', 'system', {
+        subtype: 'tool_execution_receipt',
+        systemPayload: { assistantUuid: 'a2', callId: 'call-2' },
+      }),
+    ];
+
+    const groups = getTranscriptMessageGroups(records);
+    expect(groups.find((group) => group.id === 'u1')!.recordIds).toContain(
+      'r1',
+    );
+    expect(groups.find((group) => group.id === 'u2')!.recordIds).toContain(
+      'r2',
+    );
+
+    const { records: afterFirstDeleted } = deleteTranscriptMessageGroups(
+      records,
+      ['u1'],
+      anchor,
+    );
+    expect(afterFirstDeleted.map((item) => item.uuid)).toEqual([
+      'u2',
+      'a2',
+      'r2',
+      'anchor',
+    ]);
+
+    const { records: afterAllDeleted } = deleteTranscriptMessageGroups(
+      records,
+      ['u1', 'u2'],
+      anchor,
+    );
+    expect(afterAllDeleted.map((item) => item.uuid)).toEqual(['anchor']);
+  });
 });
 
 it('preserves the prompt counter after deleting all groups and restarting', () => {

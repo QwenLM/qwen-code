@@ -65,6 +65,10 @@ import {
   SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import {
+  findBoundaryAtOrBefore,
+  isReplayTurnStartType,
+} from './session-transcript-replay-bounds.js';
+import {
   isResumeTokenCountsCandidate,
   ResumeTokenCountsAccumulator,
   type ResumeTokenCounts,
@@ -1791,16 +1795,6 @@ function selectAnchoredPageUuids(
   return { uuids: base, startPosition: targetPosition };
 }
 
-// User-role records the turn loop persists mid-turn. Replay renders them
-// as inline messages, not turn boundaries (see projectUserRecord in
-// transcript-replay), so turn alignment and page starts must pass over
-// them. realtime_message is deliberately absent: a realtime user record is
-// a genuine user turn start even though it is not a page start (see
-// isReplayPageStart).
-import {
-  findBoundaryAtOrBefore,
-  isReplayTurnStartType,
-} from './session-transcript-replay-bounds.js';
 export { findBoundaryAtOrBefore, isReplayTurnStartType };
 
 function isReplayTurnStart(index: TranscriptIndex, uuid: string): boolean {

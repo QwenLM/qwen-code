@@ -78,6 +78,14 @@ import {
   appendToolHookContextToParts,
   boundToolHookContext,
 } from './tool-hook-context.js';
+import {
+  TOOL_DISCARDED_FOR_USER_MESSAGE,
+  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
+  cancelledAfterCompletionMessage,
+  cancelledBeforeCompletionMessage,
+  interruptedForUserMessage,
+} from './tool-cancellation-messages.js';
 import { HookEventName, NotificationType } from '../hooks/types.js';
 import type { PostToolBatchToolCall } from '../hooks/types.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
@@ -516,14 +524,6 @@ const TOOL_SPAN_STATUS_TOOL_CANCELLED = 'Tool execution cancelled by user';
 
 const TOOL_SPAN_STATUS_TOOL_TIMEOUT = 'Tool execution timed out';
 
-import {
-  TOOL_DISCARDED_FOR_USER_MESSAGE,
-  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
-  USER_MESSAGE_INTERRUPT_ABORT_REASON,
-  cancelledAfterCompletionMessage,
-  cancelledBeforeCompletionMessage,
-  interruptedForUserMessage,
-} from './tool-cancellation-messages.js';
 export {
   TOOL_DISCARDED_FOR_USER_MESSAGE,
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,

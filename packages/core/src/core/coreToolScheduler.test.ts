@@ -13397,6 +13397,69 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(responseText).toContain('start');
   });
 
+  describe('tool execution receipt recording', () => {
+    it('records completed execution only for top-level non-code-mode calls that actually finished', async () => {
+      const recordReceipt = vi.fn().mockResolvedValue(undefined);
+      const recordingOverrides = {
+        getChatRecordingService: () =>
+          ({
+            captureToolExecutionRecorder: () => recordReceipt,
+          }) as unknown as ChatRecordingService,
+      };
+
+      const { call: okCall } = await runSingleTool({
+        configOverrides: recordingOverrides,
+        execute: vi.fn().mockResolvedValue(textResult('completed')),
+      });
+      expectSettled(okCall, 'success', 'success');
+      expect(recordReceipt).toHaveBeenCalledTimes(1);
+      expect(recordReceipt).toHaveBeenCalledWith('span-call');
+
+      recordReceipt.mockClear();
+      await runSingleTool({
+        configOverrides: recordingOverrides,
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'interrupted',
+          returnDisplay: 'interrupted',
+          interruptedBeforeCompletion: true,
+        }),
+      });
+      expect(recordReceipt).not.toHaveBeenCalled();
+
+      await runSingleTool({
+        configOverrides: recordingOverrides,
+        throws: 'execution failed',
+      });
+      expect(recordReceipt).not.toHaveBeenCalled();
+
+      const { scheduler } = buildScheduler({
+        configOverrides: recordingOverrides,
+        execute: vi.fn().mockResolvedValue(textResult('ok')),
+      });
+      await scheduler.schedule(
+        [
+          {
+            callId: 'client-call',
+            name: 'mockTool',
+            args: {},
+            isClientInitiated: true,
+            prompt_id: 'prompt-client',
+          },
+          {
+            callId: 'code-mode-call',
+            name: 'mockTool',
+            args: {},
+            isClientInitiated: false,
+            source: 'code_mode',
+            prompt_id: 'prompt-code-mode',
+          },
+        ],
+        new AbortController().signal,
+      );
+      expect(recordReceipt).not.toHaveBeenCalled();
+    });
+  });
+
   // A post-execution cancellation drops the model-visible output, but the
   // references to files the tool already spilled to disk must survive —
   // otherwise nothing points at them and they are orphaned (#8180 review).
