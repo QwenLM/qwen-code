@@ -340,15 +340,10 @@ import {
   useSessionAgentRuns,
 } from './components/workspace-agents/use-session-agent-runs';
 import {
-  PendingAgentMentions,
-  SessionAgentLiveRuns,
   StopAllAgentsButton,
+  useSessionAgentSurfaces,
   type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
-import {
-  RemoteAgentSession,
-  type RemoteAgentRun,
-} from './components/workspace-agents/remote-agent-session';
 import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
@@ -26486,54 +26481,22 @@ export function App({
       submitAgentChat,
     ],
   );
-  const [remoteAgentRun, setRemoteAgentRun] = useState<RemoteAgentRun>();
-  useEffect(() => setRemoteAgentRun(undefined), [connection.sessionId]);
-  const canOpenRemoteAgentSession =
-    Boolean(daemonTarget) && !lockedWorkspaceCwd && !lockedWorkspaceCapability;
-  const remoteAgentRunOrigins =
-    remoteAgentRun && canOpenRemoteAgentSession && daemonTarget
-      ? [focusedHostOrigin, ...fanoutOrigins].filter(
-          (origin) =>
-            daemonTarget.coversOrigin(origin) &&
-            (origin === focusedHostOrigin
-              ? ordinaryWorkspaces
-              : workspacesByOrigin.get(origin)
-            )?.some(
-              (entry) =>
-                entry.id === remoteAgentRun.remoteSession.workspaceId &&
-                entry.trusted,
-            ),
-        )
-      : [];
-  const sessionAgentTail = useMemo(
-    () =>
-      sessionAgentRuns.runs.length > 0 ||
-      agentChatEntry.pendingMentions.length > 0 ? (
-        <>
-          <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
-          <SessionAgentLiveRuns
-            runs={sessionAgentRuns.runs}
-            focusRequest={currentRunFocus}
-            onFocusedCardRemoved={setRemovedRunFocus}
-            onCancel={cancelSessionAgentRun}
-            onRespond={respondToSessionAgentPermission}
-            onRetry={retrySessionAgentRun}
-            onOpenRemoteSession={
-              canOpenRemoteAgentSession ? setRemoteAgentRun : undefined
-            }
-          />
-        </>
-      ) : undefined,
-    [
-      agentChatEntry.pendingMentions,
-      canOpenRemoteAgentSession,
-      cancelSessionAgentRun,
-      currentRunFocus,
-      respondToSessionAgentPermission,
-      retrySessionAgentRun,
-      sessionAgentRuns.runs,
-    ],
-  );
+  const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
+    sessionId: connection.sessionId,
+    runs: sessionAgentRuns.runs,
+    focusRequest: currentRunFocus,
+    onFocusedCardRemoved: setRemovedRunFocus,
+    onCancel: cancelSessionAgentRun,
+    onRespond: respondToSessionAgentPermission,
+    onRetry: retrySessionAgentRun,
+    mentions: agentChatEntry.pendingMentions,
+    daemonTarget,
+    locked: Boolean(lockedWorkspaceCwd || lockedWorkspaceCapability),
+    focusedHostOrigin,
+    ordinaryWorkspaces,
+    fanoutOrigins,
+    workspacesByOrigin,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -31380,16 +31343,7 @@ export function App({
             )}
               </div>
             </div>
-            {canOpenRemoteAgentSession &&
-              remoteAgentRun &&
-              remoteAgentRun.sessionId === connection.sessionId && (
-                <RemoteAgentSession
-                  key={JSON.stringify([remoteAgentRun.runId, remoteAgentRun.remoteSession])}
-                  run={remoteAgentRun}
-                  origins={remoteAgentRunOrigins}
-                  onClose={() => setRemoteAgentRun(undefined)}
-                />
-              )}
+            {remoteAgentPanel}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}
