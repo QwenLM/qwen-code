@@ -61,6 +61,23 @@ function blockForever(): Promise<never> {
 }
 
 const DEFAULT_SERVE_HOSTNAME = '127.0.0.1';
+const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+
+export function validateHostedHarnessPullFlags(args: readonly string[]): void {
+  const forbidden = new Set([
+    '--port',
+    '-p',
+    '--hostname',
+    '--tls-cert',
+    '--tls-key',
+  ]);
+  const match = args.find((arg) => forbidden.has(arg.split('=')[0]!));
+  if (match) {
+    throw new Error(
+      `${match.split('=')[0]} is not supported when ${HOSTED_HARNESS_WORK_URL_ENV} is set; pull-mode Hosted Harness runs without a local HTTP listener.`,
+    );
+  }
+}
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -281,6 +298,7 @@ interface ServeArgs {
   token?: string;
   'max-sessions'?: number;
   'max-total-sessions'?: number;
+  'load-admission': boolean;
   'max-pending-prompts-per-session': number;
   'max-connections': number;
   'max-sse-connections'?: number;
@@ -418,6 +436,15 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Non-negative integer cap on concurrent live sessions across all ' +
           'workspace runtimes. Set to 0 to disable.',
       })
+      .option('load-admission', {
+        type: 'boolean',
+        default: true,
+        description:
+          'Refuse new sessions with 503 system_overloaded while host load ' +
+          'stays saturated corroborated by daemon event-loop lag, or while ' +
+          'event-loop lag alone is severe. Live sessions and the control ' +
+          'plane are never gated. Use --no-load-admission to disable.',
+      })
       .option('max-pending-prompts-per-session', {
         type: 'number',
         default: 5,
@@ -445,9 +472,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         choices: MEMORY_PROJECT_SCOPES,
         description:
-          'Choose how project memory is partitioned. ' +
-          'Defaults to "workspace" so each daemon workspace stays isolated; "git-root" preserves the legacy shared scope. ' +
-          'Overrides QWEN_CODE_MEMORY_PROJECT_SCOPE when provided.',
+          'Deprecated compatibility option. Project memory uses the registered workspace path.',
       })
       .option('max-connections', {
         type: 'number',
@@ -1033,6 +1058,22 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
       process.exit(1);
     }
+    if (
+      argv.profile === 'hosted-harness' &&
+      process.env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined
+    ) {
+      try {
+        const serveIndex = process.argv.indexOf('serve');
+        if (serveIndex >= 0) {
+          validateHostedHarnessPullFlags(process.argv.slice(serveIndex + 1));
+        }
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      }
+    }
     const managedRuntimeBrokerUrl =
       argv['managed-runtime-broker-url'] ??
       process.env['QWEN_MANAGED_RUNTIME_BROKER_URL'];
@@ -1243,6 +1284,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         ...(argv['max-total-sessions'] !== undefined
           ? { maxTotalSessions: argv['max-total-sessions'] }
           : {}),
+        loadAdmission: argv['load-admission'],
         maxPendingPromptsPerSession,
         maxConnections: argv['max-connections'],
         ...(argv['max-sse-connections'] !== undefined

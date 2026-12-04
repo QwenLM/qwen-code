@@ -16,7 +16,10 @@ import type {
 } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
-import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  codeModeFields,
+  getCurrentToolCallSource,
+} from '../code-mode/tool-call-runtime.js';
 import type { ReadFileMediaLimits } from '../utils/inline-media.js';
 import { ToolErrorType } from './tool-error.js';
 
@@ -201,7 +204,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // These files are small; re-emit them on every read.
     const isAutoMem =
       !this.config.getFileSystemService().textFileIo &&
-      isAnyAutoMemPath(absPath, projectRoot);
+      isAnyAutoMemPath(
+        absPath,
+        projectRoot,
+        this.config.getProjectMemoryOwner?.(),
+      );
     // The cache can be disabled at the Config level (escape hatch for
     // sessions where the "model has already seen the prior tool result"
     // assumption breaks down — e.g. after context compaction or
@@ -390,6 +397,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
       llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+    } else if (result.emptyTextRange) {
+      llmContent = result.returnDisplay;
     } else {
       llmContent = result.llmContent || '';
     }
@@ -465,7 +474,29 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         };
       }
     }
-    return toolResult;
+    const totalLines = result.originalLineCount;
+    return {
+      ...toolResult,
+      ...(result.codeModeData && { codeModeData: result.codeModeData }),
+      ...(totalLines !== undefined &&
+        typeof result.llmContent === 'string' &&
+        codeModeFields(() => {
+          const [startLine, endLine] = result.linesShown ?? [1, totalLines];
+          return {
+            ...(startLine <= endLine &&
+              startLine <= totalLines && {
+                startLine,
+                endLine: Math.min(endLine, totalLines),
+              }),
+            totalLines,
+            totalLinesExact: result.originalLineCountExact !== false,
+            ...(result.nextLineOffset !== undefined && {
+              nextOffset: result.nextLineOffset,
+            }),
+            truncated: result.isTruncated === true,
+          };
+        })),
+    };
   }
 
   private async transcribePdfCandidate(
@@ -528,6 +559,13 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         return {
           ...result,
           llmContent: bridgedParts,
+          ...codeModeFields(() => ({
+            ...candidate.renderedRange,
+            ...(candidate.continuation && {
+              nextPage: candidate.continuation.firstPage,
+              morePages: candidate.continuation.certainty,
+            }),
+          })),
           returnDisplay: `${result.returnDisplay} (${this.formatPdfBridgeRange(candidate, 'transcribed')})`,
           pdfVisionBridgeNotice: notice,
           pdfVisionBridgeCandidate: undefined,
@@ -708,6 +746,8 @@ export class ReadFileTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.READ_FILE;
+  override readonly codeModeResultSignature =
+    'startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
 
   // Self-managed: ReadFile controls its own size via line-based paging
   // (offset/limit, default truncateToolOutputLines setting), so it is exempt from the scheduler's

@@ -19,9 +19,11 @@ import {
   getShellDisplayName,
 } from '../utils/shell-utils.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
+import { BUNDLED_GENERATED_UI_SKILL } from '../config/generated-ui.js';
 import {
   collectAvailableSkillEntries,
   renderAvailableSkillsBlock,
+  skillModelInvocationBlock,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 
@@ -251,6 +253,8 @@ const SKILLS_AVAILABLE_OPENER =
 const NO_SKILLS_OPENER = 'No skills are currently available.';
 const SKILLS_ADDED_OPENER =
   'The following skills/commands became available after startup';
+const SKILLS_REMOVED_OPENER =
+  'The following skills/commands are no longer available.';
 
 /**
  * Whether a history text is one of the skill-listing reminders core builds as
@@ -282,6 +286,82 @@ export function isSkillListingReminder(text: string): boolean {
     SKILLS_ADDED_OPENER,
   ];
   return openers.some((opener) => text.startsWith(`${open}${opener}`));
+}
+
+const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
+  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
+);
+
+export function omitBundledGeneratedUiSkill(part: Part): Part {
+  const text = part.text;
+  if (!text || !isSkillListingReminder(text)) return part;
+  const filtered = text.replace(BUNDLED_GENERATED_UI_SKILL_ENTRY, '');
+  return filtered === text ? part : { ...part, text: filtered };
+}
+
+function isStandaloneReminder(content: Content): boolean {
+  return (
+    content.role === 'user' &&
+    getApiHistoryPromptId(content) === undefined &&
+    isSystemReminderContent(content)
+  );
+}
+
+function hasCurrentBundledGeneratedUiAnnouncement(history: Content[]): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const content = history[index];
+    if (!isStandaloneReminder(content)) continue;
+    for (const { text } of (content.parts ?? []).toReversed()) {
+      if (!text) continue;
+      const listsSkills = isSkillListingReminder(text);
+      if (
+        (listsSkills ||
+          text.startsWith(
+            `${SYSTEM_REMINDER_OPEN}\n${SKILLS_REMOVED_OPENER}`,
+          )) &&
+        text.includes(`\n${SKILLS_REMOVED_OPENER}`) &&
+        text.includes(`\n${formatQuotedNameLine(BUNDLED_GENERATED_UI_SKILL)}\n`)
+      ) {
+        return false;
+      }
+      if (listsSkills && BUNDLED_GENERATED_UI_SKILL_ENTRY.test(text))
+        return true;
+    }
+  }
+  return false;
+}
+
+export function projectBundledGeneratedUiSkill(
+  history: Content[],
+  config: Config,
+): Content[] {
+  if (!config.getBundledGeneratedUiSkillsDir?.()) return history;
+
+  if (!config.getBundledGeneratedUiStatus().enabled) {
+    return history.map((content) =>
+      isStandaloneReminder(content)
+        ? { ...content, parts: content.parts?.map(omitBundledGeneratedUiSkill) }
+        : content,
+    );
+  }
+
+  if (hasCurrentBundledGeneratedUiAnnouncement(history)) return history;
+  const manager = config.getSkillManager();
+  const skill = manager
+    ?.getCachedSkills()
+    ?.find((entry) => entry.name === BUNDLED_GENERATED_UI_SKILL);
+  if (
+    !manager ||
+    skill?.level !== 'bundled' ||
+    skillModelInvocationBlock(config, manager, skill, true) ||
+    !config.getToolRegistry()?.getTool(ToolNames.SKILL)
+  ) {
+    return history;
+  }
+  // A prelude rebuilt while disabled needs a new announcement at the end
+  // of the request, where it also takes precedence over any earlier removal.
+  const text = buildAddedSkillsReminder([skill]);
+  return text ? [...history, { role: 'user', parts: [{ text }] }] : history;
 }
 
 /**
@@ -601,7 +681,7 @@ export function buildChangedSkillsReminder(
   if (removed.length > 0) {
     bodyParts.push(
       [
-        'The following skills/commands are no longer available. Do not invoke them with the Skill tool unless they appear again in a later <available_skills> listing.',
+        `${SKILLS_REMOVED_OPENER} Do not invoke them with the Skill tool unless they appear again in a later <available_skills> listing.`,
         ...removed.map(formatQuotedNameLine),
       ].join('\n'),
     );

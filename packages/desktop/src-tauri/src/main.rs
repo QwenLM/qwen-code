@@ -35,6 +35,8 @@ static FULLSCREEN_HIDE_GENERATION: AtomicU64 = AtomicU64::new(0);
 // packages/shared/src/config/storage.ts (PR 9085): ~/Documents/Qwen,
 // relocatable through QWEN_DEFAULT_WORKSPACE_DIR (see default_workspace).
 const DEFAULT_WORKSPACE_DIRECTORY: &str = "Qwen";
+const DESKTOP_DOWNLOAD_URL: &str =
+    "https://github.com/QwenLM/qwen-code/releases/tag/desktop-latest";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 // Managed deployments pin the app version and apply updates themselves; this
 // is their hard off-switch for the startup update check (#12575).
@@ -106,6 +108,19 @@ const ZOOM_HOTKEY_SCRIPT: &str = r#"
 #[cfg(target_os = "macos")]
 const MACOS_TITLEBAR_INIT_SCRIPT: &str = "window.__QWEN_CODE_MACOS_TITLEBAR__ = true;";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ErrorKind {
+    Generic,
+    RosettaMismatch,
+}
+
+#[derive(Clone, Serialize)]
+struct RuntimeFailure {
+    message: String,
+    kind: ErrorKind,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BootstrapState {
@@ -113,6 +128,7 @@ struct BootstrapState {
     status: &'static str,
     workspace: Option<String>,
     error: Option<String>,
+    error_kind: Option<ErrorKind>,
 }
 
 // The wire names are the strings ZOOM_HOTKEY_SCRIPT sends.
@@ -154,11 +170,12 @@ struct ApplicationState {
     settings: SettingsStore,
     log_path: PathBuf,
     origin: Arc<Mutex<Option<Url>>>,
-    last_error: Mutex<Option<String>>,
+    last_error: Mutex<Option<RuntimeFailure>>,
     last_workspace: Mutex<Option<(PathBuf, bool)>>,
     window_dirty: AtomicBool,
     start_generation: AtomicU64,
     starting: AtomicU64,
+    is_rosetta: bool,
 }
 
 fn main() {
@@ -173,6 +190,7 @@ fn main() {
             bootstrap_state,
             change_zoom,
             choose_workspace,
+            open_download_page,
             open_logs,
             restart_runtime,
             install_update,
@@ -279,10 +297,13 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
         stop_runtime(&runtime_exit_handle);
         *lock(&state.origin) = None;
-        let message = format!("Qwen Code stopped: {}", stopped.status);
-        *lock(&state.last_error) = Some(message.clone());
+        let failure = RuntimeFailure {
+            message: format!("Qwen Code stopped: {}", stopped.status),
+            kind: classify_failure(state.is_rosetta, false),
+        };
+        *lock(&state.last_error) = Some(failure.clone());
         let _ = navigate_to_bootstrap(&runtime_exit_handle);
-        let _ = runtime_exit_handle.emit("runtime-failed", message);
+        let _ = runtime_exit_handle.emit("runtime-failed", failure);
     });
     let (width, height) = default_window_size();
 
@@ -351,6 +372,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         window_dirty: AtomicBool::new(false),
         start_generation: AtomicU64::new(0),
         starting: AtomicU64::new(0),
+        is_rosetta: is_running_under_rosetta(),
     });
 
     match initial_workspace(&handle) {
@@ -358,8 +380,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             start_runtime_async(handle.clone(), workspace, create_if_missing)
         }
         Err(error) => {
-            *lock(&handle.state::<ApplicationState>().last_error) = Some(error.clone());
-            let _ = handle.emit("runtime-failed", error);
+            let failure = RuntimeFailure {
+                message: error,
+                kind: ErrorKind::Generic,
+            };
+            *lock(&handle.state::<ApplicationState>().last_error) = Some(failure.clone());
+            let _ = handle.emit("runtime-failed", failure);
         }
     }
     check_updates_silently(handle.clone());
@@ -379,6 +405,7 @@ fn bootstrap_state(
         lock(&state.last_workspace).clone(),
         state.settings.workspace(),
     );
+    let last_error = lock(&state.last_error).clone();
     Ok(BootstrapState {
         desktop_version: env!("CARGO_PKG_VERSION").to_string(),
         status: if running {
@@ -389,7 +416,8 @@ fn bootstrap_state(
             "idle"
         },
         workspace: workspace.map(|path| path.to_string_lossy().into_owned()),
-        error: lock(&state.last_error).clone(),
+        error: last_error.as_ref().map(|failure| failure.message.clone()),
+        error_kind: last_error.map(|failure| failure.kind),
     })
 }
 
@@ -466,6 +494,16 @@ fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
+fn open_download_page(webview: WebviewWindow) -> Result<(), String> {
+    require_bootstrap_origin(&webview)?;
+    open::that_detached(DESKTOP_DOWNLOAD_URL).map_err(|error| {
+        format!(
+            "Failed to open download page: {error}. Open {DESKTOP_DOWNLOAD_URL} in your browser."
+        )
+    })
+}
+
+#[tauri::command]
 fn open_logs(
     webview: WebviewWindow,
     state: State<'_, ApplicationState>,
@@ -537,19 +575,19 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
         // of during setup.
         if create_if_missing {
             if let Err(error) = ensure_workspace_dir(&workspace) {
-                emit_runtime_failure(&app, generation, error);
+                emit_runtime_failure(&app, generation, error, false);
                 return;
             }
         }
         let canonical = match resolve_workspace(&workspace) {
             Ok(path) => path,
             Err(error) => {
-                emit_runtime_failure(&app, generation, error);
+                emit_runtime_failure(&app, generation, error, false);
                 return;
             }
         };
         if let Err(error) = state.settings.set_workspace(canonical.clone()) {
-            emit_runtime_failure(&app, generation, error);
+            emit_runtime_failure(&app, generation, error, false);
             return;
         }
         let registered = app.clone();
@@ -579,7 +617,7 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                     Err(error) => {
                         runtime.stop();
                         clear_pending_runtime(&state, generation);
-                        emit_runtime_failure(&app, generation, error);
+                        emit_runtime_failure(&app, generation, error, false);
                         return;
                     }
                 };
@@ -591,6 +629,7 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                         &app,
                         generation,
                         "Desktop window is unavailable.".to_string(),
+                        false,
                     );
                     return;
                 };
@@ -601,6 +640,7 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                         &app,
                         generation,
                         format!("Failed to authenticate and load Web Shell: {error}"),
+                        false,
                     );
                     return;
                 }
@@ -624,13 +664,21 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
             }
             Err(error) => {
                 clear_pending_runtime(&state, generation);
-                emit_runtime_failure(&app, generation, error);
+                emit_runtime_failure(&app, generation, error, true);
             }
         }
     });
 }
 
-fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String) {
+fn classify_failure(is_rosetta: bool, is_runtime_failure: bool) -> ErrorKind {
+    if is_rosetta && is_runtime_failure {
+        ErrorKind::RosettaMismatch
+    } else {
+        ErrorKind::Generic
+    }
+}
+
+fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runtime_failure: bool) {
     let state = app.state::<ApplicationState>();
     if state.start_generation.load(Ordering::SeqCst) != generation {
         return;
@@ -640,9 +688,13 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String) {
         .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
         .ok();
     *lock(&state.origin) = None;
-    *lock(&state.last_error) = Some(error.clone());
+    let failure = RuntimeFailure {
+        message: error,
+        kind: classify_failure(state.is_rosetta, is_runtime_failure),
+    };
+    *lock(&state.last_error) = Some(failure.clone());
     let _ = navigate_to_bootstrap(app);
-    let _ = app.emit("runtime-failed", error);
+    let _ = app.emit("runtime-failed", failure);
 }
 
 fn stop_runtime(app: &AppHandle) {
@@ -908,6 +960,26 @@ fn is_safe_external_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http" | "mailto")
 }
 
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn is_running_under_rosetta() -> bool {
+    std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "sysctl.proc_translated"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| is_rosetta_sysctl_output(&output.stdout))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn is_running_under_rosetta() -> bool {
+    false
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "x86_64")))]
+fn is_rosetta_sysctl_output(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout).trim() == "1"
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
@@ -923,9 +995,11 @@ mod tests {
         FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
     use super::{
-        bootstrap_workspace, default_workspace_override_dir, default_workspace_path,
-        ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url, is_safe_external_url,
-        is_same_origin, origin_of, updates_disabled_value, BOOTSTRAP_URL,
+        bootstrap_workspace, classify_failure, default_workspace_override_dir,
+        default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
+        is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
+        updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, BOOTSTRAP_URL,
+        DESKTOP_DOWNLOAD_URL,
     };
     use std::ffi::{OsStr, OsString};
     use std::fs;
@@ -1226,5 +1300,54 @@ mod tests {
         assert!(!is_bootstrap_url(
             &Url::parse("about:srcdoc").expect("srcdoc")
         ));
+    }
+
+    #[test]
+    fn recognizes_rosetta_sysctl_translation_flag() {
+        assert!(is_rosetta_sysctl_output(b"1\n"));
+        assert!(is_rosetta_sysctl_output(b" 1 \r\n"));
+        assert!(!is_rosetta_sysctl_output(b"0\n"));
+        assert!(!is_rosetta_sysctl_output(b""));
+        assert!(!is_rosetta_sysctl_output(
+            b"sysctl: unknown oid 'sysctl.proc_translated'\n"
+        ));
+    }
+
+    #[test]
+    fn desktop_download_url_uses_https_release_page() {
+        let url = Url::parse(DESKTOP_DOWNLOAD_URL).expect("download URL");
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("github.com"));
+        assert_eq!(url.path(), "/QwenLM/qwen-code/releases/tag/desktop-latest");
+        assert!(is_safe_external_url(&url));
+    }
+
+    #[test]
+    fn classify_failure_requires_both_rosetta_and_runtime_failure() {
+        assert_eq!(classify_failure(true, true), ErrorKind::RosettaMismatch);
+        assert_eq!(classify_failure(true, false), ErrorKind::Generic);
+        assert_eq!(classify_failure(false, true), ErrorKind::Generic);
+        assert_eq!(classify_failure(false, false), ErrorKind::Generic);
+    }
+
+    #[test]
+    fn bootstrap_state_and_failure_serialize_error_kind_kebab_case() {
+        let state = BootstrapState {
+            desktop_version: "0.0.0".to_string(),
+            status: "idle",
+            workspace: None,
+            error: Some("boom".to_string()),
+            error_kind: Some(ErrorKind::RosettaMismatch),
+        };
+        let state_json = serde_json::to_value(&state).expect("serialize bootstrap state");
+        assert_eq!(state_json["errorKind"], "rosetta-mismatch");
+
+        let failure = RuntimeFailure {
+            message: "boom".to_string(),
+            kind: ErrorKind::Generic,
+        };
+        let failure_json = serde_json::to_value(&failure).expect("serialize runtime failure");
+        assert_eq!(failure_json["message"], "boom");
+        assert_eq!(failure_json["kind"], "generic");
     }
 }

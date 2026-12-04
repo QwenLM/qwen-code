@@ -30,6 +30,8 @@ export interface SharedLoopRoundOptions {
   deferRecording: boolean;
   /** Run the round on the event-bus kernel. */
   useEventBus: boolean;
+  /** Let a cancelled round's active batch settle past the kernel's cap. */
+  waitForCancelledToolBatch?: boolean;
   onModelEvent: NonNullable<AgentLoopHost['onModelEvent']>;
 }
 
@@ -109,6 +111,7 @@ export function startSharedLoopRound(
     keepCancelledResults: true,
     deferRecording: options.deferRecording,
     useEventBus: options.useEventBus,
+    waitForCancelledToolBatch: options.waitForCancelledToolBatch,
     getPendingToolSettlement: () => taken?.getPendingToolSettlement?.(),
     executor: {
       run: (requests, signal, hooks) =>
@@ -146,12 +149,13 @@ export function startSharedLoopRound(
             inTurn(() => batch.executor.run(requests, signal, hooks)),
         },
       });
-      return run.then(({ reason, parts, responses }) => ({
+      return run.then(({ reason, parts, responses, hookStopReason }) => ({
         parts: parts ?? [],
         ...(responses ? { responses } : {}),
         ...(reason === 'next_round' || reason === 'completed'
           ? {}
           : { stop: reason }),
+        ...(hookStopReason !== undefined ? { hookStopReason } : {}),
       }));
     },
     close: async () => {
