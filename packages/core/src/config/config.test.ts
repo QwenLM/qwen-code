@@ -5249,6 +5249,19 @@ describe('Server Config (config.ts)', () => {
       expect(fresh.snapshot('fallback-b').available).toBe(true);
     });
 
+    it('replaces the Code Mode runtime when loading a conversation, including a same-id resume', async () => {
+      const config = await initConfig(
+        { toolMode: 'repl' },
+        LEGACY_SKIP_ALL_INIT,
+      );
+      const original = config.getCodeModeSession()!;
+      const dispose = vi.spyOn(original, 'dispose');
+      config.startNewSession(config.getSessionId());
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(config.getCodeModeSession()).toBeDefined();
+      expect(config.getCodeModeSession()).not.toBe(original);
+    });
+
     it('clears the background prompt-id registry at the session boundary (P2)', async () => {
       const config = await initConfig({}, LEGACY_SKIP_ALL_INIT);
       const clear = vi.spyOn(

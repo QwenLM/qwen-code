@@ -5,15 +5,13 @@ name: 'Approval gate'
 # (`qwen-*-bot` or GitHub Bot; see .github/scripts/approval-gate.mjs). Every
 # trigger runs main's copy of this file and never checks out PR code, so a PR
 # cannot rewrite the gate that judges it. Reviews arrive through
-# approval-gate-signal.yml; pushes arrive directly on pull_request_target;
+# approval-gate-signal.yml; PR lifecycle events arrive through Qwen Triage;
 # merge_group passes through once PR-stage checks have already admitted the PR.
 on:
-  pull_request_target:
-    types:
-      - 'opened'
-      - 'synchronize'
-      - 'reopened'
-      - 'ready_for_review'
+  workflow_call:
+    secrets:
+      CI_BOT_PAT:
+        required: false
   workflow_run:
     workflows:
       - 'Approval gate signal'
@@ -36,33 +34,27 @@ defaults:
   run:
     shell: 'bash'
 
-# Serialize every real trigger for the same PR into one queue so the status
-# posted last always reflects the latest read of the reviews. Intentionally
-# skipped signal runs (COMMENTED / untrusted reviews) and unapproved fork
-# action_required runs get a per-run group so entering concurrency before job
-# `if:` never evicts a queued real re-evaluation, while failed decisive signal
-# runs (and legacy same-repo runs that still carry workflow_run.pull_requests)
-# still wake the gate.
-concurrency:
-  group: >-
-    ${{ github.event_name == 'merge_group'
-      && format('Approval gate merge-group {0}', github.event.merge_group.head_sha)
-      || (github.event_name == 'pull_request_target'
-        && format('Approval gate #{0}', github.event.pull_request.number)
-        || (github.event_name == 'workflow_dispatch'
-          && format('Approval gate #{0}', github.event.inputs.pr)
-          || (github.event.workflow_run.conclusion != 'skipped'
-            && github.event.workflow_run.conclusion != 'action_required'
-            && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
-              && github.event.workflow_run.display_title
-              || (github.event.workflow_run.pull_requests[0].number != null
-                && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number)))
-            || format('approval-gate-ignored-{0}', github.run_id)))) }}
-  cancel-in-progress: false
-
 jobs:
   gate:
     name: 'Evaluate approvals'
+    # Share the same queue across automatic and manual triggers. Job-level
+    # concurrency keeps replacement of a pending evaluation local to the gate.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'merge_group'
+          && format('Approval gate merge-group {0}', github.event.merge_group.head_sha)
+          || (github.event_name == 'pull_request_target'
+            && format('Approval gate #{0}', github.event.pull_request.number)
+            || (github.event_name == 'workflow_dispatch'
+              && format('Approval gate #{0}', github.event.inputs.pr)
+              || (github.event.workflow_run.conclusion != 'skipped'
+                && github.event.workflow_run.conclusion != 'action_required'
+                && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
+                  && github.event.workflow_run.display_title
+                  || (github.event.workflow_run.pull_requests[0].number != null
+                    && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number)))
+                || format('approval-gate-ignored-{0}', github.run_id)))) }}
+      cancel-in-progress: false
     if: >-
       ${{ github.event_name != 'workflow_run'
         || (github.event.workflow_run.conclusion != 'skipped'
