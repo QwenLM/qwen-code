@@ -333,43 +333,39 @@ describe('session-transcript-prefix-hash', () => {
     expect(chunksSeen).toBe(1);
   });
 
-  it('allows a benign append before and during incremental delta hashing (R1-4)', async () => {
+  it('fails closed when the file grows before or during incremental delta hashing', async () => {
     const file = path.join(tempDir, 'mid-append.jsonl');
     const part1 = Buffer.from('{"uuid":"u1"}\n');
     const part2 = Buffer.from('{"uuid":"u2"}\n'.repeat(25_000));
-    const preAppend = Buffer.from('{"uuid":"u2b-pre-appended"}\n');
-    const midAppend = Buffer.from('{"uuid":"u3-mid-appended"}\n');
-    fs.writeFileSync(file, Buffer.concat([part1, part2, preAppend]));
+    const trailingAppend = Buffer.from('{"uuid":"u3-appended"}\n');
+    fs.writeFileSync(file, Buffer.concat([part1, part2]));
     const snapshotSize = part1.length + part2.length;
-    const expected = crypto
-      .createHash('sha256')
-      .update(part1)
-      .update(part2)
-      .digest('hex');
 
-    const seenAllowAppend: boolean[] = [];
     const baseHash = crypto.createHash('sha256').update(part1);
-    const hex = await hashDeltaPrefixSha256(
+    // Append mid-hash: strict post-read snapshot check rejects growth -> ''
+    const midGrownHex = await hashDeltaPrefixSha256(
       file,
       part1.length,
       snapshotSize,
       baseHash.copy(),
-      async (allowAppend) => {
-        seenAllowAppend.push(allowAppend);
-        const st = fs.statSync(file);
-        return allowAppend ? st.size >= snapshotSize : st.size === snapshotSize;
-      },
+      async () => fs.statSync(file).size === snapshotSize,
       async () => {
-        if (fs.statSync(file).size === snapshotSize + preAppend.length) {
-          fs.appendFileSync(file, midAppend);
+        if (fs.statSync(file).size === snapshotSize) {
+          fs.appendFileSync(file, trailingAppend);
         }
       },
     );
-    expect(seenAllowAppend).toEqual([true, true]);
-    expect(fs.statSync(file).size).toBe(
-      snapshotSize + preAppend.length + midAppend.length,
+    expect(midGrownHex).toBe('');
+
+    // Already grown before hashing starts: strict pre-read rejects -> ''
+    const preGrownHex = await hashDeltaPrefixSha256(
+      file,
+      part1.length,
+      snapshotSize,
+      baseHash.copy(),
+      async () => fs.statSync(file).size === snapshotSize,
     );
-    expect(hex).toBe(expected);
+    expect(preGrownHex).toBe('');
   });
 
   it('cancels an active >=512 KiB background worker mid-flight when cancelSignal aborts', async () => {
@@ -397,7 +393,7 @@ describe('session-transcript-prefix-hash', () => {
     expect(await promise).toBe('');
   });
 
-  it('matchesSnapshotStats enforces strict pre-read and allowAppend post-read semantics', () => {
+  it('matchesSnapshotStats enforces strict snapshot identity (rejects growth, truncation, mtime/inode/dev/type changes)', () => {
     const mtimeMs = Date.parse('2026-12-04T00:00:00.000Z');
     const lastUpdated = new Date(mtimeMs).toISOString();
     const base = {
@@ -408,14 +404,7 @@ describe('session-transcript-prefix-hash', () => {
       mtimeMs,
     };
 
-    expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated, false)).toBe(
-      true,
-    );
-    expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated, true)).toBe(
-      true,
-    );
-
-    // Non-file or device mismatch: rejected both pre- and post-read
+    expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated)).toBe(true);
     expect(
       matchesSnapshotStats(
         { ...base, isFile: () => false },
@@ -423,34 +412,41 @@ describe('session-transcript-prefix-hash', () => {
         2,
         1000,
         lastUpdated,
-        true,
       ),
     ).toBe(false);
     expect(
-      matchesSnapshotStats({ ...base, dev: 9 }, 1, 2, 1000, lastUpdated, true),
+      matchesSnapshotStats({ ...base, dev: 9 }, 1, 2, 1000, lastUpdated),
     ).toBe(false);
-
-    // File grew (benign append): rejected pre-read, accepted post-read
-    const grown = { ...base, size: 1500, mtimeMs: mtimeMs + 5000 };
-    expect(matchesSnapshotStats(grown, 1, 2, 1000, lastUpdated, false)).toBe(
-      false,
-    );
-    expect(matchesSnapshotStats(grown, 1, 2, 1000, lastUpdated, true)).toBe(
-      true,
-    );
-
-    // Equal-size mtime change, truncation, or inode change: rejected both pre- and post-read
-    const equalRewrite = { ...base, mtimeMs: mtimeMs + 1000 };
+    // File growth is rejected so an equal-length rewrite + append cannot poison the digest.
     expect(
-      matchesSnapshotStats(equalRewrite, 1, 2, 1000, lastUpdated, true),
+      matchesSnapshotStats(
+        { ...base, size: 1500, mtimeMs: mtimeMs + 5000 },
+        1,
+        2,
+        1000,
+        lastUpdated,
+      ),
     ).toBe(false);
-    const truncated = { ...base, size: 900 };
-    expect(matchesSnapshotStats(truncated, 1, 2, 1000, lastUpdated, true)).toBe(
-      false,
-    );
-    const replacedInode = { ...base, size: 1500, ino: 3 };
     expect(
-      matchesSnapshotStats(replacedInode, 1, 2, 1000, lastUpdated, true),
+      matchesSnapshotStats(
+        { ...base, mtimeMs: mtimeMs + 1000 },
+        1,
+        2,
+        1000,
+        lastUpdated,
+      ),
+    ).toBe(false);
+    expect(
+      matchesSnapshotStats({ ...base, size: 900 }, 1, 2, 1000, lastUpdated),
+    ).toBe(false);
+    expect(
+      matchesSnapshotStats(
+        { ...base, size: 1500, ino: 3 },
+        1,
+        2,
+        1000,
+        lastUpdated,
+      ),
     ).toBe(false);
   });
 });

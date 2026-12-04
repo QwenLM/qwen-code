@@ -38,11 +38,11 @@ export function matchesSnapshotStats(
   ino: number,
   snapshotSize: number,
   lastUpdated: string,
-  allowAppend: boolean,
 ): boolean {
-  if (!st.isFile() || st.dev !== dev || st.ino !== ino) return false;
-  if (allowAppend && st.size > snapshotSize) return true;
   return (
+    st.isFile() &&
+    st.dev === dev &&
+    st.ino === ino &&
     st.size === snapshotSize &&
     new Date(st.mtimeMs).toISOString() === lastUpdated
   );
@@ -64,7 +64,6 @@ function hashSnapshotRangeSync(
         fileIdentity.ino,
         snapshotSize,
         lastUpdated,
-        false,
       )
     ) {
       return '';
@@ -94,7 +93,6 @@ function hashSnapshotRangeSync(
       fileIdentity.ino,
       snapshotSize,
       lastUpdated,
-      true,
     )
       ? hash.digest('hex')
       : '';
@@ -142,7 +140,7 @@ const BACKGROUND_SHA256_WORKER_SOURCE = `'use strict';
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
-    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated, false)) {
+    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated)) {
       parentPort.postMessage('');
       return;
     }
@@ -161,7 +159,7 @@ const BACKGROUND_SHA256_WORKER_SOURCE = `'use strict';
       offset += n;
       remaining -= n;
     }
-    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated, true)) {
+    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated)) {
       parentPort.postMessage('');
       return;
     }
@@ -181,7 +179,7 @@ export function startBackgroundPrefixSha256(
   fileIdentity: TranscriptFileIdentity,
   snapshotSize: number,
   lastUpdated: string,
-  verifySnapshot: (allowAppend: boolean) => Promise<boolean>,
+  verifySnapshot: () => Promise<boolean>,
   afterChunk?: (bytes: number) => Promise<void>,
   cancelSignal?: AbortSignal,
 ): Promise<string> {
@@ -249,7 +247,7 @@ export async function hashDeltaPrefixSha256(
   startOffset: number,
   snapshotSize: number,
   hash: crypto.Hash,
-  verifySnapshot: (allowAppend: boolean) => Promise<boolean>,
+  verifySnapshot: () => Promise<boolean>,
   afterChunk?: (bytes: number) => Promise<void>,
   cancelSignal?: AbortSignal,
 ): Promise<string> {
@@ -261,9 +259,11 @@ export async function hashDeltaPrefixSha256(
   const onCancel = () => stream?.destroy();
   cancelSignal?.addEventListener('abort', onCancel, { once: true });
   try {
-    // On incremental extends, verifyPrefixSha256 already validated [0, startOffset),
-    // and benign appends beyond snapshotSize cannot modify [startOffset, snapshotSize).
-    if (!(await verifySnapshot(true)) || cancelSignal?.aborted) return '';
+    // Because the Rust pruner and delta hasher are two separate reads, any
+    // concurrent growth or mtime change cannot rule out an equal-length rewrite
+    // + append on [startOffset, snapshotSize); fail closed unless the exact
+    // snapshot signature still holds both before and after reading.
+    if (!(await verifySnapshot()) || cancelSignal?.aborted) return '';
     let bytesHashed = 0;
     stream = fs.createReadStream(filePath, {
       start: startOffset,
@@ -282,7 +282,7 @@ export async function hashDeltaPrefixSha256(
     if (cancelSignal?.aborted || bytesHashed !== snapshotSize - startOffset) {
       return '';
     }
-    return (await verifySnapshot(true)) ? hash.digest('hex') : '';
+    return (await verifySnapshot()) ? hash.digest('hex') : '';
   } catch {
     return '';
   } finally {
@@ -500,7 +500,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
   maxLineBytes: number;
   prefixHash?: crypto.Hash;
   signal?: AbortSignal;
-  verifySnapshot: (allowAppend: boolean) => Promise<boolean>;
+  verifySnapshot: () => Promise<boolean>;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
   afterHashChunk: (bytes: number) => Promise<void>;
   onLine: (text: string, offset: number, length: number) => void;

@@ -1468,6 +1468,116 @@ describe('forEachPrunedTranscriptLine env controls', () => {
         ),
       ).toBeUndefined();
       expect(perm126Spawns).toBe(1);
+      resetSessionScannerCacheForTesting();
+
+      // 6) Post-stdout-EOF lingering child still enforces maxTimeoutMs and AbortSignal!
+      let postEofKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        proc.kill = () => {
+          postEofKilled = true;
+          if (closeTimer) clearTimeout(closeTimer);
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 14, endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write('0\t13\t{"uuid":"u1"}\n');
+          proc.stdout.end();
+          proc.stderr.end();
+          // Deliberately delay 'close' well past maxTimeoutMs (50 ms).
+          closeTimer = setTimeout(() => {
+            proc.emit('close', 0, null);
+          }, 260);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const tPostEofTimeout = Date.now();
+      const postEofTimeoutMeta = await forEachPrunedTranscriptLine(
+        '/tmp/post-eof-timeout.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 14,
+          maxLineBytes: 1024,
+          idleTimeoutMs: 50,
+          maxTimeoutMs: 50,
+        },
+        () => {},
+      );
+      expect(postEofKilled).toBe(true);
+      expect(postEofTimeoutMeta).toBeUndefined();
+      expect(Date.now() - tPostEofTimeout).toBeLessThan(200);
+
+      // Post-stdout-EOF AbortSignal cancels immediately instead of waiting for close.
+      let postEofAbortKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        proc.kill = () => {
+          postEofAbortKilled = true;
+          if (closeTimer) clearTimeout(closeTimer);
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 14, endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write('0\t13\t{"uuid":"u1"}\n');
+          proc.stdout.end();
+          proc.stderr.end();
+          closeTimer = setTimeout(() => {
+            proc.emit('close', 0, null);
+          }, 260);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const postEofCtrl = new AbortController();
+      const abortTimer = setTimeout(() => {
+        postEofCtrl.abort(new Error('post-eof-aborted'));
+      }, 30);
+      const tPostEofAbort = Date.now();
+      try {
+        await expect(
+          forEachPrunedTranscriptLine(
+            '/tmp/post-eof-abort.jsonl',
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              idleTimeoutMs: 5_000,
+              maxTimeoutMs: 5_000,
+              signal: postEofCtrl.signal,
+            },
+            () => {},
+          ),
+        ).rejects.toThrow('post-eof-aborted');
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      expect(postEofAbortKilled).toBe(true);
+      expect(Date.now() - tPostEofAbort).toBeLessThan(200);
     },
   );
 

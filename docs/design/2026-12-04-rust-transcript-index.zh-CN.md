@@ -100,8 +100,8 @@ qwen-session-scan prune-transcript <file_path> \
    - `forEachPrunedTranscriptLine(filePath, options, onLine)` 采用流式逐行读取 `stdout`（不受 `execFile` 缓冲上限约束），配备 30 秒空闲进度看门狗（每收到一块 `stdout` 即重置）与按字节规模放宽的总上限（`2 s/MiB`，最高 15 分钟），避免慢盘/网络盘超大文件被误超时重扫，并在 `AbortSignal` 触发时立即终止子进程。
 2. **后台异步 `prefixSha256`（`packages/core/src/services/session-transcript-prefix-hash.ts` 与 `session-transcript-reader.ts`）：**
    - 全量构建（`usedBase === undefined`）走 Rust 快轨时，同时启动一个 `.unref()` 的 Node `Worker`（`eval: true`）在独立 OS 线程上用 OpenSSL `crypto.createHash('sha256')` 计算 `file[0..snapshotSize)`（小于 `512 KiB` 的测试覆盖阈值同步直算以规避 Worker 启动开销）。
-   - Worker 读前执行严格 `fstatSync(fd)` 校验 `(dev, ino)`、`size === snapshotSize` 与 `new Date(mtimeMs).toISOString() === lastUpdated`（`allowAppend = false`），杜绝「打开前已发生等长原地改写前缀 + 追加」被误算入摘要；读完 `[0, snapshotSize)` 后执行允许良性追加的 `fstatSync(fd)` 校验（`size > snapshotSize` 或等长且 `mtime` 未变，`allowAppend = true`），保证活跃流式写入期间的大会话仍能产出有效摘要并走增量扩展，同时任何中途原地改写仍会被下一次 `verifyPrefixSha256` 捕获并 fail-closed。
-   - 增量扩展（`usedBase !== undefined`）走 Rust 快轨时，复用已校验的 `prefixHash`，以异步 `fs.createReadStream` 配合 `CooperativeReadScheduler` 与 Rust 裁剪并行增量更新 `[scanStartOffset, snapshotSize)` 区间，并在前后执行允许追加的快照校验。
+   - Worker 读前与读后各执行一次 `fstatSync(fd)`，均严格校验 `(dev, ino)`、`size === snapshotSize` 与 `new Date(mtimeMs).toISOString() === lastUpdated`（`allowAppend = false`）。由于 Rust 裁剪与前缀哈希是两次独立读取，窗口内任何文件增长或 `mtime` 变化都无法排除「等长原地改写 + 追加」；无法确认摘要对应建索引时实际读取字节时一律 fail-closed 返回 `''`，放弃该次增量复用并由下次读取干净重建。
+   - 增量扩展（`usedBase !== undefined`）走 Rust 快轨时，复用已校验的 `prefixHash`，以异步 `fs.createReadStream` 配合 `CooperativeReadScheduler` 与 Rust 裁剪并行增量更新 `[scanStartOffset, snapshotSize)` 区间，并在读前与读后执行同样的严格快照校验（`allowAppend = false`）。
    - `IncrementalIndexState` 在 `estimateIncrementalIndexStateBytes` 中按固定 64 字符预留字节预算并持有 `prefixSha256Promise?: Promise<string>`；两个异步消费者（增量扩展与写 `.prompt-time.json`）经支持取消的 `resolveIncrementalPrefixSha256(state, signal)` 获取精确 64 位 SHA-256，既 100% 兼容协议，又不阻塞 `turn-index` / `hooks` / `transcript` / `load`。
 
 ---

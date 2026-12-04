@@ -140,4 +140,29 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       expect(res.status).not.toBe(0);
     },
   );
+
+  it('normalizes no-trailing-newline --file inputs, chains incremental append onto the leaf, and verifies true incremental extension', () => {
+    const sid = '22222222-2222-4222-8222-222222222222';
+    const file = path.join(tempDir, `${sid}.jsonl`);
+    // Single valid record WITHOUT trailing newline (reproduces the no-NL incremental case).
+    const singleNoNewline = JSON.stringify({
+      uuid: 'only-turn-u1',
+      parentUuid: null,
+      sessionId: sid,
+      timestamp: '2026-12-04T00:00:00.000Z',
+      type: 'user',
+      provenance: 'real_user',
+      cwd: tempDir,
+      message: { role: 'user', parts: [{ text: 'no trailing newline' }] },
+    });
+    fs.writeFileSync(file, singleNoNewline, 'utf8');
+
+    const res = spawnSync(
+      process.execPath,
+      [scriptPath, '--file', file, '--rounds', '2'],
+      { encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('| 100% |');
+  });
 });

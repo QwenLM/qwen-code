@@ -598,6 +598,8 @@ export async function forEachPrunedTranscriptLine(
     }
   };
 
+  let onAbandonWaitClose: (() => void) | undefined;
+
   // Abandonment must immediately destroy stdio so `for await (chunk of stdout)`
   // never parks forever when a wedged child ignores SIGTERM or sits in D-state.
   const abandonChild = () => {
@@ -606,6 +608,7 @@ export async function forEachPrunedTranscriptLine(
     sendSignal('SIGTERM');
     stdout.destroy();
     stderr.destroy();
+    onAbandonWaitClose?.();
   };
 
   const closePromise = new Promise<void>((resolve) => {
@@ -747,6 +750,27 @@ export async function forEachPrunedTranscriptLine(
     }
     abandonChild();
   } finally {
+    if (
+      !abandoned &&
+      callbackError === undefined &&
+      !protocolError &&
+      !timedOut &&
+      !options.signal?.aborted &&
+      !childClosed
+    ) {
+      // Keep idleTimer, maxTimer, and AbortSignal active while awaiting child
+      // close after stdout EOF so a lingering child cannot pin a build slot.
+      armIdleTimer();
+      await Promise.race([
+        closePromise,
+        new Promise<void>((resolve) => {
+          onAbandonWaitClose = resolve;
+          if (abandoned) resolve();
+        }),
+      ]);
+      onAbandonWaitClose = undefined;
+    }
+
     if (idleTimer !== undefined) clearTimeout(idleTimer);
     clearTimeout(maxTimer);
     if (options.signal) {
@@ -778,7 +802,6 @@ export async function forEachPrunedTranscriptLine(
         }
       }
     } else {
-      await closePromise;
       stdout.destroy();
       stderr.destroy();
     }

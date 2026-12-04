@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -10994,6 +10995,146 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       expect(rustTurns.turns).toEqual(jsTurns.turns);
       expect(rustPage.records).toEqual(jsPage.records);
       expect(rustRestore).toEqual(jsRestore);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'does not lose a turn when an equal-length in-place rewrite plus append races with incremental Rust delta hashing',
+    async () => {
+      const sid = 'aaaaaaaa-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'race-base',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'base turn' }] },
+      })}\n`;
+      // Large enough delta (>300 KiB) so hashDeltaPrefixSha256 yields mid-stream.
+      const pad = 'Z'.repeat(320 * 1024);
+      const blankTurnLine = `${JSON.stringify({
+        uuid: 'race-turn',
+        parentUuid: 'race-base',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:01:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { stdout: pad },
+        message: { role: 'user', parts: [{ text: '        ' }] },
+      })}\n`;
+      const visibleTurnLine = blankTurnLine.replace('"        "', '"visible!"');
+      expect(Buffer.byteLength(visibleTurnLine)).toBe(
+        Buffer.byteLength(blankTurnLine),
+      );
+      const tailLine = `${JSON.stringify({
+        uuid: 'race-tail',
+        parentUuid: 'race-turn',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:02:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'tail turn' }] },
+      })}\n`;
+
+      await fs.writeFile(filePath, baseLine, 'utf8');
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      // 1) Cache verified base index [race-base].
+      const t0 = await reader.readTurnIndexPage(sid);
+      expect(t0.turns.map((t) => t.turnId)).toEqual(['race-base']);
+
+      // 2) Append blank-text user record [race-turn].
+      await fs.appendFile(filePath, blankTurnLine, 'utf8');
+
+      // 3) Let Rust scan [S0, S1) (seeing blank text), then inject an equal-length
+      // in-place rewrite turning 'race-turn' visible + append 'race-tail' on the
+      // same inode while hashDeltaPrefixSha256 is still reading/yielding!
+      let rustFinished = false;
+      let injected = false;
+      setSessionScannerSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: SpawnOptions,
+      ) => {
+        const child = realSpawn(cmd, args, opts);
+        child.once('exit', () => {
+          rustFinished = true;
+        });
+        return child;
+      }) as unknown as SessionScannerSpawn);
+      setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+        if (rustFinished && !injected) {
+          injected = true;
+          const fd = fsSync.openSync(filePath, 'r+');
+          try {
+            const replacement = Buffer.from(visibleTurnLine, 'utf8');
+            fsSync.writeSync(
+              fd,
+              replacement,
+              0,
+              replacement.length,
+              Buffer.byteLength(baseLine),
+            );
+          } finally {
+            fsSync.closeSync(fd);
+          }
+          fsSync.appendFileSync(filePath, tailLine, 'utf8');
+        }
+      });
+
+      try {
+        await reader.readTurnIndexPage(sid);
+        // Ensure rewrite+append also fires even if delta hash finished before cooperative yield.
+        if (!injected) {
+          const fd = fsSync.openSync(filePath, 'r+');
+          try {
+            const replacement = Buffer.from(visibleTurnLine, 'utf8');
+            fsSync.writeSync(
+              fd,
+              replacement,
+              0,
+              replacement.length,
+              Buffer.byteLength(baseLine),
+            );
+          } finally {
+            fsSync.closeSync(fd);
+          }
+          fsSync.appendFileSync(filePath, tailLine, 'utf8');
+        }
+      } finally {
+        setSessionTranscriptCooperativeReadBudgetForTest(
+          2 * 1024 * 1024,
+          10_000,
+        );
+        setSessionScannerSpawnForTesting(undefined);
+      }
+
+      // 4) Subsequent read MUST NOT trust a poisoned prefix digest; it must see all 3 turns!
+      const afterRace = await reader.readTurnIndexPage(sid);
+      expect(afterRace.turns.map((t) => t.turnId)).toEqual([
+        'race-base',
+        'race-turn',
+        'race-tail',
+      ]);
+
+      // Must match a clean cold rebuild!
+      resetSessionTranscriptIndexCacheForTest();
+      const cold = await reader.readTurnIndexPage(sid);
+      expect(afterRace.turns).toEqual(cold.turns);
     },
   );
 });

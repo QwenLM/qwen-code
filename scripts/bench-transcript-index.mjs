@@ -41,6 +41,7 @@ const readerMod = await import(readerUrl);
 const scannerMod = await import(scannerUrl);
 
 const FIRST_RECORD_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_PROMPT_TIME_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 
 function parseArgs(argv) {
   let sizeMb = 32;
@@ -341,24 +342,41 @@ async function runArm(
     const restore = await reader.readRestoreProjection(sessionId, {
       replay: { kind: 'none' },
     });
+    const sessionFilePath = reader.getSessionFilePath(sessionId);
+    const fileSize = fs.statSync(sessionFilePath).size;
     const sidecarPath = path.join(
-      path.dirname(reader.getSessionFilePath(sessionId)),
+      path.dirname(sessionFilePath),
       `${sessionId}.prompt-time.json`,
     );
     fs.rmSync(sidecarPath, { force: true });
     const lastPrompt = await reader.getLastUserPromptAt(sessionId, 'active', {
       allowSidecarWrite: true,
     });
-    assert.ok(
-      fs.existsSync(sidecarPath),
-      `prompt-time sidecar must be written at ${sidecarPath}`,
-    );
-    const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
-    assert.equal(
-      sidecar.prefixSha256?.length,
-      64,
-      'prompt-time sidecar must carry a 64-hex prefixSha256',
-    );
+    let sidecar;
+    if (fileSize > MAX_PROMPT_TIME_TRANSCRIPT_BYTES) {
+      // SessionTranscriptReader intentionally skips prompt-time enrichment above 256 MiB.
+      assert.equal(
+        lastPrompt,
+        undefined,
+        'prompt-time lookup must return undefined above 256 MiB',
+      );
+      assert.equal(
+        fs.existsSync(sidecarPath),
+        false,
+        'prompt-time sidecar must not be written above 256 MiB',
+      );
+    } else {
+      assert.ok(
+        fs.existsSync(sidecarPath),
+        `prompt-time sidecar must be written at ${sidecarPath}`,
+      );
+      sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+      assert.equal(
+        sidecar.prefixSha256?.length,
+        64,
+        'prompt-time sidecar must carry a 64-hex prefixSha256',
+      );
+    }
 
     return {
       wallMs,
@@ -369,8 +387,8 @@ async function runArm(
       headRecords: headPage.records,
       restoreRuntime: restore?.runtime,
       lastPrompt,
-      sidecarPrefixSha256: sidecar.prefixSha256,
-      sidecarBloom: sidecar.prefixUuidBloom,
+      sidecarPrefixSha256: sidecar?.prefixSha256,
+      sidecarBloom: sidecar?.prefixUuidBloom,
     };
   } finally {
     counter.uninstall();
@@ -477,11 +495,18 @@ try {
     rustLags.push(rustArm.maxLagMs);
   }
 
-  // Incremental-extend parity on a separate copy with clean-exit verification.
+  // Incremental-extend parity on a newline-terminated base snapshot, chaining
+  // onto the existing leaf so all prior turns stay on the active branch.
+  const origSnapshot = fs.readFileSync(filePath);
+  const baseSnapshot =
+    origSnapshot.length > 0 && origSnapshot[origSnapshot.length - 1] !== 0x0a
+      ? Buffer.concat([origSnapshot, Buffer.from('\n')])
+      : origSnapshot;
+  const leafParentUuid = warmJs.tailRecords.at(-1)?.uuid ?? null;
   const incrAppend =
     JSON.stringify({
       uuid: 'bench-incr-append-u1',
-      parentUuid: null,
+      parentUuid: leafParentUuid,
       sessionId,
       timestamp: '2026-12-04T23:59:59.000Z',
       type: 'user',
@@ -492,10 +517,10 @@ try {
         parts: [{ text: 'incremental parity append' }],
       },
     }) + '\n';
-  const origSnapshot = fs.readFileSync(filePath);
   const incrResults = {};
+  const incrEvents = {};
   for (const arm of ['rust', 'js']) {
-    fs.writeFileSync(filePath, origSnapshot);
+    fs.writeFileSync(filePath, baseSnapshot);
     readerMod.resetSessionTranscriptIndexCacheForTest();
     if (arm === 'js') {
       process.env.QWEN_DISABLE_RUST_TRANSCRIPT_INDEX = '1';
@@ -504,13 +529,55 @@ try {
       delete process.env.QWEN_DISABLE_RUST_TRANSCRIPT_INDEX;
       process.env.QWEN_TRANSCRIPT_INDEX_MIN_BYTES = '0';
     }
+    const buildEvents = [];
+    readerMod.setSessionTranscriptIndexBuildModeHookForTest((e) => {
+      buildEvents.push(e);
+    });
     const counter = installHelperExitCounter();
     try {
-      await reader.readTurnIndexPage(sessionId);
+      const baseTurns = await readAllTurns(reader, sessionId);
+      // Wait for the background SHA-256 worker to settle before appending so
+      // the strict pre/post hash check completes cleanly on the base snapshot.
+      if (baseSnapshot.length <= MAX_PROMPT_TIME_TRANSCRIPT_BYTES) {
+        await reader.getLastUserPromptAt(sessionId, 'active', {
+          allowSidecarWrite: false,
+        });
+      } else if (arm === 'rust') {
+        // Above 256 MiB getLastUserPromptAt is skipped by design; wait briefly
+        // for the unref'd OpenSSL SHA-256 worker (~2-4 ms/MiB) before simulating
+        // the next user turn append.
+        const settleMs = Math.min(
+          5_000,
+          Math.max(500, Math.ceil(baseSnapshot.length / (1024 * 1024)) * 5),
+        );
+        await new Promise((r) => setTimeout(r, settleMs));
+      }
       const afterBase = counter.getCounts();
+      const baseEventsCount = buildEvents.length;
       fs.appendFileSync(filePath, incrAppend);
-      incrResults[arm] = await readAllTurns(reader, sessionId);
+      const extendedTurns = await readAllTurns(reader, sessionId);
       const afterIncr = counter.getCounts();
+      const incrEvent = buildEvents[baseEventsCount];
+      assert.ok(incrEvent, `${arm} incremental read must record a build event`);
+      incrEvents[arm] = incrEvent;
+      incrResults[arm] = extendedTurns;
+
+      assert.equal(
+        extendedTurns.totalTurns,
+        baseTurns.totalTurns + 1,
+        `${arm} incremental append must preserve all ${baseTurns.totalTurns} prior turns plus 1`,
+      );
+      assert.deepStrictEqual(
+        extendedTurns.turns.slice(0, baseTurns.turns.length),
+        baseTurns.turns,
+        `${arm} incremental append must retain original turn sequence intact`,
+      );
+      assert.equal(
+        extendedTurns.turns.at(-1)?.turnId,
+        'bench-incr-append-u1',
+        `${arm} appended turn must appear at the tail`,
+      );
+
       if (arm === 'rust') {
         assert.ok(
           afterIncr.cleanExits > afterBase.cleanExits,
@@ -520,8 +587,27 @@ try {
         assert.equal(afterIncr.spawns, 0, 'JS incremental arm must not spawn');
       }
     } finally {
+      readerMod.setSessionTranscriptIndexBuildModeHookForTest(undefined);
       counter.uninstall();
     }
+  }
+  assert.equal(
+    incrEvents.rust.mode,
+    incrEvents.js.mode,
+    `incremental build mode mismatch: rust=${incrEvents.rust.mode} js=${incrEvents.js.mode}`,
+  );
+  assert.equal(
+    incrEvents.rust.startOffset,
+    incrEvents.js.startOffset,
+    `incremental startOffset mismatch: rust=${incrEvents.rust.startOffset} js=${incrEvents.js.startOffset}`,
+  );
+  if (incrEvents.js.mode === 'incremental') {
+    assert.equal(incrEvents.rust.mode, 'incremental');
+    assert.equal(
+      incrEvents.rust.startOffset,
+      baseSnapshot.length,
+      'incremental Rust scan must start at exact baseSnapshot.length',
+    );
   }
   assert.deepStrictEqual(incrResults.rust, incrResults.js);
 

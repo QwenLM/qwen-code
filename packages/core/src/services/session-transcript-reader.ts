@@ -3370,13 +3370,13 @@ async function buildIndex(params: {
         maxLineBytes: getSessionTranscriptMaxLineBytes(),
         prefixHash,
         signal,
-        verifySnapshot: async (allowAppend) =>
+        verifySnapshot: async () =>
           (await verifiedSnapshotSize(
             filePath,
             fileIdentity,
             snapshotSize,
             lastUpdated,
-            allowAppend,
+            false,
           )) !== undefined,
         afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
         afterHashChunk: (bytes) => hashScheduler.afterUnit(bytes),
