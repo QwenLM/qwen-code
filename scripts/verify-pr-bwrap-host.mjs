@@ -1335,9 +1335,15 @@ export function buildBwrapLaunchPlan({
   // anyway, so refusing them here cannot reject a runnable workload.
   const execProbe =
     'set -f\n' +
+    // The shebang read must not silently pass when its tools are missing.
+    'command -v head >/dev/null 2>&1 || exit 126\n' +
+    'command -v sed >/dev/null 2>&1 || exit 126\n' +
     'dq=\'"\'; sq="\'"\n' +
     'resolve_exec() {\n' +
     '  rp=$(command -v "$1") || exit 127\n' +
+    // An empty resolution is not a builtin: `command -v -v` succeeds with no
+    // output, and exec then fails on the option-shaped word.
+    '  [ -n "$rp" ] || exit 127\n' +
     '  case "$rp" in */*) ;; *) return 0 ;; esac\n' +
     '  [ -f "$rp" ] && [ -x "$rp" ] || exit 126\n' +
     '  [ "$2" -gt 0 ] || exit 126\n' +

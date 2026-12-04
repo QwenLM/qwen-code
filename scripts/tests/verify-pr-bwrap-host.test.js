@@ -2295,6 +2295,36 @@ esac
           true,
           0,
         ],
+        // `command -v -v` succeeds with empty output; treating that as a
+        // builtin certified a round whose exec then failed on the option.
+        ['option-shaped-word', ['-v'], false, null],
+        // Both bash and dash reset IFS at startup rather than importing it,
+        // so a caller-supplied IFS cannot change how the shebang is split.
+        // Pinned as a behaviour control, not as a guard witness.
+        [
+          'ifs-injected-plain-script',
+          [script('ifs1', '#!/bin/sh\nexit 0\n')],
+          true,
+          0,
+          { IFS: ':' },
+        ],
+        [
+          'ifs-injected-env-missing',
+          [script('ifs2', '#!/usr/bin/env no-such-tool-xyz\nexit 0\n')],
+          false,
+          null,
+          { IFS: ':' },
+        ],
+        // Without the shebang reader the chain check must fail closed rather
+        // than silently pass.
+        [
+          'shebang-reader-absent',
+          [script('noread', '#!/nonexistent-interp-xyz\nexit 0\n')],
+          false,
+          null,
+          {},
+          '/nonexistent-bin',
+        ],
       ];
 
       // dash's resolver accepts a directory and a non-executable path where
@@ -2305,7 +2335,14 @@ esac
       ].filter((p) => existsSync(p));
       expect(shells.length).toBeGreaterThan(0);
       for (const shell of shells) {
-        for (const [name, command, wantMarker, wantExit] of cells) {
+        for (const [
+          name,
+          command,
+          wantMarker,
+          wantExit,
+          extraEnv = {},
+          pathOverride = null,
+        ] of cells) {
           const plan = buildBwrapLaunchPlan({
             runId: 'bw-execprobe-01',
             prCloneDir: clone,
@@ -2313,6 +2350,7 @@ esac
             command,
             prlimitPath: '/usr/bin/prlimit',
             hostHome: home,
+            envVars: extraEnv,
           });
           const shIdx = plan.argv.indexOf('/usr/bin/sh');
           expect(shIdx, name).toBeGreaterThan(-1);
@@ -2331,7 +2369,10 @@ esac
               timeout: 20000,
               env: {
                 ...process.env,
-                PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+                ...extraEnv,
+                PATH:
+                  pathOverride ??
+                  `${dirname(process.execPath)}:${process.env.PATH}`,
               },
             },
           );
