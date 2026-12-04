@@ -668,6 +668,7 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 | `lockWorkspaceCwd`             | `string`                               | 锁定到指定工作区路径；未注册时自动持久注册，并隐藏其他工作区及添加、移除和选择入口                                                             |
 | `restartSseOnPrompt`           | `boolean`                              | 每次 prompt 被 daemon 接收后重建存活 SSE 流；流断开时提交 prompt 总会立即重建（与此开关无关）；默认关闭                                        |
 | `settings`                     | `WebShellSettingsOptions`              | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                      |
+| `channelSetupTypes`            | `readonly string[]`                    | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                  |
 | `modelManagement`              | `WebShellModelManagementOptions`       | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                        |
 | `unavailableModels`            | `readonly WebShellUnavailableModel[]`  | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                 |
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount` | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                              |
@@ -806,6 +807,7 @@ daemon 参数的完整含义和配置方式见
 | `composerVariant`              | `'default' \| 'simple'`                                                                                                               | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                  |
 | `composerGlowEnabled`          | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认开启，传入 `false` 时关闭。                                                                                                                  |
 | `showToolCalls`                | `boolean`                                                                                                                             | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                      |
+| `channelSetupTypes`            | `readonly string[]`                                                                                                                   | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                                                |
 | `modelManagement`              | `WebShellModelManagementOptions`                                                                                                      | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                      |
 | `unavailableModels`            | `readonly WebShellUnavailableModel[]`                                                                                                 | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                                               |
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount`                                                                                                | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                                                            |
@@ -1120,6 +1122,10 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 窄嵌入容器使用容器内抽屉，首页默认显示商标与品牌名；宿主可通过 `branding: false` 或 `branding.hideWhenCompact: true` 隐藏。抽屉不依赖宿主浏览器窗口宽度；宿主原有抽屉 API 仍可使用。
 高度不足时图标栏可滚动。功能页表单的挂载行为沿用原页面，不承诺跨页面保留未保存的编辑。
+
+## 渠道配置入口
+
+`WebShell` 和 `WebShellWithProviders` 都支持 `channelSetupTypes`。它按类型筛选可新增的连接方式，再按平台分组。例如，传入 `['dingtalk-webhook']` 时，钉钉入口只提供 Webhook。省略该属性时展示所有可用方式，传入空数组时隐藏整个新增区域。已有连接仍可查看和编辑。
 
 ## 原生设置呈现
 

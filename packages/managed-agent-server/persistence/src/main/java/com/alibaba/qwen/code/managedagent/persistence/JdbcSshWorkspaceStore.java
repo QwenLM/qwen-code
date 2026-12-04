@@ -7,8 +7,6 @@ import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
-import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -20,7 +18,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -396,24 +393,6 @@ public class JdbcSshWorkspaceStore
     private static StorageIdentityReader.Identity physicalIdentity(Map<String, Object> identity) {
         return new StorageIdentityReader.Identity(SshWorkspaceStore.string(identity, "root"), SshWorkspaceStore.string(identity, "hostId"),
                 SshWorkspaceStore.string(identity, "device"), SshWorkspaceStore.string(identity, "inode"), SshWorkspaceStore.string(identity, "birthTime"));
-    }
-
-    static String physicalKey(JdbcTemplate jdbc, String tenant, String storage) {
-        return physicalKey(jdbc, tenant, storage,
-                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
-    }
-
-    static String physicalKey(JdbcTemplate jdbc, String tenant, String storage, LockMode mode) {
-        String lock = JdbcLockClauses.clause(jdbc, mode);
-        var rows = jdbc.queryForList("SELECT tenant_id, storage_id, storage_kind, registration_state, physical_id, fence_operation_id"
-                + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + lock,
-                tenant, storage);
-        if (rows.isEmpty() || !KIND.equals(rows.getFirst().get("storage_kind"))) {
-            return null;
-        }
-        var row = rows.getFirst();
-        requireOwner(jdbc, tenant, storage, row, lock);
-        return text(row.get("physical_id"));
     }
 
     static Map<String, Object> requireOwner(JdbcTemplate jdbc, String tenant, String storage,

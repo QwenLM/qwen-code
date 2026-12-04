@@ -618,11 +618,20 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
   it('keeps the automatic-verify trigger and silent n/a publisher aligned with all four copies', () => {
     const workflow = read('.github/workflows/qwen-triage.yml');
     const onBlock = workflow.slice(0, workflow.indexOf('\njobs:'));
-    assert.match(
-      onBlock,
-      /pull_request_target:\s*\n\s*types:\s*\['opened',\s*'synchronize',\s*'reopened',\s*'ready_for_review'\]/,
-      'pull_request_target trigger must list all four automatic-verify events',
-    );
+    const targetTypes = onBlock.match(
+      /^ {2}pull_request_target:\n {4}types:[^\n]*\n(?: {6}- [^\n]*\n)*/m,
+    )?.[0];
+    for (const action of [
+      'opened',
+      'synchronize',
+      'reopened',
+      'ready_for_review',
+    ]) {
+      assert.ok(
+        targetTypes?.includes(`'${action}'`),
+        `pull_request_target must receive the ${action} automatic-verify event`,
+      );
+    }
 
     const auth = jobLines(workflow, 'authorize').join('\n');
     const autoGate = `if [ "$VERIFY_ON_PUSH_DISABLED" = 'true' ]; then`;

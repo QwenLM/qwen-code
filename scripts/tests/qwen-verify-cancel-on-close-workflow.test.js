@@ -24,17 +24,18 @@ const rawTriage = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const triageDoc = parse(rawTriage);
 
 describe('qwen-verify-cancel-on-close workflow', () => {
-  it('triggers only on pull_request_target closed with per-PR concurrency, minimal permissions, and no checkout', () => {
-    expect(doc.on).toEqual({
-      pull_request_target: { types: ['closed'] },
-    });
+  it('is called on PR close with per-PR concurrency, minimal permissions, and no checkout', () => {
+    expect(Object.keys(doc.on)).toEqual(['workflow_call']);
+    expect(triageDoc.jobs['cancel-verify-on-close'].if).toBe(
+      "github.event_name == 'pull_request_target' && github.event.action == 'closed'",
+    );
     expect(doc.permissions).toEqual({});
-    expect(doc.concurrency).toEqual({
+    const job = doc.jobs['cancel-verify'];
+    expect(job.concurrency).toEqual({
       group:
         'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}',
       'cancel-in-progress': false,
     });
-    const job = doc.jobs['cancel-verify'];
     expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job['timeout-minutes']).toBe(20);
     expect(job.permissions).toEqual({
