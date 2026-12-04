@@ -17927,7 +17927,7 @@ describe('qwen-triage automatic verify on push', () => {
         'pull-requests': 'read',
         statuses: 'write',
       },
-      if: "github.event_name == 'pull_request_target' && contains(fromJSON('[\"opened\",\"synchronize\",\"reopened\",\"ready_for_review\"]'), github.event.action)",
+      if: 'github.event_name == \'pull_request_target\' && contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
     });
     expect(gate.needs).toBeUndefined();
   });

@@ -10,13 +10,13 @@ The repository's Actions event policy permits `pull_request_target` for Qwen Tri
 
 Qwen Triage receives the GitHub PR event on the default branch and calls reusable workflows from the same commit. GitHub passes the original event context to each called workflow, including the PR number, head SHA, sender, and push SHAs. The entry point routes only the PR actions needed by each workflow.
 
-| PR actions | Workflows |
-| --- | --- |
-| Open, synchronize, reopen, ready for review | Approval gate and owner assignment |
-| Open, edit, reopen, synchronize | Self-report label |
-| Synchronize | Force-push reminder |
-| Open, synchronize, reopen, ready for review, request the review bot, close | Automated review and review cancellation |
-| Close | Verify cancellation and legacy asset cleanup |
+| PR actions                                                                 | Workflows                                    |
+| -------------------------------------------------------------------------- | -------------------------------------------- |
+| Open, synchronize, reopen, ready for review                                | Approval gate and owner assignment           |
+| Open, edit, reopen, synchronize                                            | Self-report label                            |
+| Synchronize                                                                | Force-push reminder                          |
+| Open, synchronize, reopen, ready for review, request the review bot, close | Automated review and review cancellation     |
+| Close                                                                      | Verify cancellation and legacy asset cleanup |
 
 The approval check runs independently of triage and deep verification. Its job-level concurrency group serializes updates from lifecycle, review, and manual events for the same PR. The existing implementation reads the live head and review state before posting the required `Approval gate` status. The review call keeps a separate per-PR queue. Bot review requests have their own group, and closing a PR cancels its lifecycle review. AutoFix probes the called review jobs in Qwen Triage as well as the standalone review checks.
 

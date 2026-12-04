@@ -242,7 +242,10 @@ describe('qwen resolve workflow', () => {
     'utf8',
   );
   const triage = parse(
-    readFileSync(path.join(repoRoot, '.github/workflows/qwen-triage.yml'), 'utf8'),
+    readFileSync(
+      path.join(repoRoot, '.github/workflows/qwen-triage.yml'),
+      'utf8',
+    ),
   );
 
   it('serialises /resolve against the autofix conflict path on the same PR head', () => {

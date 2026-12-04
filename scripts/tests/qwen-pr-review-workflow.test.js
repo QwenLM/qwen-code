@@ -5089,7 +5089,9 @@ describe('qwen pr review concurrency routing', () => {
   // way. Every review_requested run therefore gets a per-run group; an
   // authorized bot request still reviews immediately, it just can no longer
   // supersede the lifecycle run for the same head.
-  const triage = parse(readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'));
+  const triage = parse(
+    readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+  );
   const group = triage.jobs['pr-lifecycle-review'].concurrency.group;
 
   it('keeps every review_requested run out of the shared PR group', () => {
