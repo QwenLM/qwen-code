@@ -1614,6 +1614,14 @@ describe('multi-workspace session dispatch', () => {
       .send({ command: ' pwd ' });
     expect(shell.status).toBe(200);
     expect(shell.body.output).toBe(SECONDARY_CWD);
+    // The shell response does not wait for its history append. Drain the
+    // secondary workspace's write queue before removing the fixture.
+    const history = await local(
+      request(app).get('/workspaces/secondary-id/input-history?kind=shell'),
+    )
+      .set('If-None-Match', '"before-shell"')
+      .expect(200);
+    expect(history.body.entries).toContain('pwd');
 
     expect(primaryBridge.rewindSnapshotCalls).toEqual([]);
     expect(primaryBridge.rewindCalls).toEqual([]);
