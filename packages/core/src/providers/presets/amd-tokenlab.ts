@@ -12,7 +12,7 @@ export const AMD_TOKENLAB_BASE_URL = 'https://api.tokenlab.amd.com/v1';
 
 export const amdTokenLabProvider: ProviderConfig = {
   id: 'amd-tokenlab',
-  label: 'AMD Token Lab API Key',
+  label: 'AMD Token Lab (Global) API Key',
   description:
     'Free beta for AMD AI Developer Program members, served on AMD Instinct GPUs (DeepSeek-V4.1-Flash, Qwen3.8-27B)',
   protocol: AuthType.USE_OPENAI,

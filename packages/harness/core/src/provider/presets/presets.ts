@@ -674,7 +674,7 @@ export const modelscopePreset: ProviderPreset = {
 
 export const amdTokenLabPreset: ProviderPreset = {
   id: 'amd-tokenlab',
-  label: 'AMD Token Lab API Key',
+  label: 'AMD Token Lab (Global) API Key',
   description:
     'Free beta for AMD AI Developer Program members, served on AMD Instinct GPUs (DeepSeek-V4.1-Flash, Qwen3.8-27B)',
   protocol: 'openai',
@@ -682,7 +682,7 @@ export const amdTokenLabPreset: ProviderPreset = {
   endpoints: [
     {
       id: 'default',
-      label: 'AMD Token Lab',
+      label: 'AMD Token Lab (Global)',
       url: 'https://api.tokenlab.amd.com/v1',
       documentationUrl: 'https://notebooks.amd.com/tokenlab',
     },

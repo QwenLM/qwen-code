@@ -24,7 +24,7 @@ describe('amdTokenLabProvider', () => {
   it('has correct provider config', () => {
     expect(amdTokenLabProvider).toMatchObject({
       id: 'amd-tokenlab',
-      label: 'AMD Token Lab API Key',
+      label: 'AMD Token Lab (Global) API Key',
       protocol: AuthType.USE_OPENAI,
       baseUrl: 'https://api.tokenlab.amd.com/v1',
       envKey: 'AMD_TOKENLAB_API_KEY',
