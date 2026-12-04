@@ -180,6 +180,10 @@ import {
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
 import {
+  CONFINED_SHELL_PROFILE,
+  CONFINEMENT_DENIED,
+} from '../managed-private-root.js';
+import {
   extensionBootstrapIncomplete,
   type HostedExtensionsManager,
   selectExtensionCatalog,
@@ -452,6 +456,14 @@ export function registerHostedSessionOpenRoutes({
       body?.['toolProfile'] ??
       (!create ? sessions.get(req.params['id']!)?.toolProfile : undefined);
     if (
+      requestedProfile === CONFINED_SHELL_PROFILE &&
+      (!contract.lifecycleV2Profiles?.includes(CONFINED_SHELL_PROFILE) ||
+        hasHostedExternalExcludedOptions(body, requestedProfile) ||
+        ((create || body?.['foregroundOnly'] !== undefined) &&
+          body?.['foregroundOnly'] !== true))
+    )
+      return error(res, 409, CONFINEMENT_DENIED);
+    if (
       requestedProfile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE &&
       (!contract.features?.includes(HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE) ||
         contract.lifecycleProtocolVersion !== 1 ||
@@ -601,6 +613,7 @@ export function registerHostedSessionOpenRoutes({
         toolProfile !== HOSTED_WORKSPACE_FILE_PROFILE &&
         toolProfile !== HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE &&
         !isHostedWorkspaceExternalShellProfile(toolProfile) &&
+        toolProfile !== CONFINED_SHELL_PROFILE &&
         toolProfile !== 'hosted-workspace-shell/1') ||
         (create && toolProfile === undefined) ||
         body?.['mcpServers'] !== undefined ||
@@ -670,6 +683,13 @@ export function registerHostedSessionOpenRoutes({
             body?.['approvalTimeoutMs'],
           )
         : undefined;
+    if (
+      create &&
+      toolProfile === CONFINED_SHELL_PROFILE &&
+      approval?.mode !== 'default' &&
+      approval?.mode !== 'auto-edit'
+    )
+      return error(res, 409, CONFINEMENT_DENIED);
     if (create && toolProfile !== undefined && !approval) {
       error(res, 400, 'invalid_hosted_approval');
       return;
@@ -717,7 +737,8 @@ export function registerHostedSessionOpenRoutes({
         if (
           placement.instanceId !== contract.instanceId ||
           placement.bootId !== contract.bootId ||
-          store.allowInsecureHttp === true ||
+          (store.allowInsecureHttp === true &&
+            store.baseUrl !== options?.insecureSessionStoreOrigin) ||
           !store.writerToken
         )
           throw new Error('Harness placement does not name this owner.');
@@ -786,6 +807,7 @@ export function registerHostedSessionOpenRoutes({
           toolProfile !== HOSTED_WORKSPACE_FILE_PROFILE &&
           toolProfile !== HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE &&
           !isHostedWorkspaceExternalShellProfile(toolProfile) &&
+          toolProfile !== CONFINED_SHELL_PROFILE &&
           toolProfile !== 'hosted-workspace-shell/1'))
     ) {
       error(res, 409, 'hosted_tool_profile_conflict');
@@ -839,6 +861,8 @@ export function registerHostedSessionOpenRoutes({
       const definition = resident.definition;
       if (
         ![
+          HOSTED_WORKSPACE_FILE_PROFILE,
+          HOSTED_WORKSPACE_FILE_PROFILE_V3,
           'hosted-workspace-shell/1',
           HOSTED_WORKSPACE_SHELL_PROFILE_V3,
           'hosted-workspace-shell/4',
@@ -1917,6 +1941,16 @@ export function registerHostedSessionOpenRoutes({
       }
       const savedProfile = definition?.['toolProfile'];
       if (
+        savedProfile === CONFINED_SHELL_PROFILE &&
+        (!contract.lifecycleV2Profiles?.includes(CONFINED_SHELL_PROFILE) ||
+          hasHostedExternalExcludedOptions(definition, savedProfile) ||
+          definition?.['foregroundOnly'] !== true ||
+          hasHostedExternalExcludedOptions(body, savedProfile))
+      ) {
+        await managed.close();
+        return error(res, 409, CONFINEMENT_DENIED);
+      }
+      if (
         (definition?.['foregroundOnly'] !== undefined &&
           typeof definition['foregroundOnly'] !== 'boolean') ||
         (requestedForegroundOnly !== undefined &&
@@ -1996,6 +2030,7 @@ export function registerHostedSessionOpenRoutes({
           ((toolProfile !== HOSTED_WORKSPACE_FILE_PROFILE &&
             toolProfile !== HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE &&
             !isHostedWorkspaceExternalShellProfile(toolProfile) &&
+            toolProfile !== CONFINED_SHELL_PROFILE &&
             toolProfile !== 'hosted-workspace-shell/1') ||
             mcpServers !== undefined ||
             hookCatalog !== undefined ||
@@ -2156,7 +2191,12 @@ export function registerHostedSessionOpenRoutes({
             ).toString('utf8'),
           ),
         );
-      if ((externalFiles || externalShell) && hasExtensionConfiguration) {
+      if (
+        (externalFiles ||
+          externalShell ||
+          toolProfile === CONFINED_SHELL_PROFILE) &&
+        hasExtensionConfiguration
+      ) {
         await managed.close();
         return error(res, 409, 'hosted_tool_profile_conflict');
       }

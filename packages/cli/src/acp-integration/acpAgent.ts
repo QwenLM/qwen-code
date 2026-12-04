@@ -5,6 +5,11 @@
  */
 
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import {
+  SUBSCRIPTION_MODELS_CACHED,
+  SUBSCRIPTION_MODELS_UNAVAILABLE,
+} from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import {
@@ -253,6 +258,7 @@ import {
 import { observeAcpToolResultWire } from '../nonInteractive/tool-result-boundary-diagnostics.js';
 import { Readable } from 'node:stream';
 import { normalizeDisabledToolList } from '../config/normalizeDisabledTools.js';
+import { isGeneratedUiSettingEnabled } from '../config/generated-ui-settings.js';
 import {
   SESSION_EXECUTION_ENGINE_META_KEY,
   SessionExecutionEngineError,
@@ -282,6 +288,7 @@ import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersSco
 import {
   getOperatorTrustSettings,
   loadSettings,
+  readSettingsSnapshot,
   reloadEnvironment,
   SettingScope,
 } from '../config/settings.js';
@@ -379,6 +386,8 @@ import {
   buildModelReasoningRoutePreview,
   clearReasoningRequestOverrides,
   getConfiguredModelReasoning,
+  getThinkingStrengthForConfig,
+  getReasoningEffortForDisplay,
   getDefaultReasoningConfig,
   getGptReasoningOverrideState,
   getModelConfiguration,
@@ -605,11 +614,13 @@ import {
   executeGeneration,
   GENERATION_MAX_PROMPT_BYTES,
   GENERATION_TIMEOUT_MS,
+  parseWorkspaceGenerationOptions,
   type GenerationEvent,
 } from './generation.js';
 import {
   executeBtwGeneration,
   BTW_STREAM_TIMEOUT_MS,
+  type BtwGenerationEvent,
 } from './btw-generation.js';
 
 type SessionOwnedWorkflowTool = {
@@ -4114,6 +4125,11 @@ class QwenAgent implements Agent {
   private readonly registeredSessions = new Set<string>();
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
+  private generatedUiReloadRevision = 0;
+  private readonly generatedUiReloads = new WeakMap<
+    Session,
+    { enabled: boolean; completion: Promise<boolean> }
+  >();
   private readonly historyMutationTails = new Map<string, Promise<void>>();
   private readonly startingSessionIds = new Set<string>();
   /**
@@ -8014,6 +8030,103 @@ class QwenAgent implements Agent {
     return { sessionsRefreshed, sessionsSkipped };
   }
 
+  private readGeneratedUiSetting(config: Config): boolean {
+    return isGeneratedUiSettingEnabled(
+      this.readGeneratedUiSettingValue(
+        this.sessionWorkspaceRoot(config),
+        config.isTrustedFolder(),
+      ),
+    );
+  }
+
+  private readGeneratedUiSettingValue(
+    workspaceRoot: string,
+    workspaceTrusted: boolean,
+  ): unknown {
+    const { merged } = readSettingsSnapshot(workspaceRoot, {
+      environment: process.env,
+      workspaceTrusted,
+    });
+    return merged.experimental?.generatedUi;
+  }
+
+  /**
+   * Applies each live session's `experimental.generatedUi` from the settings
+   * of its own workspace, busy sessions included: the bundled tool refuses
+   * calls once the status is disabled, so a running turn cannot show a card.
+   * A session whose status changes gets fresh tool declarations, skills and
+   * an MCP change notice.
+   */
+  private async reloadGeneratedUiSetting(): Promise<{
+    restartRequired: boolean;
+  }> {
+    this.generatedUiReloadRevision++;
+    let restartRequired = false;
+    for (const config of this.initializingConfigs) {
+      try {
+        if (
+          config.needsGeneratedUiRestart?.() &&
+          this.readGeneratedUiSetting(config)
+        ) {
+          restartRequired = true;
+          break;
+        }
+      } catch {
+        restartRequired = true;
+        break;
+      }
+    }
+    const sessions = [...this.sessions.entries()];
+    const results = await Promise.allSettled(
+      sessions.map(async ([id, session]) => {
+        const config = session.getConfig();
+        // Read and apply in one step, so overlapping reloads leave each
+        // session with the value the last one read.
+        const enabled = this.readGeneratedUiSetting(config);
+        const pending = this.generatedUiReloads.get(session);
+        if (pending?.enabled === enabled) return pending.completion;
+
+        const completion = (async () => {
+          const result = await config.applyGeneratedUiSetting(enabled);
+          if (result.changed) {
+            try {
+              await config.getLlmClient?.()?.setTools?.();
+              await session.refreshSkillsFromSettings({
+                reloadSettings: false,
+              });
+            } finally {
+              // The status changed even if a refresh failed.
+              await this.connection.extNotification(
+                'qwen/notify/session/mcp-changed',
+                { sessionId: id },
+              );
+            }
+          }
+          return result.restartRequired;
+        })();
+        this.generatedUiReloads.set(session, { enabled, completion });
+        try {
+          return await completion;
+        } finally {
+          if (this.generatedUiReloads.get(session)?.completion === completion) {
+            this.generatedUiReloads.delete(session);
+          }
+        }
+      }),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        restartRequired ||= result.value;
+      } else {
+        restartRequired = true;
+        debugLogger.warn(
+          `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
+        );
+      }
+    });
+    return { restartRequired };
+  }
+
   /**
    * Load settings for a single `qwen/settings/*` / `qwen/permissions/*`
    * request. `skipLoadEnvironment` is set because a per-request read — and, for
@@ -9263,7 +9376,14 @@ class QwenAgent implements Agent {
             : undefined,
         ]),
       );
-      const modelOptions = buildAcpModelOptions(models);
+      const allModelOptions = buildAcpModelOptions(models);
+      const discovered = config.getSubscriptionModelIds?.();
+      const modelOptions = allModelOptions.filter(
+        ({ model }) =>
+          model.authType !== AuthType.QWEN_SUBSCRIPTION ||
+          !discovered ||
+          discovered.includes(model.id),
+      );
       const reasoningSnapshot = captureReasoningSnapshot(
         models.map((model) => ({
           ...model,
@@ -9278,7 +9398,7 @@ class QwenAgent implements Agent {
       );
       const currentAcpModelId = hasCurrentModel
         ? getCurrentAcpModelId(
-            modelOptions,
+            allModelOptions,
             currentModelId,
             currentAuth,
             activeRuntimeSnapshot
@@ -9321,6 +9441,8 @@ class QwenAgent implements Agent {
               resolveReasoningForModel(undefined, generation),
               settings.merged.model?.reasoningEffort,
               modelId.startsWith(ACP_ROUTE_ID_PREFIX),
+              undefined,
+              model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
           modelId,
@@ -12875,6 +12997,7 @@ class QwenAgent implements Agent {
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {
         const requestId = params['requestId'];
         const prompt = params['prompt'];
+        const options = parseWorkspaceGenerationOptions(params);
         if (typeof requestId !== 'string' || requestId.length === 0) {
           throw RequestError.invalidParams(
             undefined,
@@ -12885,7 +13008,8 @@ class QwenAgent implements Agent {
           typeof prompt !== 'string' ||
           !prompt.trim() ||
           Buffer.byteLength(prompt, 'utf8') > GENERATION_MAX_PROMPT_BYTES ||
-          params['purpose'] !== 'text'
+          params['purpose'] !== 'text' ||
+          !options
         ) {
           throw RequestError.invalidParams(
             undefined,
@@ -12917,6 +13041,7 @@ class QwenAgent implements Agent {
             prompt.trim(),
             signal,
             emit,
+            options,
           );
           return { requestId, ...result };
         } finally {
@@ -14537,7 +14662,7 @@ class QwenAgent implements Agent {
           ),
         ]);
         try {
-          const emit = async (event: GenerationEvent) => {
+          const emit = async (event: BtwGenerationEvent) => {
             await this.connection.extNotification(
               'qwen/notify/session/generation/event',
               { v: 1, sessionId, requestId, event },
@@ -16627,36 +16752,58 @@ class QwenAgent implements Agent {
           }
           return { configsRefreshed, configsFailed };
         }
-        let subscriptionModels: string[] | undefined;
-        if (
-          merged.security?.auth?.selectedType === AuthType.QWEN_SUBSCRIPTION ||
-          [
-            this.config,
-            ...this.initializingConfigs,
-            ...Array.from(this.sessions.values(), (session) =>
-              session.getConfig(),
-            ),
-          ].some(
-            (config) =>
-              config.getModelsConfig().getCurrentAuthType() ===
-              AuthType.QWEN_SUBSCRIPTION,
+        const subscriptionModels = merged.modelProviders?.[
+          AuthType.QWEN_SUBSCRIPTION
+        ]
+          ?.filter(
+            (model) =>
+              model.subscriptionChatModel !== false &&
+              !model.imageOnly &&
+              !model.voiceOnly &&
+              !model.fastOnly &&
+              !model.visionOnly &&
+              !model.realtimeOnly,
           )
-        ) {
-          try {
-            const catalog = await this.config.refreshSubscriptionModels();
-            subscriptionModels = catalog.models;
-          } catch {
-            debugLogger.debug(
-              'Subscription catalog refresh failed during provider reload',
-            );
-          }
-          if (reloadRevision !== this.modelProviderReloadRevision)
-            return { configsRefreshed: 0, configsFailed: 0 };
-        }
+          .map((model) => model.id);
         reloadEnvironment(merged, cwd);
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
+        let modelCatalogWarning: string | undefined;
+        let subscriptionCatalogAvailable = false;
+        const subscriptionSession = new QwenSubscriptionSession();
+        const refreshModels =
+          params['refreshModels'] === true && subscriptionSession.isSignedIn();
+        const subscriptionIdentity = subscriptionSession.getIdentity();
+        const canCopyCatalog = () =>
+          refreshModels &&
+          reloadRevision === this.modelProviderReloadRevision &&
+          subscriptionSession.getIdentity() === subscriptionIdentity;
+        if (refreshModels) {
+          try {
+            const catalog = await this.config.refreshSubscriptionModels();
+            subscriptionCatalogAvailable = true;
+            if (catalog.cached)
+              modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+          } catch {
+            modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+            debugLogger.debug(
+              'Subscription catalog refresh failed during model selection',
+            );
+          }
+          if (
+            reloadRevision !== this.modelProviderReloadRevision ||
+            subscriptionSession.getIdentity() !== subscriptionIdentity
+          )
+            return { configsRefreshed: 0, configsFailed: 1 };
+        }
+
+        const updateSubscriptionCatalog = (config: Config) => {
+          if (!canCopyCatalog()) return;
+          if (!subscriptionCatalogAvailable)
+            config.invalidateSubscriptionModels();
+          else config.copySubscriptionModelsFrom(this.config);
+        };
 
         const reloadConfig = async (config: Config, id: string) => {
           if (reloadRevision !== this.modelProviderReloadRevision) return;
@@ -16665,6 +16812,7 @@ class QwenAgent implements Agent {
               merged.modelProviders,
               providerProtocol,
             );
+            if (config !== this.config) updateSubscriptionCatalog(config);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -16703,6 +16851,7 @@ class QwenAgent implements Agent {
         for (const [id, session] of this.sessions) {
           try {
             await session.reloadModelProvidersFromDisk();
+            updateSubscriptionCatalog(session.getConfig());
             configsRefreshed += 1;
           } catch {
             configsFailed += 1;
@@ -16713,11 +16862,15 @@ class QwenAgent implements Agent {
         return {
           configsRefreshed,
           configsFailed,
+          ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
         if (params['modelPreferencesOnly'] === true) {
           return this.reloadWorkspaceModelPreferences();
+        }
+        if (params['generatedUiOnly'] === true) {
+          return this.reloadGeneratedUiSetting();
         }
         const oldMerged = structuredClone(this.settings.merged);
 
@@ -16996,6 +17149,8 @@ class QwenAgent implements Agent {
             skipped.push(sessions[i]![0]);
           }
         }
+
+        await this.reloadGeneratedUiSetting();
 
         return {
           env: envResult,
@@ -17702,6 +17857,22 @@ class QwenAgent implements Agent {
           : {}),
       },
     };
+    const mcpAppHostSupported =
+      this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true;
+    const readGeneratedUiStartupSetting =
+      mcpAppHostSupported &&
+      this.isTrustedManagedParent() &&
+      chatRecording !== false &&
+      sessionSource?.sourceType !== 'channel'
+        ? (workspaceTrusted: boolean) => {
+            // Settings can change while the session waits for its extensions.
+            try {
+              return this.readGeneratedUiSettingValue(cwd, workspaceTrusted);
+            } catch {
+              return mergedSettings.experimental.generatedUi;
+            }
+          }
+        : undefined;
 
     const sessionArg =
       resume === true
@@ -17797,8 +17968,12 @@ class QwenAgent implements Agent {
         agentHostReadOnly ||
         executionEngine ||
         workflowAncestorTrustProvider ||
-        useModelPreferences
+        useModelPreferences ||
+        readGeneratedUiStartupSetting
         ? {
+            ...(readGeneratedUiStartupSetting
+              ? { readGeneratedUiStartupSetting }
+              : {}),
             ...(useModelPreferences
               ? {
                   workspaceModelPreferences: true,
@@ -17853,6 +18028,7 @@ class QwenAgent implements Agent {
       agentHostReadOnly
         ? undefined
         : () => getProjectHooksForApproval(settings),
+      settings.user.path,
     );
     if (
       this.isTrustedManagedParent() &&
@@ -17883,7 +18059,7 @@ class QwenAgent implements Agent {
     }
     // Only the daemon bridge, whose Web Shell renders MCP Apps, declares this;
     // TUI, headless, editor and channel clients never receive Generated UI.
-    if (this.clientCapabilities?._meta?.['qwen.mcpAppHost'] === true) {
+    if (mcpAppHostSupported) {
       config.setMcpAppHostSupported(true);
     }
     if (chatRecording !== false) {
@@ -18861,8 +19037,11 @@ class QwenAgent implements Agent {
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
         options.configProviderRevision !== this.modelProviderReloadRevision;
+      const generatedUiStartedEnabled =
+        config.getBundledGeneratedUiStatus?.().enabled === true;
       while (true) {
         const providerReloadRevision = this.modelProviderReloadRevision;
+        const generatedUiReloadRevision = this.generatedUiReloadRevision;
         const previousModelProviders = settings.merged.modelProviders;
         const previousProviderProtocol = settings.merged.providerProtocol;
         const settingsReloaded =
@@ -18908,8 +19087,30 @@ class QwenAgent implements Agent {
             await this.ensureAuthenticated(config, settings);
           }
         }
-        if (providerReloadRevision === this.modelProviderReloadRevision) break;
-        forceAuthenticationRefresh = true;
+        if (generatedUiStartedEnabled && settingsReloaded) {
+          const enabled = isGeneratedUiSettingEnabled(
+            settings.merged.experimental?.generatedUi,
+          );
+          if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
+            // Publish without waiting for unrelated MCP servers to finish discovery.
+            const { changed } = await config.applyGeneratedUiSetting(enabled, {
+              deferMcpReconcile: true,
+            });
+            if (changed) await config.getLlmClient().setTools();
+            options.signal?.throwIfAborted();
+          }
+        }
+        if (providerReloadRevision !== this.modelProviderReloadRevision) {
+          forceAuthenticationRefresh = true;
+          continue;
+        }
+        // A concurrent reload cannot update this session until it is published.
+        if (
+          !generatedUiStartedEnabled ||
+          generatedUiReloadRevision === this.generatedUiReloadRevision
+        ) {
+          break;
+        }
       }
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
@@ -19238,7 +19439,7 @@ class QwenAgent implements Agent {
     if (!generation) {
       return baseOptions;
     }
-    const currentModelEffort = config.getReasoningEffort?.();
+    const currentModelEffort = getReasoningEffortForDisplay(config);
     const reasoningOverride = config.getReasoningEffortOverride?.();
     const reasoningOverrideValue = reasoningOverride
       ? generation[reasoningOverride.source]?.[reasoningOverride.field]
@@ -19330,6 +19531,7 @@ class QwenAgent implements Agent {
             thinkingMandatory,
           },
           modelReasoning,
+          getThinkingStrengthForConfig(config),
         )
       : undefined) ?? {
       id: 'reasoning_effort',
@@ -19410,13 +19612,17 @@ class QwenAgent implements Agent {
 
   private buildSelectableModelOptions(config: Config) {
     const currentAuthType = config.getAuthType();
+    const discovered = config.getSubscriptionModelIds?.();
     return buildAcpModelOptions(
       config
         .getAllConfiguredModels()
         .filter(
           (model) =>
-            model.authType !== AuthType.QWEN_OAUTH ||
-            currentAuthType === AuthType.QWEN_OAUTH,
+            (model.authType !== AuthType.QWEN_OAUTH ||
+              currentAuthType === AuthType.QWEN_OAUTH) &&
+            (model.authType !== AuthType.QWEN_SUBSCRIPTION ||
+              !discovered ||
+              discovered.includes(model.id)),
         ),
     );
   }

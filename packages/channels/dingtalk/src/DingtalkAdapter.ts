@@ -3024,7 +3024,7 @@ export class DingtalkChannel extends ChannelBase {
         : delivery.status === 'failed'
           ? '❌'
           : '⏹️';
-    if (delivery.kind === 'agent') {
+    if (delivery.kind === 'agent' || delivery.kind === 'teammate') {
       if (delivery.text) return delivery.partial ? partialLabel : '';
       const status =
         delivery.status === 'completed'
@@ -3048,7 +3048,6 @@ export class DingtalkChannel extends ChannelBase {
       monitor: 'Monitor',
       workflow: 'Workflow',
       peer: 'Cross-session message',
-      teammate: 'Teammate report',
     }[delivery.kind];
     return `## ${icon} ${kind} · ${label}${delivery.partial ? `${chinese ? '' : ' '}${partialLabel}` : ''}`;
   }

@@ -515,13 +515,23 @@ public class JdbcWorkspaceLifecycleStore
                         Integer.class, operation.tenantId(), operation.sessionId()) == 0
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_execution").isEmpty()
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_registration").isEmpty()
-                && (operation.lifecycleProtocolVersion() != 2 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding"
-                        + " WHERE tenant_id = ? AND isolation_class = 'session' AND isolation_key = ?", Integer.class,
-                        operation.tenantId(), operation.sessionId()) == 0
+                && (operation.lifecycleProtocolVersion() != 2
+                        || !hasDedicatedRuntimeActivity(operation.tenantId(), operation.sessionId())
                         && !jdbc.execute((ConnectionCallback<Boolean>) connection -> RuntimeAdmissionFences
                                 .hasSharedRuntimeSessions(connection, operation.tenantId(), operation.sessionId()))
                         && jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?",
                                 Integer.class, operation.tenantId(), operation.sessionId()) == 0);
+    }
+
+    private boolean hasDedicatedRuntimeActivity(String tenantId, String sessionId) {
+        return !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty()
+                || !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON e.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty();
     }
 
     private String latestHookExecutionResource(OperationRecord operation, String occurrence) {

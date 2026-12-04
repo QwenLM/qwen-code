@@ -18,7 +18,7 @@ export type StartupPhaseAttrs = Readonly<
   Record<string, string | number | boolean>
 >;
 
-/** Optional sink so callers can forward existing startup diagnostics. */
+/** Optional sink so callers can promote existing diagnostics into telemetry. */
 export interface StartupPhaseObservation {
   readonly kind: 'phase' | 'operation';
   readonly name: string;
@@ -121,7 +121,7 @@ export class StartupDiagnostics {
       try {
         this.onObservation?.({ kind, name, durationMs, status, attrs });
       } catch {
-        // An observer failure is diagnostics-only and must not change the outcome.
+        // An observer failure is telemetry-only and must not change the outcome.
       }
     };
     const describeResult = (result: T): StartupPhaseAttrs | undefined => {

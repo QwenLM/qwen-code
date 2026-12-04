@@ -8,6 +8,7 @@
  * team_create tool — creates a new agent team.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolInvocation, ToolResult, TeamResultDisplay } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -19,6 +20,7 @@ import {
   getTeamDir,
   getTasksDir,
   tryReclaimStaleTeam,
+  tryAcquireTeamOwnershipLock,
   readTeamFile,
 } from '../agents/team/teamHelpers.js';
 import { resetTaskList } from '../agents/team/tasks.js';
@@ -73,17 +75,6 @@ class TeamCreateInvocation extends BaseToolInvocation<
       };
     }
 
-    // Prevent creating a second team.
-    if (this.config.getTeamManager()) {
-      const msg =
-        'A team is already active. Delete it before ' + 'creating a new one.';
-      return {
-        llmContent: msg,
-        returnDisplay: msg,
-        error: { message: msg },
-      };
-    }
-
     if (this.config.getAgentExecutionBackend?.() === 'container') {
       const msg =
         'Container execution is required; team and Arena agents are unsupported.';
@@ -94,16 +85,41 @@ class TeamCreateInvocation extends BaseToolInvocation<
       };
     }
 
+    const ownership = this.config.getTeamManager()
+      ? null
+      : await tryAcquireTeamOwnershipLock(teamName);
+    try {
+      // Recovery may have bound this same session while the lock was acquired.
+      if (this.config.getTeamManager()) {
+        const msg =
+          'A team is already active. Delete it before creating a new one.';
+        return { llmContent: msg, returnDisplay: msg, error: { message: msg } };
+      }
+      if (!ownership) {
+        const msg = `Team "${teamName}" is being created or recovered by another session. Retry once it finishes.`;
+        return { llmContent: msg, returnDisplay: msg, error: { message: msg } };
+      }
+      return await this.createTeam(teamName, ownership.signal);
+    } finally {
+      await ownership?.release();
+    }
+  }
+
+  private async createTeam(
+    teamName: string,
+    ownership: AbortSignal,
+  ): Promise<ToolResult> {
     // Build team file. The owner identity (session UUID + PID) is what
     // lets a later `team_create` distinguish "name in use by a live
     // session" from "stranded by an exit that never ran team_delete".
     const leadAgentId = formatAgentId(LEADER_NAME, teamName);
+    const sessionId = this.config.getSessionId();
     const teamFile: TeamFile = {
       name: teamName,
       description: this.params.description,
       createdAt: Date.now(),
       leadAgentId,
-      leadSessionId: this.config.getSessionId(),
+      leadSessionId: sessionId,
       leadPid: process.pid,
       leadProcStart: readProcStartToken(process.pid),
       members: [],
@@ -121,7 +137,11 @@ class TeamCreateInvocation extends BaseToolInvocation<
       await createTeamFile(teamName, teamFile);
     } catch (err) {
       if (isNodeError(err) && err.code === 'EEXIST') {
-        const reclaim = await tryReclaimStaleTeam(teamName);
+        const reclaim = await tryReclaimStaleTeam(
+          teamName,
+          sessionId,
+          ownership,
+        );
         if (reclaim !== 'reclaimed') {
           const oldSessionId =
             reclaim === 'unread-mail'
@@ -154,8 +174,7 @@ class TeamCreateInvocation extends BaseToolInvocation<
             error: { message: msg },
           };
         }
-        // Stale team reclaimed — retry the exclusive create. A loss
-        // here means a concurrent creator won the race; let it throw.
+        ownership.throwIfAborted();
         await createTeamFile(teamName, teamFile);
       } else {
         throw err;
@@ -163,12 +182,15 @@ class TeamCreateInvocation extends BaseToolInvocation<
     }
 
     // Reset tasks and inboxes only after the team file is ours.
+    ownership.throwIfAborted();
     await resetTaskList(teamName);
+    ownership.throwIfAborted();
     await clearAllInboxes(teamName);
 
     // Create backend and manager.
     const backend = new InProcessBackend(this.config);
     await backend.init();
+    ownership.throwIfAborted();
     const manager = new TeamManager(
       backend,
       teamFile,
@@ -205,7 +227,11 @@ class TeamCreateInvocation extends BaseToolInvocation<
       (this.params.description
         ? ` Description: ${this.params.description}`
         : '');
-    return { llmContent, returnDisplay: display };
+    return {
+      ...codeModeFields(() => ({ team_name: teamName })),
+      llmContent,
+      returnDisplay: display,
+    };
   }
 }
 
@@ -213,6 +239,8 @@ export class TeamCreateTool extends BaseDeclarativeTool<
   TeamCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'team_name?: string; truncated?: boolean';
   static readonly Name = ToolNames.TEAM_CREATE;
 
   constructor(private config: Config) {

@@ -5,16 +5,19 @@
  */
 
 import * as fs from 'node:fs/promises';
-import lockfile from 'proper-lockfile';
 import type { Config } from '../../config/config.js';
 import { InProcessBackend } from '../backends/InProcessBackend.js';
 import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
-import { isNodeError } from '../../utils/errors.js';
 import {
   isSameProcess,
   readProcStartToken,
 } from '../../utils/process-liveness.js';
-import { getTeamFilePath, listTeamNames, sanitizeName } from './teamHelpers.js';
+import {
+  getTeamFilePath,
+  listTeamNames,
+  sanitizeName,
+  tryAcquireTeamOwnershipLock,
+} from './teamHelpers.js';
 import { unassignTeammateTasks } from './tasks.js';
 import { clearInbox } from './mailbox.js';
 import { TeamManager } from './TeamManager.js';
@@ -89,113 +92,79 @@ export async function reattachTeamForSession(
   if (!teamFile) return null;
 
   const teamName = teamFile.name;
-  const leadProcStart =
-    typeof teamFile.leadProcStart === 'string' &&
-    teamFile.leadProcStart.length > 0
-      ? teamFile.leadProcStart
-      : null;
-  if (
-    teamFile.leadPid !== process.pid &&
-    isSameProcess(teamFile.leadPid, leadProcStart)
-  ) {
-    return { status: 'owned_elsewhere', teamName };
-  }
-
-  const configPath = getTeamFilePath(teamName);
-  const deadMembers = teamFile.members.map((m) => m.name);
-  const reattached: TeamFile = {
-    ...teamFile,
-    leadPid: process.pid,
-    leadProcStart: readProcStartToken(process.pid),
-    members: [],
-  };
-  // Same generation safety as tryReclaimStaleTeam, reinforced with an
-  // exclusive lock so concurrent resumers cannot both read the same stale
-  // bytes and both adopt leadership.
-  const currentRaw = await fs.readFile(configPath, 'utf-8').catch(() => null);
-  if (currentRaw !== inspectedRaw) return null;
-  let release: (() => Promise<void>) | undefined;
-  // A compromised lock means another actor may now own the file, so the
-  // takeover must not write. Throwing here (the library default) would
-  // crash the process from a timer callback.
-  let compromised = false;
+  const ownership = await tryAcquireTeamOwnershipLock(teamName);
+  if (!ownership) return null;
   try {
-    release = await lockfile.lock(configPath, {
-      retries: 0,
-      stale: 5000,
-      realpath: false,
-      onCompromised: () => {
-        compromised = true;
-      },
-    });
-  } catch (err) {
-    if (isNodeError(err) && (err.code === 'ELOCKED' || err.code === 'ENOENT')) {
-      return null;
-    }
-    throw err;
-  }
-  let released: number[];
-  try {
+    const configPath = getTeamFilePath(teamName);
     const lockedRaw = await fs.readFile(configPath, 'utf-8').catch(() => null);
-    if (lockedRaw !== inspectedRaw) return null;
-    // Preserve members on disk until cleanup succeeds so a failed takeover can retry.
-    // Auto-claimed tasks record the bare name as owner, so a member without
-    // an agentId is released by name. Members with neither are skipped, since
-    // letting them throw would fail the takeover on every resume.
-    released = await Promise.all(
-      teamFile.members
-        .filter(
-          (m) =>
-            typeof m.agentId === 'string' ||
-            (typeof m.name === 'string' && m.name.length > 0),
-        )
-        .map((m) =>
-          unassignTeammateTasks(
-            teamName,
-            typeof m.agentId === 'string' ? m.agentId : m.name,
-          ),
-        ),
-    );
-    // A respawned teammate reuses the name, so it must not inherit mail that
-    // was addressed to the one that died. The leader inbox is left intact.
-    await Promise.all(
-      teamFile.members
-        .filter(
-          (m) =>
-            typeof m.name === 'string' &&
-            m.name.length > 0 &&
-            m.name !== LEADER_NAME &&
-            sanitizeName(m.name) === m.name,
-        )
-        .map((m) => clearInbox(teamName, m.name)),
-    );
-    // The cleanup above awaits several times, and team_create's reclaim
-    // deletes by name without this lock. Re-check right before the write so
-    // a generation created meanwhile is never overwritten.
+    if (lockedRaw !== inspectedRaw || config.getTeamManager()) return null;
+
+    const leadProcStart =
+      typeof teamFile.leadProcStart === 'string' &&
+      teamFile.leadProcStart.length > 0
+        ? teamFile.leadProcStart
+        : null;
+    if (
+      teamFile.leadPid !== process.pid &&
+      isSameProcess(teamFile.leadPid, leadProcStart)
+    ) {
+      return { status: 'owned_elsewhere', teamName };
+    }
+
+    // Keep the member list on disk until every cleanup succeeds so recovery
+    // can retry. Await each member's work before releasing the name lock.
+    let unassignedTaskCount = 0;
+    for (const member of teamFile.members) {
+      if (ownership.signal.aborted) return null;
+      const agentId =
+        typeof member.agentId === 'string' ? member.agentId : member.name;
+      if (typeof agentId === 'string' && agentId.length > 0) {
+        unassignedTaskCount += await unassignTeammateTasks(teamName, agentId);
+      }
+      if (
+        typeof member.name === 'string' &&
+        member.name.length > 0 &&
+        member.name !== LEADER_NAME &&
+        sanitizeName(member.name) === member.name
+      ) {
+        if (ownership.signal.aborted) return null;
+        await clearInbox(teamName, member.name);
+      }
+    }
     const finalRaw = await fs.readFile(configPath, 'utf-8').catch(() => null);
-    if (compromised || finalRaw !== inspectedRaw) return null;
+    if (ownership.signal.aborted || finalRaw !== inspectedRaw) return null;
+    const reattached: TeamFile = {
+      ...teamFile,
+      leadPid: process.pid,
+      leadProcStart: readProcStartToken(process.pid),
+      members: [],
+    };
     await atomicWriteJSON(configPath, reattached);
+
+    const backend = new InProcessBackend(config);
+    await backend.init();
+    if (ownership.signal.aborted) return null;
+    const manager = new TeamManager(
+      backend,
+      reattached,
+      config.getSubagentManager(),
+      { maxTeammates: config.getAgentsSettings().team?.maxTeammates },
+    );
+    manager.startRecoveredLeaderInboxPolling();
+    config.setTeamManager(manager);
+    config.setTeamContext({
+      teamName,
+      leadAgentId: reattached.leadAgentId,
+      teammates: {},
+    });
+
+    return {
+      status: 'reattached',
+      teamName,
+      deadMembers: teamFile.members.map((m) => m.name),
+      unassignedTaskCount,
+    };
   } finally {
-    await release?.().catch(() => {});
+    await ownership.release();
   }
-
-  const backend = new InProcessBackend(config);
-  await backend.init();
-  config.setTeamManager(
-    new TeamManager(backend, reattached, config.getSubagentManager(), {
-      maxTeammates: config.getAgentsSettings().team?.maxTeammates,
-    }),
-  );
-  config.setTeamContext({
-    teamName,
-    leadAgentId: reattached.leadAgentId,
-    teammates: {},
-  });
-
-  return {
-    status: 'reattached',
-    teamName,
-    deadMembers,
-    unassignedTaskCount: released.reduce((a, b) => a + b, 0),
-  };
 }

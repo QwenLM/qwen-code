@@ -20,6 +20,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1076,12 +1077,74 @@ const EN: Messages = {
   'artifact.previewFailed': (v) =>
     `Could not load preview: ${v?.message ?? ''}`,
   'artifact.showSource': 'Show source',
+  'artifact.detailTitle': 'Artifact',
+  'artifact.automationSnapshot': 'Automation Snapshot',
+  'artifact.field.type': 'Type',
+  'artifact.field.storage': 'Storage',
+  'artifact.field.status': 'Status',
+  'artifact.field.source': 'Source',
+  'artifact.field.size': 'Size',
+  'artifact.field.created': 'Created',
+  'artifact.field.updated': 'Updated',
+  'artifact.field.tool': 'Tool',
+  'artifact.field.toolCall': 'Tool call',
+  'artifact.descriptionSection': 'Description',
+  'artifact.detailsSection': 'Details',
+  'artifact.locationSection': 'Location',
+  'artifact.automationId': 'Automation ID',
+  'artifact.schedule': 'Schedule',
+  'artifact.timezone': 'Timezone',
+  'artifact.nextRun': 'Next run',
+  'artifact.loading': 'Loading artifact...',
+  'artifact.notFound': 'Artifact not found.',
+  'artifact.loadingImage': 'Loading image...',
+  'artifact.noFileChanges': 'No file changes to review.',
+  'artifact.noDiff': 'No diff available.',
+  'artifact.diffUnavailable': (v) => `Diff unavailable: ${v?.error ?? ''}`,
+  'artifact.directoryUnsupported': 'Directories cannot be opened as artifacts.',
+  'artifact.badge': 'artifact',
+  'artifact.closeTab': (v) => `Close ${v?.title ?? ''}`,
+  'artifact.closeTabTitle': 'Close',
+  'artifact.downloadFile': (v) => `Download ${v?.name ?? ''}`,
+  'artifact.previewTitle': (v) => `Preview ${v?.path ?? ''}`,
+  'artifact.value.kind.Audio': 'Audio',
+  'artifact.value.kind.HTML': 'HTML',
+  'artifact.value.kind.Markdown': 'Markdown',
+  'artifact.value.kind.PDF': 'PDF',
+  'artifact.value.kind.Image': 'Image',
+  'artifact.value.kind.Video': 'Video',
+  'artifact.value.kind.Word': 'Word',
+  'artifact.value.kind.Excel': 'Excel',
+  'artifact.value.kind.PowerPoint': 'PowerPoint',
+  'artifact.value.kind.CSV': 'CSV',
+  'artifact.value.kind.Notebook': 'Notebook',
+  'artifact.value.kind.Document': 'Document',
+  'artifact.value.kind.image': 'image',
+  'artifact.value.kind.video': 'video',
+  'artifact.value.kind.audio': 'audio',
+  'artifact.value.kind.file': 'file',
+  'artifact.value.kind.link': 'link',
+  'artifact.value.kind.other': 'other',
+  'artifact.value.kind.artifact': 'artifact',
+  'artifact.value.storage.workspace': 'workspace',
+  'artifact.value.storage.external_url': 'external_url',
+  'artifact.value.storage.managed': 'managed',
+  'artifact.value.storage.published': 'published',
+  'artifact.value.source.tool': 'tool',
+  'artifact.value.source.hook': 'hook',
+  'artifact.value.source.client': 'client',
+  'artifact.value.status.available': 'available',
+  'artifact.value.status.missing': 'missing',
+  'artifact.value.status.changed': 'changed',
+  'diff.fileDiff': 'File diff',
   'common.na': 'N/A',
   'common.server': 'Server',
   'common.agent': 'Agent',
   'common.auto': 'auto',
   'common.runtime': 'Runtime',
   'common.failedToLoad': 'Failed to load',
+  'common.rightPanel': 'Right panel',
+  'spinner.label': 'Loading',
   'auth.notSet': '(not set)',
   'auth.apiKeyPlaceholder': 'sk-...',
   'auth.modelsPlaceholder': 'model-id-1, model-id-2',
@@ -1207,6 +1270,8 @@ const EN: Messages = {
   'at.category.extensions.description': 'Reference active extensions',
   'at.category.files': 'Files',
   'at.category.files.description': 'Reference workspace files',
+  'at.category.sessions': 'Sessions',
+  'at.category.sessions.description': 'Reference past workspace sessions',
   'at.files.upload': 'Upload file',
   'at.files.upload.description': 'Upload a file into this folder',
   'composer.upload.pending': 'Waiting',
@@ -1222,6 +1287,8 @@ const EN: Messages = {
   'composer.upload.dismiss': 'Dismiss',
   'composer.upload.renamed': 'Saved as',
   'composer.upload.drop': 'Drop files',
+  'composer.removeTag': (v) => `Remove ${v?.name ?? ''}`,
+  'composer.removeImage': 'Remove image',
   'composer.dropChoice.title': (v) =>
     Number(v?.count) === 1
       ? 'Add dropped file'
@@ -1300,6 +1367,8 @@ const EN: Messages = {
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
   'at.menu': 'Reference menu',
+  'at.previousTab': 'Previous tab',
+  'at.nextTab': 'Next tab',
   'common.back': 'back',
   'common.all': 'All',
   'common.add': 'add',
@@ -1427,7 +1496,9 @@ const EN: Messages = {
   'askUser.askDetailsHint':
     'Open a side task that explains this question before you answer',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
@@ -1439,6 +1510,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'chat.promptNotConfirmed': 'Prompt not confirmed',
   'chat.promptNotAdmitted': 'Prompt not accepted',
   'chat.failedToSend': 'Failed to send message',
+  'chat.followupSuggestions': 'You might also ask',
   'chat.approvalNotAccepted': 'Approval was not accepted',
   'chat.acknowledgeUnknown': 'I have checked the session',
   'chat.stopNotConfirmed': 'Stop request not confirmed',
@@ -1902,6 +1974,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'time.minutesAgo': (v) => `${v?.count ?? 0} min ago`,
   'time.hoursAgo': (v) => `${v?.count ?? 0}h ago`,
   'time.daysAgo': (v) => `${v?.count ?? 0}d ago`,
+  'dialog.close': 'Close',
+  'breadcrumb.label': 'breadcrumb',
+  'breadcrumb.more': 'More',
   'dialog.footer.close': 'Esc to close',
   'dialog.footer.confirmCancel': 'Enter to confirm · Esc to cancel',
   'release.cannotCurrent': 'Cannot release the current active session.',
@@ -2193,6 +2268,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.group.nameRequired': 'Enter a name for the new group.',
   'scheduledTasks.routing.loading': 'Loading models and groups…',
   'scheduledTasks.delivery.channel': 'Delivery Channel',
+  'scheduledTasks.delivery.addChannel': 'Add delivery channel',
+  'scheduledTasks.delivery.chooseChannel': 'Choose a Channel',
+  'scheduledTasks.delivery.removeChannel': (v) => `Remove ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Send the final response of a successful scheduled run to each selected destination.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `You can select up to ${v?.count ?? 0} Channels.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Messages are sent to the group configured for this Channel.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -2898,6 +2980,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.exitSelection': 'Exit selection',
   'sidebar.selectedSessions': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
+  'sidebar.selectAll': 'Select all',
+  'sidebar.deselectAll': 'Deselect all',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Select all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Deselect all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    v?.count === 1 ? 'Delete 1 session?' : `Delete ${v?.count ?? 0} sessions?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 selected session and its conversation history will be permanently deleted. This cannot be undone.'
+      : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    v?.count === 1
+      ? '1 selected session is running or cannot be deleted and will be skipped.'
+      : `${v?.count ?? 0} selected sessions are running or cannot be deleted and will be skipped.`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
   'sidebar.moveToWorkspace': 'Move to workspace…',
@@ -3018,7 +3118,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.running': 'Background tasks running',
   'background.task': 'Background task',
   'background.peer': 'Cross-session message',
-  'background.teammate': 'Teammate report',
+  'background.teammate': 'Teammate message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
   'background.source': 'Source',
@@ -4340,7 +4440,19 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    const parts: string[] = [];
+    if (hours > 0) parts.push(`${hours}h`);
+    if (minutes > 0) parts.push(`${minutes}m`);
+    if (seconds > 0) parts.push(`${seconds}s`);
+    return parts.length > 0 ? parts.join(' ') : '0s';
+  },
   'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokensEstimate':
+    'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': 'Q&A activity',
   'waitingGame.usageTitle': 'Token usage',
@@ -5553,8 +5665,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.openSettings': 'Open Settings',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
+  'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
   'welcome.prompt': 'What would you like to do?',
+  'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5574,6 +5688,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_FILTER_MESSAGES_EN,
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
+  ...PR_ATTENTION_MESSAGES_EN,
 };
 
 /**

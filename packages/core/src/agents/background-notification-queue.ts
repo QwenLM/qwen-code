@@ -42,7 +42,6 @@ export type BackgroundNotificationKind =
   | 'cron'
   /** A message from another session, accepted by this one's inbound gate. */
   | 'peer'
-  /** A team member's report to the leader; `taskId` is `team:<teamName>`. */
   | 'teammate';
 
 /** The slice of a queued notification the admission rule looks at. */
@@ -143,7 +142,7 @@ function droppedNoun(
             : kind === 'peer'
               ? 'cross-session message'
               : kind === 'teammate'
-                ? 'teammate report'
+                ? 'teammate message'
                 : interim
                   ? 'monitor pulse'
                   : 'monitor result';
@@ -231,7 +230,6 @@ export class DroppedNotificationTally {
     let hasInspectableLoss = false;
     let hasCronLoss = false;
     let hasPeerLoss = false;
-    let hasTeammateLoss = false;
     for (const kind of Object.keys(
       GROUP_ORDER,
     ) as BackgroundNotificationKind[]) {
@@ -253,13 +251,11 @@ export class DroppedNotificationTally {
             supersededPulseClause = `${group.count} superseded ${noun}${names} ${group.count === 1 ? 'was' : 'were'} not delivered`;
           } else {
             clauses.push(`${group.count} ${noun}${names}`);
-            // A cron prompt, a peer message and a teammate report are not
-            // tasks: none has an entry in the task registry to go and read.
+            // Prompts and messages have no task registry entry to inspect.
             hasInspectableLoss ||=
               kind !== 'cron' && kind !== 'peer' && kind !== 'teammate';
             hasCronLoss ||= kind === 'cron';
             hasPeerLoss ||= kind === 'peer';
-            hasTeammateLoss ||= kind === 'teammate';
           }
         }
       }
@@ -315,11 +311,6 @@ export class DroppedNotificationTally {
     if (hasPeerLoss) {
       summaryParts.push(
         'The cross-session messages were not delivered and will not be redelivered.',
-      );
-    }
-    if (hasTeammateLoss) {
-      summaryParts.push(
-        'The teammate reports were not delivered and are no longer in the leader inbox.',
       );
     }
     const summary = summaryParts.join(' ');

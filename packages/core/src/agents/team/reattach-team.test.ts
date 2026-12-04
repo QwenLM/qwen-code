@@ -8,7 +8,15 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import type { Config } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
 import * as processLiveness from '../../utils/process-liveness.js';
@@ -23,6 +31,8 @@ import {
 } from './teamHelpers.js';
 import { createTask, listTasks, updateTask } from './tasks.js';
 import { reattachTeamForSession } from './reattach-team.js';
+import * as mailbox from './mailbox.js';
+import { TeamEventType } from './team-events.js';
 
 vi.mock('../../config/storage.js', async (importOriginal) => {
   const original =
@@ -97,6 +107,7 @@ function makeConfig(over: Partial<Record<string, unknown>> = {}) {
     getTeamManager: vi.fn(() => state.manager),
     setTeamManager: vi.fn((m: TeamManager | null) => {
       state.manager = m;
+      if (m) onTestFinished(() => m.stopLeaderInboxPolling());
     }),
     setTeamContext: vi.fn((c: unknown) => {
       state.ctx = c;
@@ -504,5 +515,76 @@ describe('reattachTeamForSession', () => {
     await manager.updateLeadSessionId('session-after-clear');
 
     await expect(readTeamFile('crew')).resolves.toBeUndefined();
+  });
+
+  async function reattachWithLockedReport() {
+    await writeTeamFile('crew', makeTeam());
+    await mailbox.writeMessage('crew', 'leader', {
+      from: 'worker',
+      text: 'last report',
+      timestamp: new Date().toISOString(),
+      read: false,
+    });
+    const lockPath = `${mailbox.getInboxPath('crew', 'leader')}.lock`;
+    await fs.mkdir(lockPath);
+    const consume = vi.spyOn(mailbox, 'consumeUnread');
+    const delivered = vi.fn();
+    const finished = vi.fn();
+    const { config, state } = makeConfig();
+    const publish = config.setTeamManager.bind(config);
+    config.setTeamManager = (manager) => {
+      publish(manager);
+      if (!manager) return;
+      expect(manager.isLeaderInboxPolling()).toBe(true);
+      manager.setLeaderMessageCallback(delivered);
+      manager
+        .getEventEmitter()
+        .on(TeamEventType.ALL_TEAMMATES_TERMINATED, () =>
+          finished(manager.isLeaderInboxPolling()),
+        );
+    };
+
+    await expect(reattachTeamForSession(config)).resolves.toMatchObject({
+      status: 'reattached',
+    });
+    await vi.waitFor(() => expect(consume).toHaveBeenCalled(), {
+      timeout: 3000,
+    });
+    await expect(consume.mock.results[0]!.value).rejects.toMatchObject({
+      code: 'ELOCKED',
+    });
+    expect(delivered).not.toHaveBeenCalled();
+    expect(finished).not.toHaveBeenCalled();
+    expect(state.manager!.isLeaderInboxPolling()).toBe(true);
+    expect((await mailbox.readInbox('crew', 'leader'))[0]?.read).toBe(false);
+    return { lockPath, delivered, finished };
+  }
+
+  it('delivers unread mail on cold resume when the abandoned lock goes stale', async () => {
+    const { lockPath, delivered, finished } = await reattachWithLockedReport();
+    // Age the abandoned lock without waiting for the five-second stale interval.
+    const stale = new Date(Date.now() - 60_000);
+    await fs.utimes(lockPath, stale, stale);
+
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(false), {
+      timeout: 3000,
+    });
+    expect(delivered).toHaveBeenCalledTimes(1);
+    expect(delivered.mock.calls[0]![0]).toContain('last report');
+    expect((await mailbox.readInbox('crew', 'leader'))[0]?.read).toBe(true);
+  });
+
+  it('releases the cold polling hold and keeps mail unread if the lock stays fresh', async () => {
+    const { lockPath, delivered, finished } = await reattachWithLockedReport();
+    // Simulate a writer renewing its lock beyond the recovery deadline.
+    const later = new Date(Date.now() + 60_000);
+    await fs.utimes(lockPath, later, later);
+    vi.spyOn(Date, 'now').mockReturnValue(later.getTime());
+
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(false), {
+      timeout: 3000,
+    });
+    expect(delivered).not.toHaveBeenCalled();
+    expect((await mailbox.readInbox('crew', 'leader'))[0]?.read).toBe(false);
   });
 });

@@ -64,20 +64,33 @@ describe('responses-dialect', () => {
     expect(resolveResponsesWireDialect(url)).toBe(OPENAI_RESPONSES_DIALECT);
   });
 
-  it('respects DASHSCOPE_PROXY_BASE_URL env (including trailing slash) without breaking unset baseUrl', () => {
+  it('falls back to DASHSCOPE_PROXY_BASE_URL when baseUrl is unset', () => {
     const proxy = 'https://env-proxy.example/v1';
     process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
+    // An unset baseUrl is dialled onto the proxy (resolveResponsesBaseUrl),
+    // so the dialect must match that endpoint.
+    expect(resolveResponsesWireDialect(undefined)).toBe(
+      DASHSCOPE_RESPONSES_DIALECT,
+    );
+    expect(resolveResponsesWireDialect('')).toBe(DASHSCOPE_RESPONSES_DIALECT);
     expect(resolveResponsesWireDialect(proxy)).toBe(
       DASHSCOPE_RESPONSES_DIALECT,
     );
+    // A trailing slash is normalized before the proxy comparison.
     expect(resolveResponsesWireDialect(`${proxy}/`)).toBe(
       DASHSCOPE_RESPONSES_DIALECT,
     );
-    expect(resolveResponsesWireDialect(undefined)).toBe(
-      OPENAI_RESPONSES_DIALECT,
-    );
+    // An explicit non-DashScope baseUrl still dials its own endpoint.
     expect(resolveResponsesWireDialect('https://api.openai.com/v1')).toBe(
       OPENAI_RESPONSES_DIALECT,
     );
+  });
+
+  it('keeps an unset baseUrl on the strict OpenAI dialect without a proxy env', () => {
+    delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+    expect(resolveResponsesWireDialect(undefined)).toBe(
+      OPENAI_RESPONSES_DIALECT,
+    );
+    expect(resolveResponsesWireDialect('')).toBe(OPENAI_RESPONSES_DIALECT);
   });
 });

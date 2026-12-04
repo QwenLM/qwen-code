@@ -55,6 +55,22 @@ export const RU_PART4: Record<
   'sidebar.exitSelection': 'Выйти из выбора',
   'sidebar.selectedSessions': (v) =>
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
+  'sidebar.selectAll': 'Выбрать все',
+  'sidebar.deselectAll': 'Снять выбор',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Выбрать все видимые сессии в ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Снять выбор со всех видимых сессий в ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `Удалить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')}?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 выбранная сессия и её история переписки будут удалены навсегда. Это действие нельзя отменить.'
+      : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
   'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
@@ -179,7 +195,7 @@ export const RU_PART4: Record<
   'background.running': 'Выполняются фоновые задачи',
   'background.task': 'Фоновая задача',
   'background.peer': 'Сообщение из другой сессии',
-  'background.teammate': 'Отчёт участника команды',
+  'background.teammate': 'Сообщение от участника команды',
   'background.details': 'Подробности',
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
   'background.source': 'Источник',

@@ -12,9 +12,17 @@ import {
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
+import {
+  codeModeResultText,
+  getCodeModeResultProjection,
+  type ProjectCodeModeResult,
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
+import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -42,6 +50,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -65,6 +74,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { codeModeToolResultStamp } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
+import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import {
   createTextAttachmentReference,
@@ -108,6 +118,8 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import type { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
+import { TeamEventType } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import lockfile from 'proper-lockfile';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
@@ -168,10 +180,6 @@ import {
   type BranchPoint,
   type CodeModeToolResult,
   type AdmissibleNotification,
-  type TeamManager,
-  type TeammateApprovalRequestEvent,
-  type TeammateExitedEvent,
-  TeamEventType,
   AuthType,
   getGptReasoningCapabilities,
   parseModelReasoningCapabilities,
@@ -510,6 +518,14 @@ import {
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
 import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
+import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
+import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
+import {
+  READ_SESSION_TOOL_NAME,
+  ReadSessionTool,
+  resolveSessionReferences,
+} from './session-references.js';
 import {
   startSharedLoopRound,
   type SharedLoopRound,
@@ -526,6 +542,10 @@ import {
   getPersistScopeForModelSelection,
   getWritableScopes,
 } from '../../config/modelProvidersScope.js';
+import {
+  persistSubscriptionModel,
+  prepareSubscriptionModelPersistence,
+} from '../../config/subscription-model-persistence.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   deleteNestedPropertySafe,
@@ -812,6 +832,8 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  isCodeModeShell?: true;
+  projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -1833,6 +1855,11 @@ export interface BackgroundNotificationQueueItem {
   };
 }
 
+interface TeamInboxBinding {
+  manager: TeamManager;
+  sessionId: string;
+}
+
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   continuesTodoStopGuardWorkChain: boolean;
@@ -1840,6 +1867,8 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
+  team?: TeamInboxBinding;
+  onExpired?: () => void;
 }
 
 /**
@@ -1883,6 +1912,7 @@ interface CronFire {
   /** A gated fire's task prompt; `prompt` is then the gate's delivered text. */
   taskPrompt?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
 }
 
@@ -1892,7 +1922,7 @@ interface CronQueueItem {
   taskId?: string;
   taskSessionId?: string | null;
   firedAt?: number;
-  delivery?: CronTaskDelivery;
+  deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
 }
 
@@ -2417,6 +2447,11 @@ export class Session implements SessionContext {
   private pendingPromptAdmissionSignal: AbortSignal | undefined;
   private readonly userPromptCancellations = new WeakMap<AbortSignal, number>();
   private activeGoalProposalTurn?: AgentResponseCapture['goalProposalTurn'];
+  private sessionReferenceScope?: {
+    signal: AbortSignal;
+    tool: ReadSessionTool;
+    ids: Set<string>;
+  };
   /**
    * Tracks the completion of the current prompt so that the next prompt
    * can await it.  This prevents a new prompt from reading chat history
@@ -2539,6 +2574,8 @@ export class Session implements SessionContext {
   // Background notification drain state. ACP does not have the TUI's idle
   // hook, so the session serializes registry callbacks through this queue.
   private notificationQueue: QueuedBackgroundNotification[] = [];
+  #teamInbox?: TeamInboxBinding;
+  #teammateAdmissionPending = false;
   /**
    * Notifications lost to queue overflow since the last drain. Reported as one
    * summary on the next notification turn rather than per loss, so an overflow
@@ -2616,18 +2653,6 @@ export class Session implements SessionContext {
   /** The exact status-change callback this Session installed, so dispose can
    *  retract its own and nobody else's. */
   #statusChangeCallback: (() => void) | undefined;
-  #teamManagerChangeHandler:
-    | ((manager: TeamManager | null) => void)
-    | undefined;
-  #teamBoundManager: TeamManager | null = null;
-  #teamApprovalListener:
-    | ((event: TeammateApprovalRequestEvent) => void)
-    | undefined;
-  #teamActiveWorkListener: (() => void) | undefined;
-  #teamExitedListener: ((event?: TeammateExitedEvent) => void) | undefined;
-  #teamApprovalAbortController: AbortController | undefined;
-  #teammateApprovalAborts = new Map<string, Set<AbortController>>();
-  #teammateApprovalSeq = 0;
   #workflowStatusChangeCallback: ((entry?: WorkflowTask) => void) | undefined;
   private workflowHistory: WorkflowSnapshot[];
   /**
@@ -2914,6 +2939,8 @@ export class Session implements SessionContext {
 
     this.#bindGoalRuntime();
     this.#registerBackgroundNotificationCallbacks();
+    this.config.onTeamManagerChange?.(this.#bindTeamManager);
+    this.#bindTeamManager(this.config.getTeamManager?.() ?? null);
     this.#registerSubSessionSpawner();
     this.#registerCurrentSessionScheduledTaskCreator();
     this.config
@@ -3013,6 +3040,7 @@ export class Session implements SessionContext {
     this.#externalRecordIds.clear();
     const expired = this.takeQueuedPeerDeliveries(this.config.getSessionId());
     if (expired.length > 0) this.onPeerDeliveriesExpired?.(expired);
+    this.#bindTeamManager(this.config.getTeamManager?.() ?? null);
     this.#bindGoalRuntime();
   }
 
@@ -5180,22 +5208,14 @@ export class Session implements SessionContext {
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
     }
-    // The leader inbox poll is the only thing that turns a teammate's final
-    // report into a turn, so a Session that stopped listening for it would
-    // strand that report if the daemon reaped the Session first.
-    if (this.#teamBoundManager?.isLeaderInboxPolling()) {
-      holds.push({
-        category: 'agent',
-        id: `team:${this.#teamBoundManager.getTeamFile().name}`,
-      });
+    // The poll owns future reports until its final empty, terminal read.
+    const team = this.#teamInbox?.manager;
+    if (team?.isLeaderInboxPolling()) {
+      holds.push({ category: 'agent', id: `team:${team.getTeamFile().name}` });
     }
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
-      if (
-        item.kind === 'agent' ||
-        item.kind === 'workflow' ||
-        item.kind === 'teammate'
-      ) {
+      if (item.kind === 'agent' || item.kind === 'workflow') {
         notificationIds.add(item.taskId);
       }
     }
@@ -5248,7 +5268,10 @@ export class Session implements SessionContext {
       this.cronAbortController ||
       this.cronCompletion ||
       this.notificationQueue.some(
-        (item) => item.kind === 'monitor' || item.kind === 'peer',
+        (item) =>
+          item.kind === 'monitor' ||
+          item.kind === 'peer' ||
+          item.kind === 'teammate',
       ) ||
       (this.notificationCompletion &&
         this.currentAgentNotificationTaskId === null &&
@@ -5458,6 +5481,8 @@ export class Session implements SessionContext {
   dispose(): void {
     this.disposed = true;
     this.closing = true;
+    this.config.onTeamManagerChange?.(null, this.#bindTeamManager);
+    this.#bindTeamManager(null);
     this.modsClosed ??= this.mods?.close();
     this.#dropDeferredExternalRecords();
     this.cancelMcpAppCalls();
@@ -5517,10 +5542,6 @@ export class Session implements SessionContext {
       this.#stopCronSchedulerInRuntime();
     }
 
-    this.config.onTeamManagerChange(null, this.#teamManagerChangeHandler);
-    this.#teamManagerChangeHandler = undefined;
-    if (this.#teamBoundManager) this.#unbindTeamManager(this.#teamBoundManager);
-    this.#teamBoundManager = null;
     this.config.getBackgroundTaskRegistry().abortAll({ notify: false });
     this.config.getBackgroundTaskRegistry().setNotificationCallback(undefined);
     if (this.#statusChangeCallback) {
@@ -6718,7 +6739,11 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
-      this.#maybeEmitFollowupSuggestion(completedResult, channelPromptTurn);
+      this.#maybeEmitFollowupSuggestion(
+        completedResult,
+        channelPromptTurn,
+        invocationContext?.promptId,
+      );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
           sessionId: this.sessionId,
@@ -7014,6 +7039,7 @@ export class Session implements SessionContext {
   #maybeEmitFollowupSuggestion(
     result: PromptResponse,
     channelTurn: boolean,
+    daemonPromptId?: string,
   ): void {
     if (result.stopReason !== 'end_turn') return;
     // The turn answered a relayed message, not the person's prompt: a
@@ -7025,10 +7051,6 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    // Enabled by default — only an explicit `false` opts out. The schema
-    // `default: true` isn't applied at runtime by `mergeSettings`, so an unset
-    // value must be treated as enabled here.
-    if (this.settings.merged.ui?.enableFollowupSuggestions === false) return;
     if (this.config.getApprovalMode() === ApprovalMode.PLAN) return;
 
     const chat = this.config.getLlmClient()?.getChat();
@@ -7041,6 +7063,30 @@ export class Session implements SessionContext {
 
     void (async () => {
       try {
+        // Yield once so live settings I/O stays off the synchronous `prompt()`
+        // completion path. Re-read the live settings snapshot so Web Shell UI
+        // changes (toggling enableFollowupSuggestions or deleting
+        // followupSuggestionCount back to default) take effect on the next
+        // turn without restarting the session.
+        await Promise.resolve();
+        if (ac.signal.aborted) return;
+        let liveUiSettings = this.settings.merged.ui;
+        try {
+          const projectRoot = this.config.storage?.getProjectRoot?.();
+          if (projectRoot) {
+            liveUiSettings = readSettingsSnapshot(projectRoot, {
+              environment: process.env,
+              workspaceTrusted: this.config.isTrustedFolder(),
+            }).merged.ui;
+          }
+        } catch {
+          // Best-effort live reload; keep startup snapshot on disk errors.
+        }
+        // Enabled by default — only an explicit `false` opts out. The schema
+        // `default: true` isn't applied at runtime by `mergeSettings`, so an
+        // unset value must be treated as enabled here.
+        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
         if (!lastEntry || lastEntry.role !== 'model') {
@@ -7050,34 +7096,52 @@ export class Session implements SessionContext {
           return;
         }
 
-        const r = await generatePromptSuggestion(
-          this.config,
-          conversationHistory,
-          ac.signal,
-          {
-            // On by default: the schema declares `default: true`, but
-            // `mergeSettings` doesn't apply schema defaults, so an unset value
-            // is `undefined` and a `=== true` gate left the cache-aware fork
-            // as dead code unless the flag was explicitly set (#9230). Mirrors
-            // AppContainer — only an explicit `false` opts out.
-            enableCacheSharing:
-              this.settings.merged.ui?.enableCacheSharing !== false,
-          },
+        // Only an explicit false opts out. Merged settings omit schema defaults.
+        const enableCacheSharing = liveUiSettings?.enableCacheSharing !== false;
+        // Clamp before deciding which face to generate: the schema permits
+        // fractional / out-of-range values, and the generator clamps too, so
+        // an unclamped `> 1` check here would request chips the generator then
+        // reduces to a single hint — one wasted generation and no chips.
+        const suggestionCount = clampSuggestionCount(
+          liveUiSettings?.followupSuggestionCount,
         );
+        // Both faces are alternatives for the same answer, so a turn produces
+        // exactly one of them: chips replace ghost text when the client opted
+        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
+        // disagreeing and keeps the model cost at one call.
+        const r =
+          suggestionCount > 1
+            ? await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { count: suggestionCount, enableCacheSharing },
+              )
+            : await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { enableCacheSharing },
+              );
         if (ac.signal.aborted) return;
-        if (r.suggestion) {
+        const followupSuggestions =
+          suggestionCount > 1 ? (r.suggestions ?? []) : [];
+        if (r.suggestion || followupSuggestions.length > 0) {
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
             {
               v: 1,
               sessionId: this.sessionId,
-              suggestion: r.suggestion,
+              suggestion: r.suggestion ?? '',
+              suggestions: followupSuggestions,
               promptId,
+              ...(daemonPromptId ? { daemonPromptId } : {}),
             },
           );
         } else if (r.filterReason) {
           // Mirror the CLI's suppression analytics path so server-side
-          // generations are observable in the same telemetry stream.
+          // generations are observable in the same telemetry stream — for
+          // both faces, since only one of them ran.
           logPromptSuggestion(
             this.config,
             new PromptSuggestionEvent({
@@ -7153,6 +7217,7 @@ export class Session implements SessionContext {
                 channelTurn,
               );
             } finally {
+              await this.#clearSessionReferenceTool(pendingSend.signal);
               await this.#keepUnsentEarlyMidTurnInput(pendingSend.signal);
             }
           }),
@@ -7930,6 +7995,33 @@ export class Session implements SessionContext {
                   ];
                 }
               }
+            }
+
+            if (
+              (isNewUserPrompt ||
+                (isRetry &&
+                  promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false)) &&
+              !channelTurn &&
+              !delegatedPromptSource &&
+              !isSlashInput &&
+              modelPrompt === undefined &&
+              promptText.includes(`@${SESSION_MENTION_PREFIX}`)
+            ) {
+              const reference = await raceWithAbort(pendingSend.signal, () =>
+                this.#prepareSessionReferencePart(
+                  promptText,
+                  pendingSend.signal,
+                ),
+              ).catch((error: unknown) => {
+                if (
+                  error === NEW_PROMPT_ABORT_REASON &&
+                  error === pendingSend.signal.reason
+                ) {
+                  throw new DOMException(error, 'AbortError');
+                }
+                throw error;
+              });
+              if (reference) parts = [reference, ...parts];
             }
 
             // On the shared round `LlmClient` starts the recall itself.
@@ -9190,6 +9282,10 @@ export class Session implements SessionContext {
               deferRecording: false,
               useEventBus:
                 this.config.isEventBusAgentLoopEnabled?.('acp') === true,
+              // The next prompt waits for this one, so a cancelled batch's
+              // tools must stop first; a Managed session waits for its Runtime.
+              waitForCancelledToolBatch:
+                this.config.getSessionExecutionEngine?.() !== 'managed',
               onModelEvent: host.onModelEvent!,
             },
           );
@@ -11087,8 +11183,7 @@ export class Session implements SessionContext {
       execution?.sessionId === this.sessionId &&
       (execution.active || deferredToolUpdate) &&
       update._meta?.['source'] !== 'background_task_completed' &&
-      update._meta?.['backgroundWorkflowApproval'] !== true &&
-      update._meta?.['teammateApproval'] !== true
+      update._meta?.['backgroundWorkflowApproval'] !== true
     ) {
       update = {
         ...update,
@@ -12728,6 +12823,12 @@ export class Session implements SessionContext {
     }
     const parts: Part[] = [];
     for (const [index, message] of messages.entries()) {
+      const userText =
+        message.kind === 'text'
+          ? message.message
+          : message.content
+              .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+              .join(' ');
       const displayText =
         message.kind === 'text' ? message.message : message.displayText;
       let rawParts: Part[];
@@ -12798,13 +12899,7 @@ export class Session implements SessionContext {
         try {
           decision = await runUserPromptSubmit(
             this.config,
-            message.kind === 'text'
-              ? message.message
-              : message.content
-                  .flatMap((block) =>
-                    block.type === 'text' ? [block.text] : [],
-                  )
-                  .join(' '),
+            userText,
             undefined,
             abortSignal,
           );
@@ -12835,6 +12930,18 @@ export class Session implements SessionContext {
             createUserPromptSubmitContextPart(decision.additionalContext),
           );
         }
+        if (
+          !this.servesChannel &&
+          userText.includes(`@${SESSION_MENTION_PREFIX}`)
+        ) {
+          const reference = await withTimeoutSignal(
+            abortSignal,
+            MID_TURN_QUEUE_RESOLVE_TIMEOUT_MS,
+            (signal) =>
+              this.#prepareSessionReferencePart(userText, abortSignal, signal),
+          ).catch(() => undefined);
+          if (reference) built.push(reference);
+        }
       }
       const recorder = this.config.getChatRecordingService();
       if (message.kind === 'structured' && message.attachmentReferences) {
@@ -12862,6 +12969,102 @@ export class Session implements SessionContext {
       parts.push(...built);
     }
     return parts;
+  }
+
+  async #prepareSessionReferencePart(
+    text: string,
+    turnSignal: AbortSignal,
+    signal = turnSignal,
+  ): Promise<Part | undefined> {
+    const promptId = promptIdContext.getStore();
+    const ownsTurn = () =>
+      this.pendingPrompt?.signal === turnSignal && !turnSignal.aborted;
+    if (
+      promptId === undefined ||
+      !ownsTurn() ||
+      this.requiresManagedConversationBinding
+    )
+      return;
+
+    const references = await resolveSessionReferences(
+      text,
+      this.config,
+      signal,
+    );
+    if (references.length === 0 || !ownsTurn() || signal.aborted) return;
+
+    let scope = this.sessionReferenceScope;
+    if (!scope) {
+      const registry = this.config.getToolRegistry();
+      const permissions = this.config.getPermissionManager?.();
+      const status = await permissions?.getToolRegistrationStatus(
+        READ_SESSION_TOOL_NAME,
+      );
+      if (
+        status === 'disabled' ||
+        !ownsTurn() ||
+        signal.aborted ||
+        registry.getAllToolNames().includes(READ_SESSION_TOOL_NAME)
+      )
+        return;
+
+      const ids = new Set<string>();
+      const tool = new ReadSessionTool(
+        this.config,
+        // Background tool calls can run in the same Session during this turn.
+        (id) =>
+          ownsTurn() && promptIdContext.getStore() === promptId && ids.has(id),
+        status === 'deferred',
+      );
+      registry.registerTool(tool);
+      if (registry.getTool(tool.name) !== tool) return;
+      scope = { signal: turnSignal, tool, ids };
+      this.sessionReferenceScope = scope;
+      try {
+        await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
+      } catch (error) {
+        await this.#clearSessionReferenceTool(turnSignal);
+        debugLogger.warn(
+          'Failed to announce the session reference tool',
+          error,
+        );
+        return;
+      }
+    }
+
+    if (scope.signal !== turnSignal || !ownsTurn() || signal.aborted) return;
+    for (const { session_id } of references) scope.ids.add(session_id);
+    const tool =
+      this.config.getToolMode?.() === ToolMode.CodeModeOnly
+        ? 'tools.read_session via exec'
+        : READ_SESSION_TOOL_NAME;
+    return {
+      text: [
+        '<qwen:session-references>',
+        `These references are session identifiers. Use ${tool} with the session_id when you need the history.`,
+        escapeJsonTagCharacters(JSON.stringify(references)),
+        '</qwen:session-references>',
+      ].join('\n'),
+    };
+  }
+
+  async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {
+    const scope = this.sessionReferenceScope;
+    if (scope?.signal !== signal) return;
+    this.sessionReferenceScope = undefined;
+    scope.ids.clear();
+    const registry = this.config.getToolRegistry();
+    if (registry.getTool(scope.tool.name) === scope.tool) {
+      registry.unregisterTool(scope.tool.name);
+    }
+    try {
+      await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
+    } catch (error) {
+      debugLogger.warn(
+        'Failed to refresh tool declarations after a session reference',
+        error,
+      );
+    }
   }
 
   /**
@@ -12903,6 +13106,9 @@ export class Session implements SessionContext {
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
       if (job.missed && detectAutonomousSentinel(job.prompt)) return;
+      const deliveryTargets = getCronTaskDeliveries(job).map(
+        ({ target }) => target,
+      );
       // A missed one-shot arrives as a synthetic carrier whose prompt is the
       // confirm-first notification ("ask the user before running it"). It
       // inherits sessionMode from the task it stands for, so without this
@@ -12913,7 +13119,7 @@ export class Session implements SessionContext {
         !job.missed &&
         job.sessionMode === 'per_run' &&
         job.cronExpr !== '@wakeup' &&
-        !job.delivery &&
+        deliveryTargets.length === 0 &&
         !detectAutonomousSentinel(job.prompt)
       ) {
         void this.#dispatchCronToFreshSession(job);
@@ -12925,7 +13131,7 @@ export class Session implements SessionContext {
         ...(job.id ? { taskId: job.id } : {}),
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
-        ...(job.delivery ? { delivery: job.delivery } : {}),
+        ...(deliveryTargets.length > 0 ? { deliveryTargets } : {}),
         ...(job.todoWorkChainId
           ? { todoWorkChainId: job.todoWorkChainId }
           : {}),
@@ -13322,7 +13528,9 @@ export class Session implements SessionContext {
         let cronHadError = false;
         let cronCompleted = false;
         const responseCapture: AgentResponseCapture = {
-          ...(item.delivery ? { channelDelivery: { finalText: '' } } : {}),
+          ...(item.deliveryTargets
+            ? { channelDelivery: { finalText: '' } }
+            : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
         };
         await withInteractionSpan(
@@ -13819,7 +14027,7 @@ export class Session implements SessionContext {
         );
         if (
           cronCompleted &&
-          item.delivery &&
+          item.deliveryTargets &&
           item.taskId &&
           item.firedAt !== undefined
         ) {
@@ -13827,7 +14035,9 @@ export class Session implements SessionContext {
             sessionId: this.sessionId,
             deliveryId: `${item.taskId}:${item.firedAt}`,
             source: 'scheduled',
-            target: item.delivery.target,
+            ...(item.deliveryTargets.length === 1
+              ? { target: item.deliveryTargets[0] }
+              : { targets: item.deliveryTargets }),
             text: normalizeChannelDeliveryText(
               responseCapture.channelDelivery?.finalText ?? '',
             ),
@@ -13851,6 +14061,109 @@ export class Session implements SessionContext {
     void this.#emitAgentDiagnosticMessageSafely(
       'Cron jobs and loop wakeups disabled for the rest of this session due to token limit. Restart the session to re-enable.',
       'Failed to emit cron-disabled diagnostic',
+    );
+  }
+
+  #bindTeamManager = (manager: TeamManager | null): void => {
+    const sessionId = this.config.getSessionId();
+    const previous = this.#teamInbox;
+    if (previous?.manager === manager && previous.sessionId === sessionId) {
+      return;
+    }
+    previous?.manager.setLeaderMessageCallback(null);
+    if (previous && this.onActiveWorkChanged) {
+      const emitter = previous.manager.getEventEmitter();
+      emitter.off(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.off(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
+    this.#teamInbox = manager ? { manager, sessionId } : undefined;
+    const queue = this.notificationQueue.filter((item) => {
+      if (!item.team) return true;
+      item.onExpired?.();
+      return false;
+    });
+    const droppedReports = queue.length !== this.notificationQueue.length;
+    if (droppedReports) this.notificationQueue = queue;
+    if (
+      !this.disposed &&
+      (droppedReports ||
+        previous?.manager.isLeaderInboxPolling() ||
+        manager?.isLeaderInboxPolling())
+    ) {
+      this.#activeWorkChanged();
+    }
+    const team = this.#teamInbox;
+    if (!team) return;
+    if (this.onActiveWorkChanged) {
+      const emitter = team.manager.getEventEmitter();
+      emitter.on(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.on(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
+
+    const isCurrent = () => this.#ownsTeamMessage(team);
+    team.manager.setLeaderMessageCallback(
+      (modelText, displayText, onExpired, acceptedFromInbox) => {
+        // Acknowledged mail survives a transient pause. Only a lost binding
+        // can invalidate it; direct deliveries still need their own slot.
+        if (
+          !isCurrent() ||
+          (!acceptedFromInbox &&
+            !this.#canAcceptMessage(
+              'teammate',
+              Number(team.manager.hasReservedLeaderInboxSlot()),
+            ))
+        ) {
+          onExpired?.();
+          return;
+        }
+        // Teammate messages, like session peers, start their own turn and
+        // have no completed subagent task for the client to open.
+        this.notificationQueue.push({
+          modelText,
+          displayText,
+          taskId: randomUUID(),
+          status: 'completed',
+          kind: 'teammate',
+          label: truncateNotificationLabel(displayText),
+          continuesTodoStopGuardWorkChain: false,
+          team,
+          onExpired,
+        });
+        this.#activeWorkChanged();
+        void this.#drainNotificationQueue();
+      },
+      () =>
+        isCurrent() &&
+        !this.pendingPrompt &&
+        this.#canAcceptMessage('teammate'),
+    );
+  };
+
+  #ownsTeamMessage(team: TeamInboxBinding): boolean {
+    return (
+      !this.disposed &&
+      team === this.#teamInbox &&
+      team.sessionId === this.config.getSessionId()
+    );
+  }
+
+  #canAcceptMessage(kind: 'peer' | 'teammate', reservedSlots = 0): boolean {
+    // Until remote admission settles, an attempted delivery can reenter the queue.
+    const returningTurn = kind === 'teammate' && this.#teammateAdmissionPending;
+    return (
+      !this.disposed &&
+      !this.closing &&
+      !this.notificationsPaused &&
+      this.notificationQueue.filter((item) => item.kind === kind).length +
+        reservedSlots +
+        Number(returningTurn) <
+        MAX_BACKGROUND_NOTIFICATION_QUEUE
     );
   }
 
@@ -13959,11 +14272,6 @@ export class Session implements SessionContext {
         structured: shellLabel ? { commandLabel: shellLabel } : undefined,
       });
     });
-
-    this.#teamManagerChangeHandler = (manager) =>
-      this.#bindTeamManager(manager);
-    this.config.onTeamManagerChange(this.#teamManagerChangeHandler);
-    this.#bindTeamManager(this.config.getTeamManager());
 
     const workflowRegistry = this.config.getWorkflowRunRegistry();
     this.#workflowStatusChangeCallback = (entry) => {
@@ -14091,348 +14399,9 @@ export class Session implements SessionContext {
     }
   }
 
-  #bindTeamManager(manager: TeamManager | null): void {
-    const previous = this.#teamBoundManager;
-    if (previous) this.#unbindTeamManager(previous);
-    if (previous && previous !== manager) {
-      const staleId = `team:${previous.getTeamFile().name}`;
-      const kept: QueuedBackgroundNotification[] = [];
-      for (const item of this.notificationQueue) {
-        if (item.kind === 'teammate' && item.taskId === staleId && !item.turn) {
-          this.droppedNotifications.record(toAdmissibleNotification(item));
-          continue;
-        }
-        kept.push(item);
-      }
-      this.notificationQueue = kept;
-    }
-    this.#teamBoundManager = manager;
-    if (previous || manager) this.#activeWorkChanged();
-    if (!manager) return;
-
-    const teamName = manager.getTeamFile().name;
-    const emitter = manager.getEventEmitter();
-    this.#teamApprovalAbortController = new AbortController();
-    manager.setLeaderMessageCallback((modelText, displayText) =>
-      this.#enqueueTeammateReport(teamName, modelText, displayText),
-    );
-    this.#teamApprovalListener = (event) =>
-      this.#resolveTeammateApproval(teamName, event);
-    emitter.on(
-      TeamEventType.TEAMMATE_APPROVAL_REQUEST,
-      this.#teamApprovalListener,
-    );
-    this.#teamActiveWorkListener = () => this.#activeWorkChanged();
-    this.#teamExitedListener = (event) => {
-      this.#activeWorkChanged();
-      if (event?.name) {
-        this.#abortTeammateApprovals(event.name);
-      }
-    };
-    emitter.on(TeamEventType.TEAMMATE_JOINED, this.#teamActiveWorkListener);
-    emitter.on(TeamEventType.TEAMMATE_EXITED, this.#teamExitedListener);
-    emitter.on(
-      TeamEventType.ALL_TEAMMATES_TERMINATED,
-      this.#teamActiveWorkListener,
-    );
-    // Nobody polls a team with no members, so reports its previous leader
-    // never read have to be pulled in once.
-    if (manager.getTeamFile().members.length === 0) {
-      manager.drainLeaderInbox().catch((error) => {
-        debugLogger.warn('Failed to drain the leader inbox:', error);
-      });
-    }
-  }
-
-  #unbindTeamManager(manager: TeamManager): void {
-    manager.setLeaderMessageCallback(null);
-    this.#teamApprovalAbortController?.abort(SESSION_DISPOSE_ABORT_REASON);
-    this.#teamApprovalAbortController = undefined;
-    for (const controllers of this.#teammateApprovalAborts.values()) {
-      for (const controller of controllers) {
-        controller.abort(SESSION_DISPOSE_ABORT_REASON);
-      }
-    }
-    this.#teammateApprovalAborts.clear();
-    const emitter = manager.getEventEmitter();
-    if (this.#teamApprovalListener) {
-      emitter.off(
-        TeamEventType.TEAMMATE_APPROVAL_REQUEST,
-        this.#teamApprovalListener,
-      );
-      this.#teamApprovalListener = undefined;
-    }
-    if (this.#teamActiveWorkListener) {
-      emitter.off(TeamEventType.TEAMMATE_JOINED, this.#teamActiveWorkListener);
-      emitter.off(
-        TeamEventType.ALL_TEAMMATES_TERMINATED,
-        this.#teamActiveWorkListener,
-      );
-      this.#teamActiveWorkListener = undefined;
-    }
-    if (this.#teamExitedListener) {
-      emitter.off(TeamEventType.TEAMMATE_EXITED, this.#teamExitedListener);
-      this.#teamExitedListener = undefined;
-    }
-  }
-
-  #abortTeammateApprovals(teammateName: string): void {
-    const controllers = this.#teammateApprovalAborts.get(teammateName);
-    if (!controllers) return;
-    this.#teammateApprovalAborts.delete(teammateName);
-    for (const controller of controllers) {
-      controller.abort(
-        new Error(
-          `Teammate "${teammateName}" exited before tool approval completed.`,
-        ),
-      );
-    }
-  }
-
-  /**
-   * Teammate reports and notices queue as one item per team, so a burst of
-   * them starts one turn and cannot crowd tasks out of the queue. Text is
-   * appended only while the item has not started its turn.
-   */
-  #enqueueTeammateReport(
-    teamName: string,
-    modelText: string,
-    displayText: string,
-  ): boolean {
-    const taskId = `team:${teamName}`;
-    if (this.disposed) {
-      this.droppedNotifications.record({ kind: 'teammate', taskId });
-      return false;
-    }
-    const toPlainLabel = (text: string) =>
-      truncateNotificationLabel(text.replace(/\*\*/g, ''));
-    const pending = this.notificationQueue.find(
-      (item) =>
-        item.kind === 'teammate' && item.taskId === taskId && !item.turn,
-    );
-    if (pending) {
-      pending.modelText += `\n\n${modelText}`;
-      pending.displayText += `; ${displayText}`;
-      pending.label = toPlainLabel(pending.displayText);
-      return true;
-    }
-    this.#enqueueBackgroundNotification({
-      displayText,
-      modelText,
-      taskId,
-      status: 'completed',
-      kind: 'teammate',
-      label: toPlainLabel(displayText),
-      continuesTodoStopGuardWorkChain: false,
-    });
-    return true;
-  }
-
-  #resolveTeammateApproval(
-    teamName: string,
-    event: TeammateApprovalRequestEvent,
-  ): void {
-    if (this.disposed) return;
-    const confirmationDetails = event.confirmationDetails;
-    const requiresExplicitHostApproval =
-      confirmationDetails !== undefined &&
-      (confirmationDetails.type === 'ask_user_question' ||
-        (confirmationDetails.type !== 'plan' &&
-          'hideAlwaysAllow' in confirmationDetails &&
-          confirmationDetails.hideAlwaysAllow === true));
-    if (
-      this.config.getApprovalMode() === ApprovalMode.YOLO &&
-      !requiresExplicitHostApproval
-    ) {
-      // respond() rejects when the teammate ended between request and answer.
-      event.respond(ToolConfirmationOutcome.ProceedOnce).catch((error) => {
-        debugLogger.warn('Teammate approval ProceedOnce failed:', error);
-      });
-      return;
-    }
-    if (this.config.getSessionSourceType?.() === 'agent-host') {
-      const reason = `Auto-cancelling tool ${event.toolName} requested by teammate "${event.teammateName}": this tool requires approval, which is unavailable on this read-only Agent Host.`;
-      this.#enqueueTeammateReport(
-        teamName,
-        `<team_notice>\n${reason}\n</team_notice>`,
-        reason,
-      );
-      event
-        .respond(ToolConfirmationOutcome.Cancel, { cancelMessage: reason })
-        .catch((error) => {
-          debugLogger.warn('Teammate approval Cancel failed:', error);
-        });
-      return;
-    }
-    void this.#requestTeammateApproval(teamName, event);
-  }
-
-  async #requestTeammateApproval(
-    teamName: string,
-    event: TeammateApprovalRequestEvent,
-  ): Promise<void> {
-    const perApprovalController = new AbortController();
-    let controllers = this.#teammateApprovalAborts.get(event.teammateName);
-    if (!controllers) {
-      controllers = new Set();
-      this.#teammateApprovalAborts.set(event.teammateName, controllers);
-    }
-    controllers.add(perApprovalController);
-
-    const managerSignal = this.#teamApprovalAbortController?.signal;
-    const signal = managerSignal
-      ? AbortSignal.any([managerSignal, perApprovalController.signal])
-      : perApprovalController.signal;
-
-    const seq = ++this.#teammateApprovalSeq;
-    const externalToolCallId = `teammate:${this.sessionId}:${teamName}:${event.teammateName}:${seq}`;
-
-    const baseDetails: ToolCallConfirmationDetails = event.confirmationDetails
-      ? ({
-          ...event.confirmationDetails,
-          onConfirm: async () => {},
-        } as unknown as ToolCallConfirmationDetails)
-      : {
-          type: 'info',
-          title: `Confirm ${event.toolName}`,
-          prompt: `Confirm ${event.toolName}`,
-          onConfirm: async () => {},
-        };
-
-    const permissionOptions = toPermissionOptions(
-      baseDetails,
-      false,
-      this.requiresManagedConversationBinding
-        ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
-        : undefined,
-    );
-    const offeredPermissionOptions = permissionOptions.map((option) => ({
-      ...option,
-    }));
-    const content = buildPermissionRequestContent(baseDetails);
-    const { title, locations, kind } = this.toolCallEmitter.resolveToolMetadata(
-      event.toolName,
-      event.toolInput,
-    );
-    const params: RequestPermissionRequest = {
-      sessionId: this.sessionId,
-      options: permissionOptions,
-      toolCall: {
-        toolCallId: externalToolCallId,
-        status: 'pending',
-        title: `[${event.teammateName}] ${title}`,
-        content,
-        locations,
-        kind,
-        rawInput: event.toolInput,
-        _meta: {
-          toolName: event.toolName,
-          ...interactionMetaFields(baseDetails),
-          teammateApproval: true,
-          teammateName: event.teammateName,
-        },
-      },
-    };
-
-    try {
-      const response = (await this.#requestPermissionQueued(
-        params,
-        signal,
-      )) as RequestPermissionResponse & {
-        answers?: Record<string, string>;
-        expectedPlanExecutionMode?: string;
-      };
-      const outcome = resolvePermissionOutcome(
-        response,
-        offeredPermissionOptions,
-      );
-      const payload: ToolConfirmationPayload | undefined =
-        response.answers !== undefined ||
-        response.expectedPlanExecutionMode !== undefined
-          ? {
-              ...(response.answers !== undefined
-                ? { answers: response.answers }
-                : {}),
-              ...(response.expectedPlanExecutionMode !== undefined
-                ? {
-                    expectedPlanExecutionMode:
-                      response.expectedPlanExecutionMode,
-                  }
-                : {}),
-            }
-          : undefined;
-      await event.respond(outcome, payload).catch((error) => {
-        debugLogger.warn('Teammate approval respond failed:', error);
-      });
-      await this.#finishTeammateApprovalToolCall(
-        event,
-        externalToolCallId,
-        outcome !== ToolConfirmationOutcome.Cancel,
-      );
-    } catch (error) {
-      debugLogger.error(
-        `Teammate approval request failed for ${event.teammateName}/${event.toolName}:`,
-        error,
-      );
-      const reason = `Auto-cancelling tool ${event.toolName} requested by teammate "${event.teammateName}": host permission request failed (${this.#formatError(error)}).`;
-      if (!signal.aborted && !this.disposed) {
-        this.#enqueueTeammateReport(
-          teamName,
-          `<team_notice>\n${reason}\n</team_notice>`,
-          reason,
-        );
-      }
-      await event
-        .respond(ToolConfirmationOutcome.Cancel, { cancelMessage: reason })
-        .catch((respondError) => {
-          debugLogger.warn('Teammate approval Cancel failed:', respondError);
-        });
-      await this.#finishTeammateApprovalToolCall(
-        event,
-        externalToolCallId,
-        false,
-      );
-    } finally {
-      controllers.delete(perApprovalController);
-      if (
-        controllers.size === 0 &&
-        this.#teammateApprovalAborts.get(event.teammateName) === controllers
-      ) {
-        this.#teammateApprovalAborts.delete(event.teammateName);
-      }
-    }
-  }
-
-  async #finishTeammateApprovalToolCall(
-    event: TeammateApprovalRequestEvent,
-    externalToolCallId: string,
-    approved: boolean,
-  ): Promise<void> {
-    if (this.disposed) return;
-    try {
-      await this.sendUpdate({
-        sessionUpdate: 'tool_call_update',
-        toolCallId: externalToolCallId,
-        status: approved ? 'completed' : 'failed',
-        content: [],
-        _meta: {
-          toolName: event.toolName,
-          teammateApproval: true,
-          teammateName: event.teammateName,
-          approvalOutcome: approved ? 'approved' : 'denied',
-        },
-      });
-    } catch (error) {
-      debugLogger.warn(
-        'Failed to finalize teammate approval tool call:',
-        error,
-      );
-    }
-  }
-
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
     const backgroundQueue = this.notificationQueue.filter(
-      (queued) => queued.kind !== 'peer',
+      (queued) => queued.kind !== 'peer' && queued.kind !== 'teammate',
     );
     while (backgroundQueue.length >= MAX_BACKGROUND_NOTIFICATION_QUEUE) {
       // While the todo-stop guard defers unrelated automatic turns, a queued
@@ -14452,18 +14421,11 @@ export class Session implements SessionContext {
         toAdmissibleNotification(item),
         {
           max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
-          isProtected: (_projected, index) => {
-            const queued = backgroundQueue[index]!;
-            // A teammate report is consumed from the inbox before it is
-            // queued, so evicting it loses the only copy. Coalescing per team
-            // in #enqueueTeammateReport caps each team to one queued slot,
-            // narrowing the all-protected overflow drop window.
-            return (
-              queued.kind === 'teammate' ||
-              (guardDefersUnrelatedWork &&
-                this.#notificationContinuesTodoStopGuardWorkChain(queued))
-            );
-          },
+          isProtected: (_projected, index) =>
+            guardDefersUnrelatedWork &&
+            this.#notificationContinuesTodoStopGuardWorkChain(
+              backgroundQueue[index]!,
+            ),
         },
       );
       if (admission.action === 'drop') {
@@ -14526,13 +14488,7 @@ export class Session implements SessionContext {
     displayText: string,
     delivery: PeerQueuedDelivery,
   ): boolean {
-    if (this.disposed || this.closing || this.notificationsPaused) return false;
-    if (
-      this.notificationQueue.filter((item) => item.kind === 'peer').length >=
-      MAX_BACKGROUND_NOTIFICATION_QUEUE
-    ) {
-      return false;
-    }
+    if (!this.#canAcceptMessage('peer')) return false;
     // Persist and display the message when its turn takes it. An early
     // completion record would replay as pending after the queue is gone.
     this.notificationQueue.push({
@@ -14935,7 +14891,11 @@ export class Session implements SessionContext {
   }
 
   #deferBackgroundAdmission(item: QueuedBackgroundNotification): void {
-    if (this.disposed) return;
+    this.#teammateAdmissionPending = false;
+    if (this.disposed || (item.team && !this.#ownsTeamMessage(item.team))) {
+      item.onExpired?.();
+      return;
+    }
     this.notificationQueue.unshift(item);
     this.notificationAdmissionDeferred = true;
     if (this.notificationsPaused) return;
@@ -15058,6 +15018,7 @@ export class Session implements SessionContext {
         this.currentWorkflowNotificationTaskId =
           item.kind === 'workflow' ? item.taskId : null;
         this.currentShellNotificationActive = item.kind === 'shell';
+        this.#teammateAdmissionPending = item.kind === 'teammate';
         this.currentNotificationWorkChainId = item.todoWorkChainId;
         this.#activeWorkChanged();
         try {
@@ -15124,6 +15085,7 @@ export class Session implements SessionContext {
           this.currentAgentNotificationTaskId = null;
           this.currentWorkflowNotificationTaskId = null;
           this.currentShellNotificationActive = false;
+          this.#teammateAdmissionPending = false;
           this.currentNotificationWorkChainId = undefined;
           this.#activeWorkChanged();
         }
@@ -15232,7 +15194,10 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
-            this.notificationQueue.unshift(item);
+            this.#teammateAdmissionPending = false;
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             return;
           }
           if (channelTask?.signal.aborted) {
@@ -15279,10 +15244,18 @@ export class Session implements SessionContext {
             }
           }
           admitted = true;
+          this.#teammateAdmissionPending = false;
           if (!channelTask) this.backgroundTurn = turn;
+          if (item.team && !this.#ownsTeamMessage(item.team)) {
+            item.onExpired?.();
+            await finishBackgroundNotificationTurn('cancelled', true);
+            return;
+          }
           if (ac.signal.aborted) {
             delete item.turn;
-            this.notificationQueue.unshift(item);
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
@@ -15373,17 +15346,16 @@ export class Session implements SessionContext {
             ],
           };
           // `experimental.unifiedAgentLoop`: the turn's rounds go through
-          // `LlmClient` as a Notification send. The session keeps the
+          // `LlmClient` as a Notification or Teammate send. The session keeps the
           // notification's record and reminders, and shows each response
           // as one background message once it ended.
           logAgentLoopEntry(this.config, 'acp');
           if (this.config.isUnifiedAgentLoopEnabled?.('acp') === true) {
             const result = await this.#runAutomaticTurnOnSharedLoop({
               message: nextMessage,
-              type:
-                item.kind === 'teammate'
-                  ? SendMessageType.Teammate
-                  : SendMessageType.Notification,
+              type: item.team
+                ? SendMessageType.Teammate
+                : SendMessageType.Notification,
               options: {
                 userTurn: { promptId },
                 todoWorkChainId: item.todoWorkChainId,
@@ -15939,10 +15911,7 @@ export class Session implements SessionContext {
   #withPermissionTurn(
     params: RequestPermissionRequest,
   ): RequestPermissionRequest {
-    if (
-      params.toolCall._meta?.['teammateApproval'] === true ||
-      params.toolCall._meta?.['backgroundWorkflowApproval'] === true
-    ) {
+    if (params.toolCall._meta?.['backgroundWorkflowApproval'] === true) {
       return params;
     }
     const execution = backgroundTurnContext.getStore();
@@ -16137,6 +16106,10 @@ export class Session implements SessionContext {
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
     const previousAuthType = this.config.getAuthType?.();
+    const previousModelId =
+      this.config.getActiveRuntimeModelSnapshot?.()?.id ??
+      this.config.getModel();
+    const previousBaseUrl = this.config.getCurrentModelRegistryBaseUrl?.();
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -16157,12 +16130,7 @@ export class Session implements SessionContext {
       );
     }
 
-    if (
-      (this.requiresManagedConversationBinding ||
-        options.persistDefault === false) &&
-      selectedAuthType === AuthType.QWEN_SUBSCRIPTION &&
-      !resolvedRoute
-    ) {
+    if (selectedAuthType === AuthType.QWEN_SUBSCRIPTION && !resolvedRoute) {
       await this.config.refreshSubscriptionModels();
     }
 
@@ -16180,6 +16148,12 @@ export class Session implements SessionContext {
               : {}),
           }
         : undefined;
+    prepareSubscriptionModelPersistence(
+      this.settings,
+      this.config,
+      `${selectedAuthType}:${parsed.modelId}`,
+      getPersistScopeForModelSelection(this.settings),
+    );
     try {
       await this.config.switchModel(
         selectedAuthType,
@@ -16207,6 +16181,32 @@ export class Session implements SessionContext {
     const persistDefault =
       !this.requiresManagedConversationBinding &&
       (options.persistDefault ?? true);
+    try {
+      persistSubscriptionModel(
+        this.settings,
+        this.config,
+        `${effectiveAuthType}:${effectiveModelId}`,
+        getPersistScopeForModelSelection(this.settings),
+      );
+    } catch (error) {
+      if (previousAuthType && previousModelId) {
+        try {
+          await this.config.switchModel(
+            previousAuthType,
+            previousModelId,
+            typeof previousBaseUrl === 'string'
+              ? { baseUrl: previousBaseUrl }
+              : undefined,
+          );
+        } catch (rollbackError) {
+          debugLogger.warn(
+            'Model configuration save failed and model rollback failed',
+            rollbackError,
+          );
+        }
+      }
+      throw error;
+    }
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
@@ -20339,7 +20339,20 @@ export class Session implements SessionContext {
                           cancelExecution,
                           { once: true },
                         );
-                        void execute().then(resolve, reject);
+                        const execution =
+                          tool.codeModeResultKind ||
+                          'codeModeOutputSchema' in tool
+                            ? runWithToolCallSource(
+                                {
+                                  kind: 'code_mode',
+                                  signal: activeToolAbortSignal,
+                                },
+                                execute,
+                              )
+                            : tool.codeModeResultSignature
+                              ? runWithCodeModeFields(execute)
+                              : execute();
+                        void execution.then(resolve, reject);
                       },
                     );
                   } finally {
@@ -20438,7 +20451,9 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    if (nestedError !== undefined) {
+                    const project = nested.projectCodeModeResult;
+                    const shell = nested.isCodeModeShell === true;
+                    if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -20446,24 +20461,48 @@ export class Session implements SessionContext {
                       );
                     }
                     const nestedOutput =
-                      response?.['output'] ?? response?.['content'] ?? '';
+                      nestedError ??
+                      response?.['output'] ??
+                      response?.['content'] ??
+                      '';
+                    const output =
+                      typeof nestedOutput === 'string'
+                        ? nestedOutput
+                        : JSON.stringify(nestedOutput);
+                    const settledText =
+                      shell && project
+                        ? [
+                            output,
+                            ...nestedParts.flatMap((part) =>
+                              part.text ? [part.text] : [],
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
                       name: nestedName,
                       status: 'success' as const,
-                      output:
-                        typeof nestedOutput === 'string'
-                          ? nestedOutput
-                          : JSON.stringify(nestedOutput),
+                      ...codeModeResultText(
+                        shell,
+                        settledText,
+                        nestedParts,
+                        project,
+                      ),
                       ...(content ? { content } : {}),
+                      ...(isToolOutputTruncated(nestedParts) && {
+                        truncated: true,
+                      }),
                     };
                   };
                   let result: Promise<CodeModeToolResult>;
                   const admitted = admissionTail.then(async () => {
-                    const kind = this.config
+                    const nestedTool = this.config
                       .getToolRegistry()
-                      .getTool(nestedName)?.kind;
+                      .getTool(nestedName);
+                    const kind = nestedTool?.kind;
                     const safe =
                       isToolCallConcurrencySafe(
                         nestedName,
@@ -21053,8 +21092,17 @@ export class Session implements SessionContext {
           if (status === 'error') {
             spanError = resultErrorMessage;
           }
+          const project = succeeded
+            ? getCodeModeResultProjection(toolResult)
+            : status === 'error' &&
+                executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+              ? toolResult.projectCodeModeShell
+              : undefined;
           return {
             parts: modelResponseParts,
+            ...(codeModeContext &&
+              tool.codeModeResultKind === 'shell' && { isCodeModeShell: true }),
+            ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }

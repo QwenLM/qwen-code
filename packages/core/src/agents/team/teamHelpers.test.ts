@@ -23,7 +23,8 @@ import {
   readTeamFile,
   writeTeamFile,
   deleteTeamDirs,
-  tryReclaimStaleTeam,
+  tryAcquireTeamOwnershipLock,
+  tryReclaimStaleTeam as reclaimUnderLock,
   getTeamDir,
   getTeamFilePath,
   getInboxesDir,
@@ -469,6 +470,20 @@ describe('file I/O', () => {
   });
 
   describe('tryReclaimStaleTeam', () => {
+    async function tryReclaimStaleTeam(teamName: string) {
+      const ownership = await tryAcquireTeamOwnershipLock(teamName);
+      if (!ownership) throw new Error('Unexpected ownership contention');
+      try {
+        return await reclaimUnderLock(
+          teamName,
+          'owner-session',
+          ownership.signal,
+        );
+      } finally {
+        await ownership.release();
+      }
+    }
+
     afterEach(() => {
       vi.restoreAllMocks();
     });
@@ -486,11 +501,11 @@ describe('file I/O', () => {
       expect(await readTeamFile('stale')).toBeUndefined();
     });
 
-    it('reclaims a team owned by this process', async () => {
-      // The caller can only be creating a new team because it no
-      // longer holds a manager for the old one — its own leftover
-      // is stale by definition.
-      await writeTeamFile('own', makeTeamFile({ leadPid: process.pid }));
+    it('reclaims a leftover owned by this process and session', async () => {
+      await writeTeamFile(
+        'own',
+        makeTeamFile({ leadPid: process.pid, leadSessionId: 'owner-session' }),
+      );
 
       await expect(tryReclaimStaleTeam('own')).resolves.toBe('reclaimed');
       expect(await readTeamFile('own')).toBeUndefined();

@@ -1424,11 +1424,36 @@ export interface BridgeSessionGoal {
   } | null;
 }
 
+export interface SessionPrCommentActivityInfo {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type SessionPrReviewDecisionInfo =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface SessionPrActivityInfo {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: SessionPrReviewDecisionInfo;
+  latestComment?: SessionPrCommentActivityInfo;
+}
+
 export interface SessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived GitHub activity; absent until a full view succeeds. */
+  activity?: SessionPrActivityInfo;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is
@@ -1454,8 +1479,8 @@ export interface SessionPrIssueInfo {
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
-  /** Issues are daemon-derived, never client-bound — the input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues'>;
+  /** Observations are daemon-derived, never client-bound — input omits them. */
+  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
 }
@@ -2139,6 +2164,11 @@ export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
   BridgeWorkspaceGenerationStreamEvent,
   { type: 'done' }
 >;
+
+export interface BridgeWorkspaceGenerationOptions {
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
+}
 
 /** A daemon-owned worker completion injected into its parent session. */
 /**
@@ -3526,6 +3556,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     prompt: string,
     signal: AbortSignal,
     originatorClientId: string | undefined,
+    options?: BridgeWorkspaceGenerationOptions,
   ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent>;
 
   /**

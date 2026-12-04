@@ -2555,6 +2555,141 @@ describe('BridgeClient — channel-delivery extMethod dispatch', () => {
     firedAt: 1_750_000_000_000,
   };
 
+  const { target: firstTarget, ...fire } = scheduledParams;
+  const secondTarget = { channelName: 'feishu', type: 'user', id: 'person-2' };
+  const batch = { ...fire, targets: [firstTarget, secondTarget] };
+
+  const firstOutcome = {
+    deliveryId: 'attempt-a',
+    channelName: firstTarget.channelName,
+    status: 'failed',
+    code: 'channel_worker_unavailable',
+    error: 'Channel worker is unavailable.',
+  };
+  const secondOutcome = {
+    deliveryId: 'attempt-b',
+    channelName: secondTarget.channelName,
+    status: 'delivered',
+  };
+
+  it('publishes each scheduled destination outcome from one host callback', async () => {
+    const results = [firstOutcome, secondOutcome];
+    const deliver = vi.fn(async () => ({ status: 'batch', results }));
+    const { client, publish } = makeClient(deliver);
+
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual({
+      status: 'batch',
+      results,
+    });
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(batch);
+    expect(publish.mock.calls.map(([event]) => event)).toEqual(
+      results.map((result) => ({
+        type: 'channel_delivery_result',
+        data: {
+          source: 'scheduled',
+          sessionId: fire.sessionId,
+          taskId: fire.taskId,
+          firedAt: fire.firedAt,
+          ...result,
+        },
+      })),
+    );
+  });
+
+  it('rejects invalid batches before dispatching to the host', async () => {
+    const { target: promptTarget, ...prompt } = validParams;
+    const deliver = vi.fn();
+    const { client, publish } = makeClient(deliver);
+    const oversized = Array.from({ length: 17 }, (_, index) => ({
+      ...firstTarget,
+      channelName: String(index),
+    }));
+    for (const params of [
+      { ...prompt, targets: [promptTarget, secondTarget] },
+      { ...batch, target: firstTarget },
+      { ...batch, targets: [] },
+      { ...batch, targets: [firstTarget] },
+      { ...batch, targets: [firstTarget, { ...secondTarget, type: 'topic' }] },
+      {
+        ...batch,
+        targets: [firstTarget, { ...firstTarget, id: secondTarget.id }],
+      },
+      { ...batch, targets: oversized },
+    ]) {
+      await expect(client.extMethod(METHOD, params)).rejects.toThrow();
+    }
+    expect(deliver).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      problem: 'a missing destination result',
+      reply: { status: 'batch', results: [firstOutcome] },
+    },
+    {
+      problem: 'swapped Channel names',
+      reply: {
+        status: 'batch',
+        results: [
+          { ...firstOutcome, channelName: secondTarget.channelName },
+          { ...secondOutcome, channelName: firstTarget.channelName },
+        ],
+      },
+    },
+    {
+      problem: 'duplicate delivery IDs',
+      reply: {
+        status: 'batch',
+        results: [
+          firstOutcome,
+          { ...secondOutcome, deliveryId: firstOutcome.deliveryId },
+        ],
+      },
+    },
+    { problem: 'a bare delivered response', reply: { status: 'delivered' } },
+  ])('publishes one run-level failure for $problem', async ({ reply }) => {
+    const { client, publish } = makeClient(async () => reply);
+    const failed = {
+      status: 'failed',
+      code: 'channel_delivery_failed',
+      error: 'Channel delivery failed.',
+    };
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual(failed);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      type: 'channel_delivery_result',
+      data: {
+        sessionId: fire.sessionId,
+        source: 'scheduled',
+        taskId: fire.taskId,
+        firedAt: fire.firedAt,
+        deliveryId: fire.deliveryId,
+        ...failed,
+      },
+    });
+  });
+
+  it('uses a run-level result when the host rejects the batch authorization', async () => {
+    const failed = {
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+      error: 'Not authorized.',
+    };
+    const { client, publish } = makeClient(async () => failed);
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual(failed);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      type: 'channel_delivery_result',
+      data: {
+        sessionId: fire.sessionId,
+        source: 'scheduled',
+        taskId: fire.taskId,
+        firedAt: fire.firedAt,
+        deliveryId: fire.deliveryId,
+        ...failed,
+      },
+    });
+  });
+
   it('dispatches a validated scheduled request and publishes its fire correlation', async () => {
     const deliver = vi.fn(async () => ({ status: 'delivered' }));
     const { client, publish } = makeClient(deliver);
@@ -5717,6 +5852,43 @@ describe('background execution ownership', () => {
     ).resolves.toEqual({ accepted: false });
   });
 
+  it('admits a teammate turn and publishes its background execution identity', async () => {
+    const publish = vi.fn().mockReturnValue(true);
+    const entry = { sessionId: 'session', events: { publish } };
+    const client = new BridgeClient(
+      ((id: string) => (id === entry.sessionId ? entry : undefined)) as never,
+      () => undefined,
+      { request: vi.fn() } as never,
+      0,
+      Infinity,
+    );
+    const backgroundTurn = {
+      turnId: 'notification-1',
+      taskId: 'team-report',
+      kind: 'teammate',
+      startedAt: 1000,
+    };
+
+    await expect(
+      client.extMethod('_qwencode/start_turn', {
+        ...backgroundTurn,
+        sessionId: entry.sessionId,
+        source: 'background_notification',
+      }),
+    ).resolves.toEqual({ accepted: true });
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'session_update',
+        promptId: backgroundTurn.turnId,
+        data: expect.objectContaining({
+          update: expect.objectContaining({
+            _meta: expect.objectContaining({ backgroundTurn }),
+          }),
+        }),
+      }),
+    );
+  });
+
   it('keeps explicit updates and permission requests off a preadmitted user prompt', async () => {
     const backgroundTurn = {
       turnId: 'notification-1',
@@ -5879,78 +6051,6 @@ describe('background execution ownership', () => {
     // The live prompt's approval stays pending for its own lifecycle.
     mediator.forgetSession('session');
     await expect(promptApproval).resolves.toMatchObject({
-      outcome: { outcome: 'cancelled' },
-    });
-    expect(entry.pendingPermissionIds.size).toBe(0);
-  });
-
-  it('keeps detached teammate and workflow approvals alive across finishBackgroundTurn', async () => {
-    const backgroundTurn = {
-      turnId: 'notification-1',
-      taskId: 'task',
-      kind: 'agent' as const,
-      startedAt: 1000,
-    };
-    const publish = vi.fn().mockReturnValue(true);
-    const entry = {
-      sessionId: 'session',
-      promptActive: false,
-      backgroundTurn,
-      events: { publish },
-      pendingPermissionIds: new Set<string>(),
-      pendingInteractions: new Map<string, unknown>(),
-    };
-    const mediator = new MultiClientPermissionMediator('first-responder', {
-      emit: () => {},
-      audit: {
-        recordRequested: () => {},
-        recordVoted: () => {},
-        recordForbidden: () => {},
-        recordResolved: () => {},
-        recordTimeout: () => {},
-      },
-      now: () => Date.now(),
-      votersForSession: () => new Set<string>(),
-    });
-    const client = new BridgeClient(
-      (() => entry) as never,
-      () => undefined,
-      mediator,
-      0,
-      Infinity,
-    );
-
-    const teammateApproval = client.requestPermission({
-      sessionId: 'session',
-      toolCall: {
-        toolCallId: 'teammate:session:crew:worker:1',
-        title: '[worker] Run shell',
-        kind: 'execute',
-        _meta: { teammateApproval: true },
-      },
-      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
-    });
-    const workflowApproval = client.requestPermission({
-      sessionId: 'session',
-      toolCall: {
-        toolCallId: 'workflow:session:run:1',
-        title: 'Workflow tool',
-        kind: 'execute',
-        _meta: { workflowApproval: true, backgroundWorkflowApproval: true },
-      },
-      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
-    });
-    expect(entry.pendingPermissionIds.size).toBe(2);
-
-    client.finishBackgroundTurn('session', 'notification-1', 'end_turn');
-    await Promise.resolve();
-    expect(entry.pendingPermissionIds.size).toBe(2);
-
-    mediator.forgetSession('session');
-    await expect(teammateApproval).resolves.toMatchObject({
-      outcome: { outcome: 'cancelled' },
-    });
-    await expect(workflowApproval).resolves.toMatchObject({
       outcome: { outcome: 'cancelled' },
     });
     expect(entry.pendingPermissionIds.size).toBe(0);

@@ -11,9 +11,9 @@ import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   createSingleWorkspaceRegistry,
-  WorkspaceMemoryPathCollisionError,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 function bridgeWithSummary(
   getSessionSummary: (sessionId: string) => unknown,
@@ -44,42 +44,43 @@ function makeRuntime(
 }
 
 describe('workspace project memory path collisions', () => {
+  // `getProjectKey` is injective per path, so two distinct workspaces no
+  // longer alias one memory directory. The pre-injective `sanitizeCwd` key
+  // did, and that aborted the daemon at startup (issue #18741).
   const primary = () => makeRuntime('/work/apps/api', { primary: true });
   const secondary = (sessionRuntimeBaseDir = '/runtime') =>
     makeRuntime('/work/apps-api', { sessionRuntimeBaseDir });
 
-  it('rejects colliding encoded paths at startup and on dynamic registration', () => {
-    expect(() => createWorkspaceRegistry([primary(), secondary()])).toThrow(
-      WorkspaceMemoryPathCollisionError,
-    );
-    const registry = createWorkspaceRegistry([primary()]);
-    expect(() => registry.add(secondary())).toThrow(
-      WorkspaceMemoryPathCollisionError,
-    );
-    expect(registry.list()).toHaveLength(1);
-    registry.add(secondary('/isolated-runtime'));
+  it('accepts workspaces that only collide under sanitizeCwd', () => {
+    expect(sanitizeCwd('/work/apps/api')).toBe(sanitizeCwd('/work/apps-api'));
+
+    const registry = createWorkspaceRegistry([primary(), secondary()]);
+
     expect(registry.list()).toHaveLength(2);
   });
 
-  it('rejects runtime replacement that would begin sharing a memory directory', () => {
-    const other = secondary('/isolated-runtime');
-    const registry = createWorkspaceRegistry([primary(), other]);
-    const entry = registry.getEntryByWorkspaceId(other.workspaceId)!;
-    expect(registry.beginReplacement(entry, 'policy-2')).toBe(true);
-    expect(() =>
-      registry.activateReplacement(entry, secondary(), 'policy-2'),
-    ).toThrow(WorkspaceMemoryPathCollisionError);
+  it('accepts sibling CJK workspaces', () => {
+    // Both encode to the same `-...----` string, so the pre-injective key
+    // blocked the whole daemon at startup (issue #18741).
+    const coaster = makeRuntime('/work/src/cases/过山车');
+    const balloon = makeRuntime('/work/src/cases/热气球');
+    expect(sanitizeCwd(coaster.workspaceCwd)).toBe(
+      sanitizeCwd(balloon.workspaceCwd),
+    );
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/work/apps/api', { primary: true }),
+      coaster,
+      balloon,
+    ]);
+
+    expect(registry.list()).toHaveLength(3);
   });
 
-  it.runIf(process.platform === 'darwin')(
-    'rejects case aliases that a macOS volume could resolve to the same path',
-    () => {
-      const alias = makeRuntime('/work/apps-API');
-      expect(() => createWorkspaceRegistry([primary(), alias])).toThrow(
-        WorkspaceMemoryPathCollisionError,
-      );
-    },
-  );
+  it('still rejects the same workspace path registered twice', () => {
+    const registry = createWorkspaceRegistry([primary()]);
+    expect(() => registry.add(primary())).toThrow(/Duplicate workspace/);
+  });
 });
 
 describe('createSingleWorkspaceRegistry', () => {

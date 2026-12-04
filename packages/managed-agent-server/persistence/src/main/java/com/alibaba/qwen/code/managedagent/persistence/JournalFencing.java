@@ -140,6 +140,26 @@ final class JournalFencing {
         return false;
     }
 
+    /**
+     * Normalizes MySQL deadlock victims (1213 / SQLState 40001) to
+     * {@link DeadlockLoserDataAccessException} regardless of which Spring JDBC
+     * exception translator ran, so callers outside the transaction can retry
+     * without depending on {@code java.sql}.
+     */
+    static <T> T normalizeDeadlock(String message, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (PessimisticLockingFailureException error) {
+            if (error instanceof DeadlockLoserDataAccessException) {
+                throw error;
+            }
+            if (deadlockVictim(error)) {
+                throw new DeadlockLoserDataAccessException(message, error);
+            }
+            throw error;
+        }
+    }
+
     void lockPlacementBounded(String tenantId) {
         // Placement is the tenant-wide row migration admission shares; on
         // these per-turn paths it stays bounded with the shared named-failure
@@ -155,7 +175,7 @@ final class JournalFencing {
     // commits use without the tenant guard; taking them before the Session
     // row would close a cycle with those lanes on the same Session.
     void requireSessionStorageOpen(String tenantId, String workspaceId, String sessionId) {
-        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenantId,
+        WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, tenantId,
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
@@ -241,6 +261,12 @@ final class JournalFencing {
     JdbcHarnessPlacementStore.Placement requirePlacement(String tenant, String workspace,
             String session, String token, String writer, boolean newWork) {
         return JdbcHarnessPlacementStore.requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork);
+    }
+
+    JdbcHarnessPlacementStore.Placement requirePlacementReadOnly(String tenant, String workspace,
+            String session, String token, String writer, boolean newWork) {
+        return JdbcHarnessPlacementStore.requireCurrent(
+                jdbc, credentials, tenant, workspace, session, token, writer, newWork, false);
     }
 
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,

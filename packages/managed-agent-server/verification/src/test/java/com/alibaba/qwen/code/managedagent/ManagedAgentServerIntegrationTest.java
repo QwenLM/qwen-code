@@ -1420,24 +1420,26 @@ class ManagedAgentServerIntegrationTest {
         String firstOwner = "retry-owner-1";
         assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                 firstOwner, Duration.ofMinutes(1))).isPresent();
-        long retryAfter = System.currentTimeMillis() + 60_000;
+        long before = store.databaseNow();
 
         store.scheduleTurnRetry(tenant, session.sessionId(), turn.turnId(),
-                firstOwner, retryAfter, false);
+                firstOwner, 60_000, false);
+        long after = store.databaseNow();
 
         assertThat(store.findTurn(tenant, session.sessionId(), turn.turnId()))
                 .get().satisfies(record -> {
                     assertThat(record.retryCount()).isEqualTo(1);
-                    assertThat(record.retryAfter()).isEqualTo(retryAfter);
+                    assertThat(record.retryAfter()).isBetween(before + 60_000, after + 60_000);
                     assertThat(record.dispatchOwner()).isNull();
                 });
         DispatchTarget target = new DispatchTarget(tenant,
                 session.sessionId(), turn.turnId());
-        assertThat(store.findDispatchable(retryAfter - 1, 100))
+        assertThat(store.findDispatchable(100))
                 .doesNotContain(target);
         assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                 "retry-owner-2", Duration.ofMinutes(1))).isEmpty();
-        assertThat(store.findDispatchable(retryAfter, 100))
+        jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 60000 WHERE tenant_id = ?", tenant);
+        assertThat(store.findDispatchable(100))
                 .contains(target);
     }
 
@@ -1530,21 +1532,23 @@ class ManagedAgentServerIntegrationTest {
                 session.sessionId(), turn.turnId());
         if ("hosted_harness_recovery_blocked".equals(recoveryCode)) {
             long due = store.findTurn(tenant, session.sessionId(), turn.turnId()).orElseThrow().retryAfter();
-            assertThat(store.findDispatchable(due - 1, 100)).doesNotContain(target);
-            assertThat(store.findDispatchable(due, 100)).contains(target);
+            assertThat(due - store.databaseNow()).isBetween(1L, 15_000L);
+            assertThat(store.findDispatchable(100)).doesNotContain(target);
             assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                     "too-soon", Duration.ofMinutes(1))).isEmpty();
             assertThatThrownBy(() -> store.beginOperation(tenant, session.sessionId(),
                     OperationKind.CLOSE, "", "blocked-close", "close-digest"))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("turn_active"));
+            jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 15000 WHERE tenant_id = ?", tenant);
+            assertThat(store.findDispatchable(100)).contains(target);
         } else {
-            assertThat(store.findDispatchable(Long.MAX_VALUE, 100)).doesNotContain(target);
+            assertThat(store.findDispatchable(100)).doesNotContain(target);
         }
         store.insertCancelCommand(tenant, "CANCEL_TURN", "blocked-cancel",
                 "sha256:" + "4".repeat(64), session.sessionId(),
                 turn.turnId());
-        assertThat(store.findDispatchable(Long.MAX_VALUE, 100))
+        assertThat(store.findDispatchable(100))
                 .contains(target);
         assertThat(store.findTurn(tenant, session.sessionId(),
                 turn.turnId()).get().status()).isEqualTo("CANCELLING");

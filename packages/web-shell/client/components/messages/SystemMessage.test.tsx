@@ -78,17 +78,20 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     expect(container.textContent).toContain(message);
   });
   it.each([
-    ['zh-CN', 10999, '你在 11s 后取消了请求'],
-    ['zh-CN', 999, '你在 1s 后取消了请求'],
-    ['zh-CN', 0, '你在 0s 后取消了请求'],
-    ['zh-CN', 7069, '你在 8s 后取消了请求'],
-    ['zh-CN', 59999, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60000, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60001, '你在 1m 1s 后取消了请求'],
-    ['zh-CN', 397000, '你在 6m 37s 后取消了请求'],
+    ['zh-CN', 10999, '你在 11秒 后取消了请求'],
+    ['zh-CN', 999, '你在 1秒 后取消了请求'],
+    ['zh-CN', 0, '你在 0秒 后取消了请求'],
+    ['zh-CN', 7069, '你在 8秒 后取消了请求'],
+    ['zh-CN', 59999, '你在 1分 后取消了请求'],
+    ['zh-CN', 60000, '你在 1分 后取消了请求'],
+    ['zh-CN', 60001, '你在 1分1秒 后取消了请求'],
+    ['zh-CN', 397000, '你在 6分37秒 后取消了请求'],
+    ['zh-CN', 3723000, '你在 1小时2分3秒 后取消了请求'],
     ['en', 10999, 'You cancelled this request after 11s'],
     ['en', 999, 'You cancelled this request after 1s'],
+    ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
+    ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
   ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {
     const container = render(
       <SystemMessage
@@ -1085,36 +1088,30 @@ describe('background continuation', () => {
     ).not.toContain('View details');
     expect(details).not.toHaveBeenCalled();
   });
-  it('names a teammate report and offers no details to open', () => {
-    const details = vi.fn();
+
+  it('names a teammate message without offering unrelated task details', () => {
     const container = render(
-      <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={details}>
+      <SubagentDetailsProvider onOpen={vi.fn()} onOpenBackground={vi.fn()}>
         <SystemMessage
-          content="alpha: auth audit complete"
+          content="researcher reported"
           variant="info"
           source="background_notification_turn_started"
           data={{
-            turnId: 'turn-1',
-            taskId: 'team:crew',
+            turnId: 'turn-team',
+            taskId: 'report-1',
             kind: 'teammate',
             startedAt: 100,
-            label: 'alpha: auth audit complete',
+            label: 'researcher reported',
             backgroundTask: { status: 'completed' },
           }}
         />
       </SubagentDetailsProvider>,
     );
     expect(container.textContent).toContain(
-      'Teammate report·alpha: auth audit complete',
+      'Teammate message·researcher reported',
     );
-    // Nothing in the task registry answers to a team:<name> id, so the details
-    // button would open a tab that can never load.
-    expect(
-      [...container.querySelectorAll('button')].map((button) =>
-        button.textContent?.trim(),
-      ),
-    ).not.toContain('View details');
-    expect(details).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Cross-session message');
+    expect(container.textContent).not.toContain('View details');
   });
 
   it.each([

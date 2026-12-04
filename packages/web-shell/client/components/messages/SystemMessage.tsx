@@ -324,10 +324,10 @@ export const SystemMessage = memo(function SystemMessage({
           {t(
             turn?.kind === 'peer' || backgroundTask?.fromSession
               ? 'background.peer'
-              : turn?.kind === 'agent'
-                ? 'background.agent'
-                : turn?.kind === 'teammate'
-                  ? 'background.teammate'
+              : turn?.kind === 'teammate'
+                ? 'background.teammate'
+                : turn?.kind === 'agent'
+                  ? 'background.agent'
                   : 'background.task',
           )}
         </span>
@@ -358,7 +358,7 @@ export const SystemMessage = memo(function SystemMessage({
               {t('background.source')}
             </Button>
           )}
-          {/* A peer or teammate turn has no task behind it to show the details of. */}
+          {/* Message turns have no task behind them to show the details of. */}
           {(openFromSession ||
             (backgroundDetails &&
               detailsTurn &&
@@ -408,7 +408,7 @@ export const SystemMessage = memo(function SystemMessage({
           Number.isFinite(elapsedMs) &&
           elapsedMs >= 0
             ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs),
+                duration: formatTurnDuration(elapsedMs, t),
               })
             : t('turn.stopped')}
         </span>

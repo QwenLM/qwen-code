@@ -39,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -157,7 +158,7 @@ final class HarnessRequestChannel extends HttpClient {
         });
         String query = request.uri().getRawQuery();
         var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
-                headers, HolderRequestCredentials.strip(body(request)));
+                headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
         Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
@@ -226,14 +227,13 @@ final class HarnessRequestChannel extends HttpClient {
         HttpResponse.BodySubscriber<T> subscriber = handler.apply(info);
         byte[] body = reply.body() == null ? new byte[0] : reply.body();
         subscriber.onSubscribe(new Flow.Subscription() {
-            private boolean done;
+            private final AtomicBoolean done = new AtomicBoolean();
 
             @Override
-            public synchronized void request(long n) {
-                if (done || n <= 0) {
+            public void request(long n) {
+                if (n <= 0 || !done.compareAndSet(false, true)) {
                     return;
                 }
-                done = true;
                 if (body.length > 0) {
                     subscriber.onNext(List.of(ByteBuffer.wrap(body)));
                 }
@@ -241,8 +241,8 @@ final class HarnessRequestChannel extends HttpClient {
             }
 
             @Override
-            public synchronized void cancel() {
-                done = true;
+            public void cancel() {
+                done.set(true);
             }
         });
         try {

@@ -15,6 +15,7 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { Storage } from '../../config/storage.js';
 import { isNodeError } from '../../utils/errors.js';
 import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
@@ -296,6 +297,30 @@ export async function createTeamFile(
   });
 }
 
+/** Serializes ownership changes across removal and recreation of the team directory. */
+export async function tryAcquireTeamOwnershipLock(teamName: string) {
+  const lockDir = path.join(Storage.getGlobalQwenDir(), 'team-locks');
+  await fs.mkdir(lockDir, { recursive: true });
+  const ownership = new AbortController();
+  try {
+    const release = await lockfile.lock(path.join(lockDir, teamName), {
+      realpath: false,
+      retries: 0,
+      stale: 5000,
+      onCompromised: (err) => ownership.abort(err),
+    });
+    return {
+      signal: ownership.signal,
+      release: async () => {
+        if (!ownership.signal.aborted) await release();
+      },
+    };
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ELOCKED') return null;
+    throw err;
+  }
+}
+
 /** True when teammates left unread reports in the leader's inbox. */
 export async function hasUnreadLeaderMail(teamName: string): Promise<boolean> {
   const messages = await readInbox(teamName, LEADER_NAME);
@@ -315,9 +340,9 @@ export type ReclaimResult =
  * `team_delete` does), so `team_create`'s `wx`-exclusive create would
  * otherwise wedge the name forever after a Ctrl+C, a completed
  * headless run, or a crash. A team is stale when its recorded
- * `leadPid` is no longer running — or IS this process (the caller can
- * only be creating a new team because it no longer has a manager for
- * the old one). Returns `'reclaimed'` after deleting the stale team's dirs.
+ * `leadPid` is no longer running, or when this process and session own the
+ * leftover and the caller has no active manager. The caller holds the name's
+ * ownership lock through deletion and replacement.
  *
  * Conservative on ambiguity: an unreadable/corrupt team file or a
  * pre-`leadPid` file can't prove its owner is gone, so it returns
@@ -332,6 +357,8 @@ export type ReclaimResult =
  */
 export async function tryReclaimStaleTeam(
   teamName: string,
+  sessionId: string,
+  ownership: AbortSignal,
 ): Promise<ReclaimResult> {
   const configPath = getTeamFilePath(teamName);
   let inspectedRaw: string;
@@ -342,6 +369,7 @@ export async function tryReclaimStaleTeam(
       // config.json vanished between the caller's EEXIST and this read —
       // a concurrent team_delete finished the job. The dirs may still
       // hold leftovers; clear them so the retried create starts clean.
+      ownership.throwIfAborted();
       await deleteTeamDirs(teamName);
       return 'reclaimed';
     }
@@ -370,7 +398,8 @@ export async function tryReclaimStaleTeam(
       ? existing.leadProcStart
       : null;
   if (
-    existing.leadPid !== process.pid &&
+    (existing.leadPid !== process.pid ||
+      existing.leadSessionId !== sessionId) &&
     isSameProcess(existing.leadPid, leadProcStart)
   ) {
     return 'live-owner';
@@ -402,6 +431,7 @@ export async function tryReclaimStaleTeam(
     // reclaim never inspected.
     return 'unverifiable';
   }
+  ownership.throwIfAborted();
   await deleteTeamDirs(teamName);
   return 'reclaimed';
 }

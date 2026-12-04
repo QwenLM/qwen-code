@@ -236,12 +236,14 @@ export async function writeMessage(
 
 /**
  * Read and remove all unread messages from an inbox,
- * optionally filtered by type. Marks matched messages as read.
+ * optionally filtered by type. Checks admission under the lock after the
+ * read, then marks the accepted messages as read.
  */
 export async function consumeUnread(
   teamName: string,
   agentName: string,
   type?: MailboxMessageType,
+  canConsume?: () => boolean,
 ): Promise<MailboxMessage[]> {
   const inboxPath = getInboxPath(teamName, agentName);
   await ensureInboxFile(inboxPath);
@@ -251,7 +253,7 @@ export async function consumeUnread(
     const predicate = (m: MailboxMessage) =>
       !m.read && (type === undefined || m.type === type);
     const matching = messages.filter(predicate);
-    if (matching.length === 0) return [];
+    if (matching.length === 0 || canConsume?.() === false) return [];
 
     const updated = messages.map((m) =>
       predicate(m) ? { ...m, read: true } : m,
@@ -259,60 +261,6 @@ export async function consumeUnread(
     await atomicWriteJSON(inboxPath, updated);
     return matching;
   });
-}
-
-/**
- * Restore messages consumed from an inbox back to unread state when the
- * caller could not enqueue or accept them (for example, an ACP session
- * closing during an inbox poll). Never creates a missing inbox file so a
- * concurrently deleted team directory is not resurrected.
- */
-export async function restoreUnreadMessages(
-  teamName: string,
-  agentName: string,
-  restored: readonly MailboxMessage[],
-): Promise<void> {
-  if (restored.length === 0) return;
-  const inboxPath = getInboxPath(teamName, agentName);
-  try {
-    await fs.access(inboxPath);
-  } catch (err) {
-    if (isNodeError(err) && err.code === 'ENOENT') return;
-    throw err;
-  }
-
-  try {
-    await withInboxLock(inboxPath, async () => {
-      const messages = await readInboxRaw(inboxPath);
-      const matchedIndices = new Set<number>();
-      const unmatched: MailboxMessage[] = [];
-      for (const item of restored) {
-        const idx = messages.findIndex(
-          (m, index) =>
-            !matchedIndices.has(index) &&
-            m.read &&
-            m.from === item.from &&
-            m.timestamp === item.timestamp &&
-            m.text === item.text,
-        );
-        if (idx !== -1) {
-          matchedIndices.add(idx);
-        } else {
-          unmatched.push({ ...item, read: false });
-        }
-      }
-      const updated = [
-        ...unmatched,
-        ...messages.map((m, index) =>
-          matchedIndices.has(index) ? { ...m, read: false } : m,
-        ),
-      ];
-      await atomicWriteJSON(inboxPath, updated);
-    });
-  } catch (err) {
-    if (isNodeError(err) && err.code === 'ENOENT') return;
-    throw err;
-  }
 }
 
 /**
