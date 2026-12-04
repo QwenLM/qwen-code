@@ -19,7 +19,40 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 export const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 export const PREFIX_SHA256_HEX_LENGTH = 64;
+export const PREFIX_SHA256_PLACEHOLDER = '0'.repeat(PREFIX_SHA256_HEX_LENGTH);
 const BACKGROUND_WORKER_MIN_BYTES = 512 * 1024;
+
+export type SessionTranscriptIndexCacheAdmissionReason =
+  | 'admitted'
+  | 'budget_dropped_incremental'
+  | 'budget_rejected_index'
+  | 'io_error'
+  | 'snapshot_changed'
+  | 'stale';
+
+export interface SessionTranscriptIndexCacheAdmission {
+  reason: SessionTranscriptIndexCacheAdmissionReason;
+  distinctUuids: number;
+}
+
+let lastIndexCacheAdmissionForTest:
+  | SessionTranscriptIndexCacheAdmission
+  | undefined;
+
+export function recordIndexCacheAdmissionForTest(
+  reason?: SessionTranscriptIndexCacheAdmissionReason,
+  distinctUuids = 0,
+): void {
+  lastIndexCacheAdmissionForTest = reason
+    ? { reason, distinctUuids }
+    : undefined;
+}
+
+export function getLastSessionTranscriptIndexCacheAdmissionForTest():
+  | SessionTranscriptIndexCacheAdmission
+  | undefined {
+  return lastIndexCacheAdmissionForTest;
+}
 
 const backgroundWorkerByPromise = new WeakMap<
   Promise<string>,

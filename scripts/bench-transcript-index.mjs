@@ -18,6 +18,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn as realSpawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,8 @@ const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 );
-const coreDistServices = path.join(repoRoot, 'packages/core/dist/src/services');
+const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
+const coreDistServices = path.join(coreDistSrc, 'services');
 
 const readerUrl = pathToFileURL(
   path.join(coreDistServices, 'session-transcript-reader.js'),
@@ -39,18 +41,24 @@ const scannerUrl = pathToFileURL(
 const prefixHashUrl = pathToFileURL(
   path.join(coreDistServices, 'session-transcript-prefix-hash.js'),
 ).href;
+const sidecarUrl = pathToFileURL(
+  path.join(coreDistServices, 'session-prompt-time-sidecar.js'),
+).href;
 
 const readerMod = await import(readerUrl);
 const scannerMod = await import(scannerUrl);
 const prefixHashMod = await import(prefixHashUrl);
+const sidecarMod = await import(sidecarUrl);
 
 const FIRST_RECORD_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_TIME_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
+const MANAGED_HEADER_SUBTYPE = 'managed_session_header_v1';
 
 function parseArgs(argv) {
   let sizeMb = 32;
   let file;
   let cwd;
+  let runtimeDir;
   let rounds = 4;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -60,6 +68,8 @@ function parseArgs(argv) {
       file = path.resolve(argv[++i]);
     } else if (arg === '--cwd' && argv[i + 1]) {
       cwd = path.resolve(argv[++i]);
+    } else if (arg === '--runtime-dir' && argv[i + 1]) {
+      runtimeDir = path.resolve(argv[++i]);
     } else if (arg === '--rounds' && argv[i + 1]) {
       const parsed = Number.parseInt(argv[++i], 10);
       if (Number.isFinite(parsed) && parsed >= 2) {
@@ -67,7 +77,240 @@ function parseArgs(argv) {
       }
     }
   }
-  return { sizeMb, file, cwd, rounds };
+  return { sizeMb, file, cwd, runtimeDir, rounds };
+}
+
+const MANAGED_HEADER_BYTES = Buffer.from(MANAGED_HEADER_SUBTYPE, 'utf8');
+
+function isManagedTranscriptFile(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const fileSize = fs.fstatSync(fd).size;
+    const chunkSize = 64 * 1024;
+    const overlap = MANAGED_HEADER_BYTES.length - 1;
+    const buf = Buffer.allocUnsafe(chunkSize + overlap);
+    let fileOffset = 0;
+    let carryLen = 0;
+    while (fileOffset < fileSize) {
+      const toRead = Math.min(chunkSize, fileSize - fileOffset);
+      const n = fs.readSync(fd, buf, carryLen, toRead, fileOffset);
+      if (n <= 0) break;
+      const validLen = carryLen + n;
+      const view = buf.subarray(0, validLen);
+      let searchFrom = 0;
+      while (searchFrom < validLen) {
+        const hit = view.indexOf(MANAGED_HEADER_BYTES, searchFrom);
+        if (hit < 0) break;
+        const absHit = fileOffset - carryLen + hit;
+        // Extract the full line containing absHit and parse JSON to confirm top-level subtype.
+        let lineStart = absHit;
+        while (lineStart > 0) {
+          const back = Math.min(4096, lineStart);
+          const probe = Buffer.allocUnsafe(back);
+          const r = fs.readSync(fd, probe, 0, back, lineStart - back);
+          if (r <= 0) break;
+          const nl = probe.subarray(0, r).lastIndexOf(0x0a);
+          if (nl >= 0) {
+            lineStart = lineStart - back + nl + 1;
+            break;
+          }
+          lineStart -= r;
+        }
+        const chunks = [];
+        let cursor = lineStart;
+        const lineBuf = Buffer.allocUnsafe(64 * 1024);
+        while (
+          cursor < fileSize &&
+          cursor - lineStart < FIRST_RECORD_MAX_BYTES
+        ) {
+          const r = fs.readSync(
+            fd,
+            lineBuf,
+            0,
+            Math.min(lineBuf.length, fileSize - cursor),
+            cursor,
+          );
+          if (r <= 0) break;
+          const slice = lineBuf.subarray(0, r);
+          const nl = slice.indexOf(0x0a);
+          if (nl >= 0) {
+            chunks.push(Buffer.from(slice.subarray(0, nl)));
+            break;
+          }
+          chunks.push(Buffer.from(slice));
+          cursor += r;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (parsed?.subtype === MANAGED_HEADER_SUBTYPE) return true;
+        } catch {
+          // Ignore malformed lines; keep scanning.
+        }
+        searchFrom = hit + MANAGED_HEADER_BYTES.length;
+      }
+      fileOffset += n;
+      if (overlap > 0 && validLen >= overlap) {
+        buf.copy(buf, 0, validLen - overlap, validLen);
+        carryLen = overlap;
+      } else {
+        carryLen = 0;
+      }
+    }
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function findManagedSourceResourceDir(sourceFilePath, sessionId, runtimeDir) {
+  if (runtimeDir) {
+    const candidate = path.join(runtimeDir, 'resources', sessionId);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      return candidate;
+    }
+  }
+  let dir = path.dirname(sourceFilePath);
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = path.join(dir, 'resources', sessionId);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      return candidate;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
+function copyDirPrivate(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(destDir, 0o700);
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirPrivate(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+function restoreManagedResources(runtimeBaseDir, sessionId, backupDir) {
+  const resourcesRoot = path.join(runtimeBaseDir, 'resources');
+  const sessionDest = path.join(resourcesRoot, sessionId);
+  fs.rmSync(sessionDest, { recursive: true, force: true });
+  if (backupDir) {
+    fs.mkdirSync(resourcesRoot, { recursive: true, mode: 0o700 });
+    fs.chmodSync(resourcesRoot, 0o700);
+    copyDirPrivate(backupDir, sessionDest);
+  }
+}
+
+let managedModsPromise;
+async function loadManagedMods() {
+  if (!managedModsPromise) {
+    managedModsPromise = Promise.all([
+      import(
+        pathToFileURL(path.join(coreDistSrc, 'utils/sessionStorageUtils.js'))
+          .href
+      ),
+      import(
+        pathToFileURL(
+          path.join(
+            coreDistSrc,
+            'managed-runtime/local-jsonl-managed-session-journal-store.js',
+          ),
+        ).href
+      ),
+      import(
+        pathToFileURL(
+          path.join(
+            coreDistSrc,
+            'managed-runtime/managed-session-authority.js',
+          ),
+        ).href
+      ),
+      import(
+        pathToFileURL(
+          path.join(
+            coreDistSrc,
+            'managed-runtime/managed-session-resources.js',
+          ),
+        ).href
+      ),
+      import(
+        pathToFileURL(
+          path.join(
+            coreDistSrc,
+            'managed-runtime/managed-session-message-projection.js',
+          ),
+        ).href
+      ),
+    ]);
+  }
+  return managedModsPromise;
+}
+
+async function appendManagedUserTurn({
+  runtimeBaseDir,
+  workspaceCwd,
+  sessionId,
+  transcriptPath,
+  record,
+}) {
+  const [
+    storageUtilsMod,
+    journalStoreMod,
+    authorityMod,
+    resourcesMod,
+    projectionMod,
+  ] = await loadManagedMods();
+  const sessionKey = storageUtilsMod.localManagedSessionKey(
+    workspaceCwd,
+    sessionId,
+  );
+  const store = resourcesMod.LocalManagedSessionResourceStore.create({
+    runtimeBaseDir,
+    sessionKey,
+  });
+  const lease = await authorityMod.LocalManagedSessionAuthority.acquireWriter({
+    runtimeBaseDir,
+    sessionId,
+    transcriptPath,
+  });
+  try {
+    const authority = await authorityMod.LocalManagedSessionAuthority.open({
+      journal: journalStoreMod.LocalJsonlManagedSessionJournalStore.fromLease(
+        lease,
+        sessionKey,
+      ),
+      sessionKey,
+      cwd: workspaceCwd,
+      version: 'bench',
+      resources: store,
+    });
+    const projection = new projectionMod.ManagedSessionMessageProjection(
+      authority,
+      store,
+    );
+    const contentDigest = createHash('sha256')
+      .update(JSON.stringify(record))
+      .digest('hex');
+    await projection.commit(
+      {
+        operation: 'commitMessage',
+        commandId: record.uuid,
+        sessionKey,
+        contentDigest,
+      },
+      { record },
+      { class: 'trusted_entry' },
+    );
+  } finally {
+    await lease.release();
+  }
 }
 
 function readFirstRecordCwd(filePath) {
@@ -355,8 +598,8 @@ async function runArm(
     fs.rmSync(sidecarPath, { force: true });
     const cacheStatsBeforePrompt =
       readerMod.getSessionTranscriptIndexCacheStatsForTest();
-    const cacheIncrementalBeforePrompt =
-      readerMod.getSessionTranscriptIndexIncrementalStateCountForTest();
+    const cacheAdmissionBeforePrompt =
+      prefixHashMod.getLastSessionTranscriptIndexCacheAdmissionForTest();
     const lastPrompt = await reader.getLastUserPromptAt(sessionId, 'active', {
       allowSidecarWrite: true,
     });
@@ -381,33 +624,51 @@ async function runArm(
       sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
       const budgetDroppedIncremental =
         cacheStatsBeforePrompt.entries > 0 &&
-        cacheIncrementalBeforePrompt === 0;
+        cacheAdmissionBeforePrompt?.reason === 'budget_dropped_incremental';
+      const expectsBloom =
+        cacheAdmissionBeforePrompt === undefined ||
+        cacheAdmissionBeforePrompt.distinctUuids <=
+          sidecarMod.PROMPT_UUID_BLOOM_MAX_ITEMS;
       if (sidecar.managed === true) {
         assert.equal(
           sidecar.prefixSha256,
           undefined,
           'managed prompt-time sidecar must omit prefixSha256',
         );
-      } else if (budgetDroppedIncremental) {
-        // When cache admission retained the index without incremental state
-        // because adding it would cross the shared/oversized boundary or cap,
-        // resolvePromptTimeCold legitimately omits prefixSha256 while still
-        // persisting prefixUuidBloom.
         assert.equal(
-          sidecar.prefixSha256,
-          undefined,
-          'prompt-time sidecar must omit prefixSha256 when incremental state was dropped by cache budget',
-        );
-        assert.ok(
           sidecar.prefixUuidBloom,
-          'prompt-time sidecar must still carry prefixUuidBloom when incremental state was dropped by cache budget',
+          undefined,
+          'managed prompt-time sidecar must omit prefixUuidBloom',
         );
       } else {
-        assert.equal(
-          sidecar.prefixSha256?.length,
-          64,
-          'prompt-time sidecar must carry a 64-hex prefixSha256',
-        );
+        if (budgetDroppedIncremental) {
+          // When cache admission retained the index without incremental state
+          // because adding it would cross the shared/oversized boundary or cap,
+          // resolvePromptTimeCold legitimately omits prefixSha256.
+          assert.equal(
+            sidecar.prefixSha256,
+            undefined,
+            'prompt-time sidecar must omit prefixSha256 when incremental state was dropped by cache budget',
+          );
+        } else {
+          assert.equal(
+            sidecar.prefixSha256?.length,
+            64,
+            'prompt-time sidecar must carry a 64-hex prefixSha256',
+          );
+        }
+        if (expectsBloom) {
+          assert.ok(
+            sidecar.prefixUuidBloom,
+            'prompt-time sidecar must carry prefixUuidBloom within PROMPT_UUID_BLOOM_MAX_ITEMS',
+          );
+        } else {
+          assert.equal(
+            sidecar.prefixUuidBloom,
+            undefined,
+            'prompt-time sidecar must omit prefixUuidBloom above PROMPT_UUID_BLOOM_MAX_ITEMS',
+          );
+        }
       }
     }
 
@@ -421,7 +682,7 @@ async function runArm(
       restoreRuntime: restore?.runtime,
       lastPrompt,
       cacheEntries: cacheStatsBeforePrompt.entries,
-      cacheIncrementalCount: cacheIncrementalBeforePrompt,
+      cacheAdmission: cacheAdmissionBeforePrompt,
       sidecar,
     };
   } finally {
@@ -440,6 +701,7 @@ try {
   let workspaceCwd;
   let reader;
   let filePath;
+  let managedResourceBackup;
 
   if (opts.file) {
     sessionId = path.basename(opts.file, '.jsonl');
@@ -458,6 +720,19 @@ try {
     filePath = reader.getSessionFilePath(sessionId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     generateSyntheticTranscript(filePath, sessionId, workspaceCwd, opts.sizeMb);
+  }
+  const isManaged = isManagedTranscriptFile(filePath);
+  if (isManaged && opts.file) {
+    const srcResourceDir = findManagedSourceResourceDir(
+      opts.file,
+      sessionId,
+      opts.runtimeDir,
+    );
+    if (srcResourceDir) {
+      managedResourceBackup = path.join(tmpDir, 'managed-resources-base');
+      copyDirPrivate(srcResourceDir, managedResourceBackup);
+      restoreManagedResources(rt, sessionId, managedResourceBackup);
+    }
   }
 
   const size = fs.statSync(filePath).size;
@@ -497,7 +772,7 @@ try {
   assert.deepStrictEqual(warmRust.restoreRuntime, warmJs.restoreRuntime);
   assert.equal(warmRust.lastPrompt, warmJs.lastPrompt);
   assert.equal(warmRust.cacheEntries, warmJs.cacheEntries);
-  assert.equal(warmRust.cacheIncrementalCount, warmJs.cacheIncrementalCount);
+  assert.deepStrictEqual(warmRust.cacheAdmission, warmJs.cacheAdmission);
   assert.deepStrictEqual(warmRust.sidecar, warmJs.sidecar);
 
   // Balanced interleaved rounds (equal count of JS->Rust and Rust->JS).
@@ -538,24 +813,28 @@ try {
       ? Buffer.concat([origSnapshot, Buffer.from('\n')])
       : origSnapshot;
   const leafParentUuid = warmJs.tailRecords.at(-1)?.uuid ?? null;
-  const incrAppend =
-    JSON.stringify({
-      uuid: 'bench-incr-append-u1',
-      parentUuid: leafParentUuid,
-      sessionId,
-      timestamp: '2026-12-04T23:59:59.000Z',
-      type: 'user',
-      provenance: 'real_user',
-      cwd: workspaceCwd,
-      message: {
-        role: 'user',
-        parts: [{ text: 'incremental parity append' }],
-      },
-    }) + '\n';
+  const incrRecord = {
+    uuid: 'bench-incr-append-u1',
+    parentUuid: leafParentUuid,
+    sessionId,
+    timestamp: '2026-12-04T23:59:59.000Z',
+    type: 'user',
+    provenance: 'real_user',
+    cwd: workspaceCwd,
+    version: 'bench',
+    message: {
+      role: 'user',
+      parts: [{ text: 'incremental parity append' }],
+    },
+  };
+  const incrAppend = JSON.stringify(incrRecord) + '\n';
   const incrResults = {};
   const incrEvents = {};
   for (const arm of ['rust', 'js']) {
     fs.writeFileSync(filePath, baseSnapshot);
+    if (isManaged) {
+      restoreManagedResources(rt, sessionId, managedResourceBackup);
+    }
     readerMod.resetSessionTranscriptIndexCacheForTest();
     if (arm === 'js') {
       process.env.QWEN_DISABLE_RUST_TRANSCRIPT_INDEX = '1';
@@ -571,21 +850,31 @@ try {
     const counter = installHelperExitCounter();
     try {
       const baseTurns = await readAllTurns(reader, sessionId);
-      const baseIncrementalCount =
-        readerMod.getSessionTranscriptIndexIncrementalStateCountForTest();
+      const baseAdmission =
+        prefixHashMod.getLastSessionTranscriptIndexCacheAdmissionForTest();
       // Deterministically await the background SHA-256 worker (outside the timed
       // region) so any delay in worker startup never races with the append below.
       await prefixHashMod.waitForBackgroundPrefixSha256ForTest();
       const afterBase = counter.getCounts();
       const baseEventsCount = buildEvents.length;
-      fs.appendFileSync(filePath, incrAppend);
+      if (isManaged) {
+        await appendManagedUserTurn({
+          runtimeBaseDir: rt,
+          workspaceCwd,
+          sessionId,
+          transcriptPath: filePath,
+          record: incrRecord,
+        });
+      } else {
+        fs.appendFileSync(filePath, incrAppend);
+      }
       const extendedTurns = await readAllTurns(reader, sessionId);
       const afterIncr = counter.getCounts();
       const incrEvent = buildEvents[baseEventsCount];
       assert.ok(incrEvent, `${arm} incremental read must record a build event`);
       incrEvents[arm] = {
         ...incrEvent,
-        baseIncrementalCount,
+        baseAdmissionReason: baseAdmission?.reason,
       };
       incrResults[arm] = extendedTurns;
 
@@ -619,9 +908,9 @@ try {
     }
   }
   assert.equal(
-    incrEvents.rust.baseIncrementalCount,
-    incrEvents.js.baseIncrementalCount,
-    `incremental cache admission mismatch: rust=${incrEvents.rust.baseIncrementalCount} js=${incrEvents.js.baseIncrementalCount}`,
+    incrEvents.rust.baseAdmissionReason,
+    incrEvents.js.baseAdmissionReason,
+    `incremental cache admission mismatch: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}`,
   );
   assert.equal(
     incrEvents.rust.mode,
@@ -651,14 +940,16 @@ try {
     incrementalStatus = '100%';
   } else {
     // Only allow a non-incremental result when cache admission genuinely
-    // dropped incremental continuation state on both arms (because the index
-    // or index+incremental exceeded cache budget); if the base build retained
-    // incremental state, a full rebuild indicates cache expiration or a
-    // missing/failed digest and must fail loudly.
+    // rejected the index or its incremental state due to cache budget on both
+    // arms; transient I/O errors, cache expiration, or missing digests must
+    // fail loudly instead of reporting skipped-oversized.
+    const isBudgetRejection = (reason) =>
+      reason === 'budget_dropped_incremental' ||
+      reason === 'budget_rejected_index';
     assert.ok(
-      incrEvents.rust.baseIncrementalCount === 0 &&
-        incrEvents.js.baseIncrementalCount === 0,
-      `expected incremental extend from offset ${baseSnapshot.length} (base retained incremental state: rust=${incrEvents.rust.baseIncrementalCount} js=${incrEvents.js.baseIncrementalCount}), got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
+      isBudgetRejection(incrEvents.rust.baseAdmissionReason) &&
+        isBudgetRejection(incrEvents.js.baseAdmissionReason),
+      `expected incremental extend from offset ${baseSnapshot.length} (base cache admission: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}), got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
     );
     incrementalStatus = '100% (incr: skipped-oversized)';
   }

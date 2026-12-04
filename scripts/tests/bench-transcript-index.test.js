@@ -250,7 +250,9 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       errStderr = String(err?.stderr ?? '');
     }
     expect(failed).toBe(true);
-    expect(errStderr).toContain('base retained incremental state: rust=1 js=1');
+    expect(errStderr).toContain(
+      'base cache admission: rust=admitted js=admitted',
+    );
   }, 120_000);
 
   it('accepts a 45,000-record session whose incremental state is dropped by cache budget (digest-less sidecar with Bloom filter) and compares full Rust/JS parity', async () => {
@@ -265,4 +267,179 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
   }, 120_000);
+
+  it('fails loudly when the base index misses cache due to a transient pre-cache stat EIO instead of reporting skipped-oversized', async () => {
+    const sid = '77777777-7777-4777-8777-777777777777';
+    const file = path.join(tempDir, `${sid}.jsonl`);
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({
+        uuid: 'small-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T00:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: tempDir,
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      })}\n`,
+      'utf8',
+    );
+
+    const readerDistUrl = pathToFileURL(coreDistReader).href;
+    const eioPreload = path.join(tempDir, 'eio-on-base-cache-stat.mjs');
+    fs.writeFileSync(
+      eioPreload,
+      [
+        "import fs from 'node:fs';",
+        "import fsp from 'node:fs/promises';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        `const readerMod = await import(${JSON.stringify(readerDistUrl)});`,
+        'let armBaseActive = false;',
+        'let failNextVerifyStat = false;',
+        'const origWrite = fs.writeFileSync.bind(fs);',
+        'fs.writeFileSync = (...args) => {',
+        `  if (typeof args[0] === 'string' && args[0].endsWith(${JSON.stringify(`${sid}.jsonl`)})) {`,
+        '    armBaseActive = true;',
+        '  }',
+        '  return origWrite(...args);',
+        '};',
+        'const origAppend = fs.appendFileSync.bind(fs);',
+        'fs.appendFileSync = (...args) => {',
+        '  armBaseActive = false;',
+        '  failNextVerifyStat = false;',
+        '  return origAppend(...args);',
+        '};',
+        'const origStat = fsp.stat.bind(fsp);',
+        'fsp.stat = async (p, ...rest) => {',
+        `  if (armBaseActive && typeof p === 'string' && p.endsWith(${JSON.stringify(`${sid}.jsonl`)})) {`,
+        '    if (failNextVerifyStat) {',
+        '      failNextVerifyStat = false;',
+        "      const err = new Error('injected EIO');",
+        "      err.code = 'EIO';",
+        '      throw err;',
+        '    }',
+        '    readerMod.setSessionTranscriptIndexBuildCompleteHookForTest(() => {',
+        '      if (armBaseActive) failNextVerifyStat = true;',
+        '    });',
+        '  }',
+        '  return origStat(p, ...rest);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join('\n'),
+      'utf8',
+    );
+
+    let failed = false;
+    let errStderr = '';
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          '--import',
+          pathToFileURL(eioPreload).href,
+          scriptPath,
+          '--file',
+          file,
+          '--rounds',
+          '2',
+        ],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+    } catch (err) {
+      failed = true;
+      errStderr = String(err?.stderr ?? '');
+    }
+    expect(failed).toBe(true);
+    expect(errStderr).toContain(
+      'base cache admission: rust=io_error js=io_error',
+    );
+  }, 60_000);
+
+  it('completes warm-up, rounds, and incremental Managed append on a valid Managed --file session with external resources', async () => {
+    const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
+    const managedWs = path.join(tempDir, 'managed-ws');
+    const managedRt = path.join(tempDir, 'managed-rt');
+    const sid = '66666666-6666-4666-8666-666666666666';
+
+    // Create the Managed fixture in a real Node subprocess so scripts/tests/test-setup.ts's
+    // fs.appendFileSync mock cannot swallow LocalJsonlManagedSessionJournalStore writes.
+    const createManagedScript = path.join(tempDir, 'create-managed.mjs');
+    fs.writeFileSync(
+      createManagedScript,
+      [
+        "import { createHash } from 'node:crypto';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { pathToFileURL } from 'node:url';",
+        `const coreDistSrc = ${JSON.stringify(coreDistSrc)};`,
+        `const managedWs = ${JSON.stringify(managedWs)};`,
+        `const managedRt = ${JSON.stringify(managedRt)};`,
+        `const sid = ${JSON.stringify(sid)};`,
+        'const [readerMod, storageUtilsMod, journalStoreMod, authorityMod, resourcesMod, projectionMod] = await Promise.all([',
+        "  import(pathToFileURL(path.join(coreDistSrc, 'services/session-transcript-reader.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'utils/sessionStorageUtils.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/local-jsonl-managed-session-journal-store.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-authority.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-resources.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-message-projection.js')).href),",
+        ']);',
+        'fs.mkdirSync(managedWs, { recursive: true });',
+        'fs.mkdirSync(managedRt, { recursive: true });',
+        'const reader = new readerMod.SessionTranscriptReader(managedWs, undefined, managedRt);',
+        'const managedFile = reader.getSessionFilePath(sid);',
+        'fs.mkdirSync(path.dirname(managedFile), { recursive: true });',
+        "fs.writeFileSync(managedFile, '', 'utf8');",
+        'const sessionKey = storageUtilsMod.localManagedSessionKey(managedWs, sid);',
+        'const store = resourcesMod.LocalManagedSessionResourceStore.create({ runtimeBaseDir: managedRt, sessionKey });',
+        'const lease = await authorityMod.LocalManagedSessionAuthority.acquireWriter({ runtimeBaseDir: managedRt, sessionId: sid, transcriptPath: managedFile });',
+        'try {',
+        "  const ref = { resourceId: 'def-ref', kind: 'test', schemaVersion: 1, byteLength: 4, digest: 'e'.repeat(64) };",
+        '  const authority = await authorityMod.LocalManagedSessionAuthority.open({',
+        '    journal: journalStoreMod.LocalJsonlManagedSessionJournalStore.fromLease(lease, sessionKey),',
+        "    sessionKey, cwd: managedWs, version: 'test', resources: store,",
+        "    create: { definitionRef: ref, rootSnapshotRef: ref, createdBy: 'daemon' },",
+        '  });',
+        '  const projection = new projectionMod.ManagedSessionMessageProjection(authority, store);',
+        '  const u1 = {',
+        "    uuid: 'managed-u1', parentUuid: null, sessionId: sid,",
+        "    timestamp: '2026-12-04T00:00:00.000Z', type: 'user', provenance: 'real_user',",
+        "    cwd: managedWs, version: 'test',",
+        "    message: { role: 'user', parts: [{ text: 'Managed payload ' + 'M'.repeat(8192) }] },",
+        '  };',
+        '  await projection.commit(',
+        "    { operation: 'commitMessage', commandId: u1.uuid, sessionKey, contentDigest: createHash('sha256').update(JSON.stringify(u1)).digest('hex') },",
+        "    { record: u1 }, { class: 'trusted_entry' },",
+        '  );',
+        '} finally { await lease.release(); }',
+        'process.stdout.write(managedFile);',
+      ].join('\n'),
+      'utf8',
+    );
+    const { stdout: managedFile } = await execFileAsync(
+      process.execPath,
+      [createManagedScript],
+      { encoding: 'utf8', timeout: 30_000 },
+    );
+
+    const res = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--file', managedFile.trim(), '--rounds', '2'],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(res.stdout).toContain('| 100% |');
+  }, 60_000);
+
+  it('accepts a 180,000-UUID session whose sidecar omits both prefixSha256 and prefixUuidBloom above the Bloom capacity limit', async () => {
+    const sid = '18000000-0000-4000-8000-000000000180';
+    const file = path.join(tempDir, `${sid}.jsonl`);
+    writeChainedTranscript(file, sid, tempDir, 180_000);
+
+    const res = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--file', file, '--rounds', '2'],
+      { encoding: 'utf8', timeout: 180_000 },
+    );
+    expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
+  }, 180_000);
 });

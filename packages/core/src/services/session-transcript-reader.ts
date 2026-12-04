@@ -30,6 +30,8 @@ import { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
   attachBackgroundPrefixSha256,
   PREFIX_SHA256_HEX_LENGTH,
+  PREFIX_SHA256_PLACEHOLDER,
+  recordIndexCacheAdmissionForTest as noteAdmission,
   resolveIncrementalPrefixSha256,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
@@ -2605,9 +2607,7 @@ function estimateIncrementalIndexStateBytes(
 ): number {
   let total =
     INDEX_CONTAINER_BASE_BYTES +
-    estimateStringBytes(
-      state.prefixSha256 || '0'.repeat(PREFIX_SHA256_HEX_LENGTH),
-    ) +
+    estimateStringBytes(state.prefixSha256 || PREFIX_SHA256_PLACEHOLDER) +
     estimateStringBytes(state.firstRecordTimestamp) +
     estimateStringBytes(state.rawStartTime) +
     estimateStringBytes(state.executionEngine.reason);
@@ -3741,6 +3741,7 @@ async function getCachedIndex(params: {
         // unknown: serve the built snapshot uncached rather than fail a page
         // that was ready. ENOENT maps to undefined inside verifiedSnapshotSize.
         clearIfOwned();
+        noteAdmission('io_error', value.byUuid.size);
         debugLogger.debug(
           `index cache skipped verify after stat error ${key}: ${
             error instanceof Error ? error.message : String(error)
@@ -3750,6 +3751,7 @@ async function getCachedIndex(params: {
       }
       if (verifiedSize === undefined) {
         clearIfOwned();
+        noteAdmission('snapshot_changed', value.byUuid.size);
         debugLogger.debug(`index cache skipped changed snapshot ${key}`);
         throw new SessionTranscriptSnapshotUnavailableError(
           path.basename(params.filePath, '.jsonl'),
@@ -3763,6 +3765,7 @@ async function getCachedIndex(params: {
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
       if (indexCache.get(key)?.task !== owner.task) {
+        noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
         return value;
       }
@@ -3771,6 +3774,7 @@ async function getCachedIndex(params: {
       pendingIncrementalIndexStates.delete(value);
       if (byteSize > classBudget) {
         clearIfOwned();
+        noteAdmission('budget_rejected_index', value.byUuid.size);
         debugLogger.debug(
           `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
         );
@@ -3802,6 +3806,7 @@ async function getCachedIndex(params: {
           classBudget
         ) {
           indexCache.delete(key);
+          noteAdmission('budget_rejected_index', value.byUuid.size);
           debugLogger.debug(
             `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
           );
@@ -3827,9 +3832,11 @@ async function getCachedIndex(params: {
         expiresAt: Date.now() + INDEX_CACHE_TTL_MS,
       };
       indexCache.set(key, cacheEntry);
-      if (incrementalState) {
-        incrementalIndexStates.set(value, incrementalState);
-      }
+      if (incrementalState) incrementalIndexStates.set(value, incrementalState);
+      const reason = incrementalState
+        ? 'admitted'
+        : 'budget_dropped_incremental';
+      noteAdmission(reason, value.byUuid.size);
       pruneCache();
       return value;
     } catch (error) {
@@ -7236,6 +7243,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   promptTimeScanModeHookForTest = undefined;
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
+  noteAdmission();
 }
 
 export function setSessionTranscriptMaxConcurrentBuildsForTest(
@@ -7353,10 +7361,4 @@ export function getSessionTranscriptIndexCacheStatsForTest(): {
     entries: indexCache.size,
     byteSize: getIndexCacheBytes(),
   };
-}
-
-export function getSessionTranscriptIndexIncrementalStateCountForTest(): number {
-  return [...indexCache.values()].filter(
-    (e) => e.value && incrementalIndexStates.has(e.value),
-  ).length;
 }
