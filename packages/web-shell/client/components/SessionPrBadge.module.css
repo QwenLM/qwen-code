@@ -146,14 +146,32 @@
   color: var(--muted-foreground, #6b7280);
 }
 
+.prTooltipContent {
+  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  max-height: min(360px, var(--radix-tooltip-content-available-height, 360px));
+}
+
 .prTooltipBody {
   min-width: 180px;
   max-width: 280px;
+  min-height: 0;
+  max-height: min(360px, var(--radix-tooltip-content-available-height, 360px));
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 2px 0;
+  padding: 8px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   text-align: start;
+}
+
+.prTooltipBody > * {
+  flex-shrink: 0;
 }
 
 .prTooltipHeader {

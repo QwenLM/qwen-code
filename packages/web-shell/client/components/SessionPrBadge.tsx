@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   CircleXIcon,
@@ -32,7 +38,12 @@ import {
   type PrAttentionState,
 } from '../utils/prAttention';
 import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
-import { SidebarHoverSuppressionContext } from './sidebar/sidebar-hover-suppression';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  dismissSessionDetailsHover,
+  subscribePrBadgeTooltipDismiss,
+} from './sidebar/sidebar-hover-suppression';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
 import {
   Tooltip,
@@ -399,9 +410,11 @@ export function SessionPrBadge({
   const autofixPr = useAutofixPrOptional();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  const dismissSelf = useCallback(() => setTooltipOpen(false), []);
   useEffect(() => {
     if (hoverSuppressed) setTooltipOpen(false);
   }, [hoverSuppressed]);
+  useEffect(() => subscribePrBadgeTooltipDismiss(dismissSelf), [dismissSelf]);
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
@@ -462,12 +475,20 @@ export function SessionPrBadge({
   const hasDetails =
     described.items.length > 0 || described.metaLines.length > 0;
   return (
-    <TooltipProvider delayDuration={200} disableHoverableContent>
+    <TooltipProvider delayDuration={200}>
       <Tooltip
         open={hoverSuppressed ? false : tooltipOpen}
-        onOpenChange={(nextOpen) =>
-          setTooltipOpen(hoverSuppressed ? false : nextOpen)
-        }
+        onOpenChange={(nextOpen) => {
+          if (hoverSuppressed) {
+            setTooltipOpen(false);
+            return;
+          }
+          if (nextOpen) {
+            dismissPrBadgeTooltips(dismissSelf);
+            dismissSessionDetailsHover();
+          }
+          setTooltipOpen(nextOpen);
+        }}
       >
         <TooltipTrigger asChild>
           <a
@@ -520,7 +541,16 @@ export function SessionPrBadge({
             <PrAttentionSignals attention={attention} />
           </a>
         </TooltipTrigger>
-        <TooltipContent side="top" sideOffset={6}>
+        <TooltipContent
+          side="top"
+          sideOffset={6}
+          collisionPadding={8}
+          className={styles.prTooltipContent}
+          data-web-shell-pr-badge-tooltip-content=""
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
           <div
             className={styles.prTooltipBody}
             data-web-shell-pr-badge-tooltip=""

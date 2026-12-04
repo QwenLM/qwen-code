@@ -711,4 +711,90 @@ describe('SessionPrBadge', () => {
       ]),
     ).toEqual([first, latest]);
   });
+
+  it('keeps badge tooltips mutually exclusive across sibling badges and stops clicks inside the legend from bubbling to the row', () => {
+    const { container, root } = mountRoot();
+    const rowClick = vi.fn();
+    const rowDoubleClick = vi.fn();
+    const rowPointerDown = vi.fn();
+    const entryA: DaemonSessionPrInfo = {
+      ...pr(101, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting',
+      },
+    };
+    const entryB: DaemonSessionPrInfo = {
+      ...pr(102, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        reviewDecision: 'approved',
+      },
+    };
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <div
+                onClick={rowClick}
+                onDoubleClick={rowDoubleClick}
+                onPointerDown={rowPointerDown}
+              >
+                <SessionPrBadge prs={[entryA]} sessionId="row-a" compact />
+              </div>
+              <div>
+                <SessionPrBadge prs={[entryB]} sessionId="row-b" compact />
+              </div>
+            </div>
+          </I18nProvider>,
+        );
+      });
+
+      const anchors = container.querySelectorAll<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      );
+      expect(anchors).toHaveLength(2);
+
+      // Focus badge A -> legend A opens; interacting inside the legend must
+      // not bubble through the React portal to the surrounding session row.
+      act(() => {
+        anchors[0]!.focus();
+      });
+      const tooltipsAfterA = document.querySelectorAll(
+        '[data-web-shell-pr-badge-tooltip-content]',
+      );
+      expect(tooltipsAfterA).toHaveLength(1);
+      expect(tooltipsAfterA[0]!.textContent).toContain('#101');
+
+      act(() => {
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, cancelable: true }),
+        );
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(rowPointerDown).not.toHaveBeenCalled();
+      expect(rowClick).not.toHaveBeenCalled();
+      expect(rowDoubleClick).not.toHaveBeenCalled();
+
+      // Opening badge B's legend dismisses badge A's legend so only one stays open.
+      act(() => {
+        anchors[1]!.focus();
+      });
+      const tooltipsAfterB = document.querySelectorAll(
+        '[data-web-shell-pr-badge-tooltip-content]',
+      );
+      expect(tooltipsAfterB).toHaveLength(1);
+      expect(tooltipsAfterB[0]!.textContent).toContain('#102');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

@@ -778,6 +778,156 @@ describe('SessionDetailsTooltip', () => {
     }
   });
 
+  it('keeps keyboard-focused PR badge legend and session details popover mutually exclusive', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-a',
+                  workspaceCwd: '/workspace',
+                  prs: [sessionPr],
+                }}
+                label="Row A"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="a">
+                  <span data-test-title="a">Row A</span>
+                  <SessionPrBadge sessionId="row-a" prs={[sessionPr]} compact />
+                </div>
+              </SessionDetailsTooltip>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-b',
+                  workspaceCwd: '/workspace',
+                  prs: [],
+                }}
+                label="Row B"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="b">
+                  <span data-test-title="b">Row B</span>
+                </div>
+              </SessionDetailsTooltip>
+            </div>
+          </I18nProvider>,
+        ),
+      );
+
+      const titleA = container.querySelector('[data-test-title="a"]')!;
+      const titleB = container.querySelector('[data-test-title="b"]')!;
+      const badgeA = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+
+      // 1. Focus the badge (opening its legend), then hover the same row's
+      // title: once the 300ms hover delay fires, the legend closes so only the
+      // session details popover stays open.
+      act(() => {
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 2. Reverse sequence: focusing the badge while the details popover is
+      // open closes the details popover and opens the badge legend.
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // 3. Cross-row sequence: hovering another row's title while row A's
+      // badge legend is focused closes row A's legend before opening row B.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 4. Queued hover timer is cancelled if a badge legend opens before 300ms.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it('names the background-only arm exactly once', async () => {
     vi.useFakeTimers();
     const container = document.createElement('div');

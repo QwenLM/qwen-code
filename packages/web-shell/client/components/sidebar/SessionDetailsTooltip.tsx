@@ -51,7 +51,11 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
-import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  subscribeSessionDetailsHoverDismiss,
+} from './sidebar-hover-suppression';
 
 export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
@@ -170,10 +174,11 @@ export function SessionDetailsContent({
 
   return (
     <div
+      data-web-shell-session-details-scroll={isSheet ? undefined : ''}
       className={
         isSheet
           ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
-          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain'
+          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
       {!isSheet && (
@@ -445,14 +450,22 @@ export function SessionDetailsTooltip({
       : resolveSessionDetailsCollisionBoundary(anchorRef.current)
     : null;
 
+  const cancelOpenTimer = useCallback(() => {
+    window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
+  }, []);
+
+  const cancelClose = useCallback(() => {
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = undefined;
+  }, []);
+
   useEffect(() => {
     return () => {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = undefined;
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = undefined;
+      cancelOpenTimer();
+      cancelClose();
     };
-  }, []);
+  }, [cancelOpenTimer, cancelClose]);
 
   // A click-pinned popover unmounts together with its anchor row (e.g. live
   // state re-sorts the row off the page). Layout cleanups run before the
@@ -476,21 +489,15 @@ export function SessionDetailsTooltip({
 
   useEffect(() => {
     if (!open) {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = undefined;
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = undefined;
+      cancelOpenTimer();
+      cancelClose();
     }
-  }, [session.sessionId, open]);
+  }, [session.sessionId, open, cancelOpenTimer, cancelClose]);
 
-  const cancelClose = useCallback(() => {
-    window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = undefined;
-  }, []);
   const openAfterDelay = () => {
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
@@ -507,45 +514,52 @@ export function SessionDetailsTooltip({
       ) {
         anchor?.focus({ preventScroll: true });
       }
+      dismissPrBadgeTooltips();
       setOpen(true);
     }, 300);
   };
   const close = useCallback(() => {
-    window.clearTimeout(openTimerRef.current);
-    openTimerRef.current = undefined;
+    cancelOpenTimer();
     cancelClose();
     restoreFocusRef.current = true;
     setOpen(false);
-  }, [cancelClose, setOpen]);
+  }, [cancelOpenTimer, cancelClose, setOpen]);
   const dismissForNavigation = useCallback(() => {
-    window.clearTimeout(openTimerRef.current);
-    openTimerRef.current = undefined;
+    cancelOpenTimer();
     cancelClose();
     restoreFocusRef.current = false;
     setOpen(false);
-  }, [cancelClose, setOpen]);
+  }, [cancelOpenTimer, cancelClose, setOpen]);
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
+  }, [openOnClick, dismissForNavigation]);
 
   useEffect(() => {
     if (hoverSuppressionActive) {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = undefined;
+      cancelOpenTimer();
     }
     if (!hoverSuppressionActive || openOnClick || !open) return;
     close();
-  }, [close, hoverSuppressionActive, open, openOnClick]);
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
 
   const closeAfterDelay = () => {
-    window.clearTimeout(openTimerRef.current);
-    openTimerRef.current = undefined;
+    cancelOpenTimer();
     cancelClose();
     closeTimerRef.current = window.setTimeout(close, 100);
   };
-  const isInsidePrBadge = (target: EventTarget | null) =>
+  const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
     target instanceof Element &&
-    Boolean(target.closest('[data-web-shell-pr-badge]'));
+    Boolean(
+      target.closest(
+        '[data-web-shell-pr-badge], [data-web-shell-pr-badge-tooltip-content]',
+      ),
+    );
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       restoreFocusRef.current = false;
+      dismissPrBadgeTooltips();
       setOpen(true);
     } else close();
   };
@@ -569,23 +583,23 @@ export function SessionDetailsTooltip({
           asChild
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
-            if (isInsidePrBadge(event.target)) return;
+            if (isInsidePrBadgeOrTooltip(event.target)) return;
             if (event.currentTarget.contains(event.target as Node)) {
               openAfterDelay();
             }
           }}
+          // Invariant: cancel/close whenever the pointer enters the PR badge or
+          // its portaled tooltip, and only re-arm hover when sliding off either
+          // back onto the row (never between ordinary children after dismissal).
           onPointerOver={(event) => {
             if (event.pointerType === 'touch') return;
-            if (isInsidePrBadge(event.target)) {
-              window.clearTimeout(openTimerRef.current);
-              openTimerRef.current = undefined;
+            if (isInsidePrBadgeOrTooltip(event.target)) {
+              cancelOpenTimer();
               if (open) dismissForNavigation();
               return;
             }
-            // Only re-arm hover when sliding off the PR badge back onto the row,
-            // never when moving between ordinary children after a click closed it.
             if (
-              isInsidePrBadge(event.relatedTarget) &&
+              isInsidePrBadgeOrTooltip(event.relatedTarget) &&
               !open &&
               openTimerRef.current === undefined &&
               !hoverSuppressedRef.current &&

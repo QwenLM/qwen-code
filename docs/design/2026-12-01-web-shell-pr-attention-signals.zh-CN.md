@@ -90,7 +90,7 @@ Web Shell 按 `sessionId` 与规范化绑定 URL（自动剥离 `/files`、`.dif
 - 新评论：可见带未读点的消息气泡图标（`MessageSquareDot`），详情中给出最近作者与本地化相对评论时间；
 - 远端更新：可见提交图标（`GitCommitHorizontal`），详情中给出短 head SHA。
 
-为让每个图标无需猜测即可读懂，`SessionPrBadge` 使用共享的 Radix `Tooltip` 原语包裹链接（200ms 延迟、响应 `SidebarHoverSuppressionContext`、不再重复挂原生 `title`），弹出结构化的 `<PrAttentionDetailList>` 图文对照清单：每行以与徽章完全相同的图标和颜色配对本地化含义、失败检查列表、评论作者与相对时间、短 head SHA、本地化相对完整观察时间，以及评论暂不可用或滞后提示。在被 `SessionDetailsTooltip` 包裹的侧栏行内，悬停 PR 徽章会抑制或立即收起外层会话详情浮卡，确保两层浮窗绝不叠压。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；紧凑模式仅缩小 `.attentionItem svg`，保持生命周期图标为 12px。
+为让每个图标无需猜测即可读懂，`SessionPrBadge` 使用共享的 Radix `Tooltip` 原语包裹链接（200ms 延迟、允许指针移入图例滚动、响应 `SidebarHoverSuppressionContext`、不再重复挂原生 `title`），弹出结构化的 `<PrAttentionDetailList>` 图文对照清单：每行以与徽章完全相同的图标和颜色配对本地化含义、失败检查列表、评论作者与相对时间、短 head SHA、本地化相对完整观察时间，以及评论暂不可用或滞后提示。徽章图例与 `SessionDetailsTooltip` 均将内层滚动容器高度约束在 Radix 计算的可用视口高度内，确保超长失败检查名不会将后续信号和同步时间挤出屏幕，且支持滚轮滚动查看全部条目。徽章图例与 `SessionDetailsTooltip` 在指针悬停与键盘聚焦之间双向互斥，任意时刻仅保留一个浮层（包括经 Tab 聚焦徽章后再悬停同行或其他会话标题的场景）。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；紧凑模式仅缩小 `.attentionItem svg`，保持生命周期图标为 12px。
 
 组件测试覆盖旧 Badge、每种信号、徽章与图例图标一致性、双浮层避让、首次基线、确认、后续活动、评论删除顺序、`merged`/`closed` 抑制和恶意 URL。`SessionDetailsTooltip`（含移动端 Sheet）在每条绑定 PR 行下方直接展开共享的 `<PrAttentionDetailList>`，桌面悬停与触屏详情无需二次悬停即可读懂全部信号，并在打开时同步确认。
 
