@@ -987,7 +987,10 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      records the command status in `exitCode` in the launcher JSON (and as
      `commandExitCode` in host-owned `execution-record.json`), plus output in
      `stdout` and `stderr`, so always inspect `exitCode` rather than relying on
-     the launcher exit code alone.
+     the launcher exit code alone. This applies only to a command that actually
+     ran: a round whose workload never started is refused (`ok` false,
+     `outputStatus` failed, no `boundary.json`), so a non-zero launcher exit is
+     not always a lifecycle problem.
    - **Sandbox mount paths:** inside the sandbox, `--pr-clone` is bound
      read-write at /work as the default working directory, while
      `--artifact-dir` maps to its relative path inside the work tree when
@@ -1009,6 +1012,37 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      host-written `boundary.json` with a hand-written container declaration
      from the general container flow, and keep any `--model-key-file` outside
      `--pr-clone` and `--artifact-dir` with owner-only permissions.
+   - **Launch integrity — what makes a round certifiable:** the launcher refuses
+     to certify a round whose workload never ran, and re-checks the workspace at
+     launch rather than trusting `prepare` alone.
+     - The command after `--` must be a regular file that is executable, and a
+       script's shebang interpreter must exist and be executable. Resolvability
+       alone is not enough: a shell resolver accepts a script with a missing
+       interpreter, and some shells accept a directory. Only then does the
+       wrapper write `.verify-round-started` in the artifact directory and hand
+       control to the command; the host clears any stale marker first and
+       removes it afterwards. Exit codes 126/127 from a command that really ran
+       are still certified.
+     - The checkout must be clean at launch, not only at `prepare`: a tracked
+       edit between the two keeps `HEAD` unchanged while changing the code that
+       runs. Only this round's own artifact directory is excluded. Commit or
+       stash local edits before running, or the round is refused.
+     - Gitignored credential-shaped files in the checkout are refused, matching
+       the container recipe's scan.
+     - `--model-key-file` is checked against every source the finished plan
+       binds, including the default read-only system binds, not just the
+       caller-supplied mounts.
+     - The validated context is mounted read-only at /verify-context.json and
+       published as `QWEN_VERIFY_CONTEXT`. Read it there rather than from a
+       writable copy under /work.
+   - **Model proxy client path:** the shipped provider speaks HTTP to a
+     `baseURL` and does not read `QWEN_VERIFY_PROXY_SOCKET`. With
+     `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
+     loopback-only TCP-to-UDS bridge inside the sandbox and sets
+     `OPENAI_BASE_URL` to it, so an ordinary HTTP client reaches the host proxy
+     without any route off the host. The bridge must signal readiness before the
+     workload starts. If it never does, the round is refused rather than
+     certified with an unreachable model.
    - **Checker flags:** every self-check or pre-publish checker invocation on a
      `bwrap` round must pass `--execution-record` (pointing to
      `execution-record.json` inside `--launcher-dir`) and
