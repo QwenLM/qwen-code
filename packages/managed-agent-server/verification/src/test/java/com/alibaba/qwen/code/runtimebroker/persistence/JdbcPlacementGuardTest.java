@@ -144,7 +144,7 @@ class JdbcPlacementGuardTest {
     }
 
     @Test
-    void drainingRetryabilityRequiresActiveDrainAndNeverMasksUnresolvedRecovery() throws Exception {
+    void drainingRetryabilityRequiresRequestedDrainAndNeverMasksUnresolvedRecovery() throws Exception {
         verifyDrainingRetryability(Fixture.h2());
     }
 
@@ -159,8 +159,8 @@ class JdbcPlacementGuardTest {
         long futureLease = System.currentTimeMillis() + 60_000L;
         long expiredLease = System.currentTimeMillis() - 60_000L;
 
-        // Unclaimed DRAINING without a receipt stays a hard refusal.
-        assertFalse(draining.isRetryablePlacementDrain(sameStorage, Instant.now()));
+        // Unrequested DRAINING without a claim stays a hard refusal.
+        assertFalse(draining.isRetryablePlacementDrain(sameStorage));
         fixture.decrypts.set(0);
         fixture.assertBlocked(sameStorage);
         assertEquals(0, fixture.decrypts.get());
@@ -170,16 +170,16 @@ class JdbcPlacementGuardTest {
                 + "operation_generation = 1 WHERE binding_id = ?", "drainer", futureLease, draining.getBindingId());
         fixture.assertBlocked(sameStorage);
 
-        // Active requested drain with a live lease is retryable on every overlapping scope,
+        // Requested drain with a live lease is retryable on every overlapping scope,
         // while an unrelated Workspace proceeds immediately without decrypting history.
         fixture.execute("UPDATE ma_runtime_binding SET is_drain_requested = 1 WHERE binding_id = ?",
                 draining.getBindingId());
-        RuntimeBindingRecord activeDrain = draining.withDrainRequested(true, Instant.now())
+        RuntimeBindingRecord requestedDrain = draining.withDrainRequested(true, Instant.now())
                 .withOperation("drainer", Instant.ofEpochMilli(futureLease), 1);
-        assertTrue(activeDrain.isRetryablePlacementDrain(sameStorage, Instant.now()));
-        assertTrue(activeDrain.isRetryablePlacementDrain(sameWorkspace, Instant.now()));
-        assertTrue(activeDrain.isRetryablePlacementDrain(sameCwd, Instant.now()));
-        assertFalse(activeDrain.isRetryablePlacementDrain(separate, Instant.now()));
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameStorage));
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameWorkspace));
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameCwd));
+        assertFalse(requestedDrain.isRetryablePlacementDrain(separate));
         fixture.decrypts.set(0);
         fixture.assertDraining(sameStorage);
         fixture.assertDraining(sameWorkspace);
@@ -188,23 +188,31 @@ class JdbcPlacementGuardTest {
         assertNotNull(fixture.bindings.findOrCreate(separate));
         assertEquals(0, fixture.decrypts.get());
 
-        // An expired drain claim without a stop receipt reverts to a hard refusal.
+        // An expired drain claim (e.g. renewal lapse) stays retryable for a requested drain.
         fixture.execute("UPDATE ma_runtime_binding SET operation_lease_until = ? WHERE binding_id = ?",
                 expiredLease, draining.getBindingId());
-        fixture.assertBlocked(sameStorage);
+        fixture.assertDraining(sameStorage);
 
-        // A committed stop receipt proves physical stop even without a live claim.
+        // An unclaimed requested drain without a receipt (e.g. after a step-timeout handoff)
+        // stays retryable so a replacement broker can finish retiring it.
+        fixture.execute("UPDATE ma_runtime_binding SET operation_owner = NULL, operation_lease_until = NULL "
+                + "WHERE binding_id = ?", draining.getBindingId());
+        RuntimeBindingRecord unclaimedRequestedDrain = draining.withDrainRequested(true, Instant.now());
+        assertTrue(unclaimedRequestedDrain.isRetryablePlacementDrain(sameStorage));
+        fixture.assertDraining(sameStorage);
+
+        // A committed stop receipt remains retryable until the row reaches RELEASED.
         RuntimeResourceHandle handle = new RuntimeResourceHandle("local-process", 2, Map.of("worker", "history"));
         RuntimeDrainReceipt receipt = new RuntimeDrainReceipt(draining.getBindingId(), draining.getGeneration(),
                 draining.getProvisionSeed().getProvisionRequestId(), handle, Instant.now());
-        fixture.execute("UPDATE ma_runtime_binding SET operation_owner = NULL, operation_lease_until = NULL, "
-                + "drain_receipt_json = ? WHERE binding_id = ?", receipt.toJson(), draining.getBindingId());
-        RuntimeBindingRecord receiptBacked = draining.withDrainRequested(true, Instant.now())
+        fixture.execute("UPDATE ma_runtime_binding SET drain_receipt_json = ? WHERE binding_id = ?",
+                receipt.toJson(), draining.getBindingId());
+        RuntimeBindingRecord receiptBacked = unclaimedRequestedDrain
                 .withResourceHandle(handle, Instant.now()).withDrainReceipt(receipt);
-        assertTrue(receiptBacked.isRetryablePlacementDrain(sameStorage, Instant.now()));
+        assertTrue(receiptBacked.isRetryablePlacementDrain(sameStorage));
         fixture.assertDraining(sameStorage);
 
-        // An active DRAINING row must never mask a genuine LOST row in the same scope.
+        // A requested DRAINING row must never mask a genuine LOST row in the same scope.
         fixture.nextId = "lost-history";
         fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'READY', drain_receipt_json = NULL "
                 + "WHERE binding_id = ?", draining.getBindingId());
@@ -219,7 +227,7 @@ class JdbcPlacementGuardTest {
         fixture.assertBlocked(sameStorage);
         fixture.assertBlocked(sameWorkspace);
 
-        // Once the LOST row is retired, the active DRAINING row is retryable again;
+        // Once the LOST row is retired, the requested DRAINING row is retryable again;
         // once DRAINING reaches RELEASED, the rival placement succeeds.
         fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?",
                 lost.getBindingId());
@@ -284,7 +292,7 @@ class JdbcPlacementGuardTest {
         boolean expected = history.blocksPlacement(candidate);
         fixture.decrypts.set(0);
         if (expected) {
-            if (history.isRetryablePlacementDrain(candidate, Instant.now())) {
+            if (history.isRetryablePlacementDrain(candidate)) {
                 fixture.assertDraining(candidate);
             } else {
                 fixture.assertBlocked(candidate);

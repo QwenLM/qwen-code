@@ -391,14 +391,14 @@ public final class RuntimeBindingRecord {
                                 candidate.getScope().getWorkspaceId()));
     }
 
-    public boolean isRetryablePlacementDrain(
-            RuntimeProvisionRequest candidate, Instant now) {
-        if (now == null) {
-            throw new IllegalArgumentException("now is required");
-        }
+    /**
+     * Reports whether this binding is a requested drain whose placement block
+     * is retryable while physical retirement settles. Keep this predicate in
+     * sync with {@code JdbcRuntimeBindingRepository.requireRecoverablePlacement}.
+     */
+    public boolean isRetryablePlacementDrain(RuntimeProvisionRequest candidate) {
         return state == State.DRAINING
                 && drainRequested
-                && (drainReceipt != null || hasLiveOperationAt(now))
                 && blocksPlacement(candidate);
     }
 

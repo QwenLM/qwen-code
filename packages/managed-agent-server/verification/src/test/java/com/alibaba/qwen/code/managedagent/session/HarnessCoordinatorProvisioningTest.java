@@ -61,6 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -562,9 +563,41 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     @Test
+    void placementDrainRetryDelayBacksOffWithinJitterBoundsAndCapsAtRetryInitialDelay() throws Exception {
+        try (Fixture defaultDelay = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1));
+                Fixture fastDelay = new Fixture(Duration.ofSeconds(10), false, Duration.ofMillis(40))) {
+            long[][] expectedDefaultMs = {
+                {75, 100},
+                {150, 200},
+                {300, 400},
+                {600, 800},
+                {750, 1000},
+                {750, 1000}
+            };
+            int[] retryCounts = {0, 1, 2, 3, 4, 10};
+            for (int index = 0; index < retryCounts.length; index++) {
+                long minNanos = TimeUnit.MILLISECONDS.toNanos(expectedDefaultMs[index][0]);
+                long maxNanos = TimeUnit.MILLISECONDS.toNanos(expectedDefaultMs[index][1]);
+                for (int sample = 0; sample < 20; sample++) {
+                    long actual = defaultDelay.coordinator.placementDrainRetryDelayNanos(retryCounts[index]);
+                    assertThat(actual).isBetween(minNanos, maxNanos);
+                }
+            }
+            for (int retryCount : new int[] {0, 3}) {
+                for (int sample = 0; sample < 20; sample++) {
+                    long actual = fastDelay.coordinator.placementDrainRetryDelayNanos(retryCount);
+                    assertThat(actual).isBetween(
+                            TimeUnit.MILLISECONDS.toNanos(30),
+                            TimeUnit.MILLISECONDS.toNanos(40));
+                }
+            }
+        }
+    }
+
+    @Test
     void overlappedHealthyCloseWaitsWithinPreparationDeadlineAndStartsFirstTurn() throws Exception {
         try (OverlapBroker broker = new OverlapBroker();
-                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1))) {
+                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(4))) {
             RuntimeBindingRecord sibling = broker.warmReady("sibling");
             RuntimeBindingRecord closing = broker.warmReady("closing");
             CountDownLatch overlapHit = new CountDownLatch(1);
@@ -590,6 +623,10 @@ class HarnessCoordinatorProvisioningTest {
             assertThat(broker.bindings.findById(closing.getBindingId()).getState())
                     .isEqualTo(RuntimeBindingRecord.State.DRAINING);
 
+            // Separate Workspace control warms immediately while closing is still draining.
+            assertThat(broker.service.warm("separate").toCompletableFuture().get(2, TimeUnit.SECONDS).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
+
             fixture.start();
             assertTrue(overlapHit.await(2, TimeUnit.SECONDS));
             assertTrue(retryBackoffEntered.await(2, TimeUnit.SECONDS));
@@ -598,16 +635,13 @@ class HarnessCoordinatorProvisioningTest {
                     eq("environment.failed"), any(), anyBoolean(), anyString());
             assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
 
-            // Separate Workspace control warms immediately while closing is still draining.
-            assertThat(broker.service.warm("separate").toCompletableFuture().get(2, TimeUnit.SECONDS).getState())
-                    .isEqualTo(RuntimeBindingRecord.State.READY);
-
             long releasedAt = System.nanoTime();
             stop.complete(broker.receipt(closing));
             close.get(2, TimeUnit.SECONDS);
             fixture.join();
 
-            assertThat(Duration.ofNanos(System.nanoTime() - releasedAt)).isLessThan(Duration.ofSeconds(2));
+            // RetryInitialDelay is 4s; recovering under 1.5s pins the fast initial drain retry pace.
+            assertThat(Duration.ofNanos(System.nanoTime() - releasedAt)).isLessThan(Duration.ofMillis(1500));
             assertThat(fixture.failureCode).isNull();
             assertThat(fixture.current.retryCount()).isZero();
             verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
@@ -628,10 +662,30 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     @Test
-    void failedOverlappedCloseRejectsWarmingSessionWithoutWaitingForPreparationTimeout() throws Exception {
+    void overlappedCloseClaimReleasedHandoffWaitsAndSucceedsAfterReplacementDrain() throws Exception {
         try (OverlapBroker broker = new OverlapBroker();
-                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1))) {
+                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(4))) {
             RuntimeBindingRecord closing = broker.warmReady("closing");
+            CompletableFuture<RuntimeDrainReceipt> stalledStop = new CompletableFuture<>();
+            broker.stopGate.set(stalledStop);
+            try (RuntimeBrokerService stalledDrainer = broker.newBroker("stalled-drainer", Duration.ofMillis(300))) {
+                stalledDrainer.requestHarnessDrain("tenant", "closing");
+                ExecutionException timeout = assertThrows(ExecutionException.class,
+                        () -> stalledDrainer.drainHarnessSession("tenant", "closing")
+                                .toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertThat(timeout.getCause())
+                        .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                            assertThat(error.getCode()).isEqualTo("runtime_broker_reconcile_timeout");
+                            assertThat(error.isRetryable()).isTrue();
+                        });
+            }
+            RuntimeBindingRecord handoff = broker.bindings.findById(closing.getBindingId());
+            assertThat(handoff.getState()).isEqualTo(RuntimeBindingRecord.State.DRAINING);
+            assertThat(handoff.isDrainRequested()).isTrue();
+            assertThat(handoff.getOperationOwner()).isNull();
+            assertThat(handoff.getOperationLeaseUntil()).isNull();
+            assertThat(handoff.getDrainReceipt()).isNull();
+
             CountDownLatch overlapHit = new CountDownLatch(1);
             when(fixture.warmer.warm("session")).thenAnswer(invocation -> broker.warm("session")
                     .whenComplete((ignored, error) -> {
@@ -648,32 +702,102 @@ class HarnessCoordinatorProvisioningTest {
                 return Optional.ofNullable(fixture.row());
             });
 
-            CompletableFuture<RuntimeDrainReceipt> stop = new CompletableFuture<>();
-            broker.stopGate.set(stop);
-            broker.service.requestHarnessDrain("tenant", "closing");
-            CompletableFuture<Void> close = broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture();
-            assertThat(broker.bindings.findById(closing.getBindingId()).getState())
-                    .isEqualTo(RuntimeBindingRecord.State.DRAINING);
-
             fixture.start();
             assertTrue(overlapHit.await(2, TimeUnit.SECONDS));
             assertTrue(retryBackoffEntered.await(2, TimeUnit.SECONDS));
             verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
                     eq("environment.failed"), any(), anyBoolean(), anyString());
+            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
 
-            long failedAt = System.nanoTime();
-            stop.completeExceptionally(new RuntimeBrokerException(409,
-                    "runtime_broker_recovery_blocked", "Original worker stop could not be verified", false));
-            assertThat(close).failsWithin(2, TimeUnit.SECONDS);
+            broker.stopGate.set(null);
+            long releasedAt = System.nanoTime();
+            broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture().get(5, TimeUnit.SECONDS);
             fixture.join();
 
-            assertThat(Duration.ofNanos(System.nanoTime() - failedAt)).isLessThan(Duration.ofSeconds(2));
-            assertThat(fixture.failureCode).isEqualTo("runtime_placement_recovery_required");
+            assertThat(Duration.ofNanos(System.nanoTime() - releasedAt)).isLessThan(Duration.ofMillis(1500));
+            assertThat(fixture.failureCode).isNull();
+            verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                    eq("environment.failed"), any(), anyBoolean(), anyString());
             verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
-                    eq("environment.failed"), eq(Map.of("code", "runtime_warm_failed")),
-                    eq(false), eq("runtime:failed:turn"));
-            fixture.verifyNoLoadOrRetry();
-            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
+                    eq("environment.ready"), any(), eq(false), eq("runtime:ready:turn"));
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+            assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+            assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10))
+                    .singleElement()
+                    .extracting(RuntimeBindingRecord::getState)
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
+        }
+    }
+
+    @Test
+    void mixedDrainingAndLostOverlapRejectsWarmingSessionWithoutWaitingForPreparationTimeout() throws Exception {
+        try (OverlapBroker broker = new OverlapBroker();
+                Fixture fixture = new Fixture(Duration.ofSeconds(10), false, Duration.ofSeconds(1))) {
+            RuntimeBindingRecord closing = broker.warmReady("closing");
+            RuntimeBindingRecord lost = broker.warmReady("lost");
+            RuntimeBindingRecord claimed = broker.bindings.claimOperation(
+                    lost.getBindingId(), "loss-marker", Duration.ofSeconds(10));
+            RuntimeBindingRecord marked = broker.bindings.compareAndSet(claimed,
+                    claimed.withState(RuntimeBindingRecord.State.LOST, claimed.getLease(), Instant.now()));
+            assertThat(marked).isNotNull();
+            broker.bindings.releaseOperation(marked.getBindingId(), "loss-marker", marked.getOperationGeneration());
+            when(fixture.warmer.warm("session")).thenAnswer(invocation -> broker.warm("session"));
+
+            CompletableFuture<RuntimeDrainReceipt> stop = new CompletableFuture<>();
+            broker.stopGate.set(stop);
+            broker.service.requestHarnessDrain("tenant", "closing");
+            CompletableFuture<Void> close = broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture();
+            try {
+                assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                        .isEqualTo(RuntimeBindingRecord.State.DRAINING);
+
+                long startedAt = System.nanoTime();
+                fixture.start();
+                fixture.join();
+
+                assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(2));
+                assertThat(fixture.failureCode).isEqualTo("runtime_placement_recovery_required");
+                verify(fixture.store).appendPublicEventIfAbsent(eq("tenant"), eq("session"), eq("turn"),
+                        eq("environment.failed"), eq(Map.of("code", "runtime_warm_failed")),
+                        eq(false), eq("runtime:failed:turn"));
+                fixture.verifyNoLoadOrRetry();
+                assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
+            } finally {
+                stop.complete(broker.receipt(closing));
+                close.get(2, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void stuckOverlappedDrainTimesOutWithDrainingPlacementContext() throws Exception {
+        try (OverlapBroker broker = new OverlapBroker();
+                Fixture fixture = new Fixture(Duration.ofMillis(800), false, Duration.ofSeconds(1))) {
+            RuntimeBindingRecord closing = broker.warmReady("closing");
+            when(fixture.warmer.warm("session")).thenAnswer(invocation -> broker.warm("session"));
+
+            CompletableFuture<RuntimeDrainReceipt> stop = new CompletableFuture<>();
+            broker.stopGate.set(stop);
+            broker.service.requestHarnessDrain("tenant", "closing");
+            CompletableFuture<Void> close = broker.service.drainHarnessSession("tenant", "closing").toCompletableFuture();
+            try {
+                assertThat(broker.bindings.findById(closing.getBindingId()).getState())
+                        .isEqualTo(RuntimeBindingRecord.State.DRAINING);
+
+                fixture.start();
+                fixture.join();
+
+                assertThat(fixture.failureCode).isEqualTo("runtime_preparation_timeout");
+                assertThat(fixture.failureMessage).contains("draining placement");
+                verify(fixture.store, never()).appendPublicEventIfAbsent(anyString(), anyString(), anyString(),
+                        eq("environment.failed"), any(), anyBoolean(), anyString());
+                fixture.verifyNoLoadOrRetry();
+                assertThat(broker.bindings.findByHarnessSession("tenant", "session", null, 10)).isEmpty();
+            } finally {
+                stop.complete(broker.receipt(closing));
+                close.get(2, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -683,6 +807,10 @@ class HarnessCoordinatorProvisioningTest {
         private static final RuntimeScope SEPARATE_SCOPE = new RuntimeScope("tenant", "other-workspace", "1",
                 "/other-workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
         private final JdbcRuntimeBindingRepository bindings;
+        private final JdbcRuntimeSessionRepository sessions;
+        private final JdbcToolExecutionRepository executions;
+        private final RuntimeProvisioner provisioner;
+        private final RuntimeTransport transport;
         private final RuntimeBrokerService service;
         private final AtomicReference<CompletableFuture<RuntimeDrainReceipt>> stopGate = new AtomicReference<>();
 
@@ -693,9 +821,9 @@ class HarnessCoordinatorProvisioningTest {
             ManagedSchema.initialize(source);
             this.bindings = new JdbcRuntimeBindingRepository(source,
                     new AesGcmSecretProtector("test", new byte[32]));
-            JdbcRuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
-            JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(source);
-            RuntimeProvisioner provisioner = new RuntimeProvisioner() {
+            this.sessions = new JdbcRuntimeSessionRepository(source);
+            this.executions = new JdbcToolExecutionRepository(source);
+            this.provisioner = new RuntimeProvisioner() {
                 @Override
                 public String kind() {
                     return "local-process";
@@ -744,7 +872,7 @@ class HarnessCoordinatorProvisioningTest {
                     return gate == null ? CompletableFuture.completedFuture(receipt(binding)) : gate;
                 }
             };
-            RuntimeTransport transport = new RuntimeTransport() {
+            this.transport = new RuntimeTransport() {
                 @Override
                 public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease,
                         RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
@@ -782,11 +910,15 @@ class HarnessCoordinatorProvisioningTest {
                     return CompletableFuture.completedFuture(true);
                 }
             };
-            this.service = new RuntimeBrokerService(
+            this.service = newBroker("overlap-broker", Duration.ofSeconds(10));
+        }
+
+        private RuntimeBrokerService newBroker(String ownerId, Duration operationDeadline) {
+            return new RuntimeBrokerService(
                     sessionId -> CompletableFuture.completedFuture(
                             "separate".equals(sessionId) ? SEPARATE_SCOPE : SHARED_SCOPE),
                     provisioner, transport, bindings, sessions, executions,
-                    "overlap-broker", Duration.ofSeconds(10), Duration.ofSeconds(10));
+                    ownerId, operationDeadline, operationDeadline);
         }
 
         private RuntimeBindingRecord warmReady(String sessionId) throws Exception {
@@ -842,6 +974,7 @@ class HarnessCoordinatorProvisioningTest {
         private volatile SessionRecord session = workspaceSession(null);
         private volatile RuntimeException refusal;
         private volatile String failureCode;
+        private volatile String failureMessage;
         private volatile String currentOwner;
         private volatile Long leaseUntil = Long.MAX_VALUE;
 
@@ -886,6 +1019,7 @@ class HarnessCoordinatorProvisioningTest {
             }).when(store).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
             doAnswer(invocation -> {
                 failureCode = invocation.getArgument(4);
+                failureMessage = invocation.getArgument(5);
                 return null;
             }).when(store).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
             when(harness.createOrLoad("tenant", "session", false)).thenAnswer(invocation -> load());

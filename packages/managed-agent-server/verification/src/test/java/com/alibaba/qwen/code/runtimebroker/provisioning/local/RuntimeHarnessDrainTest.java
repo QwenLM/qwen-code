@@ -715,7 +715,7 @@ public class RuntimeHarnessDrainTest {
             RuntimeBrokerException afterFailure = assertThrows(RuntimeBrokerException.class,
                     () -> registry.findOrCreate(rival));
             assertEquals("runtime_placement_recovery_required", afterFailure.getCode());
-            assertFalse(afterFailure.isRetryable());
+            assertEquals("RECOVERY_BLOCKED".equals(state), afterFailure.isRetryable());
             provisioner.stop = null;
             service.drainHarnessSession("tenant", "harness").toCompletableFuture().get();
             assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(binding.getBindingId()).getState());

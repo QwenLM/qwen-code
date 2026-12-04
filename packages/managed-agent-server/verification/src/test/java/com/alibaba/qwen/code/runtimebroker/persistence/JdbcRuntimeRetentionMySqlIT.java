@@ -24,7 +24,7 @@ class JdbcRuntimeRetentionMySqlIT {
     }
 
     @Test
-    void drainingRetryabilityRequiresActiveDrainAndNeverMasksLostRowsOnMySql() throws Exception {
+    void drainingRetryabilityRequiresRequestedDrainAndNeverMasksLostRowsOnMySql() throws Exception {
         withFreshDatabase(JdbcPlacementGuardTest::verifyDrainingRetryability);
     }
 

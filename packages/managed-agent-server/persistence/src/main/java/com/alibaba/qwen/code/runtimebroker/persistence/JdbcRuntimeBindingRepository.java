@@ -1565,9 +1565,7 @@ public final class JdbcRuntimeBindingRepository
         RuntimeScope scope = request.getScope();
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT MIN(CASE WHEN binding_state = 'DRAINING' AND is_drain_requested = 1 "
-                        + "AND (drain_receipt_json IS NOT NULL "
-                        + "OR (operation_owner IS NOT NULL AND operation_lease_until > ("
-                        + ManagedSchemaTime.SQL_NOW + "))) THEN 1 ELSE 0 END) "
+                        + "THEN 1 ELSE 0 END) "
                         + "FROM ma_runtime_binding WHERE tenant_id = ? "
                         + "AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
                         + "AND binding_state IN ('LOST', 'RECOVERY_BLOCKED', 'OPERATOR_RECOVERY', 'FAILED', 'DRAINING') "
