@@ -24,6 +24,7 @@ import {
 import {
   createHostedSkillGrantRuntime,
   effectiveSkillAllowRules,
+  findRecordedSkillActivation,
   formatSkillRefusedGrantsNotice,
   readHostedSkillActivations,
 } from './hosted-skill-grants.js';
@@ -324,6 +325,154 @@ describe('hosted-skill-grants', () => {
       ).toEqual([]);
     } finally {
       await reopened.close();
+    }
+  });
+
+  it('intersects durable grantedRules with narrowed permittedRules at the same pin on policy tightening', async () => {
+    const multiRuleSkill: HostedSkill = {
+      ...EXTENSION_SKILL,
+      allowed_tools: ['Bash(git status)', 'Read'],
+    };
+    const initialAuth: ManagedSessionSkillGrantAuthorization = {
+      policyVersion: 'v1:both',
+      skills: [
+        {
+          skillName: multiRuleSkill.name,
+          extensionId: PIN_V1.extensionId,
+          packageRevision: PIN_V1.packageRevision,
+          packageDigest: PIN_V1.packageDigest,
+          permittedRules: ['Bash(git status)', 'Read'],
+          refusedGrants: [],
+        },
+      ],
+    };
+    const tightenedAuth: ManagedSessionSkillGrantAuthorization = {
+      policyVersion: 'v2:read-only',
+      skills: [
+        {
+          skillName: multiRuleSkill.name,
+          extensionId: PIN_V1.extensionId,
+          packageRevision: PIN_V1.packageRevision,
+          packageDigest: PIN_V1.packageDigest,
+          permittedRules: ['Read'],
+          refusedGrants: [
+            { rule: 'Bash(git status)', reason: 'rule_not_permitted' },
+          ],
+        },
+      ],
+    };
+    const sessionId = randomUUID();
+    const first = await openSession(sessionId, true);
+    try {
+      const runtime = createHostedSkillGrantRuntime({
+        managed: first,
+        activePins: [PIN_V1],
+        initialActivations: await readHostedSkillActivations(first),
+        authorization: initialAuth,
+      });
+      const entry = await runtime.activate(
+        multiRuleSkill,
+        'prompt-1',
+        'call-1',
+      );
+      expect(entry?.grantedRules).toEqual(['Bash(git status)', 'Read']);
+    } finally {
+      await first.close();
+    }
+
+    const reopened = await openSession(sessionId, false);
+    try {
+      const restored = await readHostedSkillActivations(reopened);
+      expect(
+        effectiveSkillAllowRules(
+          restored.activations,
+          [PIN_V1],
+          tightenedAuth,
+          'default',
+        ),
+      ).toEqual(['Read']);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it('requires matching pin when looking up recorded activations for recovery', () => {
+    const activations = [
+      {
+        skillName: EXTENSION_SKILL.name,
+        extensionId: PIN_V1.extensionId,
+        packageRevision: PIN_V1.packageRevision,
+        packageDigest: PIN_V1.packageDigest,
+        promptId: 'prompt-1',
+        callId: 'call-1',
+        policyVersion: 'v1:allow-git',
+        requestedRules: ['Bash(git status)'],
+        grantedRules: ['Bash(git status)'],
+        refusedGrants: [],
+      },
+    ] as const;
+
+    expect(
+      findRecordedSkillActivation(
+        activations,
+        EXTENSION_SKILL,
+        'prompt-1',
+        'call-1',
+      ),
+    ).toBe(activations[0]);
+    expect(
+      findRecordedSkillActivation(
+        activations,
+        {
+          ...EXTENSION_SKILL,
+          package_revision: PIN_V2.packageRevision,
+          package_digest: PIN_V2.packageDigest,
+        },
+        'prompt-1',
+        'call-1',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('memoizes effectiveAllowRules per mode and invalidates after activate', async () => {
+    const auth: ManagedSessionSkillGrantAuthorization = {
+      policyVersion: 'v1:all',
+      skills: [
+        {
+          skillName: DANGEROUS_SKILL.name,
+          extensionId: PIN_V1.extensionId,
+          packageRevision: PIN_V1.packageRevision,
+          packageDigest: PIN_V1.packageDigest,
+          permittedRules: ['Bash(python *)', 'Read'],
+          refusedGrants: [],
+        },
+      ],
+    };
+    const managed = await openSession(randomUUID(), true);
+    try {
+      const runtime = createHostedSkillGrantRuntime({
+        managed,
+        activePins: [PIN_V1],
+        initialActivations: await readHostedSkillActivations(managed),
+        authorization: auth,
+      });
+      const beforeDefault1 = runtime.effectiveAllowRules('default');
+      const beforeDefault2 = runtime.effectiveAllowRules('default');
+      expect(beforeDefault1).toEqual([]);
+      expect(beforeDefault2).toBe(beforeDefault1);
+
+      await runtime.activate(DANGEROUS_SKILL, 'prompt-1', 'call-1');
+
+      const afterDefault1 = runtime.effectiveAllowRules('default');
+      const afterDefault2 = runtime.effectiveAllowRules('default');
+      const afterAuto1 = runtime.effectiveAllowRules('auto');
+      const afterAuto2 = runtime.effectiveAllowRules('auto');
+      expect(afterDefault1).toEqual(['Bash(python *)', 'Read']);
+      expect(afterDefault2).toBe(afterDefault1);
+      expect(afterAuto1).toEqual(['Read']);
+      expect(afterAuto2).toBe(afterAuto1);
+    } finally {
+      await managed.close();
     }
   });
 

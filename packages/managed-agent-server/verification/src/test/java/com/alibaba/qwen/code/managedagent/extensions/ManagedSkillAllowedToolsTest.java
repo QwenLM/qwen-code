@@ -23,6 +23,10 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecord
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
+import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository.PackagePermissions;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -45,6 +49,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,6 +61,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ManagedSkillAllowedToolsTest {
@@ -319,5 +325,34 @@ class ManagedSkillAllowedToolsTest {
         assertThatThrownBy(() -> invalidDeny.getExtensions().validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("skill-grant-denied-rules");
+    }
+
+    @Test
+    void authorizeSessionShortCircuitsWhenDisabledAndLoadsActiveBundleLazily() {
+        var mockRepo = mock(ExtensionPackageRepository.class);
+        var mockWorkspaces = mock(ManagedWorkspaceRegistry.class);
+        var mockRecords = mock(ManagedExtensionRecordStore.class);
+        var pin = new Pin("ext_1", 1, DIGEST, null);
+        var isolatedAuthorizer = new ManagedSkillGrantAuthorizer(
+                mockRepo, mockWorkspaces, mockRecords, policy, properties, json);
+
+        // Disabled by default: returns empty skills without touching DB, record store, or workspace access.
+        var disabledSnapshot = isolatedAuthorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(disabledSnapshot.policyVersion()).startsWith("v1:");
+        assertThat(disabledSnapshot.skills()).isEmpty();
+        verifyNoInteractions(mockRepo, mockWorkspaces, mockRecords);
+
+        // Enabled with requestedPins + persisted declarations: skips reading active bundle altogether.
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("Read"));
+        when(mockRepo.findPackagePermissions("tenant", "workspace", pin)).thenReturn(Optional.of(
+                new PackagePermissions("operator", null, "{\"schemaVersion\":1,\"skills\":{\"ops:diag\":[\"Read\"]}}")));
+        when(mockWorkspaces.accessOf("tenant", "operator", "workspace")).thenReturn(WorkspaceAccess.OPERATOR);
+
+        var enabledSnapshot = isolatedAuthorizer.authorizeSession("tenant", "workspace", "session-1", List.of(pin));
+        assertThat(enabledSnapshot.skills()).hasSize(1);
+        assertThat(enabledSnapshot.skills().getFirst().permittedRules()).containsExactly("Read");
+        verifyNoInteractions(mockRecords);
     }
 }

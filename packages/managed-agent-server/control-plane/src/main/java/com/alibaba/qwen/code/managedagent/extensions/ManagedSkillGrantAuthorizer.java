@@ -18,6 +18,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -38,6 +40,7 @@ import java.util.Set;
  */
 @Service
 public class ManagedSkillGrantAuthorizer {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedSkillGrantAuthorizer.class);
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
 
     private final ExtensionPackageRepository repository;
@@ -188,8 +191,19 @@ public class ManagedSkillGrantAuthorizer {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
-        JsonNode activeBundle = readActiveBundle(tenant, sessionId);
-        List<Pin> pins = requestedPins != null ? requestedPins : bundlePins(activeBundle);
+        if (!policy.isSkillAllowedToolsEnabled()) {
+            return new AuthorizationSnapshot(policyVersion, List.of());
+        }
+        boolean activeBundleLoaded = false;
+        JsonNode activeBundle = null;
+        List<Pin> pins;
+        if (requestedPins != null) {
+            pins = requestedPins;
+        } else {
+            activeBundle = readActiveBundle(tenant, sessionId);
+            activeBundleLoaded = true;
+            pins = bundlePins(activeBundle);
+        }
         if (pins.isEmpty()) {
             return new AuthorizationSnapshot(policyVersion, List.of());
         }
@@ -209,8 +223,14 @@ public class ManagedSkillGrantAuthorizer {
             Map<String, List<String>> declared = saved
                     .map(meta -> decodeDeclaredSkillRules(meta.permissionDeclarationsJson()))
                     .orElse(Map.of());
-            if (declared.isEmpty() && activeBundle != null) {
-                declared = declaredFromBundleContributions(tenant, sessionId, activeBundle, pin);
+            if (declared.isEmpty()) {
+                if (!activeBundleLoaded) {
+                    activeBundle = readActiveBundle(tenant, sessionId);
+                    activeBundleLoaded = true;
+                }
+                if (activeBundle != null) {
+                    declared = declaredFromBundleContributions(tenant, sessionId, activeBundle, pin);
+                }
             }
             for (var entry : declared.entrySet()) {
                 if (entry.getValue().isEmpty()) {
@@ -330,7 +350,16 @@ public class ManagedSkillGrantAuthorizer {
                         }
                     }
                     return result;
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException error) {
+                    LOG.warn(
+                            "Failed to read bundle contributions for skill grants:"
+                                    + " tenant={}, sessionId={}, extensionId={}, revision={}, ref={}",
+                            tenant,
+                            sessionId,
+                            target.extensionId(),
+                            target.packageRevision(),
+                            contributionRef.path("resourceId").asText(""),
+                            error);
                     return Map.of();
                 }
             }
@@ -342,7 +371,13 @@ public class ManagedSkillGrantAuthorizer {
         try {
             var stored = records.readCommittedResource(tenant, sessionId, ref);
             return ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException error) {
+            LOG.warn(
+                    "Failed to read committed resource for skill grants: tenant={}, sessionId={}, ref={}",
+                    tenant,
+                    sessionId,
+                    ref == null ? "" : ref.path("resourceId").asText(""),
+                    error);
             return null;
         }
     }
