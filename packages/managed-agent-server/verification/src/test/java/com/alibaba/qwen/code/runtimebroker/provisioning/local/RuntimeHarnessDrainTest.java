@@ -691,8 +691,10 @@ public class RuntimeHarnessDrainTest {
         var rivalScope = new RuntimeScope("tenant", "other-workspace", "1", "/different-path",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
         var rival = new RuntimeProvisionRequest(rivalScope, "rival", "local-process", "storage");
-        assertEquals("runtime_placement_recovery_required",
-                assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+        RuntimeBrokerException initialFailure = assertThrows(RuntimeBrokerException.class,
+                () -> registry.findOrCreate(rival));
+        assertEquals("runtime_placement_recovery_required", initialFailure.getCode());
+        assertFalse(initialFailure.isRetryable());
         var stop = new CompletableFuture<RuntimeDrainReceipt>();
         provisioner.stop = stop;
         try (var service = new RuntimeBrokerService(ignored -> CompletableFuture.failedFuture(new AssertionError()),
@@ -718,6 +720,50 @@ public class RuntimeHarnessDrainTest {
             service.drainHarnessSession("tenant", "harness").toCompletableFuture().get();
             assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(binding.getBindingId()).getState());
             assertNotNull(registry.findOrCreate(rival));
+        }
+    }
+
+    @Test
+    void healthyOverlappedClosePreservesSiblingAndUnblocksSameWorkspaceRival() throws Exception {
+        RuntimeBindingRepository registry = bindings;
+        var siblingRequest = new RuntimeProvisionRequest(scope, "sibling", "local-process", "storage");
+        var sibling = ready(registry, siblingRequest);
+        var siblingSession = registry.admitSession(sessions, new RuntimeSessionRecord(
+                new RuntimeSession("sibling", "sibling-runtime", "bootstrap", scope),
+                sibling.getBindingId(), sibling.getGeneration(),
+                RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        var siblingReady = sessions.compareAndSet(siblingSession,
+                siblingSession.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+        assertNotNull(siblingReady);
+        var closing = ready(registry, request);
+        provisioner.original = closing;
+        var rivalSameWorkspace = new RuntimeProvisionRequest(scope, "rival", "local-process", "storage");
+        var separateScope = new RuntimeScope("tenant", "other-workspace", "1", "/other-workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var separateWorkspace = new RuntimeProvisionRequest(separateScope, "separate", "local-process", "other-storage");
+        var stop = new CompletableFuture<RuntimeDrainReceipt>();
+        provisioner.stop = stop;
+        try (var service = new RuntimeBrokerService(ignored -> CompletableFuture.failedFuture(new AssertionError()),
+                provisioner, transport, registry, sessions, executions, "drainer", Duration.ofSeconds(2), Duration.ofSeconds(2))) {
+            service.requestHarnessDrain("tenant", "harness");
+            var close = service.drainHarnessSession("tenant", "harness").toCompletableFuture();
+            assertEquals(RuntimeBindingRecord.State.DRAINING, registry.findById(closing.getBindingId()).getState());
+            assertEquals(RuntimeBindingRecord.State.READY, registry.findById(sibling.getBindingId()).getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    sessions.findById(scope, siblingReady.getRuntimeSessionId()).getState());
+            RuntimeBrokerException overlapping = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rivalSameWorkspace));
+            assertEquals("runtime_placement_recovery_required", overlapping.getCode());
+            assertTrue(overlapping.isRetryable());
+            assertTrue(registry.findByHarnessSession("tenant", "rival", null, 10).isEmpty());
+            assertNotNull(registry.findOrCreate(separateWorkspace));
+            stop.complete(receipt(closing));
+            close.get(5, TimeUnit.SECONDS);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(closing.getBindingId()).getState());
+            assertEquals(RuntimeBindingRecord.State.READY, registry.findById(sibling.getBindingId()).getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    sessions.findById(scope, siblingReady.getRuntimeSessionId()).getState());
+            assertNotNull(registry.findOrCreate(rivalSameWorkspace));
         }
     }
 
