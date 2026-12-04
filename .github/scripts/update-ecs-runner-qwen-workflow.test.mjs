@@ -482,6 +482,14 @@ function runResolve({
       curlStub,
       [
         '#!/usr/bin/env bash',
+        // The resolve gate is only correct when curl fails on HTTP errors
+        // (-f) and follows redirects (-L); a future edit that drops either
+        // must fail this replay instead of silently weakening the gate.
+        'flags="${1#-}"',
+        '[[ "${flags}" == *f* && "${flags}" == *L* ]] || {',
+        '  echo "curl: -f and -L flags are required" >&2',
+        '  exit 1',
+        '}',
         `n=$(( $(cat ${curlCalls} 2>/dev/null || echo 0) + 1 ))`,
         `echo "$n" > ${curlCalls}`,
         `if (( n <= ${tarballFailures} )); then`,
