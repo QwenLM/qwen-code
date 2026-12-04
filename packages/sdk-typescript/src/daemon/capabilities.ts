@@ -18,6 +18,25 @@ export interface ServeProtocolVersions {
   supported: ServeProtocolVersion[];
 }
 
+export interface DaemonWorkspaceCapability {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  ssh?: { host: string; port?: number; directory: string };
+  primary: boolean;
+  trusted: boolean;
+  /** Whether persistent Agent collaboration is enabled for this workspace. */
+  agentCollaborationEnabled?: boolean;
+  /** Whether new sessions in this workspace can use Workflow. */
+  workflowsEnabled?: boolean;
+  /** Whether this runtime can be removed without restarting the daemon. */
+  removable?: boolean;
+  /** Daemon-owned Live conversation runtime. */
+  kind?: 'live';
+  /** Current live runtime generation UUID for direct remote-session matching. */
+  workspaceGeneration?: string;
+}
+
 export interface ServeCapabilityDescriptor {
   since: ServeProtocolVersion;
   /**

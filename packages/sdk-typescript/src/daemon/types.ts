@@ -17,7 +17,14 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
-import type { RemoteSessionTarget } from './session-agents.js';
+import type { DaemonWorkspaceCapability } from './capabilities.js';
+
+export type { DaemonWorkspaceCapability } from './capabilities.js';
+export type {
+  RemoteSessionAccessMode,
+  RemoteSessionCapabilities,
+  RemoteSessionResolutionResponse,
+} from './session-agents.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -176,25 +183,6 @@ export interface DaemonCapabilitiesLimits {
   maxSkillArchiveExpandedBytes?: number;
   maxSkillArchiveEntries?: number;
   maxSkillArchiveManifestBytes?: number;
-}
-
-export interface DaemonWorkspaceCapability {
-  id: string;
-  cwd: string;
-  displayName?: string;
-  ssh?: { host: string; port?: number; directory: string };
-  primary: boolean;
-  trusted: boolean;
-  /** Whether persistent Agent collaboration is enabled for this workspace. */
-  agentCollaborationEnabled?: boolean;
-  /** Whether new sessions in this workspace can use Workflow. */
-  workflowsEnabled?: boolean;
-  /** Whether this runtime can be removed without restarting the daemon. */
-  removable?: boolean;
-  /** Daemon-owned Live conversation runtime. */
-  kind?: 'live';
-  /** Current live runtime generation UUID for direct remote-session matching. */
-  workspaceGeneration?: string;
 }
 
 export interface DaemonWorkspaceUpdate {
@@ -4334,25 +4322,6 @@ export interface DaemonSessionSubSessionTaskStatus {
    * that predate it.
    */
   waitingForInput?: boolean;
-}
-
-export type RemoteSessionAccessMode = 'interactive' | 'read-only';
-
-export interface RemoteSessionCapabilities {
-  readTranscript: boolean;
-  subscribeEvents: boolean;
-  answerQuestion: boolean;
-  approveTool: boolean;
-  stopTurn: boolean;
-  sendPrompt: boolean;
-}
-
-export interface RemoteSessionResolutionResponse {
-  target: RemoteSessionTarget;
-  workspaceCwd: string;
-  accessMode: RemoteSessionAccessMode;
-  live: boolean;
-  capabilities: RemoteSessionCapabilities;
 }
 
 /**

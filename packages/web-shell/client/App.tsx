@@ -1,6 +1,5 @@
 import { randomUUID } from './utils/random-uuid.js';
-import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
-import { remoteSessionTabId } from './utils/remote-session-resolver';
+import { useSessionArtifactPanels } from './hooks/useSessionArtifactPanels';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -130,7 +129,6 @@ import type {
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
-  DaemonSessionSubSessionTaskStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonSessionArtifact,
   DaemonSessionSummary,
@@ -7454,66 +7452,21 @@ export function App({
     },
     [getDefaultReviewPanelWidth],
   );
-  const openSessionPanel = useCallback(
-    (
-      task: Pick<
-        DaemonSessionSubSessionTaskStatus,
-        'sessionId' | 'workspaceCwd' | 'label'
-      >,
-    ) => {
-      if (lockedWorkspaceCwd && task.workspaceCwd !== lockedWorkspaceCwd) {
-        pushToast('error', t('send.workspaceLocked'));
-        return;
-      }
-      const tab: ArtifactPanelTab = {
-        id: `session:${task.sessionId}`,
-        kind: 'session',
-        title: task.label || task.sessionId.slice(0, 8),
-        sessionId: task.sessionId,
-        workspaceCwd: task.workspaceCwd,
-      };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
-      );
-      setActiveArtifactPanelTabId(tab.id);
-      setArtifactPanelWidth((width) =>
-        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-      );
-      setArtifactPanelOpen(true);
-    },
-    [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
+  const showWorkspaceLockedError = useCallback(
+    () => pushToast('error', t('send.workspaceLocked')),
+    [pushToast, t],
   );
-  const openRemoteSessionPanel = useCallback(
-    (
-      target: RemoteSessionTarget,
-      title: string,
-      hostRun?: {
-        sourceSessionId: string;
-        runId: string;
-        agentName: string;
-      },
-    ) => {
-      if (lockedWorkspaceCwd) {
-        pushToast('error', t('send.workspaceLocked'));
-        return;
-      }
-      const tab: ArtifactPanelTab = {
-        id: remoteSessionTabId(target),
-        kind: 'remote-session',
-        title: title || target.nativeSessionId.slice(0, 8),
-        target,
-        ...(hostRun ? { hostRun } : {}),
-      };
-      setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
-      );
-      setActiveArtifactPanelTabId(tab.id);
-      setArtifactPanelWidth((width) =>
-        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-      );
-      setArtifactPanelOpen(true);
+  const { openSessionPanel, openRemoteSessionPanel } = useSessionArtifactPanels(
+    {
+      lockedWorkspaceCwd,
+      showWorkspaceLockedError,
+      artifactPanelOpenRef,
+      getDefaultReviewPanelWidth,
+      setArtifactPanelTabs,
+      setActiveArtifactPanelTabId,
+      setArtifactPanelWidth,
+      setArtifactPanelOpen,
     },
-    [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
@@ -26525,16 +26478,7 @@ export function App({
             onRespond={respondToSessionAgentPermission}
             onRetry={retrySessionAgentRun}
             onOpenRemoteSession={
-              lockedWorkspaceCwd
-                ? undefined
-                : (run) => {
-                    if (!run.remoteTarget) return;
-                    openRemoteSessionPanel(run.remoteTarget, run.author.name, {
-                      sourceSessionId: run.sessionId,
-                      runId: run.runId,
-                      agentName: run.author.name,
-                    });
-                  }
+              lockedWorkspaceCwd ? undefined : openRemoteSessionPanel
             }
           />
         </>

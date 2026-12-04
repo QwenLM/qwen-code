@@ -1335,6 +1335,7 @@ describe('multi-workspace session dispatch', () => {
         primary: true,
         trusted: true,
         workflowsEnabled: false,
+        workspaceGeneration: expect.any(String),
       },
       {
         id: 'secondary-id',
@@ -1343,6 +1344,7 @@ describe('multi-workspace session dispatch', () => {
         primary: false,
         trusted: true,
         workflowsEnabled: false,
+        workspaceGeneration: expect.any(String),
       },
     ]);
     expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);

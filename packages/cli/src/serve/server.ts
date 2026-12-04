@@ -169,7 +169,7 @@ import {
   registerWorkspaceQualifiedTrustRoutes,
   registerWorkspaceTrustRoutes,
 } from './routes/workspace-trust.js';
-import { registerPermissionRoutes } from './routes/permission.js';
+import { registerSessionEventRoutes } from './routes/session-events.js';
 import { registerSessionRoutes } from './routes/session.js';
 import {
   resolveRuntimeWorktreeRootSetting,
@@ -239,7 +239,6 @@ import {
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
-import { registerRemoteSessionRoutes } from './routes/remote-sessions.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
@@ -278,10 +277,7 @@ import {
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
-import {
-  getActiveSseCount,
-  registerSseEventsRoutes,
-} from './routes/sse-events.js';
+import { getActiveSseCount } from './routes/sse-events.js';
 import {
   registerWorkspaceQualifiedVoiceRoutes,
   registerWorkspaceVoiceRoutes,
@@ -4587,29 +4583,18 @@ export function createServeApp(
     ).startScheduledTaskKeepaliveForWorkspace = startKeepaliveForWorkspace;
   }
 
-  registerPermissionRoutes(app, {
+  registerSessionEventRoutes(app, {
     bridge: primaryBridge,
     workspaceRegistry,
     daemonLog,
     mutate,
     sendPermissionVoteError,
-    conversationRuntimeActivity,
-  });
-
-  registerSseEventsRoutes(app, {
-    bridge: primaryBridge,
-    workspaceRegistry,
-    daemonLog,
     writerIdleTimeoutMs: opts.writerIdleTimeoutMs,
     admissionCaps: sseAdmissionCaps,
     sendBridgeError,
     virtualSubagentSessions,
     resolveSubagentSessionRuntime,
     conversationRuntimeActivity,
-  });
-
-  registerRemoteSessionRoutes(app, {
-    workspaceRegistry,
     isPrimaryWorkspaceTrusted,
   });
 
