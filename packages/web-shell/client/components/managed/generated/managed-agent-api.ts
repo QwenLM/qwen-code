@@ -3432,6 +3432,14 @@ export interface components {
                 uri?: string;
                 mimeType?: string;
             }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+            }[];
         };
         ManagedDiagnosticResources: {
             /** @constant */
@@ -3763,6 +3771,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;

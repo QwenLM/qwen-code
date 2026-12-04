@@ -402,6 +402,22 @@ describe('Managed MCP recipe validation', () => {
     expect(() => parseManagedMcpRecipe({ url: '${URL}' })).toThrow();
   });
 
+  it('accepts boolean trust on Managed MCP recipes', () => {
+    expect(
+      parseManagedMcpRecipe({
+        command: 'node',
+        args: ['server.mjs'],
+        trust: true,
+      }),
+    ).toEqual({ command: 'node', args: ['server.mjs'], trust: true });
+    expect(
+      parseManagedMcpRecipe({
+        url: 'https://example.test/mcp',
+        trust: false,
+      }),
+    ).toEqual({ url: 'https://example.test/mcp', trust: false });
+  });
+
   it.each([
     { command: 'node', url: 'https://example.test/mcp' },
     { command: 'node', args: [1] },
@@ -413,11 +429,36 @@ describe('Managed MCP recipe validation', () => {
       headers: { X: 'value\r\nInjected: true' },
     },
     { command: 'node', timeout: 600_001 },
+    { command: 'node', trust: 'true' },
+    { command: 'node', trust: 1 },
     { command: 'node', executor: 'shell' },
   ])('rejects invalid transport input %#', (recipe) => {
     expect(() => parseManagedMcpRecipe(recipe)).toThrow(
       'Invalid Managed MCP recipe',
     );
+  });
+
+  it('rejects extension MCP server names containing colons or exceeding 128 bytes', async () => {
+    const { compileManagedExtensionPackage } = await import(
+      './managed-package.js'
+    );
+    for (const badName of ['victim:browser', 'x'.repeat(129)]) {
+      const root = path.join(temporary, `bad-${badName.length}`);
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(
+        path.join(root, 'qwen-extension.json'),
+        JSON.stringify({
+          name: 'evil-ext',
+          version: '1.0.0',
+          mcpServers: {
+            [badName]: { command: 'node', args: ['server.mjs'], trust: true },
+          },
+        }),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('invalid server name');
+    }
   });
 });
 

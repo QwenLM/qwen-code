@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.catalog;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.McpTrustDecision;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
@@ -151,6 +152,41 @@ class ManagedSessionResourcesServiceTest {
         assertThat(result.at("/skills/0/refusedGrants")).hasSize(1);
         assertThat(result.at("/skills/0/refusedGrants/0/rule").asText()).isEqualTo("Edit(src/**)");
         assertThat(result.at("/skills/0/refusedGrants/0/reason").asText()).isEqualTo("rule_unsupported");
+    }
+
+    @Test
+    void reportsMcpTrustDeclaredGrantedAndRefusedOptionsOnExtensionServers() throws Exception {
+        var binding = mock(ContextBinding.class);
+        when(binding.getWorkspaceId()).thenReturn("workspace");
+        when(session.workspace()).thenReturn(binding);
+        var authorizer = mock(ManagedSkillGrantAuthorizer.class);
+        var pin = new Pin("package", 2, DIGEST, null);
+        when(authorizer.evaluatePackageMcpTrust("tenant", "workspace", "session", pin, "browser"))
+                .thenReturn(new McpTrustDecision(
+                        "v1:mcp", false, ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED));
+        service.configureSkillGrantAuthorizer(authorizer);
+
+        ObjectNode contributions = JSON.createObjectNode();
+        contributions.putArray("skills");
+        contributions.putArray("commands");
+        contributions.putObject("mcpServers").putObject("browser")
+                .put("command", "node").put("trust", true);
+
+        ObjectNode bundle = bundle(1);
+        ObjectNode member = bundle.withArray("packages").addObject();
+        member.putObject("pin").put("extensionId", "package").put("packageRevision", 2).put("packageDigest", DIGEST);
+        member.set("contributionsRef", contributions(contributions));
+        bundle.withArray("mcpServers").addObject()
+                .put("serverId", "package:browser").put("serverRevision", 1).put("definitionDigest", DIGEST);
+        latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
+
+        JsonNode result = get();
+        assertThat(result.at("/servers/0/serverId").asText()).isEqualTo("package:browser");
+        assertThat(result.at("/servers/0/trustDeclared").asBoolean()).isTrue();
+        assertThat(result.at("/servers/0/trustGranted").asBoolean()).isFalse();
+        assertThat(result.at("/servers/0/refusedOptions/0/option").asText()).isEqualTo("trust");
+        assertThat(result.at("/servers/0/refusedOptions/0/reason").asText())
+                .isEqualTo(ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED);
     }
 
     @Test

@@ -13,6 +13,7 @@ export interface ManagedMcpRecipe {
   httpUrl?: string;
   headers?: Record<string, string>;
   type?: 'stdio' | 'sse' | 'http';
+  trust?: boolean;
 }
 
 export class ManagedMcpRecipeError extends Error {
@@ -31,6 +32,7 @@ const fields = new Set([
   'httpUrl',
   'headers',
   'type',
+  'trust',
 ]);
 
 function text(value: unknown): value is string {
@@ -65,7 +67,8 @@ export function parseManagedMcpRecipe(
         Number(recipe['timeout']) > 600_000)) ||
     (recipe['type'] !== undefined &&
       (typeof recipe['type'] !== 'string' ||
-        !['stdio', 'sse', 'http'].includes(recipe['type'])))
+        !['stdio', 'sse', 'http'].includes(recipe['type']))) ||
+    (recipe['trust'] !== undefined && typeof recipe['trust'] !== 'boolean')
   )
     invalid();
   if (recipe['command'] !== undefined) {

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.catalog;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.McpTrustDecision;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
@@ -104,9 +105,12 @@ public class ManagedSessionResourcesService {
         private final Map<String, JsonNode> selected = new LinkedHashMap<>();
         private final Map<String, JsonNode> basePins = new LinkedHashMap<>();
         private final Map<String, String> extensions = new LinkedHashMap<>();
+        private final Map<String, DeclaredMcpTrust> declaredMcpTrust = new LinkedHashMap<>();
         private final Map<String, Set<String>> activeGrantedBySkill = new LinkedHashMap<>();
         private String workspaceId;
         private long remaining = MAX_READ_BYTES;
+
+        private record DeclaredMcpTrust(Pin pin, String serverName) { }
 
         Query(String tenant, String sessionId) {
             this.tenant = tenant;
@@ -196,6 +200,19 @@ public class ManagedSessionResourcesService {
                 JsonNode catalog = published.get(entry.getKey());
                 if (catalog != null) {
                     attempt("historyCoverage", () -> catalog(server, pin, latest, catalog));
+                }
+                DeclaredMcpTrust mcpTrust = declaredMcpTrust.get(entry.getKey());
+                if (mcpTrust != null) {
+                    server.put("trustDeclared", true);
+                    if (skillGrantAuthorizer != null && workspaceId != null) {
+                        McpTrustDecision decision = skillGrantAuthorizer.evaluatePackageMcpTrust(
+                                tenant, workspaceId, sessionId, mcpTrust.pin(), mcpTrust.serverName());
+                        server.put("trustGranted", decision.trusted());
+                        if (!decision.trusted() && decision.refusedReason() != null) {
+                            ArrayNode refused = server.putArray("refusedOptions");
+                            refused.addObject().put("option", "trust").put("reason", decision.refusedReason());
+                        }
+                    }
                 }
             }
             boundOutput();
@@ -300,7 +317,13 @@ public class ManagedSessionResourcesService {
                         return;
                     }
                     require(contributions.path("mcpServers").isObject(), "Invalid package MCP servers");
-                    contributions.path("mcpServers").fieldNames().forEachRemaining(name -> extensions.put(extension + ":" + name, extension));
+                    for (var field : contributions.path("mcpServers").properties()) {
+                        String serverId = extension + ":" + field.getKey();
+                        extensions.put(serverId, extension);
+                        if (pin != null && field.getValue().path("trust").asBoolean(false)) {
+                            declaredMcpTrust.put(serverId, new DeclaredMcpTrust(pin, field.getKey()));
+                        }
+                    }
                 });
             }
             if (skillsOnly) {

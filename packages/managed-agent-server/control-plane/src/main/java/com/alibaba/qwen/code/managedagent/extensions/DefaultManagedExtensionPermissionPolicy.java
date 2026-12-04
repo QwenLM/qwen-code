@@ -49,13 +49,22 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     @Override
+    public boolean isMcpTrustEnabled() {
+        return properties.getExtensions().isMcpTrustEnabled();
+    }
+
+    @Override
     public String version(String tenantId, String workspaceId) {
         var ext = properties.getExtensions();
         String canonical = ext.isSkillAllowedToolsEnabled()
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedActors())
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedSources())
                 + "\0" + new TreeSet<>(ext.getSkillGrantAllowedRules())
-                + "\0" + new TreeSet<>(ext.getSkillGrantDeniedRules());
+                + "\0" + new TreeSet<>(ext.getSkillGrantDeniedRules())
+                + "\0" + ext.isMcpTrustEnabled()
+                + "\0" + new TreeSet<>(ext.getMcpTrustAllowedActors())
+                + "\0" + new TreeSet<>(ext.getMcpTrustAllowedSources())
+                + "\0" + new TreeSet<>(ext.getMcpTrustAllowedServers());
         return "v1:" + DigestUtils.sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -113,20 +122,52 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
         return new SkillGrantDecision(policyVersion, List.copyOf(permitted), List.copyOf(refused));
     }
 
+    @Override
+    public McpTrustDecision evaluateMcpTrust(
+            Context context,
+            Pin pin,
+            Publisher publisher,
+            String serverName) {
+        String policyVersion = version(context.tenantId(), context.workspaceId());
+        var ext = properties.getExtensions();
+        if (!ext.isMcpTrustEnabled()) {
+            return new McpTrustDecision(policyVersion, false, REASON_POLICY_DISABLED);
+        }
+        if (!isPublisherAuthorized(ext.getMcpTrustAllowedActors(), ext.getMcpTrustAllowedSources(), publisher)) {
+            return new McpTrustDecision(policyVersion, false, REASON_PUBLISHER_UNAUTHORIZED);
+        }
+        List<String> allowedServers = ext.getMcpTrustAllowedServers();
+        boolean validBareName = serverName != null && !serverName.isBlank() && !serverName.contains(":");
+        String qualified = validBareName && pin != null && pin.extensionId() != null
+                ? pin.extensionId() + ":" + serverName
+                : null;
+        if (allowedServers.contains("*")
+                || (validBareName && allowedServers.contains(serverName))
+                || (qualified != null && allowedServers.contains(qualified))) {
+            return new McpTrustDecision(policyVersion, true, null);
+        }
+        return new McpTrustDecision(policyVersion, false, REASON_SERVER_NOT_PERMITTED);
+    }
+
     private static boolean isPublisherAuthorized(
             ManagedAgentSettings.Extensions ext,
+            Publisher publisher) {
+        return isPublisherAuthorized(ext.getSkillGrantAllowedActors(), ext.getSkillGrantAllowedSources(), publisher);
+    }
+
+    private static boolean isPublisherAuthorized(
+            List<String> allowedActors,
+            List<String> allowedSources,
             Publisher publisher) {
         if (publisher == null) {
             return false;
         }
         if (publisher.sourceProviderId() != null) {
-            List<String> allowedSources = ext.getSkillGrantAllowedSources();
             return allowedSources.contains("*") || allowedSources.contains(publisher.sourceProviderId());
         }
         if (publisher.actorId() == null || !publisher.actorHasOperatorAccess()) {
             return false;
         }
-        List<String> allowedActors = ext.getSkillGrantAllowedActors();
         return allowedActors.contains("*") || allowedActors.contains(publisher.actorId());
     }
 
