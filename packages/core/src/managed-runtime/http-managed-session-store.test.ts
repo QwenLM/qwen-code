@@ -721,6 +721,90 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
+  it('queries session skill grant authorization and falls back cleanly on null or unmapped 404', async () => {
+    const server = new FakeManagedSessionStore();
+    const authorization = {
+      policyVersion: 'v1:abc',
+      skills: [
+        {
+          skillName: 'ops:diag',
+          extensionId: 'ops',
+          packageRevision: 2,
+          packageDigest: 'a'.repeat(64),
+          permittedRules: ['Read', 'Bash(git status)'],
+          refusedGrants: [
+            { rule: 'Edit(src/**)', reason: 'rule_unsupported' as const },
+          ],
+        },
+      ],
+    };
+    const pins = [
+      {
+        extensionId: 'ops',
+        packageRevision: 2,
+        packageDigest: 'a'.repeat(64),
+      },
+    ];
+    let responseFactory: () => Response = () => jsonResponse(authorization);
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/skill-grants:query')
+        ? responseFactory()
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      await expect(stores.skillGrants(pins)).resolves.toEqual(authorization);
+      const [, init] = fetchFn.mock.calls.find(([input]) =>
+        requestUrl(input).endsWith('/skill-grants:query'),
+      )!;
+      expect(JSON.parse(String(init?.body))).toEqual({
+        workspaceId: SESSION_KEY.workspaceId,
+        writerId: 'harness-a',
+        writerGeneration: 1,
+        pins,
+      });
+
+      responseFactory = () => jsonResponse(null);
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          { error: { code: 'not_found', message: 'unmapped' } },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'managed_session_not_found',
+              message: 'missing session',
+            },
+          },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).rejects.toMatchObject({
+        status: 404,
+        remoteCode: 'managed_session_not_found',
+      });
+
+      responseFactory = () => jsonResponse({ policyVersion: 123, skills: [] });
+      await expect(stores.skillGrants(pins)).rejects.toThrow(
+        /skill grant authorization is invalid/,
+      );
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
   async function createSessionOpener(server: FakeManagedSessionStore) {
     const runtimeBaseDir = await mkdtemp(
       path.join(tmpdir(), 'managed-http-store-'),

@@ -666,10 +666,6 @@ export interface ApprovalModeOverrideOptions {
   externalExecutor?: boolean;
 }
 
-function hasOwn(value: object, key: PropertyKey): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function applyPersistedCliFlagOverrides(
   override: Config,
   flags: AgentPersistedCliFlags | undefined,
@@ -683,7 +679,7 @@ function applyPersistedCliFlagOverrides(
   if (flags.safeMode !== undefined) {
     ov.isSafeMode = () => flags.safeMode;
   }
-  if (hasOwn(flags, 'sandbox')) {
+  if (Object.hasOwn(flags, 'sandbox')) {
     const sandbox = flags.sandbox ?? undefined;
     ov.getSandbox = () => sandbox;
   }

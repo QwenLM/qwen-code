@@ -76,6 +76,7 @@ import {
   waitForHostedQuestion,
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -838,6 +839,7 @@ export async function executeHostedTurn(
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
                   skills: session.skills,
+                  skillGrants: await refreshHostedSkillGrants(session),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,

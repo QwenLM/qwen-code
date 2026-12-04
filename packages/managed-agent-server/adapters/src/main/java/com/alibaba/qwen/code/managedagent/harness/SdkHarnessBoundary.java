@@ -280,6 +280,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return call(delegate::supportsSkillAllowedTools);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() { return call(delegate::supportsPackagePreparation); }
 
     @Override

@@ -147,6 +147,7 @@ import {
   readHostedSkills,
   sameSessionSkillsRef,
 } from '../hosted-skill-catalog.js';
+import { readHostedSkillActivations } from '../hosted-skill-grants.js';
 import { HostedTeamSession } from '../hosted-team-session.js';
 import {
   hostedApprovalDefinition,
@@ -2391,6 +2392,7 @@ export function registerHostedSessionOpenRoutes({
           extensionBundle,
           await extensionManagement.packages(extensionBundle),
         );
+      session.skillActivations = await readHostedSkillActivations(managed);
       if (session.extensionAgentPrompt)
         session.extensionContext = `${session.extensionContext ?? ''}\n\n${session.extensionAgentPrompt}`;
       if (extensionManagement?.pending) session.blocked = true;

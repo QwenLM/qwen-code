@@ -17,6 +17,11 @@ import {
   nonEmptyManagedPermissionRules,
   type ManagedPermissionRules,
 } from './managed-permission-rules.js';
+import {
+  parseManagedSessionSkillGrantAuthorization,
+  type ManagedSessionSkillGrantAuthorization,
+} from './managed-skill-activation.js';
+import type { ManagedExtensionPin } from './managed-extension-package.js';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
@@ -271,6 +276,9 @@ export interface HttpManagedSessionStores {
     kind?: 'legacy-close' | `configuration:${string}`,
   ): Promise<void>;
   approvalSelection(): Promise<ManagedSessionApprovalSelection | undefined>;
+  skillGrants(
+    pins?: readonly ManagedExtensionPin[],
+  ): Promise<ManagedSessionSkillGrantAuthorization | undefined>;
   modelConfig(expectedDigest: string, kind?: 'legacy-close'): Promise<unknown>;
   memory(query: ManagedMemoryQuery): Promise<unknown>;
   automationsCreate(
@@ -521,6 +529,7 @@ export function createHttpManagedSessionStores(
     authorizeLifecycle: (kind) => client.authorizeLifecycle(kind),
     authorizeOrdinary: (kind) => client.authorizeOrdinary(kind),
     approvalSelection: () => client.approvalSelection(),
+    skillGrants: (pins) => client.skillGrants(pins),
     modelConfig: (expectedDigest, kind) =>
       client.modelConfig(expectedDigest, kind),
     memory: (query) => client.memory(query),
@@ -1556,6 +1565,36 @@ class ManagedSessionStoreHttpClient {
       revision: selection['revision'],
       ...(permissionRules ? { permissionRules } : {}),
     };
+  }
+
+  async skillGrants(
+    pins?: readonly ManagedExtensionPin[],
+  ): Promise<ManagedSessionSkillGrantAuthorization | undefined> {
+    await this.assertWritable();
+    let value: unknown;
+    try {
+      value = await this.json('/skill-grants:query', 'POST', {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration: this.grant!.writerGeneration,
+        ...(pins ? { pins } : {}),
+      });
+    } catch (error) {
+      if (
+        error instanceof ManagedSessionStoreHttpError &&
+        error.status === 404 &&
+        error.remoteCode === 'not_found'
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+    if (value === null) return undefined;
+    try {
+      return parseManagedSessionSkillGrantAuthorization(value);
+    } catch {
+      throw corrupt('skill grant authorization is invalid.');
+    }
   }
 
   async authorizeLifecycle(kind?: 'close' | 'delete'): Promise<void> {
