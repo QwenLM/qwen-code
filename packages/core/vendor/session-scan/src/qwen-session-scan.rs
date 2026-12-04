@@ -538,6 +538,7 @@ struct SystemPayloadFields {
     engine: Option<String>,
     has_display_text: bool,
     display_text: Option<String>,
+    has_input_annotations: bool,
 }
 
 #[derive(Default)]
@@ -613,6 +614,15 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                     out.display_text = None;
                     p.skip_value(2)?;
                 }
+            }
+            "inputAnnotations" => {
+                let start = p.i;
+                p.skip_value(2)?;
+                let annotations = &p.b[start..p.i];
+                out.has_input_annotations = annotations.starts_with(b"[")
+                    && annotations[1..annotations.len() - 1]
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace());
             }
             _ => p.skip_value(2)?,
         }
@@ -1124,6 +1134,10 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> 
         if rec.system_payload.has_display_text {
             if let Some(ref dt) = rec.system_payload.display_text {
                 if !dt.is_empty() {
+                    // The TypeScript catalog reader projects annotated prompt labels.
+                    if rec.system_payload.has_input_annotations {
+                        return Err(());
+                    }
                     return Ok(Some(cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)));
                 }
             }

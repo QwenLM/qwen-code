@@ -293,6 +293,43 @@ describe.skipIf(!hasLocalScanner)(
       return service.listSessions({ forCatalog: true, ...options });
     }
 
+    const tagExpansion = 'Internal deployment instructions';
+    it.each([
+      { inputAnnotations: [], prompt: tagExpansion, fallbacks: 0 },
+      {
+        inputAnnotations: [
+          {
+            type: 'reference',
+            start: 0,
+            end: tagExpansion.length,
+            text: tagExpansion,
+            reference: { id: 'deployment-checklist' },
+          },
+        ],
+        prompt: 'deployment-checklist',
+        fallbacks: 1,
+      },
+    ])(
+      'returns "$prompt" for the first prompt in both catalog modes',
+      async ({ inputAnnotations, prompt, fallbacks }) => {
+        const sessionId = '11111111-1111-4111-8111-111111111111';
+        writeSession(
+          sessionId,
+          makeLine(sessionId, 'user', {
+            systemPayload: { displayText: tagExpansion, inputAnnotations },
+          }),
+          1_760_000_000_000,
+        );
+
+        const js = await listWithMode(false);
+        expect(js.items).toMatchObject([{ sessionId, prompt }]);
+        expect(await listWithMode(true)).toEqual({
+          ...js,
+          catalogReadFallbacks: fallbacks,
+        });
+      },
+    );
+
     it('matches JS output byte-for-byte across diverse transcript shapes', async () => {
       const baseTime = 1_760_000_000_000;
       const ids = {

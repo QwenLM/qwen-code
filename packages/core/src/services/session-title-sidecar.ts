@@ -8,6 +8,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import type {
+  ChatRecord,
+  UserPromptRecordPayload,
+} from './chatRecordingService.js';
 
 /**
  * Where a persisted display name came from. `prompt` is derived from the
@@ -27,6 +31,63 @@ export const SESSION_TITLE_SIDECAR_SUFFIX = '.title.json';
 
 /** Matches the cap `PATCH /session/:id/metadata` applies to display names. */
 const MAX_DISPLAY_NAME_CHARS = 256;
+const BUILTIN_COMPOSER_TAG_KINDS = new Set<unknown>([
+  'extension',
+  'file',
+  'mcp',
+  'session',
+  'skill',
+]);
+
+/** Projects the same first-prompt label for the list and its sidecar. */
+export function firstPromptLabelText(record: ChatRecord): string {
+  const payload = record.systemPayload as UserPromptRecordPayload | undefined;
+  const prompt = payload?.displayText;
+  if (typeof prompt !== 'string') {
+    return record.message?.parts?.find((part) => 'text' in part)?.text ?? '';
+  }
+  if (!Array.isArray(payload?.inputAnnotations)) return prompt;
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const annotation of payload.inputAnnotations) {
+    if (!annotation || typeof annotation !== 'object') continue;
+    const { type, start, end, text, reference } = annotation as Record<
+      string,
+      unknown
+    >;
+    if (
+      type !== 'reference' ||
+      typeof start !== 'number' ||
+      !Number.isInteger(start) ||
+      start < cursor ||
+      typeof text !== 'string' ||
+      !text ||
+      end !== start + text.length ||
+      !prompt.startsWith(text, start) ||
+      !reference ||
+      typeof reference !== 'object'
+    ) {
+      continue;
+    }
+    const { id, kind, label, value } = reference as Record<string, unknown>;
+    if (typeof id !== 'string' || BUILTIN_COMPOSER_TAG_KINDS.has(kind)) {
+      continue;
+    }
+    const displayLabel = typeof label === 'string' ? label.trim() : '';
+    const displayValue = typeof value === 'string' ? value.trim() : '';
+    const tagTitle =
+      displayLabel ||
+      (displayValue !== text.trim() ? displayValue : '') ||
+      id.trim() ||
+      text;
+    parts.push(prompt.slice(cursor, start), tagTitle);
+    cursor = end;
+  }
+  if (cursor === 0) return prompt;
+  parts.push(prompt.slice(cursor));
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
 
 /**
  * The list reader's prompt policy: at most 200 code points, then an ellipsis.
