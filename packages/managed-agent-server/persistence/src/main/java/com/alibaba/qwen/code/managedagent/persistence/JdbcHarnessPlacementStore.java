@@ -9,13 +9,13 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
@@ -314,8 +314,6 @@ public class JdbcHarnessPlacementStore
         UPDATE
     }
 
-    private volatile Boolean supportsForShare;
-
     @Override
     public SharedContract findContract(String capabilityDigest) {
         requireCapabilityDigest(capabilityDigest);
@@ -382,7 +380,7 @@ public class JdbcHarnessPlacementStore
         String suffix = switch (lock) {
             case NONE -> "";
             case UPDATE -> " FOR UPDATE";
-            case SHARE -> supportsForShare() ? " FOR SHARE" : "";
+            case SHARE -> JdbcLockClauses.isH2(jdbc) ? "" : " FOR SHARE";
         };
         var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
                 + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + suffix,
@@ -390,18 +388,6 @@ public class JdbcHarnessPlacementStore
                         rs.getLong(4), rs.getLong(5)),
                 capabilityDigest);
         return rows.isEmpty() ? null : rows.getFirst();
-    }
-
-    private boolean supportsForShare() {
-        Boolean cached = supportsForShare;
-        if (cached != null) {
-            return cached;
-        }
-        String product = jdbc.execute((ConnectionCallback<String>) connection ->
-                connection.getMetaData().getDatabaseProductName());
-        boolean supported = !"H2".equals(product);
-        supportsForShare = supported;
-        return supported;
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
