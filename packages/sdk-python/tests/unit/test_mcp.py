@@ -18,6 +18,26 @@ async def handler(args: dict[str, Any]) -> dict[str, Any]:
     return {"content": []}
 
 
+@pytest.mark.parametrize("name", ["", " \t"])
+def test_registration_rejects_blank_tool_names(name: str) -> None:
+    with pytest.raises(ValidationError, match="MCP tool name cannot be empty"):
+        tool(name, "fixture", {"type": "object"})
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("", "1.0.0"), (" \t", "1.0.0"), ("workers", ""), ("workers", " \t")],
+)
+def test_registration_rejects_blank_server_identity(name: str, version: str) -> None:
+    with pytest.raises(ValidationError, match="name and version cannot be empty"):
+        create_sdk_mcp_server(name, version)
+
+
+def test_server_rejects_undecorated_tool_handler() -> None:
+    with pytest.raises(ValidationError, match="tools must be registered with @tool"):
+        create_sdk_mcp_server("workers", tools=[handler])  # type: ignore[list-item]
+
+
 def test_registration_requires_an_async_handler() -> None:
     def sync_handler(args: dict[str, Any]) -> dict[str, Any]:
         return {"content": []}
