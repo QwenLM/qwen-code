@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
@@ -16,8 +17,11 @@ const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
+export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
+const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
+const EXIT_CODE_LINE_TOO_LARGE = 3;
 
 const SUPPORTED_TARGETS: Record<string, string> = {
   'x64-linux': 'qwen-session-scan',
@@ -32,10 +36,19 @@ const failedBinaryPaths = new Set<string>();
 export type SessionScannerExecFile = typeof execFile;
 let execFileImpl: SessionScannerExecFile = execFile;
 
+export type SessionScannerSpawn = typeof spawn;
+let spawnImpl: SessionScannerSpawn = spawn;
+
 export function setSessionScannerExecFileForTesting(
   fn: SessionScannerExecFile | undefined,
 ): void {
   execFileImpl = fn ?? execFile;
+}
+
+export function setSessionScannerSpawnForTesting(
+  fn: SessionScannerSpawn | undefined,
+): void {
+  spawnImpl = fn ?? spawn;
 }
 
 export interface RustCatalogTitleSidecar {
@@ -100,10 +113,17 @@ export interface RustProjectIdScanOptions {
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
   execFileImpl = execFile;
+  spawnImpl = spawn;
 }
 
 export function isRustSessionScanDisabled(): boolean {
   const value = process.env['QWEN_DISABLE_RUST_SESSION_SCAN']?.trim();
+  return value === '1' || value?.toLowerCase() === 'true';
+}
+
+export function isRustTranscriptIndexDisabled(): boolean {
+  if (isRustSessionScanDisabled()) return true;
+  const value = process.env['QWEN_DISABLE_RUST_TRANSCRIPT_INDEX']?.trim();
   return value === '1' || value?.toLowerCase() === 'true';
 }
 
@@ -114,6 +134,15 @@ export function getRustSessionScanMinFiles(): number {
   return Number.isFinite(parsed) && parsed >= 0
     ? parsed
     : RUST_SESSION_SCAN_DEFAULT_MIN_FILES;
+}
+
+export function getRustTranscriptIndexMinBytes(): number {
+  const raw = process.env['QWEN_TRANSCRIPT_INDEX_MIN_BYTES']?.trim();
+  if (!raw) return RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES;
 }
 
 export function sessionScannerPath(
@@ -409,4 +438,307 @@ export async function scanProjectIdsWithRust(
     entries.push(entry);
   }
   return entries;
+}
+
+export class RustTranscriptLineTooLargeError extends Error {
+  constructor(readonly measuredBytes: number) {
+    super(`Transcript line exceeds limit (${measuredBytes} bytes)`);
+    this.name = 'RustTranscriptLineTooLargeError';
+  }
+}
+
+export interface RustPrunedTranscriptMeta {
+  bytesRead: number;
+  endsWithNewline: boolean;
+}
+
+export interface RustPruneTranscriptOptions {
+  startOffset: number;
+  endOffset: number;
+  maxLineBytes: number;
+  threads?: number;
+  signal?: AbortSignal;
+  binaryPath?: string;
+}
+
+function isPermanentSpawnErrorCode(code: string | number | undefined): boolean {
+  return (
+    code === 'ENOENT' ||
+    code === 'EACCES' ||
+    code === 'ENOEXEC' ||
+    code === 'EPERM' ||
+    code === 126 ||
+    code === 127
+  );
+}
+
+function parseLineTooLargeStderr(stderr: string): number | undefined {
+  for (const rawLine of stderr.split('\n')) {
+    const line = rawLine.trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      if (
+        parsed['code'] === 'line_too_large' &&
+        typeof parsed['measuredBytes'] === 'number' &&
+        Number.isSafeInteger(parsed['measuredBytes']) &&
+        parsed['measuredBytes'] >= 0
+      ) {
+        return parsed['measuredBytes'];
+      }
+    } catch {
+      // Ignore non-JSON stderr lines.
+    }
+  }
+  return undefined;
+}
+
+function parsePruneHeader(line: string): RustPrunedTranscriptMeta | undefined {
+  try {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    if (
+      parsed['version'] !== 1 ||
+      typeof parsed['bytesRead'] !== 'number' ||
+      !Number.isSafeInteger(parsed['bytesRead']) ||
+      parsed['bytesRead'] < 0 ||
+      typeof parsed['endsWithNewline'] !== 'boolean'
+    ) {
+      return undefined;
+    }
+    return {
+      bytesRead: parsed['bytesRead'],
+      endsWithNewline: parsed['endsWithNewline'],
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function forEachPrunedTranscriptLine(
+  filePath: string,
+  options: RustPruneTranscriptOptions,
+  onLine: (
+    text: string,
+    offset: number,
+    length: number,
+  ) => void | Promise<void>,
+): Promise<RustPrunedTranscriptMeta | undefined> {
+  options.signal?.throwIfAborted();
+  if (options.binaryPath === undefined && isRustTranscriptIndexDisabled()) {
+    return undefined;
+  }
+  const binary = resolveSessionScanner(options.binaryPath);
+  if (!binary) return undefined;
+
+  const args = [
+    'prune-transcript',
+    filePath,
+    '--start-offset',
+    String(options.startOffset),
+    '--end-offset',
+    String(options.endOffset),
+    '--max-line-bytes',
+    String(options.maxLineBytes),
+  ];
+  if (options.threads !== undefined) {
+    args.push('--threads', String(options.threads));
+  }
+
+  let child: ReturnType<SessionScannerSpawn>;
+  try {
+    child = spawnImpl(binary, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code as
+      | string
+      | number
+      | undefined;
+    if (isPermanentSpawnErrorCode(code)) {
+      failedBinaryPaths.add(binary);
+    }
+    return undefined;
+  }
+
+  const stdout = child.stdout;
+  const stderr = child.stderr;
+  if (!stdout || !stderr) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Best-effort cleanup.
+    }
+    return undefined;
+  }
+
+  let stderrBuf = '';
+  stderr.on('data', (chunk: Buffer | string) => {
+    if (stderrBuf.length >= MAX_PRUNE_STDERR_BYTES) return;
+    const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk;
+    stderrBuf += text.slice(0, MAX_PRUNE_STDERR_BYTES - stderrBuf.length);
+  });
+
+  let spawnError: Error | undefined;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let timedOut = false;
+
+  const killChild = () => {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignore already-exited child.
+    }
+  };
+
+  const closePromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    child.once('error', (error: Error) => {
+      spawnError = error;
+      finish();
+    });
+    child.once('close', (code, sig) => {
+      exitCode = code;
+      exitSignal = sig;
+      finish();
+    });
+  });
+
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    killChild();
+  }, SCAN_TIMEOUT_MS);
+  if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+
+  const onAbort = () => {
+    killChild();
+  };
+  if (options.signal) {
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    if (options.signal.aborted) onAbort();
+  }
+
+  let meta: RustPrunedTranscriptMeta | undefined;
+  let protocolError = false;
+  let callbackError: unknown;
+  const decoder = new StringDecoder('utf8');
+  let remainder = '';
+
+  const handleRecordLine = async (rawLine: string): Promise<void> => {
+    if (meta === undefined) {
+      meta = parsePruneHeader(rawLine);
+      if (!meta) {
+        protocolError = true;
+        killChild();
+      }
+      return;
+    }
+    if (rawLine.length === 0) return;
+    const t1 = rawLine.indexOf('\t');
+    const t2 = t1 >= 0 ? rawLine.indexOf('\t', t1 + 1) : -1;
+    if (t1 <= 0 || t2 <= t1 + 1) {
+      protocolError = true;
+      killChild();
+      return;
+    }
+    const offset = Number(rawLine.slice(0, t1));
+    const length = Number(rawLine.slice(t1 + 1, t2));
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(length) ||
+      length < 0
+    ) {
+      protocolError = true;
+      killChild();
+      return;
+    }
+    const text = rawLine.slice(t2 + 1);
+    await onLine(text, offset, length);
+  };
+
+  try {
+    for await (const chunk of stdout) {
+      options.signal?.throwIfAborted();
+      const decoded = decoder.write(
+        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
+      );
+      const combined = remainder + decoded;
+      let start = 0;
+      while (true) {
+        const nl = combined.indexOf('\n', start);
+        if (nl === -1) break;
+        await handleRecordLine(combined.slice(start, nl));
+        if (protocolError) break;
+        start = nl + 1;
+      }
+      remainder = combined.slice(start);
+      if (protocolError) break;
+    }
+    if (!protocolError) {
+      const tail = remainder + decoder.end();
+      if (tail.length > 0) {
+        await handleRecordLine(tail);
+      }
+    }
+  } catch (error) {
+    callbackError = error;
+    killChild();
+  } finally {
+    if (
+      callbackError !== undefined ||
+      protocolError ||
+      timedOut ||
+      options.signal?.aborted
+    ) {
+      stdout.destroy();
+      stderr.destroy();
+    }
+    await closePromise;
+    stdout.destroy();
+    stderr.destroy();
+    clearTimeout(timeoutTimer);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  if (options.signal?.aborted) {
+    throw options.signal.reason;
+  }
+  if (callbackError !== undefined) {
+    throw callbackError;
+  }
+  if (timedOut || protocolError) {
+    return undefined;
+  }
+  if (spawnError) {
+    const code = (spawnError as NodeJS.ErrnoException).code as
+      | string
+      | number
+      | undefined;
+    if (isPermanentSpawnErrorCode(code)) {
+      failedBinaryPaths.add(binary);
+    }
+    return undefined;
+  }
+  if (exitCode === EXIT_CODE_LINE_TOO_LARGE) {
+    const measured = parseLineTooLargeStderr(stderrBuf);
+    if (measured !== undefined) {
+      throw new RustTranscriptLineTooLargeError(measured);
+    }
+    return undefined;
+  }
+  if (exitCode !== 0 || exitSignal !== null || meta === undefined) {
+    if (isPermanentSpawnErrorCode(exitCode ?? undefined)) {
+      failedBinaryPaths.add(binary);
+    }
+    return undefined;
+  }
+  return meta;
 }

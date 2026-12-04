@@ -13,15 +13,22 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
 import {
+  forEachPrunedTranscriptLine,
   getRustSessionScanMinFiles,
+  getRustTranscriptIndexMinBytes,
   isRustSessionScanDisabled,
+  isRustTranscriptIndexDisabled,
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
+  RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+  RustTranscriptLineTooLargeError,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
   sessionScannerPath,
   setSessionScannerExecFileForTesting,
+  setSessionScannerSpawnForTesting,
   type SessionScannerExecFile,
+  type SessionScannerSpawn,
 } from './session-scanner.js';
 import {
   sessionTitleSidecarPath,
@@ -1166,6 +1173,427 @@ describe.skipIf(!hasLocalScanner)(
       expect(
         at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
       ).toBe('Saved title');
+    });
+  },
+);
+
+describe('forEachPrunedTranscriptLine env controls', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetSessionScannerCacheForTesting();
+    setSessionScannerSpawnForTesting(undefined);
+  });
+
+  it('honors QWEN_DISABLE_RUST_TRANSCRIPT_INDEX, QWEN_DISABLE_RUST_SESSION_SCAN, and min-bytes threshold', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+    expect(isRustTranscriptIndexDisabled()).toBe(false);
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    expect(isRustTranscriptIndexDisabled()).toBe(true);
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', 'true');
+    expect(isRustTranscriptIndexDisabled()).toBe(true);
+
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1024');
+    expect(getRustTranscriptIndexMinBytes()).toBe(1024);
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', 'not-a-number');
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '-5');
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+  });
+
+  it('returns undefined when spawn fails permanently and memoizes unusable helper', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    let spawns = 0;
+    setSessionScannerSpawnForTesting((() => {
+      spawns += 1;
+      const err = Object.assign(new Error('bad binary'), { code: 'ENOEXEC' });
+      throw err;
+    }) as unknown as SessionScannerSpawn);
+
+    const first = await forEachPrunedTranscriptLine(
+      '/tmp/nonexistent.jsonl',
+      { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+      () => {},
+    );
+    const second = await forEachPrunedTranscriptLine(
+      '/tmp/nonexistent.jsonl',
+      { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+      () => {},
+    );
+    expect(first).toBeUndefined();
+    expect(second).toBeUndefined();
+    expect(spawns).toBe(hasLocalScanner ? 1 : 0);
+  });
+});
+
+describe.runIf(hasLocalScanner)(
+  'forEachPrunedTranscriptLine Rust binary parity & safety',
+  () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+      tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-prune-transcript-'));
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      resetSessionScannerCacheForTesting();
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetSessionScannerCacheForTesting();
+      setSessionScannerSpawnForTesting(undefined);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('preserves framing, provenance, hook_lifecycle, inlineData mimeType, and emits malformed/ambiguous lines verbatim', async () => {
+      const file = path.join(tempDir, 'sample.jsonl');
+      const l1 = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: '/secret/cwd',
+        gitBranch: 'main',
+        model: 'qwen-max',
+        version: '0.29.4',
+        toolCallResult: { stdout: 'huge'.repeat(100) },
+        message: {
+          role: 'user',
+          parts: [
+            { text: 'keep exact user text' },
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: 'A'.repeat(200),
+              },
+            },
+          ],
+        },
+      });
+      const l2 = JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:01.000Z',
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            { text: 'B'.repeat(400) },
+            {
+              functionCall: {
+                id: 'c1',
+                name: 'read_file',
+                args: { p: 'x'.repeat(500) },
+              },
+            },
+            {
+              functionResponse: {
+                id: 'c1',
+                name: 'read_file',
+                response: { out: 'y'.repeat(500) },
+              },
+            },
+          ],
+        },
+      });
+      const l3 = JSON.stringify({
+        uuid: 'u3',
+        parentUuid: 'u2',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:02.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'hook_lifecycle',
+            status: 'completed',
+            hookName: 'pre_tool',
+            customPayload: { nested: 42 },
+          },
+        },
+      });
+      const l4MalformedDropped = '{"uuid":"u4","toolCallResult":NaN}';
+      const l5DuplicateKey = '{"uuid":"u5","uuid":"u5b","type":"assistant"}';
+      const l6EscapedKey = '{"\\u0075uid":"u6","type":"assistant"}';
+      const l7Glued = '{"uuid":"u7a"}{"uuid":"u7b"}';
+      const l7bKindHook = JSON.stringify({
+        uuid: 'u7b-hook',
+        parentUuid: 'u3',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:02.500Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            v: 1,
+            kind: 'hook',
+            agentId: null,
+            promptId: 'p-1',
+            executionId: 'e-1',
+          },
+        },
+      });
+      const l7cEscapedType =
+        '{"uuid":"u7c","type":"\\u0075ser","toolCallResult":{"keep":1}}';
+      const l8NoTrailingNewline = JSON.stringify({
+        uuid: 'u8',
+        parentUuid: 'u3',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:03.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'short text' }] },
+      });
+
+      const content =
+        l1 +
+        '\r\n' +
+        l2 +
+        '\n' +
+        l3 +
+        '\r\n' +
+        l4MalformedDropped +
+        '\n' +
+        l5DuplicateKey +
+        '\n' +
+        l6EscapedKey +
+        '\n' +
+        l7Glued +
+        '\n' +
+        l7bKindHook +
+        '\n' +
+        l7cEscapedType +
+        '\n' +
+        l8NoTrailingNewline;
+      fs.writeFileSync(file, content);
+
+      const seen: Array<{ text: string; offset: number; length: number }> = [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: Buffer.byteLength(content),
+          maxLineBytes: 1024 * 1024,
+        },
+        (text, offset, length) => {
+          seen.push({ text, offset, length });
+        },
+      );
+
+      expect(meta).toEqual({
+        bytesRead: Buffer.byteLength(content),
+        endsWithNewline: false,
+      });
+      expect(seen).toHaveLength(10);
+
+      // Verify exact byte offsets & lengths excluding \r and \n
+      expect(seen[0]!.offset).toBe(0);
+      expect(seen[0]!.length).toBe(Buffer.byteLength(l1));
+      const p1 = JSON.parse(seen[0]!.text);
+      expect(p1.provenance).toBe('real_user');
+      expect(p1.toolCallResult).toBeUndefined();
+      expect(p1.cwd).toBeUndefined();
+      expect(p1.message.parts[0].text).toBe('keep exact user text');
+      expect(p1.message.parts[1].inlineData).toEqual({
+        mimeType: 'image/png',
+        data: '',
+      });
+
+      const expectedOffset2 = Buffer.byteLength(l1 + '\r\n');
+      expect(seen[1]!.offset).toBe(expectedOffset2);
+      expect(seen[1]!.length).toBe(Buffer.byteLength(l2));
+      const p2 = JSON.parse(seen[1]!.text);
+      expect(p2.message.parts[0].text).toBe('x');
+      expect(p2.message.parts[1].functionCall).toEqual({
+        id: 'c1',
+        name: 'read_file',
+      });
+      expect(p2.message.parts[2].functionResponse).toEqual({
+        id: 'c1',
+        name: 'read_file',
+      });
+
+      // hook_lifecycle preserved verbatim
+      const p3 = JSON.parse(seen[2]!.text);
+      expect(p3.systemPayload.uiEvent).toEqual({
+        'event.name': 'hook_lifecycle',
+        status: 'completed',
+        hookName: 'pre_tool',
+        customPayload: { nested: 42 },
+      });
+
+      // Fail-closed: malformed dropped key, duplicate key, escaped key, glued JSON all verbatim
+      expect(seen[3]!.text).toBe(l4MalformedDropped);
+      expect(seen[4]!.text).toBe(l5DuplicateKey);
+      expect(seen[5]!.text).toBe(l6EscapedKey);
+      expect(seen[6]!.text).toBe(l7Glued);
+      // ui_telemetry with kind:"hook" preserved verbatim even without event.name:"hook_lifecycle"
+      expect(JSON.parse(seen[7]!.text).systemPayload.uiEvent).toEqual({
+        v: 1,
+        kind: 'hook',
+        agentId: null,
+        promptId: 'p-1',
+        executionId: 'e-1',
+      });
+      // Escaped type value emitted verbatim
+      expect(seen[8]!.text).toBe(l7cEscapedType);
+
+      // Short assistant text preserved verbatim
+      const p8 = JSON.parse(seen[9]!.text);
+      expect(p8.message.parts[0].text).toBe('short text');
+    });
+
+    it('supports parallel multi-threaded slicing (>1 MiB) and incremental startOffset/endOffset slices with exact offsets', async () => {
+      const file = path.join(tempDir, 'parallel.jsonl');
+      const lines: string[] = [];
+      const expectedMeta: Array<{
+        offset: number;
+        length: number;
+        uuid: string;
+      }> = [];
+      let cursor = 0;
+      const padding = 'Z'.repeat(2048);
+      for (let i = 0; i < 650; i++) {
+        const uuid = `u-${i}`;
+        const line = JSON.stringify({
+          uuid,
+          parentUuid: i === 0 ? null : `u-${i - 1}`,
+          sessionId: 's-par',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'assistant',
+          toolCallResult: { big: padding },
+          message: { role: 'model', parts: [{ text: `中文🚀-${i}` }] },
+        });
+        const delim = i % 3 === 0 ? '\r\n' : '\n';
+        lines.push(line + delim);
+        expectedMeta.push({
+          offset: cursor,
+          length: Buffer.byteLength(line),
+          uuid,
+        });
+        cursor += Buffer.byteLength(line + delim);
+      }
+      fs.writeFileSync(file, lines.join(''));
+      expect(cursor).toBeGreaterThan(1024 * 1024);
+
+      const collected: Array<{ offset: number; length: number; uuid: string }> =
+        [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        { startOffset: 0, endOffset: cursor, maxLineBytes: 1024 * 1024 },
+        (text, offset, length) => {
+          const parsed = JSON.parse(text);
+          collected.push({ offset, length, uuid: parsed.uuid });
+        },
+      );
+      expect(meta).toEqual({ bytesRead: cursor, endsWithNewline: true });
+      expect(collected).toEqual(expectedMeta);
+
+      // Incremental slice from line 400 to line 550
+      const sliceStart = expectedMeta[400]!.offset;
+      const sliceEnd = expectedMeta[550]!.offset;
+      const sliced: Array<{ offset: number; length: number; uuid: string }> =
+        [];
+      const sliceMeta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: sliceStart,
+          endOffset: sliceEnd,
+          maxLineBytes: 1024 * 1024,
+        },
+        (text, offset, length) => {
+          const parsed = JSON.parse(text);
+          sliced.push({ offset, length, uuid: parsed.uuid });
+        },
+      );
+      expect(sliceMeta).toEqual({
+        bytesRead: sliceEnd - sliceStart,
+        endsWithNewline: true,
+      });
+      expect(sliced).toEqual(expectedMeta.slice(400, 550));
+    });
+
+    it('throws RustTranscriptLineTooLargeError with measuredBytes when a line exceeds maxLineBytes', async () => {
+      const file = path.join(tempDir, 'oversized.jsonl');
+      const longLine = JSON.stringify({ uuid: 'u1', pad: 'x'.repeat(200) });
+      fs.writeFileSync(file, longLine + '\r\n');
+
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(longLine) + 2,
+            maxLineBytes: 100,
+          },
+          () => {},
+        ),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(RustTranscriptLineTooLargeError);
+        // Raw line length before \n includes the trailing \r
+        expect((err as RustTranscriptLineTooLargeError).measuredBytes).toBe(
+          Buffer.byteLength(longLine) + 1,
+        );
+        return true;
+      });
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'refuses symlink and FIFO targets cleanly without hanging',
+      async () => {
+        const realFile = path.join(tempDir, 'real.jsonl');
+        fs.writeFileSync(realFile, '{"uuid":"u1"}\n');
+        const symFile = path.join(tempDir, 'sym.jsonl');
+        fs.symlinkSync(realFile, symFile);
+
+        const symResult = await forEachPrunedTranscriptLine(
+          symFile,
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+          () => {},
+        );
+        expect(symResult).toBeUndefined();
+
+        const fifoFile = path.join(tempDir, 'pipe.jsonl');
+        execFileSync('mkfifo', [fifoFile]);
+        const fifoResult = await forEachPrunedTranscriptLine(
+          fifoFile,
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+          () => {},
+        );
+        expect(fifoResult).toBeUndefined();
+      },
+    );
+
+    it('propagates AbortSignal cancellation immediately', async () => {
+      const file = path.join(tempDir, 'abort.jsonl');
+      fs.writeFileSync(file, '{"uuid":"u1"}\n');
+      const controller = new AbortController();
+      controller.abort(new Error('cancelled'));
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: 100,
+            maxLineBytes: 1024 * 1024,
+            signal: controller.signal,
+          },
+          () => {},
+        ),
+      ).rejects.toThrow('cancelled');
     });
   },
 );

@@ -143,6 +143,62 @@ jobs:
               const idsCommitted = execFileSync(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
               const idsRebuilt = execFileSync(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
               assert.equal(idsCommitted, idsRebuilt, "committed and rebuilt scan-project-ids outputs differ");
+
+              // prune-transcript parity: CRLF/LF framing, provenance, hook_lifecycle, malformed dropped key, slice, line_too_large, symlink refusal
+              const ptFile = path.join(tmp, "transcript.jsonl");
+              const l1 = JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "user", provenance: "real_user", message: { role: "user", parts: [{ text: "hi" }, { inlineData: { mimeType: "image/png", data: "A".repeat(200) } }] }, toolCallResult: { big: "x".repeat(500) } });
+              const l2 = JSON.stringify({ uuid: "u2", parentUuid: "u1", sessionId: id1, timestamp: "2026-12-03T00:00:01.000Z", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "hook_lifecycle", status: "ok", extra: "keep" } } });
+              const l3 = "{\"uuid\":\"u3\",\"toolCallResult\":NaN}";
+              fs.writeFileSync(ptFile, l1 + "\r\n" + l2 + "\n" + l3 + "\n");
+
+              const ptCommitted = execFileSync(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              const ptRebuilt = execFileSync(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(ptCommitted, ptRebuilt, "committed and rebuilt prune-transcript outputs differ");
+
+              const ptLines = ptCommitted.trimEnd().split("\n");
+              assert.equal(ptLines.length, 4);
+              const header = JSON.parse(ptLines[0]);
+              assert.equal(header.version, 1);
+              assert.equal(header.bytesRead, fs.statSync(ptFile).size);
+              assert.equal(header.endsWithNewline, true);
+
+              const [o1, len1, body1] = ptLines[1].split("\t");
+              assert.equal(Number(o1), 0);
+              assert.equal(Number(len1), Buffer.byteLength(l1));
+              const rec1 = JSON.parse(body1);
+              assert.equal(rec1.provenance, "real_user");
+              assert.equal(rec1.toolCallResult, undefined);
+              assert.equal(rec1.message.parts[1].inlineData.mimeType, "image/png");
+              assert.equal(rec1.message.parts[1].inlineData.data, "");
+
+              const [, , body2] = ptLines[2].split("\t");
+              assert.equal(JSON.parse(body2).systemPayload.uiEvent.extra, "keep");
+
+              const [, , body3] = ptLines[3].split("\t");
+              assert.equal(body3, l3, "malformed JSON inside dropped key must be emitted verbatim");
+
+              const sliceStart = Buffer.byteLength(l1 + "\r\n");
+              const sliceOut = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + Buffer.byteLength(l2 + "\n"))], { encoding: "utf8", timeout: 10000 });
+              assert.equal(sliceOut.trimEnd().split("\n").length, 2);
+
+              let overflowCode = 0;
+              try {
+                execFileSync(committed, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+              } catch (e) {
+                overflowCode = e.status;
+                assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
+              }
+              assert.equal(overflowCode, 3, "line overflow must exit with code 3");
+
+              const symPt = path.join(tmp, "sym-transcript.jsonl");
+              fs.symlinkSync(ptFile, symPt);
+              let symFailed = false;
+              try {
+                execFileSync(committed, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+              } catch {
+                symFailed = true;
+              }
+              assert.equal(symFailed, true, "symlinked transcript must be refused");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

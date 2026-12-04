@@ -185,6 +185,14 @@ import {
 import { collectSessionTurnState } from './session-turn-state.js';
 import { recoverGoalFromRecords } from '../goals/goal-persistence.js';
 import type { GoalStateRecordPayloadV2 } from '../goals/goal-protocol.js';
+import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import {
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+  setSessionScannerSpawnForTesting,
+  type SessionScannerSpawn,
+} from './session-scanner.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
@@ -10002,4 +10010,351 @@ describe('isReplayTurnStartType', () => {
     expect(isReplayTurnStartType('assistant', undefined)).toBe(false);
     expect(isReplayTurnStartType(undefined, undefined)).toBe(false);
   });
+});
+
+describe('Rust transcript index dual-track parity and fallback', () => {
+  const hasScanner = resolveSessionScanner() !== undefined;
+  let tempRoot: string;
+  let runtimeBaseDir: string;
+  let workspaceCwd: string;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-rust-transcript-parity-'),
+    );
+    runtimeBaseDir = path.join(tempRoot, 'runtime');
+    workspaceCwd = path.join(tempRoot, 'workspace');
+    await fs.mkdir(runtimeBaseDir, { recursive: true });
+    await fs.mkdir(workspaceCwd, { recursive: true });
+    resetSessionTranscriptIndexCacheForTest();
+    resetSessionScannerCacheForTesting();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    setSessionScannerSpawnForTesting(undefined);
+    setSessionTranscriptMaxLineBytesForTest(undefined);
+    setSessionTranscriptIndexBuildModeHookForTest(undefined);
+    resetSessionTranscriptIndexCacheForTest();
+    resetSessionScannerCacheForTesting();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it.runIf(hasScanner)(
+    'produces identical turns, hooks, pages, sourceReadComplete, .prompt-time.json SHA-256, and incremental extends on Rust vs JS tracks',
+    async () => {
+      const sid = '11111111-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+
+      const initialContent =
+        [
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:00.000Z',
+            type: 'user',
+            provenance: 'real_user',
+            daemonPromptId: 'prompt-1',
+            cwd: workspaceCwd,
+            toolCallResult: { big: 'r'.repeat(500) },
+            message: {
+              role: 'user',
+              parts: [
+                { text: 'first prompt' },
+                {
+                  inlineData: { mimeType: 'image/png', data: 'A'.repeat(200) },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'a-1',
+            parentUuid: 'u-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:01.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: {
+              role: 'model',
+              parts: [
+                { text: 'long assistant reply '.repeat(30) },
+                {
+                  functionCall: {
+                    id: 'fc-1',
+                    name: 'run_shell_command',
+                    args: { command: 'echo ' + 'z'.repeat(400) },
+                  },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'h-1',
+            parentUuid: 'a-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:02.000Z',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            cwd: workspaceCwd,
+            systemPayload: {
+              uiEvent: {
+                'event.name': 'hook_lifecycle',
+                v: 1,
+                kind: 'hook',
+                agentId: null,
+                phase: 'started',
+                executionId: 'hook-1',
+                runtimeId: 'rt-1',
+                sessionId: sid,
+                promptId: 'prompt-1',
+                eventName: 'PreToolUse',
+                name: 'audit',
+                hookType: 'command',
+                source: 'project',
+                startedAt: 13,
+              },
+            },
+          }),
+          // Malformed JSON inside a dropped key must still be seen by TS parser
+          // and mark sourceReadComplete=false on both tracks.
+          '{"uuid":"corrupt-1","toolCallResult":NaN}',
+          JSON.stringify({
+            uuid: 'u-2-sys',
+            parentUuid: 'h-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:05.000Z',
+            type: 'user',
+            provenance: 'system',
+            cwd: workspaceCwd,
+            message: {
+              role: 'user',
+              parts: [{ text: 'system-provenance user message' }],
+            },
+          }),
+        ].join('\r\n') + '\r\n';
+
+      const appendLine =
+        JSON.stringify({
+          uuid: 'u-3',
+          parentUuid: 'u-2-sys',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:05:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 't'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [{ text: 'appended turn for Rust incremental extend' }],
+          },
+        }) + '\n';
+
+      const appendLine2 =
+        JSON.stringify({
+          uuid: 'u-4',
+          parentUuid: 'u-3',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:06:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'q'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [{ text: 'second chained incremental extend' }],
+          },
+        }) + '\n';
+
+      async function runTrack(disableRust: boolean) {
+        resetSessionTranscriptIndexCacheForTest();
+        await fs.rm(sidecarPath, { force: true });
+        await fs.writeFile(filePath, initialContent, 'utf8');
+        if (disableRust) {
+          vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+        } else {
+          vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+          vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+        }
+
+        const turns1 = await reader.readTurnIndexPage(sid);
+        const hooks1 = await reader.readTurnHooksPage(sid, 'prompt-1');
+        const page1 = await reader.readPage(sid, { limit: 20 });
+        const restore1 = await reader.readRestoreProjection(sid, {
+          replay: { kind: 'none' },
+        });
+        const promptAt1 = await reader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        });
+        const sidecar1 = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+        const buildModes: string[] = [];
+        setSessionTranscriptIndexBuildModeHookForTest((event) => {
+          buildModes.push(event.mode);
+        });
+        // Append #1 verifies background Worker SHA-256 from full build.
+        await fs.appendFile(filePath, appendLine, 'utf8');
+        const turns2 = await reader.readTurnIndexPage(sid);
+        // Append #2 verifies hashDeltaPrefixSha256 from incremental build #1.
+        await fs.appendFile(filePath, appendLine2, 'utf8');
+        const turns3 = await reader.readTurnIndexPage(sid);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+
+        return {
+          turns1,
+          hooks1,
+          page1,
+          restore1,
+          promptAt1,
+          sidecar1,
+          buildModes,
+          turns2,
+          turns3,
+        };
+      }
+
+      const rust = await runTrack(false);
+      const js = await runTrack(true);
+
+      expect(rust.turns1.turns).toEqual(js.turns1.turns);
+      expect(rust.hooks1?.executions).toEqual(js.hooks1?.executions);
+      expect(rust.hooks1?.executions.length).toBeGreaterThan(0);
+      expect(rust.hooks1?.coverage).toBe('partial');
+      expect(js.hooks1?.coverage).toBe('partial');
+      expect(rust.page1.records).toEqual(js.page1.records);
+      expect(rust.restore1?.runtime.sourceReadComplete).toBe(false);
+      expect(js.restore1?.runtime.sourceReadComplete).toBe(false);
+      // provenance: 'system' must not override 'real_user' timestamp
+      expect(rust.promptAt1).toBe('2026-12-04T01:00:00.000Z');
+      expect(rust.promptAt1).toBe(js.promptAt1);
+      expect(rust.sidecar1.prefixSha256).toBe(
+        createHash('sha256').update(initialContent).digest('hex'),
+      );
+      expect(rust.sidecar1.prefixSha256).toBe(js.sidecar1.prefixSha256);
+      expect(rust.sidecar1.prefixUuidBloom).toEqual(
+        js.sidecar1.prefixUuidBloom,
+      );
+
+      // Both tracks chain two incremental extends using verified SHA-256 prefixes
+      expect(rust.buildModes).toEqual(['incremental', 'incremental']);
+      expect(js.buildModes).toEqual(['incremental', 'incremental']);
+      expect(rust.turns2.turns).toEqual(js.turns2.turns);
+      expect(rust.turns3.turns).toEqual(js.turns3.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'maps Rust line overflow to SessionTranscriptPageTooLargeError matching JS track',
+    async () => {
+      const sid = '22222222-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const oversizedLine = JSON.stringify({
+        uuid: 'u-big',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'x'.repeat(2048) }] },
+      });
+      await fs.writeFile(filePath, `${oversizedLine}\n`, 'utf8');
+
+      setSessionTranscriptMaxLineBytesForTest(256);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+
+      await expect(reader.readTurnIndexPage(sid)).rejects.toSatisfy(
+        (err: unknown) => {
+          expect(err).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+          expect((err as SessionTranscriptPageTooLargeError).pageBytes).toBe(
+            Buffer.byteLength(oversizedLine),
+          );
+          return true;
+        },
+      );
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'resets partial accumulators cleanly and falls back to JS when Rust helper fails mid-stream',
+    async () => {
+      const sid = '33333333-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const line1 = JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      });
+      const line2 = JSON.stringify({
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceCwd,
+        message: { role: 'model', parts: [{ text: 'world' }] },
+      });
+      await fs.writeFile(filePath, `${line1}\n${line2}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+
+      // Inject a mock helper that emits line 1 and then crashes with exit code 1.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(line1) + 1, endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write(`0\t${Buffer.byteLength(line1)}\t${line1}\n`);
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const page = await reader.readPage(sid, { limit: 10 });
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      // No duplicate records or partial state from the aborted Rust attempt!
+      expect(page.records.map((r) => r.uuid)).toEqual(['u-1', 'a-1']);
+      expect(restore?.runtime.sourceReadComplete).toBe(true);
+    },
+  );
 });
