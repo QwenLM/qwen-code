@@ -967,6 +967,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return feature(HarnessFeature.PACKAGE_PREPARATION);
     }

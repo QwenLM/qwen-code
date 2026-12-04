@@ -919,6 +919,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',

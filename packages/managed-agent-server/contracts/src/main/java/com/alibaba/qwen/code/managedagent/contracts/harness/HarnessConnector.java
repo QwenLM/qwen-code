@@ -211,6 +211,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSessionExtensions() { return false; }
 
+    public default boolean supportsSkillAllowedTools() { return false; }
+
     public default boolean supportsPackagePreparation() { return false; }
 
     public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {

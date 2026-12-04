@@ -1,0 +1,131 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  managedSkillActivationKey,
+  parseManagedSessionSkillGrantAuthorization,
+  parseManagedSkillActivationContent,
+  parseManagedSkillActivationRecord,
+} from './managed-skill-activation.js';
+
+const DIGEST = 'a'.repeat(64);
+
+describe('managed-skill-activation', () => {
+  it('parses valid activation content and record envelopes', () => {
+    const content = parseManagedSkillActivationContent({
+      kind: 'hosted-skill-activations',
+      formatVersion: 1,
+      activations: [
+        {
+          skillName: 'ops:diag',
+          extensionId: 'ops',
+          packageRevision: 2,
+          packageDigest: DIGEST,
+          promptId: 'prompt-1',
+          callId: 'call-1',
+          policyVersion: 'v1:abc',
+          requestedRules: ['Read', 'Bash(git status)', 'Edit(src/**)'],
+          grantedRules: ['Read', 'Bash(git status)'],
+          refusedGrants: [{ rule: 'Edit(src/**)', reason: 'rule_unsupported' }],
+        },
+      ],
+    });
+    expect(content.activations).toHaveLength(1);
+    expect(managedSkillActivationKey('ops', 2, DIGEST, 'ops:diag')).toBe(
+      JSON.stringify(['ops', 2, DIGEST, 'ops:diag']),
+    );
+
+    const record = parseManagedSkillActivationRecord({
+      ...content,
+      operationId: 'skill-activation:prompt-1:call-1',
+      revision: 1,
+      previousRecordRef: null,
+    });
+    expect(record.revision).toBe(1);
+    expect(record.previousRecordRef).toBeNull();
+  });
+
+  it('rejects non-portable granted rules, duplicate activations, and unknown refusal reasons', () => {
+    expect(() =>
+      parseManagedSkillActivationContent({
+        kind: 'hosted-skill-activations',
+        formatVersion: 1,
+        activations: [
+          {
+            skillName: 'ops:diag',
+            extensionId: 'ops',
+            packageRevision: 1,
+            packageDigest: DIGEST,
+            promptId: 'p1',
+            callId: 'c1',
+            policyVersion: 'v1',
+            requestedRules: ['Edit(src/**)'],
+            grantedRules: ['Edit(src/**)'],
+            refusedGrants: [],
+          },
+        ],
+      }),
+    ).toThrow('Invalid Managed skill activation grantedRules.');
+
+    const entry = {
+      skillName: 'ops:diag',
+      extensionId: 'ops',
+      packageRevision: 1,
+      packageDigest: DIGEST,
+      promptId: 'p1',
+      callId: 'c1',
+      policyVersion: 'v1',
+      requestedRules: ['Read'],
+      grantedRules: ['Read'],
+      refusedGrants: [],
+    };
+    expect(() =>
+      parseManagedSkillActivationContent({
+        kind: 'hosted-skill-activations',
+        formatVersion: 1,
+        activations: [entry, entry],
+      }),
+    ).toThrow('duplicate skill activation entry');
+
+    expect(() =>
+      parseManagedSessionSkillGrantAuthorization({
+        policyVersion: 'v1',
+        skills: [
+          {
+            skillName: 'ops:diag',
+            extensionId: 'ops',
+            packageRevision: 1,
+            packageDigest: DIGEST,
+            permittedRules: [],
+            refusedGrants: [{ rule: 'Read', reason: 'unknown_reason' }],
+          },
+        ],
+      }),
+    ).toThrow('Invalid Managed skill grant refusedGrants.');
+  });
+
+  it('parses valid session skill grant authorization snapshots', () => {
+    const auth = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:123',
+      skills: [
+        {
+          skillName: 'ops:diag',
+          extensionId: 'ops',
+          packageRevision: 3,
+          packageDigest: DIGEST,
+          permittedRules: ['Read', 'Bash(git status)'],
+          refusedGrants: [{ rule: 'Bash', reason: 'dangerous_rule_refused' }],
+        },
+      ],
+    });
+    expect(auth.policyVersion).toBe('v1:123');
+    expect(auth.skills[0]?.permittedRules).toEqual([
+      'Read',
+      'Bash(git status)',
+    ]);
+  });
+});
