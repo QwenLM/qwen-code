@@ -1346,7 +1346,17 @@ export function buildBwrapLaunchPlan({
     // An empty resolution is not a builtin: `command -v -v` succeeds with no
     // output, and exec then fails on the option-shaped word.
     '  [ -n "$rp" ] || exit 127\n' +
-    '  case "$rp" in */*) ;; *) return 0 ;; esac\n' +
+    // Only the top-level command is exec'd by this shell, which can run a
+    // builtin. An interpreter or an env target is exec'd by the kernel or by
+    // env, neither of which knows shell builtins.
+    '  case "$rp" in\n' +
+    '    */*) ;;\n' +
+    '    *) [ "$4" = 1 ] && return 0\n' +
+    // command -v prefers the builtin, but env execs through PATH, so look for
+    // the external file the way execvp does.
+    '       rp=$(IFS=:; for d in $PATH; do if [ -f "${d:-.}/$1" ] && [ -x "${d:-.}/$1" ]; then printf \'%s\' "${d:-.}/$1"; break; fi; done)\n' +
+    '       [ -n "$rp" ] || exit 127 ;;\n' +
+    '  esac\n' +
     '  [ -f "$rp" ] && [ -x "$rp" ] || exit 126\n' +
     '  rs=$(head -c 256 "$rp" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
     '  [ -n "$rs" ] || return 0\n' +
@@ -1366,11 +1376,13 @@ export function buildBwrapLaunchPlan({
     // Without -S the kernel hands env the whole tail as one argument, so any
     // other option makes env itself fail: the target is not resolvable.
     '        -*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
+    // A leading NAME=VALUE is an assignment env applies, not the program.
+    '        [A-Za-z_]*=*) shift; continue ;;\n' +
     '        *)\n' +
     // Without -S the kernel passes the whole tail as one argument, so the
     // program is that entire string, not its first word.
     '          if [ "$re_split" = 0 ]; then\n' +
-    '            resolve_exec "$*" 5 $((rt - 1))\n' +
+    '            resolve_exec "$*" 5 $((rt - 1)) 0\n' +
     '            return 0\n' +
     '          fi\n' +
     '          ra=$1\n' +
@@ -1382,7 +1394,7 @@ export function buildBwrapLaunchPlan({
     // so scanning past an unresolvable one would certify a round env refuses.
     // A quote spanning words leaves an unresolvable first word, which this
     // already refuses without modelling env -S's quoting.
-    '          resolve_exec "$ra" 5 $((rt - 1))\n' +
+    '          resolve_exec "$ra" 5 $((rt - 1)) 0\n' +
     '          return 0\n' +
     '      esac\n' +
     '    done\n' +
@@ -1395,9 +1407,9 @@ export function buildBwrapLaunchPlan({
     // case: it also refuses runnable `perl -w -T`, which is disclosed.
     '  ;; *) [ $# -le 2 ] || exit 126\n' +
     '     [ "$rd" -gt 0 ] || exit 126\n' +
-    '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) ;; esac\n' +
+    '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) 0 ;; esac\n' +
     '}\n' +
-    'resolve_exec "$1" 5 32\n';
+    'resolve_exec "$1" 5 32 1\n';
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',

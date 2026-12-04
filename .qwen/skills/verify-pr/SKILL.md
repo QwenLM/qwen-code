@@ -1020,6 +1020,10 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        executable regular file, and an `env` shebang's target is resolved too.
        Without `-S` the kernel hands env the whole tail as one argument, so a
        multi-word tail names one program, not a program plus arguments. A
+       leading NAME=VALUE word is an assignment env applies, not the program.
+       An env target must be an external file: env execs through PATH and
+       cannot run a shell builtin, even though the wrapper's own command can.
+       A
        shebang may carry at most one argument word: the kernel passes the tail
        as a single argument, and whether an interpreter accepts several
        options inside it is interpreter-specific, so the walker takes the

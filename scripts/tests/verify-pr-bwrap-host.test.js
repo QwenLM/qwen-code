@@ -2292,6 +2292,50 @@ esac
           false,
           null,
         ],
+        // A leading NAME=VALUE is an assignment env applies, not the program.
+        [
+          'env-S-assignment',
+          [script('f25a', '#!/usr/bin/env -S FOO=1 sh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-two-assignments',
+          [script('f25b', '#!/usr/bin/env -S A=1 B=2 sh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-assignment-then-absent',
+          [
+            script(
+              'f25c',
+              '#!/usr/bin/env -S FOO=1 no-such-tool-xyz\nexit 0\n',
+            ),
+          ],
+          false,
+          null,
+        ],
+        // env execs through PATH and cannot run a shell builtin. `:` has no
+        // external counterpart on any host, unlike cd, which some ship.
+        [
+          'env-target-builtin-without-external',
+          [script('f26', '#!/usr/bin/env -S :\nexit 0\n')],
+          false,
+          null,
+        ],
+        // The mirror case: command -v prefers the builtin, but an external
+        // file of the same name exists and env execs that, so it runs.
+        ...(existsSync('/usr/bin/echo')
+          ? [
+              [
+                'env-target-builtin-with-external',
+                [script('f26b', '#!/usr/bin/env -S echo\nexit 0\n')],
+                true,
+                0,
+              ],
+            ]
+          : []),
         [
           'env-S-multiword',
           [script('s17', '#!/usr/bin/env -S sh -c "exit 0"\n')],
