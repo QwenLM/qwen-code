@@ -9,15 +9,31 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
+import {
+  ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
+  ACTIVE_WORK_HEARTBEAT_META_KEY,
+  ACTIVE_WORK_HOLD_CATEGORIES,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  makeBridge,
+  makeChannel,
+  WS_A,
+} from '@qwen-code/acp-bridge/internal/testUtils';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { InProcessBackend } from '@qwen-code/qwen-code-core/agents/backends/InProcessBackend.js';
 import { MAX_BACKGROUND_NOTIFICATION_QUEUE } from '@qwen-code/qwen-code-core/agents/background-notification-queue.js';
 import { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
+import { TeamCoordinationHarness } from '@qwen-code/qwen-code-core/agents/team/test-utils/coordination-harness.js';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import {
   getInboxPath,
   readInbox,
   writeMessage,
 } from '@qwen-code/qwen-code-core/agents/team/mailbox.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core';
+import { ActiveWorkReporter } from '../active-work-reporter.js';
+import { Session } from './Session.js';
 import {
   createEmptyStream,
   createOpenStream,
@@ -26,7 +42,9 @@ import {
   mockClient,
   mockConfig,
   mockLlmClient,
+  mockSettings,
   session,
+  setTestSession,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 
@@ -147,6 +165,136 @@ describe('Session', () => {
       session.dispose();
       await manager.cleanup();
       await fs.rm(qwenHome, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the detached Web Shell leader until its last teammate report has run once', async () => {
+    const team = await TeamCoordinationHarness.create();
+    vi.stubEnv('QWEN_HOME', team.tmpDir);
+    const manager = team.teamManager;
+    let reporter!: ActiveWorkReporter;
+    const handle = makeChannel({
+      initializeImpl: (request) => ({
+        protocolVersion: PROTOCOL_VERSION,
+        authMethods: [],
+        agentCapabilities: {},
+        _meta: {
+          [ACTIVE_WORK_HEARTBEAT_META_KEY]:
+            request._meta?.[ACTIVE_WORK_HEARTBEAT_META_KEY],
+        },
+      }),
+      newSessionImpl: () => ({ sessionId: session.sessionId }),
+      promptImpl: async (request) => {
+        const response = await session.prompt(request);
+        await reporter.flush();
+        return response;
+      },
+      extMethodImpl: (method) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+        const holds = session.collectActiveWorkHolds({
+          includeScheduledTasks: true,
+        });
+        return { closed: holds.length === 0, holds };
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    let finishReport!: () => void;
+    const reportGate = new Promise<void>((resolve) => {
+      finishReport = resolve;
+    });
+    try {
+      session.dispose();
+      vi.mocked(mockConfig.getTeamManager).mockReturnValue(manager);
+      const { sessionId, clientId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      reporter = new ActiveWorkReporter(
+        (method, params) =>
+          handle.agentConnection.extNotification(method, params),
+        () => [session],
+        ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
+        ACTIVE_WORK_HOLD_CATEGORIES,
+      );
+      setTestSession(
+        new Session(
+          sessionId,
+          mockConfig,
+          handle.agentConnection,
+          mockSettings,
+          undefined,
+          () => reporter.notifyChanged(),
+        ),
+      );
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await team.spawnTeammate('researcher', {
+            onStart: (agent) => agent.setStatus(AgentStatus.RUNNING),
+          });
+          // With the client gone, settling this prompt triggers automatic close.
+          await bridge.detachClient(sessionId, clientId);
+          return createEmptyStream();
+        })
+        .mockImplementation(
+          async (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) =>
+            createOpenStream(
+              [],
+              request.config.abortSignal,
+              reportGate,
+              () => {},
+            ),
+        );
+      await bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'Delegate the investigation.' }],
+      });
+      expect(await readInbox(team.teamName, 'leader')).toEqual([]);
+      expect(session.collectActiveWorkHolds()).toEqual([
+        { category: 'agent', id: `team:${team.teamName}` },
+      ]);
+      expect(bridge.getSessionSummary(sessionId)).toMatchObject({
+        hasActivePrompt: false,
+        activeWorkState: 'active',
+      });
+
+      const report = 'The investigation is complete.';
+      await manager.sendMessage('leader', report, 'researcher');
+      await team.getAgent('researcher').shutdown();
+      // Let the real interval discover the report. Flush the subsequent
+      // empty, terminal read while the admitted follow-up is still running.
+      await vi.waitFor(
+        () => expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+        { timeout: 3000 },
+      );
+      await manager.drainLeaderInbox();
+      expect(session.collectActiveWorkHolds()).toEqual([
+        { category: 'session', id: 'session:active-turn' },
+      ]);
+      expect(bridge.getSessionSummary(sessionId).backgroundTurn).toMatchObject({
+        kind: 'teammate',
+      });
+      expect(
+        vi.mocked(mockChat.sendMessageStream).mock.calls[1]![1],
+      ).toMatchObject({
+        message: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining(report) }),
+        ]),
+      });
+
+      finishReport();
+      await vi.waitFor(() => expect(handle.killed).toBe(true));
+      expect(session.collectActiveWorkHolds()).toEqual([]);
+      expect(bridge.sessionCount).toBe(0);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    } finally {
+      finishReport();
+      reporter?.dispose();
+      session.dispose();
+      await bridge.shutdown();
+      await team.cleanup();
     }
   });
 

@@ -119,6 +119,7 @@ import {
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import type { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
+import { TeamEventType } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import lockfile from 'proper-lockfile';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
@@ -5206,6 +5207,11 @@ export class Session implements SessionContext {
       .getBackgroundTaskRegistry()
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
+    }
+    // The poll owns future reports until its final empty, terminal read.
+    const team = this.#teamInbox?.manager;
+    if (team?.isLeaderInboxPolling()) {
+      holds.push({ category: 'agent', id: `team:${team.getTeamFile().name}` });
     }
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
@@ -14065,18 +14071,40 @@ export class Session implements SessionContext {
       return;
     }
     previous?.manager.setLeaderMessageCallback(null);
+    if (previous && this.onActiveWorkChanged) {
+      const emitter = previous.manager.getEventEmitter();
+      emitter.off(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.off(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
     this.#teamInbox = manager ? { manager, sessionId } : undefined;
     const queue = this.notificationQueue.filter((item) => {
       if (!item.team) return true;
       item.onExpired?.();
       return false;
     });
-    if (queue.length !== this.notificationQueue.length) {
-      this.notificationQueue = queue;
-      if (!this.disposed) this.#activeWorkChanged();
+    const droppedReports = queue.length !== this.notificationQueue.length;
+    if (droppedReports) this.notificationQueue = queue;
+    if (
+      !this.disposed &&
+      (droppedReports ||
+        previous?.manager.isLeaderInboxPolling() ||
+        manager?.isLeaderInboxPolling())
+    ) {
+      this.#activeWorkChanged();
     }
     const team = this.#teamInbox;
     if (!team) return;
+    if (this.onActiveWorkChanged) {
+      const emitter = team.manager.getEventEmitter();
+      emitter.on(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
+      emitter.on(
+        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        this.onActiveWorkChanged,
+      );
+    }
 
     const isCurrent = () => this.#ownsTeamMessage(team);
     team.manager.setLeaderMessageCallback(

@@ -768,6 +768,7 @@ export class TeamManager {
       throw err;
     }
 
+    this.ensureLeaderInboxPolling();
     this.teamEventEmitter.emit(TeamEventType.TEAMMATE_JOINED, {
       agentId,
       name,
@@ -779,8 +780,6 @@ export class TeamManager {
       model: member.model,
       timestamp: Date.now(),
     });
-
-    this.ensureLeaderInboxPolling();
   }
 
   // ─── Message routing ────────────────────────────────────
@@ -1220,6 +1219,10 @@ export class TeamManager {
     }, 500);
   }
 
+  isLeaderInboxPolling(): boolean {
+    return this.pollingInterval !== null;
+  }
+
   /**
    * Stop polling the leader inbox.
    */
@@ -1253,6 +1256,8 @@ export class TeamManager {
       this.leaderInboxCanPoll?.() !== false;
     if (!callback || !canPoll()) return;
 
+    // A teammate can write its final report and exit after an empty read.
+    const terminatedBeforeRead = this.allTeammatesTerminated();
     let deferred = false;
     let newMessages: MailboxMessage[] | undefined;
     try {
@@ -1269,9 +1274,8 @@ export class TeamManager {
     if (deferred || !newMessages) return;
 
     if (newMessages.length === 0) {
-      // No new messages — check if all teammates are done.
-      const terminated = this.allTeammatesTerminated();
-      if (terminated) {
+      // A new teammate may also have joined while the read was in flight.
+      if (terminatedBeforeRead && this.allTeammatesTerminated()) {
         this.stopLeaderInboxPolling();
         this.teamEventEmitter.emit(TeamEventType.ALL_TEAMMATES_TERMINATED, {
           timestamp: Date.now(),
