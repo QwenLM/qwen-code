@@ -6996,8 +6996,7 @@ export class CoreToolScheduler {
                 canPromoteForegroundShell,
               );
             };
-            return scheduledCall.request.name === ToolNames.EXEC ||
-              scheduledCall.request.name === ToolNames.TOOL_SEARCH
+            return scheduledCall.request.name === ToolNames.EXEC
               ? runWithToolCallRuntime(
                   {
                     parentCallId: callId,
@@ -7041,8 +7040,7 @@ export class CoreToolScheduler {
                 shellExecutionConfig,
               );
             };
-            return scheduledCall.request.name === ToolNames.EXEC ||
-              scheduledCall.request.name === ToolNames.TOOL_SEARCH
+            return scheduledCall.request.name === ToolNames.EXEC
               ? runWithToolCallRuntime(
                   {
                     parentCallId: callId,

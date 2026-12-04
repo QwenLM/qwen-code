@@ -2980,6 +2980,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.exitSelection': 'Exit selection',
   'sidebar.selectedSessions': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
+  'sidebar.selectAll': 'Select all',
+  'sidebar.deselectAll': 'Deselect all',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Select all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Deselect all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    v?.count === 1 ? 'Delete 1 session?' : `Delete ${v?.count ?? 0} sessions?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 selected session and its conversation history will be permanently deleted. This cannot be undone.'
+      : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    v?.count === 1
+      ? '1 selected session is running or cannot be deleted and will be skipped.'
+      : `${v?.count ?? 0} selected sessions are running or cannot be deleted and will be skipped.`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
   'sidebar.moveToWorkspace': 'Move to workspace…',

@@ -111,7 +111,6 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
-  appendRequestOnlyText,
   findLatestAutoMemorySnapshot,
   getAutoMemorySnapshot,
   withoutAutoMemorySnapshots,
@@ -204,13 +203,16 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
-  wrapSystemReminder,
+  buildSessionStartContextBlock,
+  stripTrailingSessionStartContextBlock,
   projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
+import { createReplRequestNotice } from './repl-request-notice.js';
 import {
   getCustomSystemPrompt,
   getManualPlanExitSystemReminder,
+  QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
 } from './prompts.js';
 import {
   isFlushedToolCallPark,
@@ -2528,36 +2530,6 @@ export function repairOrphanedToolUseTurns(
  * @remarks
  * The session maintains all the turns between user and model.
  */
-const SESSION_START_CONTEXT_SENTINEL_START =
-  '<qwen:session-start-context hidden="true">';
-const SESSION_START_CONTEXT_SENTINEL_END = '</qwen:session-start-context>';
-const SESSION_START_CONTEXT_HEADER = 'SessionStart additional context';
-
-function buildSessionStartContextBlock(extraInstruction: string): string {
-  return `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n${extraInstruction}\n${SESSION_START_CONTEXT_SENTINEL_END}`;
-}
-
-function stripTrailingSessionStartContextBlock(
-  systemInstruction: string,
-): string {
-  const startIndex = systemInstruction.lastIndexOf(
-    `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n`,
-  );
-  if (startIndex === -1) {
-    return systemInstruction;
-  }
-
-  const endIndex = systemInstruction.indexOf(
-    `\n${SESSION_START_CONTEXT_SENTINEL_END}`,
-    startIndex,
-  );
-  if (endIndex === -1) {
-    return systemInstruction;
-  }
-
-  return systemInstruction.slice(0, startIndex);
-}
-
 export class LlmChat {
   private historyReplacementRevision = 0;
 
@@ -3568,6 +3540,24 @@ export class LlmChat {
     this.systemInstructionResolver = resolver;
   }
 
+  scopeInheritedSystemInstructionToModel(): void {
+    const prompt = this.generationConfig.systemInstruction;
+    if (
+      typeof prompt !== 'string' ||
+      !prompt.includes(QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE)
+    ) {
+      return;
+    }
+
+    const unstyledPrompt = prompt.replace(
+      QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
+      '',
+    );
+    this.setSystemInstructionResolver((model) =>
+      model.toLowerCase() === 'qwen4-max' ? prompt : unstyledPrompt,
+    );
+  }
+
   private resolveSystemInstruction(model: string): string {
     const instruction = this.systemInstructionResolver!(model);
     return this.sessionStartContext
@@ -3780,30 +3770,8 @@ export class LlmChat {
       options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest
         ? this.config.getCodeModeSession?.()
         : undefined;
-    const resumedRepl = repl?.resumeNoticePending ? repl : undefined;
-    const replNotice = (pendingCompaction: boolean) => {
-      if (resumedRepl) {
-        return wrapSystemReminder(
-          'Conversation history was restored. The JavaScript REPL is fresh; bindings from earlier exec calls are unavailable. Recreate the bindings you need.',
-        );
-      }
-      const names = repl?.getCompactedBindingNames(pendingCompaction);
-      return names
-        ? wrapSystemReminder(
-            `JavaScript REPL bindings still available after compaction: ${names}.`,
-          )
-        : '';
-    };
-    const withReplNotice = (contents: Content[], pendingCompaction = false) => {
-      const notice = replNotice(pendingCompaction);
-      return notice ? appendRequestOnlyText(contents, notice) : contents;
-    };
-    const onModelRequestDispatched = resumedRepl
-      ? () => {
-          resumedRepl.resumeNoticePending = false;
-          options?.onModelRequestDispatched?.();
-        }
-      : options?.onModelRequestDispatched;
+    const { withReplNotice, onModelRequestDispatched } =
+      createReplRequestNotice(repl, options?.onModelRequestDispatched);
 
     // Clear any partial-push marker left over from a prior unretryable
     // break path — the marker is per-send; carrying it across sends

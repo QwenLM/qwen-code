@@ -595,7 +595,7 @@ describe('Session', () => {
       });
     });
 
-    it('allows top-level discovery then re-enters the ACP tool chain with native result metadata', async () => {
+    it('rejects top-level search and preserves native result metadata through nested exec calls', async () => {
       const onResult = vi.fn();
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
@@ -696,9 +696,9 @@ describe('Session', () => {
           args: { query: 'select:read_file' },
         },
       ]);
-      expect(searchExecute).toHaveBeenCalledOnce();
-      expect(search.parts[0].functionResponse?.response?.['output']).toContain(
-        'tools.read_file',
+      expect(searchExecute).not.toHaveBeenCalled();
+      expect(search.parts[0].functionResponse?.response?.['error']).toContain(
+        'unavailable on this CodeModeOnly call surface',
       );
 
       const result = await (

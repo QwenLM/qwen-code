@@ -588,30 +588,22 @@ describe('UpdateGoalTool', () => {
   });
 
   it('carries the blocker rules into the code-mode declaration', () => {
-    // The predicate is production's `isDeferredAndHidden`, true for this tool.
-    // With `tool_search` unavailable the exec declaration is the model's only
-    // surface, so the signature and its blocker rules have to survive there.
     const plan = planCodeModeBindings(
       [new UpdateGoalTool(makeConfig({}))],
-      () => true,
+      () => false,
     );
     const declaration = buildExecDescription(plan);
     expect(declaration).toContain('three consecutive Goal turns');
     expect(declaration).toContain('never for difficulty');
   });
 
-  it('routes the deferred Goal tool to the bridge in a default code-mode session', () => {
-    // The other corner, and the one production defaults to: the tool is
-    // deferred and `tool_search` is available, so the exec declaration drops
-    // its signature and points at the discovery path instead.
+  it('routes the deferred Goal tool to the catalog in a default code-mode session', () => {
     const plan = planCodeModeBindings(
       [new UpdateGoalTool(makeConfig({}))],
       () => true,
     );
-    const declaration = buildExecDescription(plan, true);
-    expect(declaration).toContain(
-      'Deferred tool signatures and descriptions are omitted below',
-    );
+    const declaration = buildExecDescription(plan);
+    expect(declaration).toContain('ALL_TOOLS.filter');
     expect(declaration).not.toContain('three consecutive Goal turns');
   });
 
@@ -1148,18 +1140,16 @@ describe('ProposeGoalTool', () => {
     ]) {
       expect(tool.description).toContain(fragment);
     }
-    const plan = planCodeModeBindings([tool], () => true);
+    const plan = planCodeModeBindings([tool], () => false);
     const declaration = buildExecDescription(plan);
     expect(declaration).toContain('Done when');
     expect(declaration).toContain(
       String(PROPOSE_GOAL_OBJECTIVE_MAX_CHARACTERS),
     );
-    // A default code-mode session has the bridge, so the signature moves out
-    // of the exec declaration and the discovery path is announced instead.
-    const bridged = buildExecDescription(plan, true);
-    expect(bridged).toContain(
-      'Deferred tool signatures and descriptions are omitted below',
+    const bridged = buildExecDescription(
+      planCodeModeBindings([tool], () => true),
     );
+    expect(bridged).toContain('ALL_TOOLS.filter');
     expect(bridged).not.toContain('Done when');
   });
 

@@ -21,6 +21,7 @@
     "docs-site/out/**",
     ".qwen/**",
     "scripts/codemod/fixtures/**",
+    "scripts/lib/vendor/**",
     "packages/desktop/runtime/**",
     "packages/core/src/skills/bundled/browser-use/runtime/**",
     "packages/desktop/src-tauri/target/**",

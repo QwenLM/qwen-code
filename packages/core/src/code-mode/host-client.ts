@@ -9,7 +9,10 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { CodeModeBindingPlan } from '../tools/code-mode.js';
+import {
+  describeCodeModeBinding,
+  type CodeModeBindingPlan,
+} from '../tools/code-mode.js';
 import type { CodeModeSession } from './session.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
@@ -372,11 +375,13 @@ async function executeInHost(
       type: 'execute',
       persistent: !!options.session,
       source,
-      tools: plan.bindings.map(({ name, jsName, description, deferred }) => ({
-        name,
-        jsName,
-        description,
-        deferred,
+      tools: plan.bindings.map((binding) => ({
+        name: binding.name,
+        jsName: binding.jsName,
+        description: binding.description,
+        deferred: binding.deferred,
+        signature: describeCodeModeBinding(binding),
+        parametersJsonSchema: binding.parametersJsonSchema,
       })),
       timeoutMs,
       maxOutputChars,

@@ -288,7 +288,8 @@ export function startHostedHarnessWorkPoll(options: {
           // Non-JSON error body.
         }
         if (response.status >= 200 && response.status < 300) {
-          held.add(claim.sessionId);
+          if (stalled) options.stopWriterRenewal(claim.sessionId);
+          else held.add(claim.sessionId);
           return false;
         }
         writeStderrLineSafe(
@@ -339,6 +340,10 @@ export function startHostedHarnessWorkPoll(options: {
           request.body === null ? null : Buffer.from(request.body, 'base64'),
         signal: stopping.signal,
       });
+      if (request.sessionId !== null && options.owns(request.sessionId)) {
+        if (stalled) options.stopWriterRenewal(request.sessionId);
+        else held.add(request.sessionId);
+      }
       reply = {
         tenantId: request.tenantId,
         instanceId: contract.instanceId,
