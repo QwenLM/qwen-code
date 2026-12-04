@@ -658,12 +658,13 @@ export function isBlockerBody(
   author: string | undefined,
   me: string,
 ): boolean {
-  if (carriesBlockerSignal(body)) return true;
-  return (
-    me !== '' &&
-    (author ?? '').toLowerCase() === me.toLowerCase() &&
-    commentMarkerSeverity(body ?? '') === 'critical'
-  );
+  if (me !== '' && (author ?? '').toLowerCase() === me.toLowerCase()) {
+    const markerSeverity = commentMarkerSeverity(body ?? '');
+    if (markerSeverity !== null) {
+      return markerSeverity === 'critical';
+    }
+  }
+  return carriesBlockerSignal(body);
 }
 
 /**
