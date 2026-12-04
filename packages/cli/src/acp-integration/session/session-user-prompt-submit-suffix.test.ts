@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type { Part } from '@google/genai';
 import {
   ApprovalMode,
   AuthType,
@@ -14,7 +15,6 @@ import {
   Storage,
   type Config,
   type LlmChat,
-  type Part,
 } from '@qwen-code/qwen-code-core';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import type { LoadedSettings } from '../../config/settings.js';
