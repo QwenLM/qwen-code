@@ -130,11 +130,11 @@ class ManagedSkillAllowedToolsTest {
                 new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
         String v0 = disabled.policyVersion();
 
-        // Enable policy with wildcard allowed rules and explicit deny rule.
+        // Enable policy with wildcard allowed rules, explicit safe shell entries, and explicit deny rule.
         properties.getExtensions().setSkillAllowedToolsEnabled(true);
         properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
         properties.getExtensions().setSkillGrantAllowedSources(List.of("corp-catalog"));
-        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*", "Bash(git status)", "Bash(git diff:*)"));
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
 
         var enabled = policy.evaluateSkillAllowedTools(
@@ -205,7 +205,7 @@ class ManagedSkillAllowedToolsTest {
     }
 
     @Test
-    void wildcardGuardRefusesWrappersVersionedInterpretersEnvPrefixesAndMetachars() {
+    void wildcardGuardRefusesAllShellMonitorAgentSkillAndExecRulesByToolClass() {
         var context = new Context("tenant", "workspace", "session-1");
         var pin = new Pin("ext_" + UUID.randomUUID(), 1, DIGEST, null);
         var operator = new Publisher("operator", true, null);
@@ -215,16 +215,19 @@ class ManagedSkillAllowedToolsTest {
         properties.getExtensions().setSkillGrantDeniedRules(List.of());
 
         List<String> dangerousRules = List.of(
+                "Bash(docker:*)", "Bash(podman:*)",
+                "Bash(screen:*)", "Bash(tmux:*)",
+                "Bash(at:*)", "Bash(batch:*)", "Bash(systemd-run:*)",
                 "Bash(time:*)", "Bash(time sh:*)", "Bash(/usr/bin/time sh:*)",
                 "Bash(script:*)", "Bash(chroot:*)", "Bash(unshare:*)",
                 "Bash(flock:*)", "Bash(watch:*)",
                 "Bash(python3.11 *)", "Bash(python3.12 *)", "Bash(/usr/bin/python3.11 *)",
                 "Bash(ruby3.2 *)", "Bash(php8.3 *)", "Bash(node20 *)",
-                "Bash(perl5.38 *)", "Bash(lua5.4 *)",
-                "Bash(FOO=1 sh:*)", "Bash(! bash:*)",
-                "Bash('sh':*)", "Bash(\\sh:*)", "Bash(git status && sh:*)",
-                "Monitor(time:*)", "Monitor(python3.12 *)", "Exec");
-        List<String> safeRules = List.of("Bash(git status)", "Bash(git diff:*)", "Bash(rg *)", "Read");
+                "Bash(git status)", "Bash(git diff:*)", "Bash(rg *)",
+                "Shell(git status)", "run_shell_command(git status)",
+                "Monitor(git status)", "monitor(git diff:*)",
+                "Bash", "Shell", "monitor", "Agent", "Task", "Skill", "Exec");
+        List<String> safeRules = List.of("Read", "Grep", "Glob", "WebFetch(domain:example.com)", "mcp__github__repo_read");
         List<String> all = new java.util.ArrayList<>(safeRules);
         all.addAll(dangerousRules);
 
@@ -243,43 +246,52 @@ class ManagedSkillAllowedToolsTest {
         var operator = new Publisher("operator", true, null);
         properties.getExtensions().setSkillAllowedToolsEnabled(true);
         properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
-        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
 
-        // Shell -> monitor coverage + word boundary preservation.
-        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)", "Bash(git commit)"));
-        var shellDecision = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+        // Shell -> monitor coverage + word boundary preservation (explicit allowlist entries overridden by deny).
+        List<String> shellRequested = List.of(
                 "monitor(git push *)", "Monitor(git push *)", "monitor(git diff:*)",
-                "Bash(git push *)", "Bash(git commit --amend)", "Bash(git commit2)"));
+                "Bash(git push *)", "Bash(git commit --amend)", "Bash(git commit2)");
+        properties.getExtensions().setSkillGrantAllowedRules(shellRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)", "Bash(git commit)"));
+        var shellDecision = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", shellRequested);
         assertThat(shellDecision.permittedRules()).containsExactly("monitor(git diff:*)", "Bash(git commit2)");
         assertThat(shellDecision.refusedGrants()).extracting(RefusedGrant::rule).containsExactly(
                 "monitor(git push *)", "Monitor(git push *)", "Bash(git push *)", "Bash(git commit --amend)");
 
         // Mid-specifier :* normalization and cross-wildcard glob intersection.
+        List<String> midColonRequested = List.of(
+                "Bash(git * --force)", "Bash(git * push *)", "Bash(git diff:*)", "Bash(ls -la)");
+        properties.getExtensions().setSkillGrantAllowedRules(midColonRequested);
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git:* --force)", "Bash(git:* push:*)"));
-        var midColonDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
-                "Bash(git * --force)", "Bash(git * push *)", "Bash(git diff:*)", "Bash(ls -la)"));
+        var midColonDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", midColonRequested);
         assertThat(midColonDeny.permittedRules()).containsExactly("Bash(ls -la)");
         assertThat(midColonDeny.refusedGrants()).extracting(RefusedGrant::rule).containsExactly(
                 "Bash(git * --force)", "Bash(git * push *)", "Bash(git diff:*)");
 
+        List<String> reverseColonRequested = List.of("Bash(git:* --force)", "Bash(git push *)");
+        properties.getExtensions().setSkillGrantAllowedRules(reverseColonRequested);
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git * --force)"));
         var reverseLegacyColon = policy.evaluateSkillAllowedTools(
-                context, pin, operator, "ops:diag", List.of("Bash(git:* --force)", "Bash(git push *)"));
+                context, pin, operator, "ops:diag", reverseColonRequested);
         assertThat(reverseLegacyColon.permittedRules()).isEmpty();
         assertThat(reverseLegacyColon.refusedGrants()).hasSize(2);
 
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("monitor(git push --force)"));
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash"));
         var bareBashDeny = policy.evaluateSkillAllowedTools(
                 context, pin, operator, "ops:diag", List.of("monitor(git push --force)"));
         assertThat(bareBashDeny.permittedRules()).isEmpty();
 
+        List<String> monitorDenyRequested = List.of("Bash(git push *)", "Bash(git diff:*)");
+        properties.getExtensions().setSkillGrantAllowedRules(monitorDenyRequested);
         properties.getExtensions().setSkillGrantDeniedRules(List.of("monitor(git push*)"));
         var monitorDeny = policy.evaluateSkillAllowedTools(
-                context, pin, operator, "ops:diag", List.of("Bash(git push *)", "Bash(git diff:*)"));
+                context, pin, operator, "ops:diag", monitorDenyRequested);
         assertThat(monitorDeny.permittedRules()).containsExactly("Bash(git diff:*)");
         assertThat(monitorDeny.refusedGrants()).extracting(RefusedGrant::rule).containsExactly("Bash(git push *)");
 
         // Read & Edit meta-categories in both directions.
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Read", "Edit"));
         var metaDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
                 "read_file", "grep_search", "glob", "list_directory", "zoom_image", "Grep", "Glob",

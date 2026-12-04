@@ -13,8 +13,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Default fail-closed {@link ManagedExtensionPermissionPolicy} driven by flat
@@ -218,34 +216,6 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     private static final Set<String> EDIT_TOOLS = Set.of("edit", "write_file", "notebook_edit");
     private static final Set<String> ALWAYS_DANGEROUS_TOOLS = Set.of("agent", "skill", "exec");
 
-    /** Curated command wrappers/launchers that execute a subordinate command and are refused under wildcard "*". */
-    private static final Set<String> COMMAND_WRAPPERS = Set.of(
-            "command", "builtin", "exec", "eval", "source", ".",
-            "env", "sudo", "su", "doas", "runuser", "pkexec",
-            "time", "nohup", "nice", "ionice", "timeout", "stdbuf", "setsid",
-            "script", "chroot", "unshare", "nsenter", "flock", "watch", "xargs",
-            "busybox", "strace", "ltrace", "taskset", "chrt", "numactl",
-            "caffeinate", "firejail", "bwrap", "ssh");
-
-    /** Curated shells, script interpreters, and package/build runners refused under wildcard "*". */
-    private static final Set<String> DANGEROUS_INTERPRETERS = Set.of(
-            "bash", "sh", "zsh", "fish", "csh", "tcsh", "dash", "ksh", "ash",
-            "cmd", "pwsh", "powershell",
-            "python", "pypy", "jython", "node", "nodejs", "deno", "tsx", "bun",
-            "ruby", "jruby", "irb", "pry", "perl", "php", "lua", "luajit",
-            "julia", "r", "rscript", "groovy", "tclsh", "wish", "expect",
-            "elixir", "iex", "erl", "escript",
-            "awk", "gawk", "mawk", "nawk", "sed", "osascript",
-            "cargo", "npm", "pnpm", "yarn", "make", "gmake", "gradle", "mvn",
-            "rake", "task", "just", "go",
-            "npx", "bunx", "pnpx", "uvx", "pipx", "dlx");
-
-    private static final Pattern SHELL_METACHAR = Pattern.compile("[;|&`\\r\\n]|\\$\\(|<\\(|>\\(");
-    private static final Pattern ENV_ASSIGNMENT = Pattern.compile("^[a-z_][a-z0-9_]*=.*");
-    private static final Pattern VERSIONED_BINARY = Pattern.compile(
-            "^([a-z][a-z0-9_+]*?)(?:-?v?\\d+(?:\\.\\d+)*[a-z]?)$");
-    private static final List<String> WINDOWS_EXEC_EXTENSIONS = List.of(".exe", ".cmd", ".bat", ".ps1", ".com");
-
     private final ManagedAgentSettings properties;
     private final HarnessRules harnessRules;
 
@@ -344,46 +314,15 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     /**
-     * Curated defense-in-depth guard under wildcard {@code allowed-rules: "*"} that
-     * refuses bare or wildcard shell rules, shell metacharacters, wildcard or quoted
-     * command heads, leading environment assignments or command wrappers, versioned or
-     * unversioned shells and interpreters, and {@code Agent}/{@code Skill}/{@code Exec}
-     * tools. Explicit {@code allowed-rules} entries take precedence before this guard
-     * runs; deployments requiring strict least privilege should configure explicit
-     * {@code skill-grant-allowed-rules} entries instead of {@code "*"}.
+     * Fail-closed guard under wildcard {@code allowed-rules: "*"} that refuses all
+     * shell and monitor rules as well as {@code Agent}, {@code Skill}, and {@code Exec}
+     * rules. Operators who want to permit specific shell commands must list them
+     * explicitly in {@code skill-grant-allowed-rules} (explicit entries take precedence
+     * over {@code "*"} and remain subject to {@code skill-grant-denied-rules}).
      */
     static boolean isDangerousRule(String rule) {
-        int open = rule.indexOf('(');
         String tool = canonicalToolName(ruleToolName(rule));
-        if (open < 0) {
-            return SHELL_CANONICAL_TOOLS.contains(tool) || ALWAYS_DANGEROUS_TOOLS.contains(tool);
-        }
-        if (ALWAYS_DANGEROUS_TOOLS.contains(tool)) {
-            return true;
-        }
-        if (!SHELL_CANONICAL_TOOLS.contains(tool) || !rule.endsWith(")")) {
-            return false;
-        }
-        String content = rule.substring(open + 1, rule.length() - 1).trim();
-        if (content.isEmpty() || "*".equals(content) || SHELL_METACHAR.matcher(content).find()) {
-            return true;
-        }
-        String lower = content.toLowerCase(Locale.ROOT);
-        String firstToken = leadingCommandToken(lower);
-        if ("!".equals(firstToken) || ENV_ASSIGNMENT.matcher(firstToken).matches()) {
-            return true;
-        }
-        int colonIndex = matcherColonIndex(firstToken);
-        String commandToken = colonIndex >= 0 ? firstToken.substring(0, colonIndex) : firstToken;
-        if (commandToken.isEmpty()
-                || commandToken.contains("*")
-                || commandToken.contains("?")
-                || commandToken.indexOf('\'') >= 0
-                || commandToken.indexOf('"') >= 0
-                || (!isWindowsDrivePrefix(commandToken) && commandToken.indexOf('\\') >= 0)) {
-            return true;
-        }
-        return isDangerousExecutable(commandToken);
+        return SHELL_CANONICAL_TOOLS.contains(tool) || ALWAYS_DANGEROUS_TOOLS.contains(tool);
     }
 
     static boolean isRuleDenied(String requestedRule, List<String> deniedRules) {
@@ -571,50 +510,5 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             return -1;
         }
         return isWindowsDrivePrefix(content) ? content.indexOf(':', 2) : firstColon;
-    }
-
-    private static String leadingCommandToken(String content) {
-        if (isWindowsDrivePrefix(content)) {
-            for (String ext : WINDOWS_EXEC_EXTENSIONS) {
-                int extIndex = content.indexOf(ext);
-                if (extIndex >= 0) {
-                    int extEnd = extIndex + ext.length();
-                    if (extEnd == content.length()
-                            || Character.isWhitespace(content.charAt(extEnd))
-                            || content.charAt(extEnd) == ':') {
-                        return content.substring(0, extEnd);
-                    }
-                }
-            }
-        }
-        for (int i = 0; i < content.length(); i++) {
-            if (Character.isWhitespace(content.charAt(i))) {
-                return content.substring(0, i);
-            }
-        }
-        return content;
-    }
-
-    private static boolean isDangerousExecutable(String token) {
-        if (token.isEmpty()) {
-            return false;
-        }
-        int slash = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
-        String base = slash >= 0 ? token.substring(slash + 1) : token;
-        for (String ext : WINDOWS_EXEC_EXTENSIONS) {
-            if (base.endsWith(ext)) {
-                base = base.substring(0, base.length() - ext.length());
-                break;
-            }
-        }
-        if (COMMAND_WRAPPERS.contains(base) || DANGEROUS_INTERPRETERS.contains(base)) {
-            return true;
-        }
-        Matcher versioned = VERSIONED_BINARY.matcher(base);
-        if (versioned.matches()) {
-            String stem = versioned.group(1);
-            return COMMAND_WRAPPERS.contains(stem) || DANGEROUS_INTERPRETERS.contains(stem);
-        }
-        return false;
     }
 }
