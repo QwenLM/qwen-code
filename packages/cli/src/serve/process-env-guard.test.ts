@@ -329,6 +329,21 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-extension-fetch.ts',
+    {
+      reason:
+        'Signed extension archives are fetched by a deployment-owned suite ' +
+        'CLI: its absolute path, the HTTPS origins it may fetch from and the ' +
+        'name of the timeout variable are process-scoped settings fixed ' +
+        'before any Workspace exists, read once when constructing the CLI.',
+      accesses: {
+        'key:QWEN_MANAGED_EXTENSION_FETCH_CLI': 1,
+        'key:QWEN_MANAGED_EXTENSION_FETCH_ORIGINS': 1,
+        'key:QWEN_MANAGED_EXTENSION_FETCH_TIMEOUT_ENV': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-hook-runtime.ts',
     {
       reason:
