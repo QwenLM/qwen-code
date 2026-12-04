@@ -148,16 +148,21 @@
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
     `reportMentionsReviewUrl(reportText, url)`：
-    - `hasBlockingSeverityTag` 剥离 HTML 注释、围栏代码块（追踪引用块嵌套深度）、
-      CommonMark §4.4 缩进代码块与行内代码跨度，归一化全角方括号与字母，匹配显式
-      `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` 标记（排除 Markdown 链接 `[Tag](url)`）、
-      非零行首严重度标签（`Critical: ...`、`- **P1:** ...`，排除 `**Critical:** 0`、
-      `**P0:** none`、`Blocker: 无` 等零/无/空尾）或独立 Markdown 管道表格严重度单
-      元格（`| P1 | ... |`，排除 `| Critical | 0 |` 等零计数汇总行）。跳过干净的
-      `merge-ready` / `Sandboxed verification: ✅ passed`（不含 findings）`/verify-pr`
-      报告（存在 CI `Sandboxed verification:` 顶栏时仅以顶栏为唯一权威）及 bot 账
-      号发表的生命周期头；`findings`/`blocked`/`inconclusive` 报告与人类维护者复
-      用 bot 头的评论仍在校验范围内。
+    - `hasBlockingSeverityTag` 先解析代码块之外的机读
+      `<!-- qwen-review-ledger {...} -->` JSON 账本（含 `sev: "C"` / `P0` /
+      `P1` / `Critical` / `Blocker` 发现即判为阻塞），随后剥离 HTML 注释、围栏
+      代码块（追踪引用块嵌套深度）、CommonMark §4.4 缩进代码块与行内代码跨度，
+      归一化全角方括号与字母，匹配显式 `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
+      标记（排除 Markdown 链接 `[Tag](url)`）、非零行首或 ATX 标题严重度标签
+      （`Critical: ...`、`- **P1:** ...`、`## Critical`、`## P1 issues`，排除
+      `**Critical:** 0`、`**P0:** none`、`## Critical (0)`、`Blocker: 无` 等零/
+      无/空尾）或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
+      `| P1 fail-open | ... |`、`| P1 🔴 |`，排除 `| Critical | 0 |` 等严格 2 列
+      零计数汇总行）。跳过干净的 `merge-ready` / `Sandboxed verification: ✅ passed`
+      （不含 findings）`/verify-pr` 报告（存在 CI `Sandboxed verification:` 顶栏
+      时仅以顶栏为唯一权威）及 bot 账号发表的生命周期头；
+      `findings`/`blocked`/`inconclusive` 报告与人类维护者复用 bot 头的评论仍在
+      校验范围内。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；

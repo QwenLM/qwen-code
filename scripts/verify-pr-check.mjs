@@ -101,6 +101,11 @@ const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
 const LINE_LEADING_BLOCKING_TAG_RE =
   /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:[:：—–](?:\*\*|__)|(?:\*\*|__)[ \t]*[:：—–]|[ \t]*[:：—–]|[ \t]+-)(?![ \t]*(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无))(?=[ \t]*(?:[*_]+[ \t]*)*[^*_\s])/im;
+const HEADING_BLOCKING_TAG_RE =
+  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?=$|[ \t]+(?![:：—–-])(?!(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无|[(（][ \t]*(?:0\b|none\b|n\/a\b|无))))/im;
+const REVIEW_LEDGER_COMMENT_RE =
+  /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
+const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
 const GRAPHQL_WINDOW_LIMIT = 100;
 
 export const ATTRIBUTIONS = ['pr', 'harness', 'environment'];
@@ -210,9 +215,10 @@ verify-pr-prepare.mjs), the checker extracts blocking review URLs keyed 1-to-1
 by canonical GitHub URL (unresolved threads, resolved maintainer blocking
 threads, standing change requests, and non-DISMISSED maintainer or trusted-bot
 formal review bodies or top-level comments carrying explicit
-[P0]/[P1]/[Critical]/[Blocker] markers, non-zero line-leading severity labels,
-or standalone Markdown table severity cells outside fenced/indented code blocks,
-inline code, and HTML comments) and verifies that assertions.json reviewCoverage
+[P0]/[P1]/[Critical]/[Blocker] markers, non-zero line-leading or heading
+severity labels, standalone Markdown table severity cells, or a
+<!-- qwen-review-ledger --> JSON block with Critical findings outside
+fenced/indented code blocks, inline code, and HTML comments) and verifies that assertions.json reviewCoverage
 accounts for every blocking URL before allowing merge-ready, with deterministic
 URL/anchor citations in both report.md and comment.md (when present) for
 not-reproduced items. Pass --review-threads-sha256 <digest> (printed by prepare
@@ -1958,7 +1964,7 @@ function indentWidth(prefix) {
  * so a quoted fence closes when the blockquote ends), and CommonMark §4.4
  * indented code blocks without attempting NLP prose analysis.
  */
-function scanMarkdownVisibility(body) {
+function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
   const rawLines = normalizeNewlines(
     typeof body === 'string' ? body : '',
   ).split('\n');
@@ -1977,7 +1983,7 @@ function scanMarkdownVisibility(body) {
     (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
 
   for (const rawLine of rawLines) {
-    if (inHtmlComment) {
+    if (!keepHtmlComments && inHtmlComment) {
       const closeIdx = rawLine.indexOf('-->');
       if (closeIdx !== -1) {
         inHtmlComment = false;
@@ -2069,11 +2075,14 @@ function scanMarkdownVisibility(body) {
       continue;
     }
 
-    let cleaned = rawLine.replace(/<!--[\s\S]*?-->/g, ' ');
-    const openIdx = cleaned.indexOf('<!--');
-    if (openIdx !== -1) {
-      cleaned = cleaned.slice(0, openIdx);
-      inHtmlComment = true;
+    let cleaned = rawLine;
+    if (!keepHtmlComments) {
+      cleaned = rawLine.replace(/<!--[\s\S]*?-->/g, ' ');
+      const openIdx = cleaned.indexOf('<!--');
+      if (openIdx !== -1) {
+        cleaned = cleaned.slice(0, openIdx);
+        inHtmlComment = true;
+      }
     }
     lines.push(cleaned);
     fenced.push(false);
@@ -2193,8 +2202,41 @@ function isCleanVerifyReportComment(body, author = undefined) {
 
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const STANDALONE_BLOCKING_CELL_RE =
-  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]+[)）])?$/i;
+  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]{1,32}[)）]|\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?)?$/i;
 const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
+const EDGE_EMOJI_RE =
+  /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;
+
+function hasBlockingReviewLedger(body) {
+  if (typeof body !== 'string' || !body.includes('qwen-review-ledger')) {
+    return false;
+  }
+  const codeStripped = scanMarkdownVisibility(body, {
+    keepHtmlComments: true,
+  }).lines.join('\n');
+  REVIEW_LEDGER_COMMENT_RE.lastIndex = 0;
+  let match;
+  while ((match = REVIEW_LEDGER_COMMENT_RE.exec(codeStripped)) !== null) {
+    let parsed;
+    try {
+      parsed = JSON.parse(match[1]);
+    } catch {
+      continue;
+    }
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.findings)) continue;
+    if (
+      parsed.findings.some(
+        (f) =>
+          isPlainObject(f) &&
+          typeof f.sev === 'string' &&
+          LEDGER_BLOCKING_SEV_RE.test(f.sev.trim()),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function splitPipeCells(line) {
   const stripped = line.replace(/^[ \t]*(?:>[ \t]*)+/, '').trim();
@@ -2241,18 +2283,18 @@ function hasBlockingTableSeverityCell(prose) {
       if (!rowCells) break;
       const normalized = rowCells.map((cell) =>
         cell
-          .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+/u, '')
+          .replace(EDGE_EMOJI_RE, '')
           .replace(/^[*_]+|[*_]+$/g, '')
+          .replace(EDGE_EMOJI_RE, '')
           .trim(),
       );
       if (normalized.some((c) => STANDALONE_BLOCKING_CELL_RE.test(c))) {
         const isZeroSummaryRow =
+          rowCells.length === 2 &&
           normalized.some((c) => ZERO_COUNT_CELL_RE.test(c)) &&
           normalized.every(
             (c) =>
-              c === '' ||
-              STANDALONE_BLOCKING_CELL_RE.test(c) ||
-              ZERO_COUNT_CELL_RE.test(c),
+              STANDALONE_BLOCKING_CELL_RE.test(c) || ZERO_COUNT_CELL_RE.test(c),
           );
         if (!isZeroSummaryRow) return true;
       }
@@ -2263,14 +2305,17 @@ function hasBlockingTableSeverityCell(prose) {
 }
 
 /**
- * Pure structural severity tag check: runs on comment-, fenced/indented-code-,
- * and inline-code-stripped prose only, looking for explicit `[P0]` / `[P1]` /
- * `[Critical]` / `[Blocker]` markers, non-zero line-leading severity labels, or
- * standalone Markdown pipe-table severity cells (excluding zero-count rows).
+ * Pure structural severity tag check: checks machine-readable
+ * `<!-- qwen-review-ledger -->` JSON (outside code blocks) and runs on
+ * comment-, fenced/indented-code-, and inline-code-stripped prose looking for
+ * explicit `[P0]` / `[P1]` / `[Critical]` / `[Blocker]` markers, non-zero
+ * line-leading or heading severity labels, or standalone Markdown pipe-table
+ * severity cells (excluding 2-column zero-count summary rows).
  */
 export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return false;
   if (isCleanVerifyReportComment(body, author)) return false;
+  if (hasBlockingReviewLedger(body)) return true;
   const prose = normalizeFullwidthSeverity(
     visibleProse(body)
       .split('\n')
@@ -2280,6 +2325,7 @@ export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   return (
     BRACKET_BLOCKING_TAG_RE.test(prose) ||
     LINE_LEADING_BLOCKING_TAG_RE.test(prose) ||
+    HEADING_BLOCKING_TAG_RE.test(prose) ||
     hasBlockingTableSeverityCell(prose)
   );
 }

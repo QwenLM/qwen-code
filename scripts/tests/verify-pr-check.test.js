@@ -7879,7 +7879,44 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         true,
       );
       expect(hasBlockingSeverityTag('> Blocker: still broken')).toBe(true);
-      // Standalone Markdown pipe-table severity cells (Verify-14 F1).
+      // Heading severity labels without trailing punctuation (Verify-17 F3 K6/K9).
+      expect(hasBlockingSeverityTag('## P1 issues\nDetails follow.')).toBe(
+        true,
+      );
+      expect(hasBlockingSeverityTag('## Critical\nDetails follow.')).toBe(true);
+      expect(hasBlockingSeverityTag('### **Blocker** regressions')).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '## Critical (0)\n## Critical — 0 issues\n## Critically important',
+        ),
+      ).toBe(false);
+
+      // Machine-readable qwen-review-ledger JSON (Verify-17 F2).
+      expect(
+        hasBlockingSeverityTag(
+          'Summary text without bracket tags.\n<!-- qwen-review-ledger {"v":1,"round":10,"findings":[{"id":"R1-1","sev":"C","title":"`code` regression"}]} -->',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          'Suggestion only.\n<!-- qwen-review-ledger {"v":1,"round":10,"findings":[{"id":"R1-2","sev":"S","title":"nit"}]} -->',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          'Clean.\n<!-- qwen-review-ledger {"v":1,"round":10,"findings":[]} -->',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          'Example in code:\n```html\n<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C"}]} -->\n```\n\n    <!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C"}]} -->',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag('<!-- qwen-review-ledger {not-json -->'),
+      ).toBe(false);
+
+      // Standalone Markdown pipe-table severity cells (Verify-14 F1 + Verify-17 F3 S1/S2/S5).
       expect(
         hasBlockingSeverityTag(
           '| Severity | Finding |\n| --- | --- |\n| P1 | Retrying a declined payment charges the customer twice. |',
@@ -7900,7 +7937,28 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           '| Severity | Finding |\n| --- | --- |\n| P1 (fail-open) | Skips guard |',
         ),
       ).toBe(true);
-      // Zero-count table summary rows, header-only tables, and inline-code/fenced table cells are not blocking.
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| P1 fail-open | Skips guard |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Finding |\n| --- | --- |\n| P1 🔴 | Skips guard |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Detail | Line |\n| --- | --- | --- |\n| P1 |  | 0 |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Line | Col |\n| --- | --- | --- |\n| P1 | 0 | 0 |',
+        ),
+      ).toBe(true);
+      // Zero-count 2-column summary rows, header-only tables, escaped pipes (Verify-17 M8),
+      // and inline-code/fenced table cells are not blocking.
       expect(
         hasBlockingSeverityTag(
           '| Severity | Count |\n| --- | --- |\n| Critical | 0 |\n| P1 | None |\n| Blocker | 无 |',
@@ -7909,6 +7967,11 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(
         hasBlockingSeverityTag(
           '| Severity | Note |\n| --- | --- |\n| Critical (0) | All checks clear |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '| Severity | Note |\n| --- | --- |\n| a \\| P1 | escaped pipe in cell |',
         ),
       ).toBe(false);
       expect(
@@ -7928,7 +7991,12 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       ).toBe(false);
 
       // CommonMark §4.4 indented code blocks (Verify-14 F3) are masked, while nested
-      // bullet items, list continuations, and paragraph continuations remain visible.
+      // bullet items, list continuations, paragraph continuations, and over-indented fences (Verify-17 M5) remain visible.
+      expect(
+        hasBlockingSeverityTag(
+          'Paragraph\n    ```\n    [P1] inside over-indented fence\n    ```',
+        ),
+      ).toBe(true);
       expect(
         hasBlockingSeverityTag(
           'Recommend holding merge.\n\n    [P1] ERROR pasted log line',

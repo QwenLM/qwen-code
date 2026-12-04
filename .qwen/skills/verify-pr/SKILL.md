@@ -3519,8 +3519,9 @@ the report what the count holds.
    unresolved review threads, resolved maintainer blocking threads, standing
    change requests, and maintainer or trusted-bot formal review bodies or
    top-level comments carrying explicit `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
-   markers, non-zero line-leading severity labels, or standalone Markdown
-   table severity cells outside fenced/indented code blocks, inline code,
+   markers, non-zero line-leading or heading severity labels, standalone
+   Markdown table severity cells, or a `qwen-review-ledger` JSON block with
+   Critical findings outside fenced/indented code blocks, inline code,
    and HTML comments; when one URL carries multiple blockers, cover every
    blocker in its `evidence` and report section) in `assertions.json` under
    `reviewCoverage` as an entry carrying `url`, `status`, and `evidence` or
