@@ -449,4 +449,40 @@ describe('session-transcript-prefix-hash', () => {
       ),
     ).toBe(false);
   });
+
+  it('completes background worker hashing even when the parent process runs with --input-type=module', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { pathToFileURL } = await import('node:url');
+    const execFileAsync = promisify(execFile);
+
+    const file = path.join(tempDir, 'esm-parent-worker.jsonl');
+    const payload = Buffer.from(
+      '{"uuid":"u1","text":"esm-parent-check"}\n'.repeat(16_000),
+    );
+    expect(payload.length).toBeGreaterThanOrEqual(512 * 1024);
+    fs.writeFileSync(file, payload);
+    const st = fs.statSync(file);
+    const expected = crypto.createHash('sha256').update(payload).digest('hex');
+
+    const distModUrl = pathToFileURL(
+      path.resolve(
+        import.meta.dirname,
+        '../../dist/src/services/session-transcript-prefix-hash.js',
+      ),
+    ).href;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { startBackgroundPrefixSha256, resolveIncrementalPrefixSha256 } from ${JSON.stringify(distModUrl)};
+const p = startBackgroundPrefixSha256(${JSON.stringify(file)}, { dev: ${st.dev}, ino: ${st.ino} }, ${st.size}, ${JSON.stringify(new Date(st.mtimeMs).toISOString())}, async () => true);
+const hex = await resolveIncrementalPrefixSha256({ prefixSha256: '', prefixSha256Promise: p });
+process.stdout.write(hex);`,
+      ],
+      { encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(stdout).toBe(expected);
+  });
 });

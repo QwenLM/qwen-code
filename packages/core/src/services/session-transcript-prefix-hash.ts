@@ -221,6 +221,7 @@ export function startBackgroundPrefixSha256(
   try {
     const worker = new Worker(BACKGROUND_SHA256_WORKER_SOURCE, {
       eval: true,
+      execArgv: [],
       workerData: {
         filePath,
         dev: fileIdentity.dev,

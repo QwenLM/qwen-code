@@ -2605,9 +2605,8 @@ function estimateIncrementalIndexStateBytes(
 ): number {
   let total =
     INDEX_CONTAINER_BASE_BYTES +
-    Math.max(
-      estimateStringBytes(state.prefixSha256),
-      estimateStringBytes('0'.repeat(PREFIX_SHA256_HEX_LENGTH)),
+    estimateStringBytes(
+      state.prefixSha256 || '0'.repeat(PREFIX_SHA256_HEX_LENGTH),
     ) +
     estimateStringBytes(state.firstRecordTimestamp) +
     estimateStringBytes(state.rawStartTime) +
@@ -2681,8 +2680,7 @@ function findExtendableBaseIndex(
     if (
       !state ||
       !state.endsWithNewline ||
-      (state.prefixSha256.length === 0 &&
-        state.prefixSha256Promise === undefined)
+      (!state.prefixSha256 && !state.prefixSha256Promise)
     ) {
       continue;
     }
@@ -3370,14 +3368,13 @@ async function buildIndex(params: {
         maxLineBytes: getSessionTranscriptMaxLineBytes(),
         prefixHash,
         signal,
-        verifySnapshot: async () =>
-          (await verifiedSnapshotSize(
+        verifySnapshot: () =>
+          hasSnapshotSignature(
             filePath,
             fileIdentity,
             snapshotSize,
             lastUpdated,
-            false,
-          )) !== undefined,
+          ),
         afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
         afterHashChunk: (bytes) => hashScheduler.afterUnit(bytes),
         onLine: (text, offset, length) => {
@@ -3651,9 +3648,7 @@ async function buildIndex(params: {
       prefixSha256: usedRustTrack ? '' : snapshotHash!.digest('hex'),
       endsWithNewline: lastByte === 0x0a,
     };
-    if (usedRustTrack) {
-      attachBackgroundPrefixSha256(incrementalState, backgroundSha256Promise);
-    }
+    attachBackgroundPrefixSha256(incrementalState, backgroundSha256Promise);
     pendingIncrementalIndexStates.set(builtIndex, incrementalState);
   } finally {
     releaseBuild();
@@ -4868,13 +4863,14 @@ export class SessionTranscriptReader {
       // Verify the entire prefix digest only after the tail passed linear and
       // Bloom checks, so early-invalidating rewinds never spend I/O hashing
       // the prefix.
-      const verifyScheduler = new CooperativeReadScheduler();
+      const hashScheduler = new CooperativeReadScheduler();
+      const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
       const prefixHash = await verifyPrefixSha256(
         filePath,
         sidecar.snapshotSize,
         sidecar.prefixSha256,
         signal,
-        (bytes, s) => verifyScheduler.afterUnit(bytes, s),
+        afterHashUnit,
       );
       if (!prefixHash) {
         return undefined;
@@ -4884,20 +4880,17 @@ export class SessionTranscriptReader {
           prefixHash.update(chunk);
         }
         nextPrefixSha256 = prefixHash.digest('hex');
-      } else {
-        const updateScheduler = new CooperativeReadScheduler();
-        if (
-          await updateHashFromRange(
-            filePath,
-            sidecar.snapshotSize,
-            snapshotSize,
-            prefixHash,
-            signal,
-            (bytes, s) => updateScheduler.afterUnit(bytes, s),
-          )
-        ) {
-          nextPrefixSha256 = prefixHash.digest('hex');
-        }
+      } else if (
+        await updateHashFromRange(
+          filePath,
+          sidecar.snapshotSize,
+          snapshotSize,
+          prefixHash,
+          signal,
+          afterHashUnit,
+        )
+      ) {
+        nextPrefixSha256 = prefixHash.digest('hex');
       }
     } catch (error) {
       if (isFileMissingError(error)) {
@@ -7360,4 +7353,10 @@ export function getSessionTranscriptIndexCacheStatsForTest(): {
     entries: indexCache.size,
     byteSize: getIndexCacheBytes(),
   };
+}
+
+export function getSessionTranscriptIndexIncrementalStateCountForTest(): number {
+  return [...indexCache.values()].filter(
+    (e) => e.value && incrementalIndexStates.has(e.value),
+  ).length;
 }

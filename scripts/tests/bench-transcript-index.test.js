@@ -4,12 +4,47 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+const execFileAsync = promisify(execFile);
+
+function writeChainedTranscript(filePath, sid, cwd, count) {
+  const fd = fs.openSync(filePath, 'w');
+  let prev = null;
+  let buf = '';
+  for (let i = 0; i < count; i += 1) {
+    const uuid = randomUUID();
+    const isUser = i === 0;
+    const rec = {
+      uuid,
+      parentUuid: prev,
+      sessionId: sid,
+      timestamp: `2026-12-04T00:00:${String(i % 60).padStart(2, '0')}.000Z`,
+      type: isUser ? 'user' : 'assistant',
+      ...(isUser ? { provenance: 'real_user' } : {}),
+      cwd,
+      message: {
+        role: isUser ? 'user' : 'model',
+        parts: [{ text: isUser ? 'first prompt' : `reply-${i}` }],
+      },
+    };
+    buf += `${JSON.stringify(rec)}\n`;
+    if (buf.length >= 256 * 1024) {
+      fs.writeSync(fd, buf);
+      buf = '';
+    }
+    prev = uuid;
+  }
+  if (buf.length > 0) fs.writeSync(fd, buf);
+  fs.closeSync(fd);
+}
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -165,4 +200,69 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('| 100% |');
   });
+
+  it('extends incrementally on a 36,000-record oversized-tier session and fails loudly if cache expires before append instead of reporting skipped-oversized', async () => {
+    const sid = '36363636-3636-4363-8363-363636363636';
+    const file = path.join(tempDir, `${sid}.jsonl`);
+    writeChainedTranscript(file, sid, tempDir, 36_000);
+
+    const normal = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--file', file, '--rounds', '2'],
+      { encoding: 'utf8', timeout: 120_000 },
+    );
+    expect(normal.stdout).toContain('| 100% |');
+
+    const expirePreload = path.join(tempDir, 'expire-on-append.mjs');
+    fs.writeFileSync(
+      expirePreload,
+      [
+        "import fs from 'node:fs';",
+        'let offsetMs = 0;',
+        'const origNow = Date.now.bind(Date);',
+        'Date.now = () => origNow() + offsetMs;',
+        'const origAppend = fs.appendFileSync.bind(fs);',
+        'fs.appendFileSync = (...args) => {',
+        '  offsetMs += 6 * 60 * 1000;',
+        '  return origAppend(...args);',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    let failed = false;
+    let errStderr = '';
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          '--import',
+          pathToFileURL(expirePreload).href,
+          scriptPath,
+          '--file',
+          file,
+          '--rounds',
+          '2',
+        ],
+        { encoding: 'utf8', timeout: 120_000 },
+      );
+    } catch (err) {
+      failed = true;
+      errStderr = String(err?.stderr ?? '');
+    }
+    expect(failed).toBe(true);
+    expect(errStderr).toContain('base retained incremental state: rust=1 js=1');
+  }, 120_000);
+
+  it('accepts a 45,000-record session whose incremental state is dropped by cache budget (digest-less sidecar with Bloom filter) and compares full Rust/JS parity', async () => {
+    const sid = '45454545-4545-4454-8454-454545454545';
+    const file = path.join(tempDir, `${sid}.jsonl`);
+    writeChainedTranscript(file, sid, tempDir, 45_000);
+
+    const res = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--file', file, '--rounds', '2'],
+      { encoding: 'utf8', timeout: 120_000 },
+    );
+    expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
+  }, 120_000);
 });

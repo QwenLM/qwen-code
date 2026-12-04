@@ -353,6 +353,10 @@ async function runArm(
       `${sessionId}.prompt-time.json`,
     );
     fs.rmSync(sidecarPath, { force: true });
+    const cacheStatsBeforePrompt =
+      readerMod.getSessionTranscriptIndexCacheStatsForTest();
+    const cacheIncrementalBeforePrompt =
+      readerMod.getSessionTranscriptIndexIncrementalStateCountForTest();
     const lastPrompt = await reader.getLastUserPromptAt(sessionId, 'active', {
       allowSidecarWrite: true,
     });
@@ -375,11 +379,36 @@ async function runArm(
         `prompt-time sidecar must be written at ${sidecarPath}`,
       );
       sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
-      assert.equal(
-        sidecar.prefixSha256?.length,
-        64,
-        'prompt-time sidecar must carry a 64-hex prefixSha256',
-      );
+      const budgetDroppedIncremental =
+        cacheStatsBeforePrompt.entries > 0 &&
+        cacheIncrementalBeforePrompt === 0;
+      if (sidecar.managed === true) {
+        assert.equal(
+          sidecar.prefixSha256,
+          undefined,
+          'managed prompt-time sidecar must omit prefixSha256',
+        );
+      } else if (budgetDroppedIncremental) {
+        // When cache admission retained the index without incremental state
+        // because adding it would cross the shared/oversized boundary or cap,
+        // resolvePromptTimeCold legitimately omits prefixSha256 while still
+        // persisting prefixUuidBloom.
+        assert.equal(
+          sidecar.prefixSha256,
+          undefined,
+          'prompt-time sidecar must omit prefixSha256 when incremental state was dropped by cache budget',
+        );
+        assert.ok(
+          sidecar.prefixUuidBloom,
+          'prompt-time sidecar must still carry prefixUuidBloom when incremental state was dropped by cache budget',
+        );
+      } else {
+        assert.equal(
+          sidecar.prefixSha256?.length,
+          64,
+          'prompt-time sidecar must carry a 64-hex prefixSha256',
+        );
+      }
     }
 
     return {
@@ -391,8 +420,9 @@ async function runArm(
       headRecords: headPage.records,
       restoreRuntime: restore?.runtime,
       lastPrompt,
-      sidecarPrefixSha256: sidecar?.prefixSha256,
-      sidecarBloom: sidecar?.prefixUuidBloom,
+      cacheEntries: cacheStatsBeforePrompt.entries,
+      cacheIncrementalCount: cacheIncrementalBeforePrompt,
+      sidecar,
     };
   } finally {
     counter.uninstall();
@@ -466,8 +496,9 @@ try {
   assert.deepStrictEqual(warmRust.headRecords, warmJs.headRecords);
   assert.deepStrictEqual(warmRust.restoreRuntime, warmJs.restoreRuntime);
   assert.equal(warmRust.lastPrompt, warmJs.lastPrompt);
-  assert.equal(warmRust.sidecarPrefixSha256, warmJs.sidecarPrefixSha256);
-  assert.deepStrictEqual(warmRust.sidecarBloom, warmJs.sidecarBloom);
+  assert.equal(warmRust.cacheEntries, warmJs.cacheEntries);
+  assert.equal(warmRust.cacheIncrementalCount, warmJs.cacheIncrementalCount);
+  assert.deepStrictEqual(warmRust.sidecar, warmJs.sidecar);
 
   // Balanced interleaved rounds (equal count of JS->Rust and Rust->JS).
   const jsWalls = [];
@@ -540,11 +571,11 @@ try {
     const counter = installHelperExitCounter();
     try {
       const baseTurns = await readAllTurns(reader, sessionId);
+      const baseIncrementalCount =
+        readerMod.getSessionTranscriptIndexIncrementalStateCountForTest();
       // Deterministically await the background SHA-256 worker (outside the timed
       // region) so any delay in worker startup never races with the append below.
       await prefixHashMod.waitForBackgroundPrefixSha256ForTest();
-      const baseCacheStats =
-        readerMod.getSessionTranscriptIndexCacheStatsForTest();
       const afterBase = counter.getCounts();
       const baseEventsCount = buildEvents.length;
       fs.appendFileSync(filePath, incrAppend);
@@ -554,7 +585,7 @@ try {
       assert.ok(incrEvent, `${arm} incremental read must record a build event`);
       incrEvents[arm] = {
         ...incrEvent,
-        baseCacheBytes: baseCacheStats.byteSize,
+        baseIncrementalCount,
       };
       incrResults[arm] = extendedTurns;
 
@@ -588,6 +619,11 @@ try {
     }
   }
   assert.equal(
+    incrEvents.rust.baseIncrementalCount,
+    incrEvents.js.baseIncrementalCount,
+    `incremental cache admission mismatch: rust=${incrEvents.rust.baseIncrementalCount} js=${incrEvents.js.baseIncrementalCount}`,
+  );
+  assert.equal(
     incrEvents.rust.mode,
     incrEvents.js.mode,
     `incremental build mode mismatch: rust=${incrEvents.rust.mode} js=${incrEvents.js.mode}`,
@@ -614,16 +650,15 @@ try {
     );
     incrementalStatus = '100%';
   } else {
-    // Only allow a non-incremental result when the index itself is genuinely
-    // in the oversized cache tier (>= 48 MiB estimated index bytes where
-    // incrementalIndexStates is evicted by design); otherwise fail loudly so
-    // an expired cache or missing digest never reads as a passing incremental check.
-    const oversizedEviction =
-      incrEvents.rust.baseCacheBytes >= 48 * 1024 * 1024 &&
-      incrEvents.js.baseCacheBytes >= 48 * 1024 * 1024;
+    // Only allow a non-incremental result when cache admission genuinely
+    // dropped incremental continuation state on both arms (because the index
+    // or index+incremental exceeded cache budget); if the base build retained
+    // incremental state, a full rebuild indicates cache expiration or a
+    // missing/failed digest and must fail loudly.
     assert.ok(
-      oversizedEviction,
-      `expected incremental extend from offset ${baseSnapshot.length}, got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
+      incrEvents.rust.baseIncrementalCount === 0 &&
+        incrEvents.js.baseIncrementalCount === 0,
+      `expected incremental extend from offset ${baseSnapshot.length} (base retained incremental state: rust=${incrEvents.rust.baseIncrementalCount} js=${incrEvents.js.baseIncrementalCount}), got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
     );
     incrementalStatus = '100% (incr: skipped-oversized)';
   }
