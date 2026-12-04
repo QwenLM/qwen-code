@@ -599,9 +599,16 @@ export async function compileManagedExtensionPackage(
       return value;
     };
     contributions.mcpServers = Object.fromEntries(
-      Object.entries(
-        hydrate(contributions.mcpServers) as Record<string, unknown>,
-      ).map(([name, recipe]) => [name, parseManagedMcpRecipe(recipe)]),
+      Object.entries(contributions.mcpServers).map(([name, recipe]) => {
+        const { description, ...transport } = object(recipe, 'mcpServer');
+        const hydrated = hydrate(transport) as Record<string, unknown>;
+        return [
+          name,
+          parseManagedMcpRecipe(
+            description !== undefined ? { ...hydrated, description } : hydrated,
+          ),
+        ];
+      }),
     );
     contributions.hooks = hydrate(contributions.hooks) as Record<
       string,
