@@ -79,7 +79,9 @@ class ManagedSessionResourcesServiceTest {
                 .put("body", "PRIVATE-PACKAGE").put("model_invocable", false).put("user_invocable", true);
         contributions.putArray("commands").addObject().put("name", "build").put("description", "Command")
                 .put("prompt", "PRIVATE-PROMPT").put("modelInvocable", true);
-        contributions.putObject("mcpServers").putObject("search").put("command", "PRIVATE-COMMAND");
+        contributions.putObject("mcpServers").putObject("search")
+                .put("command", "PRIVATE-COMMAND")
+                .put("description", "Search documentation server");
         ObjectNode contributionRef = contributions(contributions);
         ObjectNode bundle = bundle(1);
         bundle.withArray("packages").addObject().set("pin", JSON.createObjectNode().put("extensionId", "package"));
@@ -97,6 +99,7 @@ class ManagedSessionResourcesServiceTest {
         assertThat(result.at("/skills/2/kind").asText()).isEqualTo("command");
         assertThat(result.at("/skills/2/userInvocable").asBoolean()).isTrue();
         assertThat(result.at("/servers/0/origin").asText()).isEqualTo("extension");
+        assertThat(result.at("/servers/0/description").asText()).isEqualTo("Search documentation server");
         assertThat(result.at("/servers/0/liveState").asText()).isEqualTo("unknown");
         assertThat(result.at("/servers/0/discovery/tools").asText()).isEqualTo("unknown");
         assertThat(result.toString()).doesNotContain("PRIVATE", "contributionsRef", "definitionDigest", "assetRoot");
@@ -187,6 +190,39 @@ class ManagedSessionResourcesServiceTest {
         assertThat(result.at("/servers/0/refusedOptions/0/option").asText()).isEqualTo("trust");
         assertThat(result.at("/servers/0/refusedOptions/0/reason").asText())
                 .isEqualTo(ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED);
+    }
+
+    @Test
+    void fallsBackToCatalogDescriptionWhenContributionsOmitIt() throws Exception {
+        selection(pin("server").put("state", "enabled"));
+        ObjectNode catalog = catalog(1).put("description", "Published catalog description");
+        history(configuration(1, resource("managed-mcp-catalog", catalog)));
+        var fallback = get();
+        assertThat(fallback.at("/servers/0/description").asText()).isEqualTo("Published catalog description");
+    }
+
+    @Test
+    void prefersContributionsDescriptionOverCatalogDescription() throws Exception {
+        ObjectNode contributions = JSON.createObjectNode();
+        contributions.putArray("skills");
+        contributions.putArray("commands");
+        contributions.putObject("mcpServers").putObject("search")
+                .put("command", "PRIVATE-COMMAND")
+                .put("description", "Contributions description");
+        ObjectNode bundle = bundle(1);
+        bundle.withArray("packages").addObject().set("pin", JSON.createObjectNode().put("extensionId", "package"));
+        ((ObjectNode) bundle.path("packages").get(0)).set("contributionsRef", contributions(contributions));
+        bundle.withArray("mcpServers").add(pin("package:search"));
+        latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
+        ObjectNode extCatalog = catalog(1).put("serverId", "package:search").put("description", "Stale catalog description");
+        ObjectNode extConfig = configuration(1, resource("managed-mcp-catalog", extCatalog));
+        extConfig.put("serverId", "package:search");
+        extConfig.withObject("/run/definition").put("definitionId", "package:search");
+        history(extConfig);
+        var precedence = get();
+        assertThat(precedence.path("availability").asText()).isEqualTo("available");
+        assertThat(precedence.at("/servers/0/catalogRevision").asInt()).isEqualTo(1);
+        assertThat(precedence.at("/servers/0/description").asText()).isEqualTo("Contributions description");
     }
 
     @Test

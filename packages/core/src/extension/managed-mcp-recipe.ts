@@ -9,12 +9,18 @@ export interface ManagedMcpRecipe {
   args?: string[];
   env?: Record<string, string>;
   timeout?: number;
+  discoveryTimeoutMs?: number;
+  description?: string;
   url?: string;
   httpUrl?: string;
   headers?: Record<string, string>;
   type?: 'stdio' | 'sse' | 'http';
   trust?: boolean;
 }
+
+export const MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS = 100;
+export const MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS = 300_000;
+export const MANAGED_MCP_MAX_DESCRIPTION_BYTES = 4096;
 
 export class ManagedMcpRecipeError extends Error {
   constructor() {
@@ -28,6 +34,8 @@ const fields = new Set([
   'args',
   'env',
   'timeout',
+  'discoveryTimeoutMs',
+  'description',
   'url',
   'httpUrl',
   'headers',
@@ -65,6 +73,16 @@ export function parseManagedMcpRecipe(
       (!Number.isSafeInteger(recipe['timeout']) ||
         Number(recipe['timeout']) < 1 ||
         Number(recipe['timeout']) > 600_000)) ||
+    (recipe['discoveryTimeoutMs'] !== undefined &&
+      (!Number.isSafeInteger(recipe['discoveryTimeoutMs']) ||
+        Number(recipe['discoveryTimeoutMs']) <
+          MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS ||
+        Number(recipe['discoveryTimeoutMs']) >
+          MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS)) ||
+    (recipe['description'] !== undefined &&
+      (!text(recipe['description']) ||
+        Buffer.byteLength(recipe['description'], 'utf8') >
+          MANAGED_MCP_MAX_DESCRIPTION_BYTES)) ||
     (recipe['type'] !== undefined &&
       (typeof recipe['type'] !== 'string' ||
         !['stdio', 'sse', 'http'].includes(recipe['type']))) ||

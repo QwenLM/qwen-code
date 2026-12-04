@@ -434,6 +434,38 @@ export async function evaluateHostedPreparedRequestPermission(options: {
   return 'default';
 }
 
+export function findRecordedSkillActivation(
+  activations: readonly ManagedSkillActivationEntry[],
+  skill: HostedSkill,
+  promptId: string,
+  callId: string,
+): ManagedSkillActivationEntry | undefined {
+  if (
+    !skill.extension_id ||
+    skill.package_revision === undefined ||
+    !skill.package_digest
+  ) {
+    return undefined;
+  }
+  const key = managedSkillActivationKey(
+    skill.extension_id,
+    skill.package_revision,
+    skill.package_digest,
+    skill.name,
+  );
+  return activations.find(
+    (entry) =>
+      entry.promptId === promptId &&
+      entry.callId === callId &&
+      managedSkillActivationKey(
+        entry.extensionId,
+        entry.packageRevision,
+        entry.packageDigest,
+        entry.skillName,
+      ) === key,
+  );
+}
+
 export function createHostedSkillGrantRuntime(options: {
   readonly managed: ManagedSession;
   readonly activePins: readonly ManagedExtensionPin[] | undefined;
@@ -443,6 +475,10 @@ export function createHostedSkillGrantRuntime(options: {
   readonly onUpdate?: (content: ManagedSkillActivationContent) => void;
 }): HostedSkillGrantRuntime {
   let state = options.initialActivations;
+  const cachedAllowRules = new Map<
+    HostedApprovalSettings['mode'],
+    readonly string[]
+  >();
   const trustedMcpServers = effectiveTrustedMcpServers(
     options.extensionPackages,
     options.activePins,
@@ -465,16 +501,11 @@ export function createHostedSkillGrantRuntime(options: {
         skill.package_digest,
         skill.name,
       );
-      const existing = state.activations.find(
-        (entry) =>
-          managedSkillActivationKey(
-            entry.extensionId,
-            entry.packageRevision,
-            entry.packageDigest,
-            entry.skillName,
-          ) === key &&
-          entry.promptId === promptId &&
-          entry.callId === callId,
+      const existing = findRecordedSkillActivation(
+        state.activations,
+        skill,
+        promptId,
+        callId,
       );
       if (existing) return existing;
 
@@ -533,6 +564,7 @@ export function createHostedSkillGrantRuntime(options: {
         formatVersion: committed.formatVersion,
         activations: committed.activations,
       });
+      cachedAllowRules.clear();
       options.onUpdate?.(state);
       return (
         state.activations.find(
@@ -547,12 +579,18 @@ export function createHostedSkillGrantRuntime(options: {
       );
     },
     effectiveAllowRules(mode) {
-      return effectiveSkillAllowRules(
-        state.activations,
-        options.activePins,
-        options.authorization,
-        mode,
+      const cached = cachedAllowRules.get(mode);
+      if (cached !== undefined) return cached;
+      const computed = Object.freeze(
+        effectiveSkillAllowRules(
+          state.activations,
+          options.activePins,
+          options.authorization,
+          mode,
+        ),
       );
+      cachedAllowRules.set(mode, computed);
+      return computed;
     },
     isMcpServerTrusted(serverId) {
       return trustedMcpServers.has(serverId);
