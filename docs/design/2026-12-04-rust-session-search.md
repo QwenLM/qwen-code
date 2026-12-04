@@ -2,7 +2,7 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **Status:** Implemented (x64-linux binary rebuilt; pending cross-platform CI binaries before merge)
+- **Status:** Implemented (`x64-linux`, `arm64-linux`, and `arm64-darwin` binaries synced to `cc4dd3cf9c25`)
 - **Date:** 2026-12-04
 - **Related PRs / Issues:** Follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
 

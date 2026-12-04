@@ -2,7 +2,7 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **状态：** 已实现（本机已重编 `x64-linux` 二进制，待 CI 补齐跨平台二进制后合入）
+- **状态：** 已实现（`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台二进制均已同步至 `cc4dd3cf9c25`）
 - **日期：** 2026-12-04
 - **关联 PR / Issue：** PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
