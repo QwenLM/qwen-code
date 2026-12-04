@@ -461,8 +461,8 @@ class HarnessPoolConnectorTest {
             pool.clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             verify(channelLeaf).clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
-            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
-            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
 
             // A holder that no longer owns anything gives its channel client back on cleanup.
             pool.cleanup();
@@ -1305,7 +1305,8 @@ class HarnessPoolConnectorTest {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
 
             // When no live pull holder exists, pushEvents fails fast and never records claim demand.
-            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4))
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("placement is unavailable");
             verify(placements, never()).recordDemand(anyString(), anyString());
@@ -1313,8 +1314,13 @@ class HarnessPoolConnectorTest {
             // When a live pull holder exists, pushEvents routes to that holder's channel.
             var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
             doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "session");
-            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
-            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "former-boot", "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("placement is unavailable");
+            verify(channelLeaf, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyLong());
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
         }
     }
 

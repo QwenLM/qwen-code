@@ -1299,11 +1299,14 @@ export function registerHostedSessionOpenRoutes({
     // apart from the Broker acquire, which is idempotent under the same
     // Runtime Session identity. A passive load takes the stricter resident
     // path below, which validates the store and the tool profile first.
-    if (resident !== undefined && driveRecovery && !passiveRecovery) {
-      if (resident.hooks) {
-        error(res, 409, 'hosted_session_already_attached');
-        return;
-      }
+    // A claim load already ran the Hook recovery lane. Its resident reply
+    // goes through the profile checks below without rerunning those effects.
+    if (
+      resident !== undefined &&
+      driveRecovery &&
+      !passiveRecovery &&
+      !resident.hooks
+    ) {
       const parked = unsettledPromptId(resident);
       if (parked === undefined) {
         // No single parked Turn: the first load's answer still holds, so the
@@ -1594,8 +1597,8 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_turn_recovery_required', 'inputs_unsettled');
           return;
         }
-        if (parked) {
-          if (!resident.toolProfile || !brokerOptions || resident.hooks) {
+        if (parked && !resident.hooks) {
+          if (!resident.toolProfile || !brokerOptions) {
             error(
               res,
               409,

@@ -451,8 +451,12 @@ class HostedProcessCrashIT {
             assertThat(jdbc.queryForObject("SELECT writer_generation FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
                     Long.class, tenant, session)).isGreaterThan(((Number) head.get("writer_generation")).longValue());
             var refusal = sendIngest(replicaUrl, stale, batch);
-            assertThat(refusal.statusCode()).as("old writer's ingest: %s", refusal.body()).isEqualTo(409);
-            assertThat(JSON.readTree(refusal.body()).at("/error/code").asText()).isEqualTo("managed_session_writer_conflict");
+            assertThat(refusal.statusCode()).as("old writer's ingest: %s", refusal.body()).isEqualTo(403);
+            assertThat(JSON.readTree(refusal.body()).at("/error/code").asText()).isEqualTo("writer_credential_invalid");
+            assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").valueStream()
+                    .filter(event -> turn.equals(event.path("turn_id").asText())).toList())
+                    .containsExactlyElementsOf(publicEvents.valueStream()
+                            .filter(event -> turn.equals(event.path("turn_id").asText())).toList());
             assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(2);
             assertThat(spring.isAlive()).isTrue();
             assertThat(replica.isAlive()).isTrue();

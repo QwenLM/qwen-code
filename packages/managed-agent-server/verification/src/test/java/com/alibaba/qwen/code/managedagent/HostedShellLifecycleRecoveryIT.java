@@ -124,6 +124,9 @@ class HostedShellLifecycleRecoveryIT {
 
         private void run() throws Exception {
             startSpring();
+            // The relay snapshots the fault when a poll begins. Install it before
+            // the Harness starts so an already open poll cannot deliver the first prepare.
+            installFault();
             startHarness();
             WorkspaceTestStorage.prepareNativeRoot(root.resolve("workspace"));
             var storageRegistrationProperties = new com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties();
@@ -210,7 +213,6 @@ class HostedShellLifecycleRecoveryIT {
             await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                     "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                     String.class, tenant, companion)).isEqualTo("ACTIVE"));
-            installFault();
             boolean web = cut.equals("detach-ack");
             var admitted = web ? request("POST", "/api/agent/web-shell/v1/sessions/delete",
                     Map.of("sessionId", session, "idempotencyKey", "delete"), "delete", 202)
