@@ -9,13 +9,13 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
@@ -166,19 +166,33 @@ public class JdbcHarnessPlacementStore
     @Transactional
     public long recordDemand(String tenant, String session) {
         var rows = jdbc.query("SELECT harness_claim_requested_at FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                        + " WHERE tenant_id = ? AND session_id = ?",
                 (row, index) -> row.getObject(1, Long.class), tenant, session);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");
         }
         Long requestedAt = rows.getFirst();
         long now = now(jdbc);
-        if (requestedAt == null) {
+        if (requestedAt != null) {
+            return Math.max(0, now - requestedAt);
+        }
+        if (jdbc.update("UPDATE ma_session SET harness_claim_requested_at = ? WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NULL", now, tenant, session) == 1) {
+            return 0;
+        }
+        var locked = jdbc.query("SELECT harness_claim_requested_at FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                (row, index) -> row.getObject(1, Long.class), tenant, session);
+        if (locked.isEmpty()) {
+            throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");
+        }
+        Long current = locked.getFirst();
+        if (current == null) {
             jdbc.update("UPDATE ma_session SET harness_claim_requested_at = ? WHERE tenant_id = ? AND session_id = ?",
                     now, tenant, session);
             return 0;
         }
-        return Math.max(0, now - requestedAt);
+        return Math.max(0, now - current);
     }
 
     public Long unclaimedDemandAgeMillis(String tenant, String session) {
@@ -300,8 +314,6 @@ public class JdbcHarnessPlacementStore
         UPDATE
     }
 
-    private volatile Boolean supportsForShare;
-
     @Override
     public SharedContract findContract(String capabilityDigest) {
         requireCapabilityDigest(capabilityDigest);
@@ -368,7 +380,7 @@ public class JdbcHarnessPlacementStore
         String suffix = switch (lock) {
             case NONE -> "";
             case UPDATE -> " FOR UPDATE";
-            case SHARE -> supportsForShare() ? " FOR SHARE" : "";
+            case SHARE -> JdbcLockClauses.isH2(jdbc) ? "" : " FOR SHARE";
         };
         var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
                 + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + suffix,
@@ -376,18 +388,6 @@ public class JdbcHarnessPlacementStore
                         rs.getLong(4), rs.getLong(5)),
                 capabilityDigest);
         return rows.isEmpty() ? null : rows.getFirst();
-    }
-
-    private boolean supportsForShare() {
-        Boolean cached = supportsForShare;
-        if (cached != null) {
-            return cached;
-        }
-        String product = jdbc.execute((ConnectionCallback<String>) connection ->
-                connection.getMetaData().getDatabaseProductName());
-        boolean supported = !"H2".equals(product);
-        supportsForShare = supported;
-        return supported;
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */

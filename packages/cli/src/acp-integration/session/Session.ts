@@ -12,6 +12,13 @@ import {
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
+import {
+  codeModeResultText,
+  getCodeModeResultProjection,
+  type ProjectCodeModeResult,
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
@@ -823,6 +830,8 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  isCodeModeShell?: true;
+  projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -20187,7 +20196,20 @@ export class Session implements SessionContext {
                           cancelExecution,
                           { once: true },
                         );
-                        void execute().then(resolve, reject);
+                        const execution =
+                          tool.codeModeResultKind ||
+                          'codeModeOutputSchema' in tool
+                            ? runWithToolCallSource(
+                                {
+                                  kind: 'code_mode',
+                                  signal: activeToolAbortSignal,
+                                },
+                                execute,
+                              )
+                            : tool.codeModeResultSignature
+                              ? runWithCodeModeFields(execute)
+                              : execute();
+                        void execution.then(resolve, reject);
                       },
                     );
                   } finally {
@@ -20286,7 +20308,9 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    if (nestedError !== undefined) {
+                    const project = nested.projectCodeModeResult;
+                    const shell = nested.isCodeModeShell === true;
+                    if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -20294,16 +20318,36 @@ export class Session implements SessionContext {
                       );
                     }
                     const nestedOutput =
-                      response?.['output'] ?? response?.['content'] ?? '';
+                      nestedError ??
+                      response?.['output'] ??
+                      response?.['content'] ??
+                      '';
+                    const output =
+                      typeof nestedOutput === 'string'
+                        ? nestedOutput
+                        : JSON.stringify(nestedOutput);
+                    const settledText =
+                      shell && project
+                        ? [
+                            output,
+                            ...nestedParts.flatMap((part) =>
+                              part.text ? [part.text] : [],
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
                       name: nestedName,
                       status: 'success' as const,
-                      output:
-                        typeof nestedOutput === 'string'
-                          ? nestedOutput
-                          : JSON.stringify(nestedOutput),
+                      ...codeModeResultText(
+                        shell,
+                        settledText,
+                        nestedParts,
+                        project,
+                      ),
                       ...(content ? { content } : {}),
                       ...(isToolOutputTruncated(nestedParts) && {
                         truncated: true,
@@ -20312,9 +20356,10 @@ export class Session implements SessionContext {
                   };
                   let result: Promise<CodeModeToolResult>;
                   const admitted = admissionTail.then(async () => {
-                    const kind = this.config
+                    const nestedTool = this.config
                       .getToolRegistry()
-                      .getTool(nestedName)?.kind;
+                      .getTool(nestedName);
+                    const kind = nestedTool?.kind;
                     const safe =
                       isToolCallConcurrencySafe(
                         nestedName,
@@ -20904,8 +20949,17 @@ export class Session implements SessionContext {
           if (status === 'error') {
             spanError = resultErrorMessage;
           }
+          const project = succeeded
+            ? getCodeModeResultProjection(toolResult)
+            : status === 'error' &&
+                executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+              ? toolResult.projectCodeModeShell
+              : undefined;
           return {
             parts: modelResponseParts,
+            ...(codeModeContext &&
+              tool.codeModeResultKind === 'shell' && { isCodeModeShell: true }),
+            ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }
