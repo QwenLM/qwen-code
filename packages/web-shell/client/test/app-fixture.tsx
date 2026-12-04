@@ -910,6 +910,7 @@ const {
       available: true,
       watches: [],
     }),
+    listAutofixPrWatchesBatch: vi.fn().mockResolvedValue(new Map()),
     updateScheduledTask: vi.fn(),
     deleteScheduledTask: vi.fn(),
     runScheduledTask: vi.fn(),
@@ -4424,6 +4425,9 @@ beforeEach(() => {
   mockWorkspaceActions.listAutofixPrWatches
     .mockReset()
     .mockResolvedValue({ available: true, watches: [] });
+  mockWorkspaceActions.listAutofixPrWatchesBatch
+    .mockReset()
+    .mockResolvedValue(new Map());
   mockWorkspaceActions.loadPreflight.mockResolvedValue(null);
   mockWorkspaceActions.loadEnv.mockResolvedValue(null);
   mockCollectSystemInfo.mockImplementation(() => ({

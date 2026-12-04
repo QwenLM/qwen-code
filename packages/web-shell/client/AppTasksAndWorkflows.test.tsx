@@ -7243,4 +7243,61 @@ describe('App session callbacks', () => {
       expect.objectContaining({ images: undefined }),
     );
   });
+
+  it('wires App root watch polling through POST /autofix-pr/watches batching and 60s background cadence', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      features: ['autofix_pr_watches', 'autofix_pr_watches_batch'],
+      workspaces: [
+        { id: 'ws-primary', cwd: '/repo/main', primary: true, trusted: true },
+        {
+          id: 'ws-linked',
+          cwd: '/repo/linked',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+    const sharedList = {
+      available: true,
+      root: '/repo/main',
+      watches: [],
+    };
+    mockWorkspaceActions.listAutofixPrWatchesBatch.mockResolvedValue(
+      new Map([
+        ['ws-primary', { ok: true, list: sharedList }],
+        ['ws-linked', { ok: true, list: sharedList }],
+      ]),
+    );
+
+    renderApp();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+    expect(mockWorkspaceActions.listAutofixPrWatchesBatch).toHaveBeenCalledWith(
+      ['ws-primary', 'ws-linked'],
+    );
+    expect(mockWorkspaceActions.listAutofixPrWatches).not.toHaveBeenCalled();
+
+    // In the default chat view, polling runs on the 60s background cadence,
+    // not the 15s active-page cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(2);
+  });
 });

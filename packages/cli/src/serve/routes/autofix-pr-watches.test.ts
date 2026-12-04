@@ -36,8 +36,10 @@ import {
 } from '../../commands/autofix-pr/state.js';
 import {
   listAutofixPrWatches,
+  MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES,
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
+  resolveGitCommonDirAsync,
 } from './autofix-pr-watches.js';
 
 const HEAD = 'a'.repeat(40);
@@ -597,6 +599,310 @@ describe('autofix-pr watch routes', () => {
       ).toBeInstanceOf(WorkspaceGenerationClosedError);
     } finally {
       parseSpy.mockRestore();
+      vouchSpy.mockRestore();
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the same git common dir for main checkout, subdirectory, and linked worktree', async () => {
+    const linked = join(dirname(root), 'linked-common-dir');
+    const sub = join(root, 'nested', 'dir');
+    const plain = mkdtempSync(join(tmpdir(), 'autofix-nogit-'));
+    mkdirSync(sub, { recursive: true });
+    git(root, 'worktree', 'add', '--detach', linked);
+    try {
+      const [mainRes, subRes, linkedRes, plainRes] = await Promise.all([
+        resolveGitCommonDirAsync(root),
+        resolveGitCommonDirAsync(sub),
+        resolveGitCommonDirAsync(linked),
+        resolveGitCommonDirAsync(plain),
+      ]);
+      expect(mainRes?.commonDir).toBeDefined();
+      expect(subRes?.commonDir).toBe(mainRes?.commonDir);
+      expect(linkedRes?.commonDir).toBe(mainRes?.commonDir);
+      expect(plainRes?.commonDir).toBeUndefined();
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /autofix-pr/watches merges workspaces sharing a git clone into one git call and one scan', async () => {
+    const linked = join(dirname(root), 'linked-batch-shared');
+    const untrustedLinked = join(dirname(root), 'linked-batch-untrusted');
+    const sub = join(root, 'src');
+    const secondRepo = mkdtempSync(join(tmpdir(), 'autofix-second-repo-'));
+    const plainDir = mkdtempSync(join(tmpdir(), 'autofix-batch-nogit-'));
+    mkdirSync(sub, { recursive: true });
+    git(root, 'worktree', 'add', '--detach', linked);
+    git(root, 'worktree', 'add', '--detach', untrustedLinked);
+    git(secondRepo, 'init', '-b', 'main');
+    git(secondRepo, 'config', 'user.email', 'test@example.com');
+    git(secondRepo, 'config', 'user.name', 'Test');
+    git(secondRepo, 'commit', '--allow-empty', '-m', 'init');
+    const secondPaths = autofixPrPaths(secondRepo, 42);
+    mkdirSync(dirname(secondPaths.statePath), { recursive: true });
+    writeState(
+      secondPaths.statePath,
+      watchState({
+        prNumber: 42,
+        branch: secondPaths.branch,
+        worktreePath: secondPaths.worktreePath,
+      }),
+    );
+
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+    try {
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('linked', linked, true),
+          runtime('subdir', sub, true),
+          runtime('second', secondRepo, true),
+          runtime('nogit', plainDir, true),
+          runtime('untrusted', untrustedLinked, false),
+        ]),
+      });
+
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({
+          workspaces: [
+            'primary',
+            'linked',
+            'subdir',
+            'second',
+            'nogit',
+            'untrusted',
+            'missing',
+          ],
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toMatch(/no-store/);
+      expect(res.body.v).toBe(1);
+
+      // Shared clone (primary + linked + subdir) ran git worktree list and
+      // vouchedScanRootsAsync only ONCE; secondRepo ran ONCE -> 2 total.
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(vouchSpy).toHaveBeenCalledTimes(2);
+
+      const cloneKeys = Object.keys(res.body.clones);
+      expect(cloneKeys).toHaveLength(2);
+      const realRoot = realpathSync(root);
+      const realSecond = realpathSync(secondRepo);
+      expect(
+        res.body.clones[realRoot]?.watches.map((w: { pr: number }) => w.pr),
+      ).toEqual([7]);
+      expect(
+        res.body.clones[realSecond]?.watches.map((w: { pr: number }) => w.pr),
+      ).toEqual([42]);
+
+      expect(res.body.workspaces).toEqual([
+        {
+          workspace: 'primary',
+          workspaceId: 'primary',
+          cwd: root,
+          available: true,
+          cloneKey: realRoot,
+        },
+        {
+          workspace: 'linked',
+          workspaceId: 'linked',
+          cwd: linked,
+          available: true,
+          cloneKey: realRoot,
+        },
+        {
+          workspace: 'subdir',
+          workspaceId: 'subdir',
+          cwd: sub,
+          available: true,
+          cloneKey: realRoot,
+        },
+        {
+          workspace: 'second',
+          workspaceId: 'second',
+          cwd: secondRepo,
+          available: true,
+          cloneKey: realSecond,
+        },
+        {
+          workspace: 'nogit',
+          workspaceId: 'nogit',
+          cwd: plainDir,
+          available: false,
+        },
+        {
+          workspace: 'untrusted',
+          workspaceId: 'untrusted',
+          cwd: untrustedLinked,
+          error: {
+            code: 'untrusted_workspace',
+            message: 'Workspace is not trusted.',
+            status: 403,
+          },
+        },
+        {
+          workspace: 'missing',
+          error: {
+            code: 'workspace_not_found',
+            message: 'Workspace is not registered with this daemon.',
+            status: 404,
+          },
+        },
+      ]);
+    } finally {
+      parseSpy.mockRestore();
+      vouchSpy.mockRestore();
+      git(root, 'worktree', 'remove', '--force', linked);
+      git(root, 'worktree', 'remove', '--force', untrustedLinked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(untrustedLinked, { recursive: true, force: true });
+      rmSync(secondRepo, { recursive: true, force: true });
+      rmSync(plainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /autofix-pr/watches verifies worktree membership before sharing a clone scan across workspaces', async () => {
+    const linked = join(dirname(root), 'linked-real');
+    const spoofed = mkdtempSync(join(tmpdir(), 'autofix-spoofed-'));
+    git(root, 'worktree', 'add', '--detach', linked);
+    // Point spoofed/.git at root's genuine worktree admin dir so commonDir
+    // resolves to root/.git, even though git does not list `spoofed`.
+    const realDotGit = readFileSync(join(linked, '.git'), 'utf8');
+    writeFileSync(join(spoofed, '.git'), realDotGit);
+
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('spoofed', spoofed, true),
+        ]),
+      });
+
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary', 'spoofed'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces[0]).toMatchObject({
+        workspace: 'primary',
+        available: true,
+        cloneKey: realpathSync(root),
+      });
+      // `spoofed` is not inside any worktree reported by `git worktree list`,
+      // so it must not silently piggyback on primary's grouped scan and must
+      // fall back to its own `listAutofixPrWatches` call (2 parse calls total).
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(res.body.workspaces[1].workspace).toBe('spoofed');
+    } finally {
+      parseSpy.mockRestore();
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(spoofed, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /autofix-pr/watches fails closed per member when a runtime closes mid-flight and validates body shape', async () => {
+    const linked = join(dirname(root), 'linked-midflight');
+    git(root, 'worktree', 'add', '--detach', linked);
+    const openGuard = createWorkspaceGenerationGuard();
+    const closingGuard = createWorkspaceGenerationGuard();
+    const originalVouch = autofixPrState.vouchedScanRootsAsync;
+    const vouchSpy = vi
+      .spyOn(autofixPrState, 'vouchedScanRootsAsync')
+      .mockImplementation(async (roots) => {
+        closingGuard.close();
+        return originalVouch(roots);
+      });
+
+    try {
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          { ...runtime('primary', root, true), generationGuard: openGuard },
+          {
+            ...runtime('closing', linked, true),
+            generationGuard: closingGuard,
+          },
+        ]),
+      });
+
+      // Invalid payloads → 400
+      const badEmpty = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: [] });
+      expect(badEmpty.status).toBe(400);
+      expect(badEmpty.body.code).toBe(
+        'invalid_autofix_pr_watches_batch_request',
+      );
+
+      const badOverLimit = await request(app)
+        .post('/autofix-pr/watches')
+        .send({
+          workspaces: Array.from(
+            { length: MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES + 1 },
+            (_, i) => `ws-${i}`,
+          ),
+        });
+      expect(badOverLimit.status).toBe(400);
+
+      // Closing sibling gets 503 while open sibling still succeeds.
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary', 'closing'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces[0]).toMatchObject({
+        workspace: 'primary',
+        available: true,
+        cloneKey: realpathSync(root),
+      });
+      expect(res.body.workspaces[1]).toEqual({
+        workspace: 'closing',
+        workspaceId: 'closing',
+        cwd: linked,
+        error: {
+          code: 'workspace_runtime_unavailable',
+          message: 'Workspace runtime is not active.',
+          status: 503,
+        },
+      });
+
+      // If every member of a clone closes mid-flight, the clone is omitted.
+      const allClosingGuard = createWorkspaceGenerationGuard();
+      vouchSpy.mockImplementationOnce(async (roots) => {
+        allClosingGuard.close();
+        return originalVouch(roots);
+      });
+      const app2 = express();
+      app2.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app2, {
+        workspaceRegistry: createWorkspaceRegistry([
+          {
+            ...runtime('primary', root, true),
+            generationGuard: allClosingGuard,
+          },
+        ]),
+      });
+      const res2 = await request(app2)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary'] });
+      expect(res2.status).toBe(200);
+      expect(res2.body.clones).toEqual({});
+      expect(res2.body.workspaces[0]).toMatchObject({
+        workspace: 'primary',
+        error: { code: 'workspace_runtime_unavailable', status: 503 },
+      });
+    } finally {
       vouchSpy.mockRestore();
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });

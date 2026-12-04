@@ -15,6 +15,7 @@ import {
 import { withActionTimeout } from '../timing.js';
 import { createDaemonRestRequest } from '../rest-request.js';
 import type {
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
   DaemonChannelObservedContacts,
   DaemonDirectoryListing,
@@ -28,6 +29,21 @@ import type {
 } from './types.js';
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
+const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+
+function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
+  const data =
+    raw && typeof raw === 'object'
+      ? (raw as Partial<DaemonAutofixPrWatchList>)
+      : {};
+  return {
+    available: data.available === true,
+    ...(typeof data.root === 'string' ? { root: data.root } : {}),
+    ...(typeof data.now === 'string' ? { now: data.now } : {}),
+    watches: Array.isArray(data.watches) ? data.watches : [],
+    ...(Array.isArray(data.unreadable) ? { unreadable: data.unreadable } : {}),
+  };
+}
 
 function hasGoalSnapshot(value: unknown): value is DaemonGoal {
   if (!value || typeof value !== 'object') return false;
@@ -1044,16 +1060,97 @@ export function createDaemonWorkspaceActions({
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
-      const data = (await res.json()) as Partial<DaemonAutofixPrWatchList>;
-      return {
-        available: data.available === true,
-        ...(typeof data.root === 'string' ? { root: data.root } : {}),
-        ...(typeof data.now === 'string' ? { now: data.now } : {}),
-        watches: Array.isArray(data.watches) ? data.watches : [],
-        ...(Array.isArray(data.unreadable)
-          ? { unreadable: data.unreadable }
-          : {}),
-      };
+      return normalizeAutofixPrWatchList(await res.json());
+    },
+
+    async listAutofixPrWatchesBatch(workspaceIds) {
+      requireClient(getClient, 'List autofix-pr watches failed');
+      const uniqueIds = Array.from(
+        new Set(workspaceIds.filter((id) => id.length > 0)),
+      );
+      const out = new Map<string, DaemonAutofixPrWatchBatchEntry>();
+      if (uniqueIds.length === 0) return out;
+      const url = createDaemonRequestUrl(baseUrl, '/autofix-pr/watches');
+      for (
+        let offset = 0;
+        offset < uniqueIds.length;
+        offset += AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE
+      ) {
+        const chunk = uniqueIds.slice(
+          offset,
+          offset + AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE,
+        );
+        const res = await withActionTimeout(
+          requestRest(url, {
+            method: 'POST',
+            headers: createDaemonJsonHeaders(token),
+            body: JSON.stringify({ workspaces: chunk }),
+          }),
+          'List autofix-pr watches timed out',
+        );
+        if (!res.ok) {
+          throw new Error(
+            await readDaemonError(res, 'POST /autofix-pr/watches'),
+          );
+        }
+        const payload = (await res.json()) as {
+          clones?: Record<string, unknown>;
+          workspaces?: Array<{
+            workspace?: unknown;
+            available?: unknown;
+            cloneKey?: unknown;
+            error?: { message?: unknown };
+          }>;
+        };
+        const normalizedClones = new Map<string, DaemonAutofixPrWatchList>();
+        if (payload.clones && typeof payload.clones === 'object') {
+          for (const [cloneKey, rawList] of Object.entries(payload.clones)) {
+            normalizedClones.set(
+              cloneKey,
+              normalizeAutofixPrWatchList(rawList),
+            );
+          }
+        }
+        const members = Array.isArray(payload.workspaces)
+          ? payload.workspaces
+          : [];
+        for (const member of members) {
+          if (typeof member?.workspace !== 'string') continue;
+          if (member.error && typeof member.error === 'object') {
+            const msg =
+              typeof member.error.message === 'string' &&
+              member.error.message.length > 0
+                ? member.error.message
+                : 'Could not read the autofix-pr watches of this workspace';
+            out.set(member.workspace, { ok: false, error: msg });
+            continue;
+          }
+          if (
+            member.available === true &&
+            typeof member.cloneKey === 'string' &&
+            normalizedClones.has(member.cloneKey)
+          ) {
+            out.set(member.workspace, {
+              ok: true,
+              list: normalizedClones.get(member.cloneKey)!,
+            });
+            continue;
+          }
+          out.set(member.workspace, {
+            ok: true,
+            list: { available: false, watches: [] },
+          });
+        }
+        for (const requestedId of chunk) {
+          if (!out.has(requestedId)) {
+            out.set(requestedId, {
+              ok: false,
+              error: 'Missing workspace in autofix-pr watches batch response',
+            });
+          }
+        }
+      }
+      return out;
     },
 
     async loadInputHistory({ kind, limit, workspaceId, ifNoneMatch }) {
