@@ -1349,6 +1349,7 @@ describe.runIf(hasLocalScanner)(
       });
       const l7cEscapedType =
         '{"uuid":"u7c","type":"\\u0075ser","toolCallResult":{"keep":1}}';
+      const l7dUnicodeSpaces = `{"uuid":"u7d","parentUuid":"u3","sessionId":"s1","timestamp":"2026-12-04T00:00:02.750Z","type":"assistant","message":{"role":"model","parts":[{"text":"${'\\u0020'.repeat(50)}"}]}}`;
       const l8NoTrailingNewline = JSON.stringify({
         uuid: 'u8',
         parentUuid: 'u3',
@@ -1377,6 +1378,8 @@ describe.runIf(hasLocalScanner)(
         '\n' +
         l7cEscapedType +
         '\n' +
+        l7dUnicodeSpaces +
+        '\n' +
         l8NoTrailingNewline;
       fs.writeFileSync(file, content);
 
@@ -1397,7 +1400,7 @@ describe.runIf(hasLocalScanner)(
         bytesRead: Buffer.byteLength(content),
         endsWithNewline: false,
       });
-      expect(seen).toHaveLength(10);
+      expect(seen).toHaveLength(11);
 
       // Verify exact byte offsets & lengths excluding \r and \n
       expect(seen[0]!.offset).toBe(0);
@@ -1450,9 +1453,12 @@ describe.runIf(hasLocalScanner)(
       });
       // Escaped type value emitted verbatim
       expect(seen[8]!.text).toBe(l7cEscapedType);
+      // Long assistant text consisting solely of \u0020 escaped spaces must NOT be collapsed to "x"
+      const p7d = JSON.parse(seen[9]!.text);
+      expect(p7d.message.parts[0].text).toBe(' '.repeat(50));
 
       // Short assistant text preserved verbatim
-      const p8 = JSON.parse(seen[9]!.text);
+      const p8 = JSON.parse(seen[10]!.text);
       expect(p8.message.parts[0].text).toBe('short text');
     });
 

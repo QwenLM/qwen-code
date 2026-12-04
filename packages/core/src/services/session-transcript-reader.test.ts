@@ -10357,4 +10357,197 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       expect(restore?.runtime.sourceReadComplete).toBe(true);
     },
   );
+
+  it.runIf(hasScanner)(
+    'preserves prior turn preview detail when a trailing assistant message contains only escaped Unicode spaces',
+    async () => {
+      const sid = '44444444-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const u1 = JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      });
+      const a1 = JSON.stringify({
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceCwd,
+        message: {
+          role: 'model',
+          parts: [{ text: 'visible assistant reply' }],
+        },
+      });
+      const a2 = `{"uuid":"a-2","parentUuid":"a-1","sessionId":"${sid}","timestamp":"2026-12-04T01:00:02.000Z","type":"assistant","cwd":${JSON.stringify(workspaceCwd)},"message":{"role":"model","parts":[{"text":"${'\\u0020'.repeat(50)}"}]}}`;
+      await fs.writeFile(filePath, `${u1}\n${a1}\n${a2}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const rustTurns = await reader.readTurnIndexPage(sid);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const jsTurns = await reader.readTurnIndexPage(sid);
+
+      expect(rustTurns.turns[0]?.detail).toBe('visible assistant reply');
+      expect(rustTurns.turns).toEqual(jsTurns.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'reports identical pageBytes on Rust and JS tracks for an oversized line in a later parallel partition',
+    async () => {
+      const sid = '55555555-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const lines: string[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 650; i += 1) {
+        const uuid = `p-${i}`;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:00.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            toolCallResult: { pad: 'k'.repeat(2100) },
+            message: { role: 'model', parts: [{ text: 'ok' }] },
+          }),
+        );
+        prev = uuid;
+      }
+      lines.push(
+        JSON.stringify({
+          uuid: 'oversized-later',
+          parentUuid: prev,
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:01.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'X'.repeat(320_000) }] },
+        }),
+      );
+      await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptMaxLineBytesForTest(100_000);
+      let rustErr: unknown;
+      try {
+        await reader.readTurnIndexPage(sid);
+      } catch (err) {
+        rustErr = err;
+      }
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptMaxLineBytesForTest(100_000);
+      let jsErr: unknown;
+      try {
+        await reader.readTurnIndexPage(sid);
+      } catch (err) {
+        jsErr = err;
+      }
+
+      expect(rustErr).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+      expect(jsErr).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+      expect((rustErr as SessionTranscriptPageTooLargeError).pageBytes).toBe(
+        (jsErr as SessionTranscriptPageTooLargeError).pageBytes,
+      );
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'does not re-clone cached accumulators when a small append stays below the Rust threshold',
+    async () => {
+      const sid = '66666666-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const lines: string[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 80; i += 1) {
+        const uuid = `rec-${i}`;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:00.000Z',
+            type: i % 2 === 0 ? 'user' : 'assistant',
+            cwd: workspaceCwd,
+            message: {
+              role: i % 2 === 0 ? 'user' : 'model',
+              parts: [{ text: `msg-${i}` }],
+            },
+          }),
+        );
+        prev = uuid;
+      }
+      await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+      await reader.readTurnIndexPage(sid);
+
+      await fs.appendFile(
+        filePath,
+        `${JSON.stringify({
+          uuid: 'rec-80',
+          parentUuid: prev,
+          sessionId: sid,
+          timestamp: '2026-12-04T01:01:00.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'small append' }] },
+        })}\n`,
+        'utf8',
+      );
+
+      const OriginalMap = globalThis.Map;
+      let largeMapClones = 0;
+      const SpyMap = new Proxy(OriginalMap, {
+        construct(target, argArray, newTarget) {
+          if (argArray[0] instanceof OriginalMap && argArray[0].size === 80) {
+            largeMapClones += 1;
+          }
+          return Reflect.construct(target, argArray, newTarget);
+        },
+      });
+      globalThis.Map = SpyMap;
+      try {
+        const turns = await reader.readTurnIndexPage(sid);
+        expect(turns.totalTurns).toBe(41);
+      } finally {
+        globalThis.Map = OriginalMap;
+      }
+      // Exactly 2 maps cloned once (byUuid + branchPointRecords), never 4!
+      expect(largeMapClones).toBe(2);
+    },
+  );
 });

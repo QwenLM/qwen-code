@@ -73,7 +73,7 @@ qwen-session-scan prune-transcript <file_path> \
    - `stdout` 首行输出 JSON 头 `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`，随后每个非空物理行输出 `<offset>\t<length>\t<pruned_or_verbatim_json>\n`。
 4. **多线程并行 `pread` 分片（Unix）：**
    - 当待扫区间 ≥ `1 MiB` 且 `threads > 1` 时，按 `min(available_parallelism, 8)` 均分区间，用小步长 `read_at` 将切分点对齐到下一个 `\n`。
-   - 各线程用 `64 KiB` 缓冲流式 `read_at`（与 JS `READ_CHUNK_SIZE` 对齐，确保超大未换行跨块行以一致口径早退）并写入各自输出缓冲，主线程按分片原始顺序写入 `stdout`，保证记录顺序与 `sequence` 100% 确定性。
+   - 各线程按全局 `start_offset + k * 64 KiB` 网格对齐做 `64 KiB` `read_at`（与 JS `READ_CHUNK_SIZE` 完全对齐，确保任意分区内跨块超长行的 `pageBytes` 计量与 JS 逐字节一致），每累计 `128 KiB` 经每分区有界 `sync_channel`（容量 `4`，8 线程总待写缓冲上界约 `4 MiB`）流式交付主线程；主线程按分片原始顺序直写 `stdout`，在保证记录顺序与 `sequence` 100% 确定性的同时严格封顶峰值 RSS。
 
 ### 3.2 无损字段裁剪契约
 

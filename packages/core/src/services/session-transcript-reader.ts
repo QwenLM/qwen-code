@@ -28,6 +28,7 @@ import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
+  attachBackgroundPrefixSha256,
   PREFIX_SHA256_HEX_LENGTH,
   resolveIncrementalPrefixSha256,
   tryRunRustTranscriptIndexPass,
@@ -3355,6 +3356,7 @@ async function buildIndex(params: {
 
     let usedRustTrack = false;
     let backgroundSha256Promise: Promise<string> | undefined;
+    let rustMutatedAccumulators = false;
 
     try {
       const rustScheduler = new CooperativeReadScheduler();
@@ -3378,8 +3380,10 @@ async function buildIndex(params: {
           )) !== undefined,
         afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
         afterHashChunk: (bytes) => hashScheduler.afterUnit(bytes),
-        onLine: (text, offset, length) =>
-          processTrimmedLine(text, offset, length),
+        onLine: (text, offset, length) => {
+          rustMutatedAccumulators = true;
+          processTrimmedLine(text, offset, length);
+        },
       });
       if (rustResult) {
         usedRustTrack = true;
@@ -3390,7 +3394,7 @@ async function buildIndex(params: {
           startOffset: scanStartOffset,
           bytesRead: rustResult.bytesRead,
         });
-      } else {
+      } else if (rustMutatedAccumulators) {
         acc = createScanAccumulators();
       }
     } catch (error) {
@@ -3408,7 +3412,9 @@ async function buildIndex(params: {
       ) {
         throw error;
       }
-      acc = createScanAccumulators();
+      if (rustMutatedAccumulators) {
+        acc = createScanAccumulators();
+      }
     }
 
     const snapshotHash = usedRustTrack
@@ -3645,16 +3651,10 @@ async function buildIndex(params: {
       rawStartTime,
       loopEstimatedBytes: estimatedIndexBytes,
       prefixSha256: usedRustTrack ? '' : snapshotHash!.digest('hex'),
-      ...(usedRustTrack && backgroundSha256Promise !== undefined
-        ? { prefixSha256Promise: backgroundSha256Promise }
-        : {}),
       endsWithNewline: lastByte === 0x0a,
     };
-    if (usedRustTrack && backgroundSha256Promise !== undefined) {
-      void backgroundSha256Promise.then((hex) => {
-        incrementalState.prefixSha256 = hex;
-        incrementalState.prefixSha256Promise = undefined;
-      });
+    if (usedRustTrack) {
+      attachBackgroundPrefixSha256(incrementalState, backgroundSha256Promise);
     }
     pendingIncrementalIndexStates.set(builtIndex, incrementalState);
   } finally {

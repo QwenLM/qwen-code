@@ -18,6 +18,11 @@ export const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 export const PREFIX_SHA256_HEX_LENGTH = 64;
 const BACKGROUND_WORKER_MIN_BYTES = 512 * 1024;
 
+const backgroundWorkerByPromise = new WeakMap<
+  Promise<string>,
+  { worker: Worker; waiters: number }
+>();
+
 function hashSnapshotRangeSync(
   filePath: string,
   fileIdentity: TranscriptFileIdentity,
@@ -164,8 +169,7 @@ export function startBackgroundPrefixSha256(
         chunkBytes: PREFIX_HASH_CHUNK_BYTES,
       },
     });
-    worker.unref();
-    return new Promise<string>((resolve) => {
+    const promise = new Promise<string>((resolve) => {
       let settled = false;
       const cleanup = () => {
         cancelSignal?.removeEventListener('abort', onCancel);
@@ -186,7 +190,12 @@ export function startBackgroundPrefixSha256(
       });
       worker.once('error', () => done(''));
       worker.once('exit', () => done(''));
+      // Unref AFTER registering the first `message` listener; Node 22+ re-refs
+      // the underlying MessagePort when a `message` listener is attached.
+      worker.unref();
     });
+    backgroundWorkerByPromise.set(promise, { worker, waiters: 0 });
+    return promise;
   } catch {
     return hashDeltaPrefixSha256(
       filePath,
@@ -213,16 +222,17 @@ export async function hashDeltaPrefixSha256(
   if (snapshotSize <= startOffset) {
     return hash.digest('hex');
   }
-  if (!(await verifySnapshot()) || cancelSignal?.aborted) return '';
-  let bytesHashed = 0;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: snapshotSize - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-  });
-  const onCancel = () => stream.destroy();
+  let stream: fs.ReadStream | undefined;
+  const onCancel = () => stream?.destroy();
   cancelSignal?.addEventListener('abort', onCancel, { once: true });
   try {
+    if (!(await verifySnapshot()) || cancelSignal?.aborted) return '';
+    let bytesHashed = 0;
+    stream = fs.createReadStream(filePath, {
+      start: startOffset,
+      end: snapshotSize - 1,
+      highWaterMark: PREFIX_HASH_CHUNK_BYTES,
+    });
     for await (const chunk of stream) {
       if (cancelSignal?.aborted) return '';
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -240,8 +250,20 @@ export async function hashDeltaPrefixSha256(
     return '';
   } finally {
     cancelSignal?.removeEventListener('abort', onCancel);
-    stream.destroy();
+    stream?.destroy();
   }
+}
+
+export function attachBackgroundPrefixSha256(
+  state: PrefixSha256Holder,
+  promise: Promise<string> | undefined,
+): void {
+  if (!promise) return;
+  state.prefixSha256Promise = promise;
+  void promise.then((hex) => {
+    state.prefixSha256 = hex;
+    state.prefixSha256Promise = undefined;
+  });
 }
 
 export async function resolveIncrementalPrefixSha256(
@@ -255,28 +277,41 @@ export async function resolveIncrementalPrefixSha256(
   }
   const pending = state.prefixSha256Promise;
   if (!pending) return '';
-  const resolved = await new Promise<string>((resolve, reject) => {
-    if (!signal) {
-      pending.then(resolve, () => resolve(''));
-      return;
+  const tracked = backgroundWorkerByPromise.get(pending);
+  if (tracked) {
+    if (tracked.waiters === 0) tracked.worker.ref();
+    tracked.waiters += 1;
+  }
+  let resolved: string;
+  try {
+    resolved = await new Promise<string>((resolve, reject) => {
+      if (!signal) {
+        pending.then(resolve, () => resolve(''));
+        return;
+      }
+      const onAbort = () => reject(signal.reason);
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      pending.then(
+        (hex) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(hex);
+        },
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve('');
+        },
+      );
+    });
+  } finally {
+    if (tracked) {
+      tracked.waiters -= 1;
+      if (tracked.waiters === 0) tracked.worker.unref();
     }
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-    pending.then(
-      (hex) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(hex);
-      },
-      () => {
-        signal.removeEventListener('abort', onAbort);
-        resolve('');
-      },
-    );
-  });
+  }
   state.prefixSha256 = resolved;
   state.prefixSha256Promise = undefined;
   return resolved;

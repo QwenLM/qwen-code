@@ -73,7 +73,7 @@ Safety & framing guarantees:
    - Emits a single-line JSON header first: `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`, followed by `<offset>\t<length>\t<pruned_or_verbatim_json>\n` for each non-empty trimmed physical line.
 4. **Parallel `pread` partitioning (Unix):**
    - For ranges ≥ `1 MiB` and `threads > 1`, divides `[start_offset, actual_end)` into up to `min(available_parallelism, 8)` partitions, nudging each split point forward to the next `\n` via small `read_at` probes.
-   - Each worker reads its partition in `64 KiB` slices via `read_at` (matching JS `READ_CHUNK_SIZE` for identical early cross-chunk `max_line_bytes` rejection) and writes pruned lines into a partition buffer; the main thread writes partition buffers to `stdout` in strict original order so record order and `sequence` indices are 100% deterministic.
+   - Each worker reads its partition in `64 KiB` slices aligned to the global `start_offset + k * 64 KiB` grid via `read_at` (matching JS `READ_CHUNK_SIZE` so cross-chunk `max_line_bytes` rejections report identical `pageBytes` regardless of partition boundaries) and streams `128 KiB` batches into a bounded per-partition `sync_channel` (`bound = 4`, capping total queued output across 8 workers at ~4 MiB); the main thread drains channels in strict original partition order straight to `stdout` so record order, `sequence` indices, and peak RSS stay deterministic and bounded.
 
 ### 3.2 Lossless Field Pruning Contract
 

@@ -239,4 +239,62 @@ describe('session-transcript-prefix-hash', () => {
     expect(holder.prefixSha256).toBe(expected);
     expect(holder.prefixSha256Promise).toBeUndefined();
   });
+
+  it('resolves to empty string without unhandledRejection when first verifySnapshot throws EIO', async () => {
+    const file = path.join(tempDir, 'eio.jsonl');
+    fs.writeFileSync(file, '{"uuid":"u1"}\n');
+    let unhandled = 0;
+    const onUnhandled = () => {
+      unhandled += 1;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const hex = await hashDeltaPrefixSha256(
+        file,
+        0,
+        14,
+        crypto.createHash('sha256'),
+        async () => {
+          throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+        },
+      );
+      await new Promise((r) => setImmediate(r));
+      expect(hex).toBe('');
+      expect(unhandled).toBe(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('keeps the background worker MessagePort unreferenced until actively awaited', async () => {
+    const file = path.join(tempDir, 'unref.jsonl');
+    const payload = Buffer.from(
+      '{"uuid":"u1","text":"hello"}\n'.repeat(20_000),
+    );
+    expect(payload.length).toBeGreaterThanOrEqual(512 * 1024);
+    fs.writeFileSync(file, payload);
+    const st = fs.statSync(file);
+    const expected = crypto.createHash('sha256').update(payload).digest('hex');
+
+    const portsBefore = process
+      .getActiveResourcesInfo()
+      .filter((r) => r === 'MessagePort').length;
+    const promise = startBackgroundPrefixSha256(
+      file,
+      { dev: st.dev, ino: st.ino },
+      st.size,
+      new Date(st.mtimeMs).toISOString(),
+      async () => true,
+    );
+    const portsAfterStart = process
+      .getActiveResourcesInfo()
+      .filter((r) => r === 'MessagePort').length;
+    expect(portsAfterStart).toBe(portsBefore);
+
+    const holder: PrefixSha256Holder = {
+      prefixSha256: '',
+      prefixSha256Promise: promise,
+    };
+    expect(await resolveIncrementalPrefixSha256(holder)).toBe(expected);
+  });
 });

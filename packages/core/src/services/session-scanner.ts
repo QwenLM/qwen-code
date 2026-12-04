@@ -714,6 +714,13 @@ export async function forEachPrunedTranscriptLine(
   if (callbackError !== undefined) {
     throw callbackError;
   }
+  if (exitCode === EXIT_CODE_LINE_TOO_LARGE) {
+    const measured = parseLineTooLargeStderr(stderrBuf);
+    if (measured !== undefined) {
+      throw new RustTranscriptLineTooLargeError(measured);
+    }
+    return undefined;
+  }
   if (timedOut || protocolError) {
     return undefined;
   }
@@ -724,13 +731,6 @@ export async function forEachPrunedTranscriptLine(
       | undefined;
     if (isPermanentSpawnErrorCode(code)) {
       failedBinaryPaths.add(binary);
-    }
-    return undefined;
-  }
-  if (exitCode === EXIT_CODE_LINE_TOO_LARGE) {
-    const measured = parseLineTooLargeStderr(stderrBuf);
-    if (measured !== undefined) {
-      throw new RustTranscriptLineTooLargeError(measured);
     }
     return undefined;
   }

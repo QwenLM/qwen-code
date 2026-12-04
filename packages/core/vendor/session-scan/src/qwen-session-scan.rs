@@ -12,11 +12,14 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
+const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
+const PRUNE_CHANNEL_BOUND: usize = 4;
 const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 const DEFAULT_MAX_FILES: usize = 10_000;
@@ -2233,7 +2236,11 @@ fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
     while i < inner.len() {
         let c = inner[i];
         if c == b'\\' {
-            i += 2;
+            if i + 1 < inner.len() && inner[i + 1] == b'u' {
+                i += 6;
+            } else {
+                i += 2;
+            }
             continue;
         }
         if (0x21..=0x7e).contains(&c) {
@@ -2566,13 +2573,18 @@ fn find_next_newline_at(file: &File, start: u64, limit: u64) -> io::Result<Optio
 }
 
 #[cfg(unix)]
-fn prune_partition_unix(
+fn prune_partition_unix_with_sink<F>(
     file: &File,
+    scan_start: u64,
     p_start: u64,
     p_end: u64,
     max_line_bytes: usize,
-) -> Result<(Vec<u8>, u64), PruneError> {
-    let mut out = Vec::with_capacity(((p_end - p_start) / 16).min(16 * 1024 * 1024) as usize + 4096);
+    mut sink: F,
+) -> Result<(), PruneError>
+where
+    F: FnMut(Vec<u8>) -> Result<bool, PruneError>,
+{
+    let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
     let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
     let mut pending_offset = p_start;
@@ -2580,7 +2592,12 @@ fn prune_partition_unix(
     let mut bytes_read: u64 = 0;
 
     while pos < p_end {
-        let to_read = (p_end - pos).min(buf.len() as u64) as usize;
+        // Align every read to the global scan_start + k * PRUNE_READ_BUF_SIZE
+        // grid so cross-chunk max_line_bytes rejections report the exact same
+        // measuredBytes as JS fs.createReadStream(start: scanStartOffset).
+        let rel_from_scan = pos - scan_start;
+        let until_grid = PRUNE_READ_BUF_SIZE - (rel_from_scan as usize % PRUNE_READ_BUF_SIZE);
+        let to_read = (p_end - pos).min(until_grid as u64) as usize;
         let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
         if n == 0 {
             break;
@@ -2612,6 +2629,13 @@ fn prune_partition_unix(
                     )?;
                     pending.clear();
                 }
+                if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
+                    let flushed =
+                        std::mem::replace(&mut out, Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES));
+                    if !sink(flushed)? {
+                        return Ok(());
+                    }
+                }
                 cursor = nl + 1;
             } else {
                 let piece = &chunk[cursor..];
@@ -2627,27 +2651,36 @@ fn prune_partition_unix(
         }
         pos += n as u64;
     }
+    if bytes_read != p_end - p_start {
+        return Err(PruneError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "file truncated during scan",
+        )));
+    }
     if !pending.is_empty() {
         emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
     }
-    Ok((out, bytes_read))
+    if !out.is_empty() {
+        let _ = sink(out)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn prune_sequential(
+fn prune_sequential_streaming<W: Write>(
     file: &mut File,
     start_offset: u64,
     end_offset: u64,
     max_line_bytes: usize,
-) -> Result<(Vec<u8>, u64, bool), PruneError> {
+    out_writer: &mut W,
+) -> Result<(), PruneError> {
     file.seek(SeekFrom::Start(start_offset))?;
-    let mut out = Vec::with_capacity(((end_offset - start_offset) / 16).min(16 * 1024 * 1024) as usize + 4096);
+    let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
     let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
     let mut pending_offset = start_offset;
     let mut pos = start_offset;
     let mut bytes_read: u64 = 0;
-    let mut last_byte: Option<u8> = None;
 
     while pos < end_offset {
         let to_read = (end_offset - pos).min(buf.len() as u64) as usize;
@@ -2656,7 +2689,6 @@ fn prune_sequential(
             break;
         }
         bytes_read += n as u64;
-        last_byte = Some(buf[n - 1]);
         let chunk = &buf[..n];
         let mut cursor = 0usize;
         while cursor < chunk.len() {
@@ -2683,6 +2715,10 @@ fn prune_sequential(
                     )?;
                     pending.clear();
                 }
+                if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
+                    out_writer.write_all(&out)?;
+                    out.clear();
+                }
                 cursor = nl + 1;
             } else {
                 let piece = &chunk[cursor..];
@@ -2698,10 +2734,19 @@ fn prune_sequential(
         }
         pos += n as u64;
     }
+    if bytes_read != end_offset - start_offset {
+        return Err(PruneError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "file truncated during scan",
+        )));
+    }
     if !pending.is_empty() {
         emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
     }
-    Ok((out, bytes_read, last_byte == Some(b'\n')))
+    if !out.is_empty() {
+        out_writer.write_all(&out)?;
+    }
+    Ok(())
 }
 
 fn cmd_prune_transcript(
@@ -2742,14 +2787,21 @@ fn cmd_prune_transcript(
         return Ok(());
     }
 
+    let expected_bytes = actual_end - start_offset;
+
     #[cfg(unix)]
     {
         let _ = &mut file;
         let mut last = [0u8; 1];
         let last_n = pread_at_unix(&file, actual_end - 1, &mut last)?;
-        let ends_with_newline = last_n == 1 && last[0] == b'\n';
-        let range_len = actual_end - start_offset;
-        let worker_count = if range_len >= 1024 * 1024 && threads > 1 {
+        if last_n != 1 {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated before scan",
+            )));
+        }
+        let ends_with_newline = last[0] == b'\n';
+        let worker_count = if expected_bytes >= 1024 * 1024 && threads > 1 {
             threads.clamp(2, 8)
         } else {
             1
@@ -2759,7 +2811,8 @@ fn cmd_prune_transcript(
         bounds.push(start_offset);
         if worker_count > 1 {
             for t in 1..worker_count {
-                let approx = start_offset + (range_len * t as u64) / (worker_count as u64);
+                let approx =
+                    start_offset + (expected_bytes / worker_count as u64) * t as u64;
                 if approx <= *bounds.last().unwrap() || approx >= actual_end {
                     continue;
                 }
@@ -2772,52 +2825,74 @@ fn cmd_prune_transcript(
         }
         bounds.push(actual_end);
 
-        let file_ref = &file;
-        let results: Vec<Result<(Vec<u8>, u64), PruneError>> = if bounds.len() <= 2 {
-            vec![prune_partition_unix(
-                file_ref,
-                bounds[0],
-                bounds[1],
-                max_line_bytes,
-            )]
-        } else {
-            thread::scope(|s| {
-                let mut handles = Vec::with_capacity(bounds.len() - 1);
-                for w in bounds.windows(2) {
-                    let (ps, pe) = (w[0], w[1]);
-                    handles.push(s.spawn(move || {
-                        prune_partition_unix(file_ref, ps, pe, max_line_bytes)
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(PruneError::Io(io::Error::new(
-                                io::ErrorKind::Other,
-                                "worker panicked",
-                            )))
-                        })
-                    })
-                    .collect()
-            })
-        };
-
-        let mut total_bytes_read: u64 = 0;
-        let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(results.len());
-        for r in results {
-            let (buf, read_n) = r?;
-            total_bytes_read += read_n;
-            buffers.push(buf);
-        }
-
         writeln!(
             out,
             "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
-            total_bytes_read, ends_with_newline
+            expected_bytes, ends_with_newline
         )?;
-        for buf in buffers {
-            out.write_all(&buf)?;
+
+        let file_ref = &file;
+        if bounds.len() <= 2 {
+            prune_partition_unix_with_sink(
+                file_ref,
+                start_offset,
+                bounds[0],
+                bounds[1],
+                max_line_bytes,
+                |chunk| {
+                    out.write_all(&chunk)?;
+                    Ok(true)
+                },
+            )?;
+            out.flush()?;
+            return Ok(());
+        }
+
+        let mut stream_err: Option<PruneError> = None;
+        thread::scope(|s| {
+            let mut receivers = Vec::with_capacity(bounds.len() - 1);
+            for w in bounds.windows(2) {
+                let (ps, pe) = (w[0], w[1]);
+                let (tx, rx) =
+                    mpsc::sync_channel::<Result<Vec<u8>, PruneError>>(PRUNE_CHANNEL_BOUND);
+                receivers.push(rx);
+                s.spawn(move || {
+                    let res = prune_partition_unix_with_sink(
+                        file_ref,
+                        start_offset,
+                        ps,
+                        pe,
+                        max_line_bytes,
+                        |chunk| Ok(tx.send(Ok(chunk)).is_ok()),
+                    );
+                    if let Err(err) = res {
+                        let _ = tx.send(Err(err));
+                    }
+                });
+            }
+
+            'outer: for rx in &receivers {
+                for msg in rx.iter() {
+                    match msg {
+                        Ok(chunk) => {
+                            if let Err(e) = out.write_all(&chunk) {
+                                stream_err = Some(PruneError::Io(e));
+                                break 'outer;
+                            }
+                        }
+                        Err(err) => {
+                            stream_err = Some(err);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            // Drop all receivers before leaving thread::scope so any worker
+            // blocked on a bounded sync_channel unblocks immediately.
+            drop(receivers);
+        });
+        if let Some(err) = stream_err {
+            return Err(err);
         }
         out.flush()?;
         Ok(())
@@ -2825,14 +2900,22 @@ fn cmd_prune_transcript(
 
     #[cfg(not(unix))]
     {
-        let (buf, total_bytes_read, ends_with_newline) =
-            prune_sequential(&mut file, start_offset, actual_end, max_line_bytes)?;
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::Start(actual_end - 1))?;
+        let last_n = file.read(&mut last)?;
+        if last_n != 1 {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated before scan",
+            )));
+        }
+        let ends_with_newline = last[0] == b'\n';
         writeln!(
             out,
             "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
-            total_bytes_read, ends_with_newline
+            expected_bytes, ends_with_newline
         )?;
-        out.write_all(&buf)?;
+        prune_sequential_streaming(&mut file, start_offset, actual_end, max_line_bytes, &mut out)?;
         out.flush()?;
         Ok(())
     }
