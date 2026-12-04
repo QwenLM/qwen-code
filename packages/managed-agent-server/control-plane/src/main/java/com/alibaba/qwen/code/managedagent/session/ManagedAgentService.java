@@ -799,6 +799,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
             extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            if (!harness.supportsSkillAllowedTools()
+                    && extensionPackages.requiresSkillAllowedToolsCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support Skill allowedTools.");
+            }
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
@@ -1821,7 +1827,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
                             session.toolProfile(), session.approvalMode());
         }
-        if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
+        if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()

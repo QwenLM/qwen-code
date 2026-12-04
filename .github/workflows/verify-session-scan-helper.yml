@@ -8,6 +8,8 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
   push:
     branches:
       - 'main'
@@ -17,6 +19,8 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
   workflow_dispatch:
 
 permissions:
@@ -244,6 +248,36 @@ jobs:
                 }
                 assert.equal(symFailed, true, "symlinked transcript must be refused");
               }
+
+              // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
+              const id6 = "11111111-1111-4111-8111-111111111106";
+              const outsideSession = path.join(tmp, "outside.jsonl");
+              fs.writeFileSync(outsideSession, JSON.stringify({ type: "user", cwd: tmp, sessionId: id6, timestamp: "2026-12-03T00:00:00.000Z", message: { role: "user", parts: [{ text: "hello 🚀" }] } }) + "\n");
+              fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
+              const id7 = "11111111-1111-4111-8111-111111111107";
+              execFileSync("mkfifo", [path.join(chats, `${id7}.jsonl`)]);
+
+              const searchCommitted = execFileSync(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              const searchRebuilt = execFileSync(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              assert.equal(searchCommitted, searchRebuilt, "committed and rebuilt search-sessions outputs differ");
+              const searchEvents = searchCommitted.trim().split("\n").map((line) => JSON.parse(line));
+              assert.equal(searchEvents[0]?.type, "header");
+              assert.equal(searchEvents[searchEvents.length - 1]?.type, "done");
+              const matchedNames = searchEvents.filter((e) => e.type === "match").map((e) => e.name);
+              assert.deepEqual(matchedNames, [`${id1}.jsonl`], "search-sessions must match regular file only and refuse symlink/FIFO");
+
+              // Equal-mtime tie-breaking must pick the lexicographically smallest filename deterministically
+              const tieDir = path.join(tmp, "tie-chats");
+              fs.mkdirSync(tieDir);
+              const tieTime = new Date("2026-12-04T00:00:00.000Z");
+              for (const tid of ["ffffffff-1111-4111-8111-111111111111", "00000001-1111-4111-8111-111111111111", "55555555-1111-4111-8111-111111111111"]) {
+                const tp = path.join(tieDir, `${tid}.jsonl`);
+                fs.writeFileSync(tp, JSON.stringify({ type: "user", cwd: tmp, sessionId: tid, timestamp: "2026-12-04T00:00:00.000Z", message: { role: "user", parts: [{ text: "tie-token" }] } }) + "\n");
+                fs.utimesSync(tp, tieTime, tieTime);
+              }
+              const tieOut = execFileSync(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: 10000 });
+              const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
+              assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

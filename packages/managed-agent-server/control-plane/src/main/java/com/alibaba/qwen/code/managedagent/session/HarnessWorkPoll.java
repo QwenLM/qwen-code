@@ -387,8 +387,8 @@ public class HarnessWorkPoll {
     /** Claims one candidate, or null when it is skipped. A candidate the claimer does not load is claimed with no load. */
     private ClaimOffer claim(Poll poll, Candidate candidate) {
         Placement current = candidate.placement();
-        // The load is built for the placement the claim will create, so a Session that cannot
-        // be loaded is never claimed; the takeover always advances the epoch by one.
+        // Preflight eligibility and any load before reserving. A same-boot lifecycle claim
+        // can retain the previous epoch, and lifecycle claims carry no poll-driven load.
         Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
                 poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
         if (!serves(next, candidate)) {
