@@ -1348,10 +1348,11 @@ export function buildBwrapLaunchPlan({
     '  [ -n "$rp" ] || exit 127\n' +
     '  case "$rp" in */*) ;; *) return 0 ;; esac\n' +
     '  [ -f "$rp" ] && [ -x "$rp" ] || exit 126\n' +
-    '  [ "$2" -gt 0 ] || exit 126\n' +
     '  rs=$(head -c 256 "$rp" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
     '  [ -n "$rs" ] || return 0\n' +
     '  rd=$2\n' +
+    '  rt=$3\n' +
+    '  [ "$rt" -gt 0 ] || exit 126\n' +
     '  set -- $rs\n' +
     '  [ -n "$1" ] || exit 127\n' +
     '  case "$1" in */env)\n' +
@@ -1369,7 +1370,7 @@ export function buildBwrapLaunchPlan({
     // Without -S the kernel passes the whole tail as one argument, so the
     // program is that entire string, not its first word.
     '          if [ "$re_split" = 0 ]; then\n' +
-    '            resolve_exec "$*" $((rd - 1))\n' +
+    '            resolve_exec "$*" 5 $((rt - 1))\n' +
     '            return 0\n' +
     '          fi\n' +
     '          ra=$1\n' +
@@ -1377,24 +1378,26 @@ export function buildBwrapLaunchPlan({
     '            "$dq"*"$dq") ra=${ra#"$dq"}; ra=${ra%"$dq"} ;;\n' +
     '            "$sq"*"$sq") ra=${ra#"$sq"}; ra=${ra%"$sq"} ;;\n' +
     '          esac\n' +
-    // A quote spanning words means env -S groups them into one argument,
-    // which is not modelled here, so the target cannot be proven runnable.
-    '          case "$ra" in *"$dq"*|*"$sq"*) exit 126 ;; esac\n' +
-    '          if command -v "$ra" >/dev/null 2>&1; then\n' +
-    '            resolve_exec "$ra" $((rd - 1))\n' +
-    '            return 0\n' +
-    '          fi\n' +
-    // Past -S an unresolvable word is an option argument, not the program.
-    '          shift; continue ;;\n' +
+    // The first non-option word is the program; a later word is its argument,
+    // so scanning past an unresolvable one would certify a round env refuses.
+    // A quote spanning words leaves an unresolvable first word, which this
+    // already refuses without modelling env -S's quoting.
+    '          resolve_exec "$ra" 5 $((rt - 1))\n' +
+    '          return 0\n' +
     '      esac\n' +
     '    done\n' +
     '    exit 127\n' +
-    // The kernel passes everything after the interpreter as one argument, so
-    // a second word is not a second option: measured, `-e -x`, `| cat` and
-    // `-u -B` all fail while `-e` and `-eu` run.
-    '  ;; *) [ $# -le 2 ] || exit 126; resolve_exec "$1" $((rd - 1)) ;; esac\n' +
+    // Two different chain mechanisms: a direct shebang recurses inside one
+    // execve and the kernel refuses the sixth indirection, while each env hop
+    // is a fresh process whose counter resets. Only the direct one is bounded
+    // here; the total bound above exists to terminate cycles, not to model
+    // the kernel. A conservative one-argument rule is kept for the direct
+    // case: it also refuses runnable `perl -w -T`, which is disclosed.
+    '  ;; *) [ $# -le 2 ] || exit 126\n' +
+    '     [ "$rd" -gt 0 ] || exit 126\n' +
+    '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) ;; esac\n' +
     '}\n' +
-    'resolve_exec "$1" 8\n';
+    'resolve_exec "$1" 5 32\n';
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',

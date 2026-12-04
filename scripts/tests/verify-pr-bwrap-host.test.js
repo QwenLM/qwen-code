@@ -2150,13 +2150,24 @@ esac
         '#!/bin/sh\nexit 0\n',
         0o644,
       );
-      let deepChain = script('deep0', '#!/bin/sh\nexit 0\n');
-      for (let i = 1; i <= 12; i++) {
-        deepChain = script(
-          `deep${i}`,
-          `#!/usr/bin/env -S ${deepChain}\nexit 0\n`,
-        );
-      }
+      // Each env hop is a fresh process, so the kernel's shebang recursion
+      // counter resets: a 12-hop env chain really runs. A direct #!<script>
+      // chain recurses inside one execve and the kernel refuses the sixth.
+      const buildChain = (kind, n) => {
+        let p = script(`${kind}0_${n}`, '#!/bin/sh\nexit 0\n');
+        for (let i = 1; i <= n; i++) {
+          p = script(
+            `${kind}${i}_${n}`,
+            kind === 'env'
+              ? `#!/usr/bin/env -S ${p}\nexit 0\n`
+              : `#!${p}\nexit 0\n`,
+          );
+        }
+        return p;
+      };
+      const deepEnvChain = buildChain('env', 12);
+      const directChainOk = buildChain('direct', 4);
+      const directChainTooDeep = buildChain('direct', 5);
       const injectionCanary = join(root, 'injection-canary');
       const shadowBin = join(root, 'shadow-bin');
       mkdirSync(shadowBin);
@@ -2265,11 +2276,21 @@ esac
           true,
           0,
         ],
+        // Disclosed over-refusal: this runs, but telling an option argument
+        // from the program needs env's own option grammar. Scanning past the
+        // unresolvable word instead certified `-S <absent> sh`, which does
+        // not run, so the fail-closed side is taken.
         [
           'env-S-option-then-program',
           [script('g4', '#!/usr/bin/env -S -u RIG_UNSET sh\nexit 0\n')],
-          true,
-          0,
+          false,
+          null,
+        ],
+        [
+          'env-S-absent-then-resolvable',
+          [script('f22', '#!/usr/bin/env -S no-such-tool-xyz sh\nexit 0\n')],
+          false,
+          null,
         ],
         [
           'env-S-multiword',
@@ -2397,7 +2418,28 @@ esac
           null,
         ],
         // A chain deeper than the bound is refused, and must not hang.
-        ['deep-env-chain', [deepChain], false, null],
+        ['deep-env-chain-runs', [deepEnvChain], true, 0],
+        ['direct-chain-within-kernel-bound', [directChainOk], true, 0],
+        ['direct-chain-past-kernel-bound', [directChainTooDeep], false, null],
+        // Disclosed over-refusal with a working alternative: the kernel hands
+        // the interpreter one argument, and perl accepts `-w -T` inside it
+        // while sh and python3 do not. Combining the options is one word.
+        ...(existsSync('/usr/bin/perl')
+          ? [
+              [
+                'perl-two-option-words',
+                [script('pl1', '#!/usr/bin/perl -w -T\nexit 0;\n')],
+                false,
+                null,
+              ],
+              [
+                'perl-combined-options',
+                [script('pl2', '#!/usr/bin/perl -wT\nexit 0;\n')],
+                true,
+                0,
+              ],
+            ]
+          : []),
         // A reader that resolves and is executable but cannot run: a presence
         // check passes it, so the reader is proven by running it instead.
         [

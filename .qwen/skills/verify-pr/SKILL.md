@@ -1019,10 +1019,11 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        shebang chain is walked: every program in the chain must be an
        executable regular file, and an `env` shebang's target is resolved too.
        Without `-S` the kernel hands env the whole tail as one argument, so a
-       multi-word tail names one program, not a program plus arguments. The
-       same one-argument rule applies to any interpreter: a shebang may carry
-       at most one argument word, because a second one is not a second option
-       and the program then fails to start.
+       multi-word tail names one program, not a program plus arguments. A
+       shebang may carry at most one argument word: the kernel passes the tail
+       as a single argument, and whether an interpreter accepts several
+       options inside it is interpreter-specific, so the walker takes the
+       conservative side.
        Resolvability alone is not enough — a shell resolver accepts a script
        with a missing interpreter, and some shells accept a directory. A
        resolved name with no slash is a shell builtin and has no file to
@@ -1030,11 +1031,18 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        artifact directory and hand control to the command; the host clears any
        stale marker first and removes it afterwards. Exit codes 126/127 from a
        command that really ran are still certified.
-     - Two shapes are refused because they cannot be resolved statically, even
-       though some of them would run: an `env` option other than `-S` or
-       `--split-string` before the target, and an env -S string whose quotes
-       span words. A shebang chain deeper than eight levels is refused for the
-       same reason; the kernel refuses deep chains anyway.
+     - Four shapes are refused although they would run, because deciding them
+       needs another program's own grammar: an `env` option other than `-S` or
+       `--split-string` before the target; an option between `-S` and the
+       program, such as `-u NAME`; an env -S string whose quotes span words;
+       and two option words after a non-env interpreter. The last has a
+       one-word workaround — write perl -wT rather than perl -w -T.
+     - Two chain mechanisms are bounded differently. A direct shebang recurses
+       inside one execve and the kernel refuses the sixth indirection, so the
+       walker refuses it too. Each env -S hop is a fresh process whose
+       counter resets, so those chains are not kernel-bounded; the walker
+       still stops after 32 hops to terminate a cycle, and a longer legitimate
+       chain is refused.
      - The checkout must be clean at launch, not only at `prepare`: a tracked
        edit between the two keeps `HEAD` unchanged while changing the code that
        runs. Index bits that make git status trust the index over the
