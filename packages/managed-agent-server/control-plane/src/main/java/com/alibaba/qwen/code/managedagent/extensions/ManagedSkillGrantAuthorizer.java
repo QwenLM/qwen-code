@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -40,6 +42,7 @@ import java.util.Set;
  */
 @Service
 public class ManagedSkillGrantAuthorizer {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedSkillGrantAuthorizer.class);
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
     public static final int MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
     private static final int MAX_SUBAGENT_NAME_BYTES = 257;
@@ -251,8 +254,21 @@ public class ManagedSkillGrantAuthorizer {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
-        JsonNode activeBundle = readActiveBundle(tenant, sessionId);
-        List<Pin> pins = requestedPins != null ? requestedPins : bundlePins(activeBundle);
+        boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
+        boolean subagentEnabled = policy.isSubagentApprovalModeEnabled();
+        if (!skillEnabled && !subagentEnabled) {
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
+        }
+        boolean activeBundleLoaded = false;
+        JsonNode activeBundle = null;
+        List<Pin> pins;
+        if (requestedPins != null) {
+            pins = requestedPins;
+        } else {
+            activeBundle = readActiveBundle(tenant, sessionId);
+            activeBundleLoaded = true;
+            pins = bundlePins(activeBundle);
+        }
         if (pins.isEmpty()) {
             return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
         }
@@ -273,48 +289,58 @@ public class ManagedSkillGrantAuthorizer {
             String rawDeclarations = saved.map(PackagePermissions::permissionDeclarationsJson).orElse(null);
             Map<String, List<String>> declared = decodeDeclaredSkillRules(rawDeclarations);
             Map<String, String> declaredSubagents = decodeDeclaredSubagentModes(rawDeclarations);
-            if (rawDeclarations == null && activeBundle != null) {
-                JsonNode contributions = readBundleContributions(tenant, sessionId, activeBundle, pin);
-                if (contributions != null) {
-                    declared = skillsFromContributions(contributions);
-                    declaredSubagents = subagentModesFromContributions(contributions);
+            if (rawDeclarations == null) {
+                if (!activeBundleLoaded) {
+                    activeBundle = readActiveBundle(tenant, sessionId);
+                    activeBundleLoaded = true;
+                }
+                if (activeBundle != null) {
+                    JsonNode contributions = readBundleContributions(tenant, sessionId, activeBundle, pin);
+                    if (contributions != null) {
+                        declared = skillsFromContributions(contributions);
+                        declaredSubagents = subagentModesFromContributions(contributions);
+                    }
                 }
             }
-            for (var entry : declared.entrySet()) {
-                if (entry.getValue().isEmpty()) {
-                    continue;
+            if (skillEnabled) {
+                for (var entry : declared.entrySet()) {
+                    if (entry.getValue().isEmpty()) {
+                        continue;
+                    }
+                    if (entries.size() >= MAX_SKILL_AUTHORIZATION_ENTRIES) {
+                        break;
+                    }
+                    SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
+                            context, pin, publisher, entry.getKey(), entry.getValue());
+                    entries.add(new SkillGrantEntry(
+                            entry.getKey(),
+                            pin.extensionId(),
+                            pin.packageRevision(),
+                            pin.packageDigest(),
+                            decision.permittedRules(),
+                            decision.refusedGrants()));
                 }
-                if (entries.size() >= MAX_SKILL_AUTHORIZATION_ENTRIES) {
-                    break;
-                }
-                SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
-                        context, pin, publisher, entry.getKey(), entry.getValue());
-                entries.add(new SkillGrantEntry(
-                        entry.getKey(),
-                        pin.extensionId(),
-                        pin.packageRevision(),
-                        pin.packageDigest(),
-                        decision.permittedRules(),
-                        decision.refusedGrants()));
             }
-            for (var entry : declaredSubagents.entrySet()) {
-                if (subagentEntries.size() >= MAX_SUBAGENT_AUTHORIZATION_ENTRIES) {
-                    break;
+            if (subagentEnabled) {
+                for (var entry : declaredSubagents.entrySet()) {
+                    if (subagentEntries.size() >= MAX_SUBAGENT_AUTHORIZATION_ENTRIES) {
+                        break;
+                    }
+                    String agentName = entry.getKey();
+                    if (agentName == null || agentName.isBlank()
+                            || agentName.getBytes(StandardCharsets.UTF_8).length > MAX_SUBAGENT_NAME_BYTES
+                            || agentName.chars().anyMatch(Character::isISOControl)) {
+                        continue;
+                    }
+                    SubagentApprovalDecision decision = policy.evaluateSubagentApprovalMode(
+                            context, pin, publisher, agentName, entry.getValue());
+                    subagentEntries.add(new SubagentApprovalEntry(
+                            agentName,
+                            pin.extensionId(),
+                            pin.packageRevision(),
+                            pin.packageDigest(),
+                            decision.maxApprovalMode()));
                 }
-                String agentName = entry.getKey();
-                if (agentName == null || agentName.isBlank()
-                        || agentName.getBytes(StandardCharsets.UTF_8).length > MAX_SUBAGENT_NAME_BYTES
-                        || agentName.chars().anyMatch(Character::isISOControl)) {
-                    continue;
-                }
-                SubagentApprovalDecision decision = policy.evaluateSubagentApprovalMode(
-                        context, pin, publisher, agentName, entry.getValue());
-                subagentEntries.add(new SubagentApprovalEntry(
-                        agentName,
-                        pin.extensionId(),
-                        pin.packageRevision(),
-                        pin.packageDigest(),
-                        decision.maxApprovalMode()));
             }
         }
         return new AuthorizationSnapshot(policyVersion, List.copyOf(entries), List.copyOf(subagentEntries));
@@ -426,7 +452,16 @@ public class ManagedSkillGrantAuthorizer {
                 }
                 try {
                     return records.readExtensionContributions(tenant, sessionId, contributionRef);
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException error) {
+                    LOG.warn(
+                            "Failed to read bundle contributions for skill grants:"
+                                    + " tenant={}, sessionId={}, extensionId={}, revision={}, ref={}",
+                            tenant,
+                            sessionId,
+                            target.extensionId(),
+                            target.packageRevision(),
+                            contributionRef.path("resourceId").asText(""),
+                            error);
                     return null;
                 }
             }
@@ -462,7 +497,13 @@ public class ManagedSkillGrantAuthorizer {
         try {
             var stored = records.readCommittedResource(tenant, sessionId, ref);
             return ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException error) {
+            LOG.warn(
+                    "Failed to read committed resource for skill grants: tenant={}, sessionId={}, ref={}",
+                    tenant,
+                    sessionId,
+                    ref == null ? "" : ref.path("resourceId").asText(""),
+                    error);
             return null;
         }
     }

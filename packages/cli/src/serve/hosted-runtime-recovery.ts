@@ -66,6 +66,7 @@ import {
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
 import {
+  findRecordedSkillActivation,
   formatSkillRecoveryUnactivatedNotice,
   formatSkillRefusedGrantsNotice,
   readHostedSkillActivations,
@@ -1579,11 +1580,11 @@ async function hostedSkillResponse(
   let text = catalog.response(args);
   if (skillEntry?.asset_directory && skillEntry.allowed_tools?.length) {
     const activations = await readHostedSkillActivations(session);
-    const recorded = activations.activations.find(
-      (entry) =>
-        entry.promptId === promptId &&
-        entry.callId === callId &&
-        entry.skillName === skillEntry.name,
+    const recorded = findRecordedSkillActivation(
+      activations.activations,
+      skillEntry,
+      promptId,
+      callId,
     );
     text += recorded
       ? formatSkillRefusedGrantsNotice(skillEntry.name, recorded.refusedGrants)

@@ -35,6 +35,11 @@ public interface ManagedExtensionPermissionPolicy {
         return false;
     }
 
+    /** Whether this policy may elevate extension subagent {@code approvalMode} above {@code default}. */
+    public default boolean isSubagentApprovalModeEnabled() {
+        return false;
+    }
+
     /** A stable configuration fingerprint that changes whenever a policy decision changes. */
     public String version(String tenantId, String workspaceId);
 

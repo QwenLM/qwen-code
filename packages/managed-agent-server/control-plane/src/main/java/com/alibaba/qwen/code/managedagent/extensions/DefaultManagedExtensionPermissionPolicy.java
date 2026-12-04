@@ -49,6 +49,11 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     @Override
+    public boolean isSubagentApprovalModeEnabled() {
+        return properties.getExtensions().isSubagentApprovalModeEnabled();
+    }
+
+    @Override
     public String version(String tenantId, String workspaceId) {
         var ext = properties.getExtensions();
         String canonical = ext.isSkillAllowedToolsEnabled()

@@ -402,6 +402,35 @@ describe('Managed MCP recipe validation', () => {
     expect(() => parseManagedMcpRecipe({ url: '${URL}' })).toThrow();
   });
 
+  it('accepts per-server description and discoveryTimeoutMs on stdio and HTTP recipes', () => {
+    expect(
+      parseManagedMcpRecipe({
+        command: 'node',
+        args: ['server.mjs'],
+        description: 'Browser automation MCP server',
+        discoveryTimeoutMs: 30_000,
+      }),
+    ).toEqual({
+      command: 'node',
+      args: ['server.mjs'],
+      description: 'Browser automation MCP server',
+      discoveryTimeoutMs: 30_000,
+    });
+    expect(
+      parseManagedMcpRecipe({
+        httpUrl: 'https://example.test/mcp',
+        description: 'Remote search MCP',
+        discoveryTimeoutMs: 5_000,
+        timeout: 60_000,
+      }),
+    ).toEqual({
+      httpUrl: 'https://example.test/mcp',
+      description: 'Remote search MCP',
+      discoveryTimeoutMs: 5_000,
+      timeout: 60_000,
+    });
+  });
+
   it.each([
     { command: 'node', url: 'https://example.test/mcp' },
     { command: 'node', args: [1] },
@@ -413,11 +442,54 @@ describe('Managed MCP recipe validation', () => {
       headers: { X: 'value\r\nInjected: true' },
     },
     { command: 'node', timeout: 600_001 },
+    { command: 'node', discoveryTimeoutMs: 0 },
+    { command: 'node', discoveryTimeoutMs: -1 },
+    { command: 'node', discoveryTimeoutMs: 50 },
+    { command: 'node', discoveryTimeoutMs: 1.5 },
+    { command: 'node', discoveryTimeoutMs: '30000' },
+    { command: 'node', discoveryTimeoutMs: 300_001 },
+    { command: 'node', description: 42 },
+    { command: 'node', description: 'bad\0value' },
+    { command: 'node', description: 'x'.repeat(4097) },
     { command: 'node', executor: 'shell' },
   ])('rejects invalid transport input %#', (recipe) => {
     expect(() => parseManagedMcpRecipe(recipe)).toThrow(
       'Invalid Managed MCP recipe',
     );
+  });
+
+  it('preserves literal ${...} text in MCP server description without hydrating settings', async () => {
+    const root = path.join(temporary, 'literal-desc');
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'literal-desc',
+        version: '1.0.0',
+        settings: [{ name: 'Token', envVar: 'API_TOKEN', sensitive: true }],
+        mcpServers: {
+          browser: {
+            command: 'node',
+            args: ['${extensionPath}/server.mjs'],
+            env: { TOKEN: '${API_TOKEN}' },
+            description:
+              'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
+          },
+        },
+      }),
+    );
+    const { compileManagedExtensionPackage } = await import(
+      './managed-package.js'
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      environment: { API_TOKEN: 'super-secret-value' },
+    });
+    expect(compiled.contributions.mcpServers['browser']).toMatchObject({
+      description:
+        'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
+      env: { TOKEN: 'super-secret-value' },
+    });
   });
 });
 
