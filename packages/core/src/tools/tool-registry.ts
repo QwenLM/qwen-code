@@ -555,6 +555,9 @@ export class ToolRegistry {
 
   unregisterTool(name: string): void {
     this.tools.delete(name);
+    this.factories.delete(name);
+    this.permissionDeferred.delete(name);
+    this.revealedDeferred.delete(name);
   }
 
   /**
@@ -1088,9 +1091,6 @@ export class ToolRegistry {
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
     const plan = this.getCodeModeBindingPlan(allowedNames);
-    const searchAvailable =
-      !!this.getTool(ToolNames.TOOL_SEARCH) &&
-      (!allowedNames || allowedNames.has(ToolNames.TOOL_SEARCH));
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
@@ -1103,7 +1103,11 @@ export class ToolRegistry {
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan, searchAvailable)
+          ? buildExecDeclaration(
+              tool,
+              plan,
+              !allowedNames && !!this.config.getCodeModeSession?.(),
+            )
           : tool.schema,
       );
   }

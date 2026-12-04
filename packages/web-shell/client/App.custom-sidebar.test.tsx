@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, type ComponentProps, type ReactNode } from 'react';
+import { act, useEffect, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   DAEMON_APPROVAL_MODES,
@@ -885,4 +885,104 @@ describe('App custom left-sidebar entries and main-area views', () => {
       }
     },
   );
+
+  it('preserves mounted subtree across custom items sharing panelKey and syncs controlled activeCustomSidebarItemId', async () => {
+    const mountSpy = vi.fn();
+    const unmountSpy = vi.fn();
+    const onActiveChange = vi.fn();
+    let seenCompact: boolean | undefined;
+
+    function SharedHostView({ route }: { route: string }) {
+      useEffect(() => {
+        mountSpy();
+        return () => unmountSpy();
+      }, []);
+      return <div data-testid="shared-host" data-route={route} />;
+    }
+
+    const sidebar = {
+      primaryNav: {
+        items: ['newTask'] as const,
+        customItems: [
+          {
+            id: 'alpha',
+            label: 'Alpha',
+            icon: <span>A</span>,
+            panelKey: 'shared-host',
+            renderContent: ({
+              compact,
+            }: {
+              close: () => void;
+              compact: boolean;
+            }) => {
+              seenCompact = compact;
+              return <SharedHostView route="alpha" />;
+            },
+          },
+          {
+            id: 'beta',
+            label: 'Beta',
+            icon: <span>B</span>,
+            panelKey: 'shared-host',
+            renderContent: ({
+              compact,
+            }: {
+              close: () => void;
+              compact: boolean;
+            }) => {
+              seenCompact = compact;
+              return <SharedHostView route="beta" />;
+            },
+          },
+        ],
+      },
+    };
+
+    renderApp({
+      sidebar,
+      activeCustomSidebarItemId: 'alpha',
+      onActiveCustomSidebarItemChange: onActiveChange,
+    });
+    await flushSidebar();
+
+    expect(
+      container
+        .querySelector('[data-testid="shared-host"]')
+        ?.getAttribute('data-route'),
+    ).toBe('alpha');
+    expect(seenCompact).toBe(false);
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+    expect(unmountSpy).not.toHaveBeenCalled();
+
+    // Switching to another custom item with the same panelKey updates props without unmounting.
+    renderApp({
+      sidebar,
+      activeCustomSidebarItemId: 'beta',
+      onActiveCustomSidebarItemChange: onActiveChange,
+    });
+    await flushSidebar();
+
+    expect(
+      container
+        .querySelector('[data-testid="shared-host"]')
+        ?.getAttribute('data-route'),
+    ).toBe('beta');
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+    expect(unmountSpy).not.toHaveBeenCalled();
+
+    // Closing via Home notifies onActiveCustomSidebarItemChange(null).
+    onActiveChange.mockClear();
+    act(() => {
+      clickSidebarElement(
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-home-trigger]',
+        )!,
+      );
+    });
+    await flushSidebar();
+
+    expect(onActiveChange).toHaveBeenCalledWith(null);
+    expect(container.querySelector('[data-testid="shared-host"]')).toBeNull();
+    expect(unmountSpy).toHaveBeenCalledTimes(1);
+  });
 });

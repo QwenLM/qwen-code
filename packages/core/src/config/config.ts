@@ -161,7 +161,9 @@ import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
+  type ToolExecutionMode,
 } from '../tools/code-mode.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import type {
   ArtifactHostConfig,
   ArtifactOssConfig,
@@ -619,6 +621,8 @@ export type ModelInvocableCommandExecutorResult = string | { error: string };
 export {
   ApprovalMode,
   APPROVAL_MODES,
+  APPROVAL_MODE_INFO,
+  type ApprovalModeInfo,
   type ApprovalModeValue,
 } from './approval-mode.js';
 
@@ -647,15 +651,6 @@ export class TrustGateError extends Error {
 const SESSION_AGENT_APPROVAL_MODE_ERROR =
   'A session agent always asks before writing or running commands; its approval mode stays "default".';
 
-/**
- * Information about an approval mode including display name and description.
- */
-export interface ApprovalModeInfo {
-  id: ApprovalMode;
-  name: string;
-  description: string;
-}
-
 type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
 
 interface ManualPlanExitNoticeEventState {
@@ -671,38 +666,6 @@ export interface ManualPlanExitNotice {
   version: number;
   currentMode: ApprovalMode;
 }
-
-/**
- * Detailed information about each approval mode.
- * Used for UI display and protocol responses.
- */
-export const APPROVAL_MODE_INFO: Record<ApprovalMode, ApprovalModeInfo> = {
-  [ApprovalMode.PLAN]: {
-    id: ApprovalMode.PLAN,
-    name: 'Plan',
-    description: 'Analyze only, do not modify files or execute commands',
-  },
-  [ApprovalMode.DEFAULT]: {
-    id: ApprovalMode.DEFAULT,
-    name: 'Default',
-    description: 'Require approval for file edits or shell commands',
-  },
-  [ApprovalMode.AUTO_EDIT]: {
-    id: ApprovalMode.AUTO_EDIT,
-    name: 'Auto Edit',
-    description: 'Automatically approve file edits',
-  },
-  [ApprovalMode.AUTO]: {
-    id: ApprovalMode.AUTO,
-    name: 'Auto',
-    description: 'LLM classifier auto-approves safe actions, blocks risky ones',
-  },
-  [ApprovalMode.YOLO]: {
-    id: ApprovalMode.YOLO,
-    name: 'YOLO',
-    description: 'Automatically approve all tools',
-  },
-};
 
 /**
  * Settings for the AUTO approval mode classifier.
@@ -1315,7 +1278,8 @@ export interface ConfigParameters {
    * auto-approval and never affects registration (#10075).
    */
   eagerTools?: string[];
-  /** Replace ordinary model-facing tools with the isolated exec bridge. */
+  toolMode?: ToolExecutionMode;
+  /** @deprecated Use toolMode. */
   codeModeOnly?: boolean;
   /** Use Responses Custom Tool text input for exec in Code Mode Only. */
   freeform?: boolean;
@@ -3159,6 +3123,7 @@ export class Config {
   private readonly toolSearchThreshold: number;
   private readonly toolMode: ToolModeValue;
   private readonly freeform: boolean;
+  private codeModeSession?: CodeModeSession;
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
@@ -3926,10 +3891,17 @@ export class Config {
     this.skipStartupContext = params.skipStartupContext ?? false;
     this.bareMode = params.bareMode ?? false;
     this.safeMode = params.safeMode ?? isSafeModeEnv();
+    const mode =
+      this.bareMode || this.safeMode
+        ? 'direct'
+        : (params.toolMode ?? (params.codeModeOnly ? 'code_mode' : 'direct'));
     this.toolMode =
-      params.codeModeOnly && !this.bareMode && !this.safeMode
+      mode === 'code_mode' || mode === 'repl'
         ? ToolMode.CodeModeOnly
         : ToolMode.Direct;
+    if (mode === 'repl') {
+      this.codeModeSession = new CodeModeSession();
+    }
     this.freeform =
       this.toolMode === ToolMode.CodeModeOnly && params.freeform === true;
     if (this.safeMode) {
@@ -6925,6 +6897,10 @@ export class Config {
     // not a lifecycle transition: ending it here would record session.end for
     // a live session and pair it with a duplicate session.start.
     const isSessionTransition = nextSessionId !== previousSessionId;
+    if (this.codeModeSession) {
+      this.codeModeSession.dispose();
+      this.codeModeSession = new CodeModeSession();
+    }
     if (isSessionTransition) {
       logSessionEnd(this);
     }
@@ -6960,6 +6936,7 @@ export class Config {
       // without asking; a resumed watch asks again.
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
+      this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the
@@ -9027,6 +9004,7 @@ export class Config {
   }
 
   private async shutdownResourcesOnce(): Promise<void> {
+    this.getCodeModeSession()?.dispose();
     let resourceError: unknown;
     try {
       if (Object.hasOwn(this, 'hookSystem')) {
@@ -9400,6 +9378,12 @@ export class Config {
 
   getCodeModeOnly(): boolean {
     return this.toolMode === ToolMode.CodeModeOnly;
+  }
+
+  getCodeModeSession(): CodeModeSession | undefined {
+    return Object.hasOwn(this, 'codeModeSession')
+      ? this.codeModeSession
+      : undefined;
   }
 
   getFreeform(): boolean {
@@ -12010,6 +11994,29 @@ export class Config {
   }
 
   /**
+   * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
+   * skill activates, so ordinary sessions do not carry it in their tool list.
+   */
+  async enableAutofixPrTool(): Promise<void> {
+    if (
+      this.sessionExecutionEngine === 'managed' ||
+      this.getExecutionEnvironment() ||
+      this.shellExecutionSandbox ||
+      this.getBareMode() ||
+      this.provisionalWorkspace ||
+      this.isWorkspaceAgentSession() ||
+      !isTopLevelSession()
+    ) {
+      return;
+    }
+    const registry = this.getToolRegistry();
+    if (!registry) return;
+    if (await this.registerAutofixPrTool(registry)) {
+      await this.getLlmClient()?.setTools();
+    }
+  }
+
+  /**
    * Pure gate check — MUST stay a read. This method is reached
    * unconditionally by every revision read path
    * (`getSessionWorkflowPlanRevision`, `isSessionWorkflowTodoContextActive`),
@@ -14136,6 +14143,17 @@ export class Config {
     return registry.getAllToolNames().includes(ToolNames.WORKFLOW);
   }
 
+  private async registerAutofixPrTool(
+    registry: ToolRegistry,
+  ): Promise<boolean> {
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR)) return true;
+    await this.registerLazyTool(registry, ToolNames.AUTOFIX_PR, async () => {
+      const { AutofixPrTool } = await import('../tools/autofix-pr.js');
+      return new AutofixPrTool(this);
+    });
+    return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
+  }
+
   private async registerImageGenerationTool(
     registry: ToolRegistry,
   ): Promise<void> {
@@ -14376,7 +14394,7 @@ export class Config {
     if (environment) {
       if (this.getCodeModeOnly()) {
         throw new Error(
-          'Container execution cannot be combined with tools.codeModeOnly.',
+          'Container execution requires tools.mode to be "direct".',
         );
       }
       const [{ createExecutionTools }, { wrapExecutionTool }] =
@@ -14492,10 +14510,12 @@ export class Config {
       const { ToolCallTool } = await import('../tools/tool-call.js');
       return new ToolCallTool(registry);
     });
-    await registerLazy(ToolNames.TOOL_SEARCH, async () => {
-      const { ToolSearchTool } = await import('../tools/tool-search.js');
-      return new ToolSearchTool(this);
-    });
+    if (this.getToolMode() === ToolMode.Direct) {
+      await registerLazy(ToolNames.TOOL_SEARCH, async () => {
+        const { ToolSearchTool } = await import('../tools/tool-search.js');
+        return new ToolSearchTool(this);
+      });
+    }
     await registerLazy(ToolNames.READ_MCP_RESOURCE, async () => {
       const { ReadMcpResourceTool } = await import(
         '../tools/read-mcp-resource.js'
@@ -14716,11 +14736,6 @@ export class Config {
         return new LoopWakeupTool(this);
       });
     }
-
-    await registerLazy(ToolNames.AUTOFIX_PR, async () => {
-      const { AutofixPrTool } = await import('../tools/autofix-pr.js');
-      return new AutofixPrTool(this);
-    });
 
     // create_sub_session is daemon-only: it needs the bridge, wired onto the
     // Config as a sub-session spawner by the ACP session. Registering it

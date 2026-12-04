@@ -335,6 +335,8 @@ describe('qwen-autofix workflow', () => {
       '.npmrc',
       '.nvmrc',
       'eslint.config.js',
+      '.oxlintrc.json',
+      'oxlint.config.js',
       'packages/cli/vitest.config.ts',
       'packages/cli/tsconfig.json',
       'packages/cli/src/examples/starter/tsconfig.json',
@@ -358,6 +360,8 @@ describe('qwen-autofix workflow', () => {
     expect(classes).toContain('.npmrc=toolchain-config');
     expect(classes).toContain('.nvmrc=toolchain-config');
     expect(classes).toContain('eslint.config.js=lint-config');
+    expect(classes).toContain('.oxlintrc.json=lint-config');
+    expect(classes).toContain('oxlint.config.js=lint-config');
     expect(classes).toContain('packages/cli/vitest.config.ts=test-config');
     expect(classes).toContain('packages/cli/tsconfig.json=ts-config');
     expect(classes).toContain(

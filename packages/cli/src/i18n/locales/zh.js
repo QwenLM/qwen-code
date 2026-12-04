@@ -823,7 +823,12 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': '仅代码模式（实验性）',
+  'Tool Mode': '工具调用模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。 安全模式和精简模式使用直接调用。',
+  Direct: '直接调用',
+  'Code Mode': '代码模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（实验性）',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
@@ -1881,9 +1886,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意键返回认证类型选择',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 认证...',
-  'Authentication timed out. Please try again.': '认证超时。请重试。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待认证...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容认证的 API Key。请设置 settings.security.auth.apiKey 或设置 {{envKeyHint}} 环境变量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
