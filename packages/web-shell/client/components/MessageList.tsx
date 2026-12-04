@@ -69,10 +69,7 @@ import {
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
-import {
-  findConversationSearchRange,
-  highlightConversationSearchRange,
-} from './conversation-search-range';
+import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -121,6 +118,8 @@ import type {
   ConversationSearchHit,
   ConversationSearchMatch,
 } from '../daemon/session/turn-navigation-store';
+
+export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
@@ -320,18 +319,6 @@ export type DisplayItem =
       artifacts: readonly DaemonSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
-
-interface LocateFlashTarget {
-  messageId: string;
-  callId?: string;
-  searchMatch?: ConversationSearchMatch;
-}
-
-interface MountedLocateTarget extends LocateFlashTarget {
-  rowKey: string;
-  scrollGeneration: number;
-  userScrollGeneration: number;
-}
 
 export type TurnTimelineNodeKind =
   | 'thought'
@@ -3022,13 +3009,6 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-export function shouldAdjustVirtualScrollPosition(
-  itemEnd: number,
-  scrollOffset: number,
-): boolean {
-  return itemEnd <= scrollOffset;
-}
-
 type Translate = (
   key: string,
   vars?: Record<string, string | number>,
@@ -5545,31 +5525,6 @@ export const MessageList = memo(
       useAnimationFrameWithResizeObserver: true,
       directDomUpdates: true,
     });
-    const searchScrollAnchor = useRef<
-      { target: MountedLocateTarget; offset: number } | undefined
-    >(undefined);
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
-      item,
-      _delta,
-      instance,
-    ) => {
-      const observedOffset = instance.scrollOffset ?? 0;
-      const scrollTop = containerRef.current?.scrollTop ?? observedOffset;
-      const anchor = searchScrollAnchor.current;
-      // The searched row can still have an estimated height after the text scroll.
-      if (
-        import.meta.env.MODE !== 'transcript' &&
-        anchor &&
-        anchor.target.scrollGeneration === scrollCooldownCount.current &&
-        anchor.target.userScrollGeneration === userScrollGeneration.current &&
-        (item.key === anchor.target.rowKey ||
-          (anchor.offset === scrollTop &&
-            Math.abs(scrollTop - observedOffset) >= 1))
-      ) {
-        return false;
-      }
-      return shouldAdjustVirtualScrollPosition(item.end, scrollTop);
-    };
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
@@ -5863,75 +5818,15 @@ export const MessageList = memo(
       isSessionTimelineVisible,
     ]);
 
-    // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
-    // transcript" button) with a brief highlight on the target message.
-    const [flashTarget, setFlashTarget] = useState<MountedLocateTarget | null>(
-      null,
-    );
-    useEffect(() => {
-      if (!flashTarget) return;
-      const timer = setTimeout(() => setFlashTarget(null), 1600);
-      return () => clearTimeout(timer);
-    }, [flashTarget]);
-
-    const revealedSearchTarget = useRef<typeof flashTarget>(null);
-    const clearSearchHighlight = useRef<(() => void) | undefined>(undefined);
-    useLayoutEffect(
-      () => () => {
-        clearSearchHighlight.current?.();
-        clearSearchHighlight.current = undefined;
-        searchScrollAnchor.current = undefined;
-      },
-      [flashTarget],
-    );
-    useLayoutEffect(() => {
-      if (import.meta.env.MODE === 'transcript') return;
-      const scroll = containerRef.current;
-      const searchMatch = flashTarget?.searchMatch;
-      if (!searchMatch || !scroll) return;
-      if (revealedSearchTarget.current === flashTarget) return;
-      const row = Array.from(
-        scroll.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-      ).find(
-        (candidate) => candidate.dataset.messageRowKey === flashTarget.rowKey,
-      );
-      if (!row) return;
-      const frame = requestAnimationFrame(() => {
-        if (
-          !row.isConnected ||
-          scrollCooldownCount.current !== flashTarget.scrollGeneration ||
-          userScrollGeneration.current !== flashTarget.userScrollGeneration
-        ) {
-          return;
-        }
-        revealedSearchTarget.current = flashTarget;
-        const body = row.querySelector<HTMLElement>(
-          '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
-        );
-        const range = findConversationSearchRange(body ?? row, searchMatch);
-        const rect = range?.getClientRects()[0];
-        if (!range || !rect?.height) return;
-        const offset =
-          scroll.scrollTop +
-          rect.top +
-          rect.height / 2 -
-          scroll.getBoundingClientRect().top -
-          scroll.clientHeight / 2;
-        if (useVirtualScroll && !frozenViewportRef.current) {
-          virtualizer.scrollToOffset(offset);
-        } else {
-          scroll.scrollTop = offset;
-        }
-        if (useVirtualScroll) {
-          searchScrollAnchor.current = {
-            target: flashTarget,
-            offset: scroll.scrollTop,
-          };
-        }
-        clearSearchHighlight.current = highlightConversationSearchRange(range);
-      });
-      return () => cancelAnimationFrame(frame);
-    }, [flashTarget, useVirtualScroll, virtualItems, virtualizer]);
+    const { flashTarget, flashMessage } = useMessageLocate({
+      containerRef,
+      frozenViewportRef,
+      scrollGeneration: scrollCooldownCount,
+      userScrollGeneration,
+      useVirtualScroll,
+      virtualItems,
+      virtualizer,
+    });
 
     // Scroll a visible row to center and flash the target message inside it.
     const performScrollToRow = useCallback(
@@ -5978,22 +5873,13 @@ export const MessageList = memo(
             scheduleScrollOverflowReport();
           }
         }, 150);
-        setFlashTarget(null);
-        requestAnimationFrame(() => {
-          if (scrollCooldownCount.current === gen) {
-            setFlashTarget({
-              ...target,
-              rowKey: getItemKey(rowIndex),
-              scrollGeneration: gen,
-              userScrollGeneration: userGen,
-            });
-          }
-        });
+        flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
         useVirtualScroll,
         virtualizer,
         getItemKey,
+        flashMessage,
         setShouldFollow,
         releaseScrollCooldown,
         scheduleSessionTimelineRangeUpdate,
