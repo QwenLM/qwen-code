@@ -380,6 +380,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^glm-4\.7/, LIMITS['16k']],
 
   // MiniMax
+  [/^minimax-m4/i, LIMITS['128k']], // MiniMax-M4: 131,072
   [/^minimax-m2\.5/i, LIMITS['64k']],
 
   // Kimi
