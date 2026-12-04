@@ -227,10 +227,11 @@ public final class JdbcRuntimeBindingRepository
                 || !jdbcSessions.usesDataSource(dataSource)) {
             throw new IllegalArgumentException("Admission requires the same DataSource");
         }
-        RuntimeBindingRecord original = findById(candidate.getBindingId());
-        boolean free = ExecutionAdmissionPlacement.freeForSession(dataSource, original, candidate);
+        ExecutionAdmissionPlacement.SessionAdmissionPlan plan =
+                ExecutionAdmissionPlacement.planSession(dataSource, this, candidate);
+        RuntimeBindingRecord original = plan.original();
         return JdbcRepositorySupport.transaction(dataSource, connection -> {
-            ExecutionAdmissionPlacement.lockSessionEntry(connection, original, candidate, free);
+            ExecutionAdmissionPlacement.lockSessionEntry(connection, original, candidate, plan.free());
             RuntimeBindingRecord binding = selectById(connection, candidate.getBindingId(), LockMode.SHARE, 0);
             if (binding != null) {
                 if (binding.getRequest().getStorageId() != null

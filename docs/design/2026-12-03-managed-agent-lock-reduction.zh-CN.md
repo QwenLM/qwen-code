@@ -4,7 +4,7 @@
 
 ## 状态与范围
 
-- **状态**：已设计并在 `main`（`c7d73149246`）上拆分为三个可独立评审、可独立回滚的 PR 实现，关联追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075)。
+- **状态**：已实施 —— Batch 1–3 已分别合入 `#19102`（`d775674d632`）、`#19103`（`b630844e150`）与 `#19104`（`0e76d723e1f`），关联追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075)，并在后续加固 PR 中收敛评审留下的 P2/P3 建议。
 - **日期**：2026-12-03。
 - **范围**：`packages/managed-agent-server`（`contracts`、`persistence`、`control-plane`、`runtime-broker`、`runtime-local`、`runtime-ssh`、`adapters`、`server`、`verification`），覆盖 MySQL/H2 SQL 行锁、间隙锁、租户守卫锁以及 Java 内存同步/并发锁。
 - **相关设计**：[锁盘点](2026-11-12-managed-agent-lock-inventory.zh-CN.md)、[锁作用域](2026-11-04-managed-lock-scope.zh-CN.md)、[其余锁优化](2026-11-05-managed-remaining-lock-optimization.zh-CN.md)、[binding control 租户守卫](2026-11-06-managed-binding-control-tenant-guards.zh-CN.md)、[publication 租户守卫](2026-11-04-managed-publication-tenant-guards.zh-CN.md)、`#19063`（无监听器的 pull 模式 Hosted Harness）及 `#19074`（并发 Session 写入切 `READ_COMMITTED` 与死锁受害者重试）。
@@ -107,7 +107,7 @@
 
 ## 风险与回滚方案
 
-- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` / `useAffectedRows` 实库行为**：H2 无原生 `FOR SHARE` 语法，本地验证时共享锁回退为 `FOR UPDATE`；MySQL 8.4 并发抢锁、`SKIP LOCKED`、`EXPLAIN` 索引使用及 `useAffectedRows` 边界必须通过 CI `mysql-integration` 验证。
+- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` / `useAffectedRows` 实库行为**：H2 无原生 `FOR SHARE` 语法，本地验证时共享锁回退为 `FOR UPDATE`；MySQL 8.4 并发抢锁、`SKIP LOCKED` 与 `EXPLAIN` 索引使用通过 CI `mysql-integration` 验证；同时说明 CI JDBC URL 采用 Connector/J 默认 found-rows 语义（未开启 `useAffectedRows=true`），而 `claimBindingPuller` 与 `renewBindingPuller` 均已补齐同毫秒 0 行 `FOR SHARE` 确认并由单元测试覆盖。
 - **独立拆分与回滚**：
   - PR 1（`Batch 1 + 设计文档`）不改表结构与锁契约；
   - PR 2（`Batch 2`）隔离索引、OSS I/O 移出与 collector/publication 缩锁；
