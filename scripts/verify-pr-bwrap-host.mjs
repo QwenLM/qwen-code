@@ -1335,9 +1335,11 @@ export function buildBwrapLaunchPlan({
   // anyway, so refusing them here cannot reject a runnable workload.
   const execProbe =
     'set -f\n' +
-    // The shebang read must not silently pass when its tools are missing.
-    'command -v head >/dev/null 2>&1 || exit 126\n' +
-    'command -v sed >/dev/null 2>&1 || exit 126\n' +
+    // Prove the shebang reader works rather than checking that its tools
+    // resolve: a missing, non-executable or broken head/sed all yield an
+    // empty read, which would otherwise pass as "no shebang" and skip the
+    // chain check. Validating the tools with the reader itself is circular.
+    "[ \"$(printf '#!x\\n' | head -c 3 | sed -n '1s/^#!//p')\" = x ] || exit 126\n" +
     'dq=\'"\'; sq="\'"\n' +
     'resolve_exec() {\n' +
     '  rp=$(command -v "$1") || exit 127\n' +

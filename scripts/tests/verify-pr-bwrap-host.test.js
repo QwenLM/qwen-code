@@ -2150,6 +2150,11 @@ esac
         '#!/bin/sh\nexit 0\n',
         0o644,
       );
+      const shadowBin = join(root, 'shadow-bin');
+      mkdirSync(shadowBin);
+      const shadowHead = join(shadowBin, 'head');
+      writeFileSync(shadowHead, '#!/nonexistent-interp-xyz\n');
+      chmodSync(shadowHead, 0o755);
 
       // wantMarker is the security property; a refusal's exact 126/127 split
       // differs between shells, so only a non-zero exit is pinned there.
@@ -2324,6 +2329,16 @@ esac
           null,
           {},
           '/nonexistent-bin',
+        ],
+        // A reader that resolves and is executable but cannot run: a presence
+        // check passes it, so the reader is proven by running it instead.
+        [
+          'shebang-reader-broken',
+          [script('brokenread', '#!/nonexistent-interp-xyz\nexit 0\n')],
+          false,
+          null,
+          {},
+          `${shadowBin}:/usr/bin:/bin`,
         ],
       ];
 
