@@ -199,6 +199,10 @@ import {
   type SessionScannerSpawn,
 } from './session-scanner.js';
 import {
+  setDeltaHashBeforeReadHookForTest,
+  waitForBackgroundPrefixSha256ForTest,
+} from './session-transcript-prefix-hash.js';
+import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
@@ -11060,35 +11064,24 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       // 2) Append blank-text user record [race-turn].
       await fs.appendFile(filePath, blankTurnLine, 'utf8');
 
-      // 3) Let Rust scan [S0, S1) (seeing blank text), then inject an equal-length
-      // in-place rewrite turning 'race-turn' visible + append 'race-tail' on the
-      // same inode while hashDeltaPrefixSha256 is still reading/yielding!
-      let rustFinished = false;
+      // 3) Deterministically synchronize the race: let Rust scan [S0, S1)
+      // (seeing blank text), hold hashDeltaPrefixSha256 until Rust exits, then
+      // perform the equal-length blank->visible rewrite + append on the same
+      // inode BEFORE hashDeltaPrefixSha256 runs its snapshot check and read!
+      const baseBytes = Buffer.byteLength(baseLine);
       let injected = false;
-      setSessionScannerSpawnForTesting(((
-        cmd: string,
-        args: readonly string[],
-        opts: SpawnOptions,
-      ) => {
-        const child = realSpawn(cmd, args, opts);
-        child.once('exit', () => {
-          rustFinished = true;
-        });
-        return child;
-      }) as unknown as SessionScannerSpawn);
-      setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
-        if (rustFinished && !injected) {
+      let releaseDeltaHash!: () => void;
+      const rustDonePromise = new Promise<void>((resolve) => {
+        releaseDeltaHash = resolve;
+      });
+      setDeltaHashBeforeReadHookForTest(async () => {
+        await rustDonePromise;
+        if (!injected) {
           injected = true;
           const fd = fsSync.openSync(filePath, 'r+');
           try {
             const replacement = Buffer.from(visibleTurnLine, 'utf8');
-            fsSync.writeSync(
-              fd,
-              replacement,
-              0,
-              replacement.length,
-              Buffer.byteLength(baseLine),
-            );
+            fsSync.writeSync(fd, replacement, 0, replacement.length, baseBytes);
           } finally {
             fsSync.closeSync(fd);
           }
@@ -11096,32 +11089,29 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         }
       });
 
+      setSessionScannerSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: SpawnOptions,
+      ) => {
+        const child = realSpawn(cmd, args, opts);
+        child.once('exit', () => {
+          releaseDeltaHash();
+        });
+        return child;
+      }) as unknown as SessionScannerSpawn);
+
       try {
         await reader.readTurnIndexPage(sid);
-        // Ensure rewrite+append also fires even if delta hash finished before cooperative yield.
-        if (!injected) {
-          const fd = fsSync.openSync(filePath, 'r+');
-          try {
-            const replacement = Buffer.from(visibleTurnLine, 'utf8');
-            fsSync.writeSync(
-              fd,
-              replacement,
-              0,
-              replacement.length,
-              Buffer.byteLength(baseLine),
-            );
-          } finally {
-            fsSync.closeSync(fd);
-          }
-          fsSync.appendFileSync(filePath, tailLine, 'utf8');
-        }
+        await waitForBackgroundPrefixSha256ForTest();
       } finally {
-        setSessionTranscriptCooperativeReadBudgetForTest(
-          2 * 1024 * 1024,
-          10_000,
-        );
+        setDeltaHashBeforeReadHookForTest(undefined);
         setSessionScannerSpawnForTesting(undefined);
       }
+
+      // Strictly require that the rewrite+append fired inside the exact
+      // Rust-finished / delta-hash-reading window (no post-read fallback).
+      expect(injected).toBe(true);
 
       // 4) Subsequent read MUST NOT trust a poisoned prefix digest; it must see all 3 turns!
       const afterRace = await reader.readTurnIndexPage(sid);

@@ -36,9 +36,13 @@ const readerUrl = pathToFileURL(
 const scannerUrl = pathToFileURL(
   path.join(coreDistServices, 'session-scanner.js'),
 ).href;
+const prefixHashUrl = pathToFileURL(
+  path.join(coreDistServices, 'session-transcript-prefix-hash.js'),
+).href;
 
 const readerMod = await import(readerUrl);
 const scannerMod = await import(scannerUrl);
+const prefixHashMod = await import(prefixHashUrl);
 
 const FIRST_RECORD_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_TIME_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
@@ -536,22 +540,11 @@ try {
     const counter = installHelperExitCounter();
     try {
       const baseTurns = await readAllTurns(reader, sessionId);
-      // Wait for the background SHA-256 worker to settle before appending so
-      // the strict pre/post hash check completes cleanly on the base snapshot.
-      if (baseSnapshot.length <= MAX_PROMPT_TIME_TRANSCRIPT_BYTES) {
-        await reader.getLastUserPromptAt(sessionId, 'active', {
-          allowSidecarWrite: false,
-        });
-      } else if (arm === 'rust') {
-        // Above 256 MiB getLastUserPromptAt is skipped by design; wait briefly
-        // for the unref'd OpenSSL SHA-256 worker (~2-4 ms/MiB) before simulating
-        // the next user turn append.
-        const settleMs = Math.min(
-          5_000,
-          Math.max(500, Math.ceil(baseSnapshot.length / (1024 * 1024)) * 5),
-        );
-        await new Promise((r) => setTimeout(r, settleMs));
-      }
+      // Deterministically await the background SHA-256 worker (outside the timed
+      // region) so any delay in worker startup never races with the append below.
+      await prefixHashMod.waitForBackgroundPrefixSha256ForTest();
+      const baseCacheStats =
+        readerMod.getSessionTranscriptIndexCacheStatsForTest();
       const afterBase = counter.getCounts();
       const baseEventsCount = buildEvents.length;
       fs.appendFileSync(filePath, incrAppend);
@@ -559,7 +552,10 @@ try {
       const afterIncr = counter.getCounts();
       const incrEvent = buildEvents[baseEventsCount];
       assert.ok(incrEvent, `${arm} incremental read must record a build event`);
-      incrEvents[arm] = incrEvent;
+      incrEvents[arm] = {
+        ...incrEvent,
+        baseCacheBytes: baseCacheStats.byteSize,
+      };
       incrResults[arm] = extendedTurns;
 
       assert.equal(
@@ -601,13 +597,35 @@ try {
     incrEvents.js.startOffset,
     `incremental startOffset mismatch: rust=${incrEvents.rust.startOffset} js=${incrEvents.js.startOffset}`,
   );
-  if (incrEvents.js.mode === 'incremental') {
-    assert.equal(incrEvents.rust.mode, 'incremental');
+  let incrementalStatus;
+  if (
+    incrEvents.rust.mode === 'incremental' &&
+    incrEvents.js.mode === 'incremental'
+  ) {
     assert.equal(
       incrEvents.rust.startOffset,
       baseSnapshot.length,
       'incremental Rust scan must start at exact baseSnapshot.length',
     );
+    assert.equal(
+      incrEvents.js.startOffset,
+      baseSnapshot.length,
+      'incremental JS scan must start at exact baseSnapshot.length',
+    );
+    incrementalStatus = '100%';
+  } else {
+    // Only allow a non-incremental result when the index itself is genuinely
+    // in the oversized cache tier (>= 48 MiB estimated index bytes where
+    // incrementalIndexStates is evicted by design); otherwise fail loudly so
+    // an expired cache or missing digest never reads as a passing incremental check.
+    const oversizedEviction =
+      incrEvents.rust.baseCacheBytes >= 48 * 1024 * 1024 &&
+      incrEvents.js.baseCacheBytes >= 48 * 1024 * 1024;
+    assert.ok(
+      oversizedEviction,
+      `expected incremental extend from offset ${baseSnapshot.length}, got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
+    );
+    incrementalStatus = '100% (incr: skipped-oversized)';
   }
   assert.deepStrictEqual(incrResults.rust, incrResults.js);
 
@@ -628,7 +646,7 @@ try {
     '| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
   );
   console.log(
-    `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | 100% |`,
+    `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | ${incrementalStatus} |`,
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

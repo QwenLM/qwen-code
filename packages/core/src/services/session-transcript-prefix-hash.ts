@@ -25,6 +25,35 @@ const backgroundWorkerByPromise = new WeakMap<
   Promise<string>,
   { worker: Worker; waiters: number }
 >();
+const activeBackgroundSha256Promises = new Set<Promise<string>>();
+let deltaHashBeforeReadHookForTest: (() => Promise<void> | void) | undefined;
+
+export function setDeltaHashBeforeReadHookForTest(
+  hook: (() => Promise<void> | void) | undefined,
+): void {
+  deltaHashBeforeReadHookForTest = hook;
+}
+
+export async function waitForBackgroundPrefixSha256ForTest(): Promise<void> {
+  while (activeBackgroundSha256Promises.size > 0) {
+    const batch = [...activeBackgroundSha256Promises];
+    const trackedList = batch
+      .map((p) => backgroundWorkerByPromise.get(p))
+      .filter((t): t is { worker: Worker; waiters: number } => t !== undefined);
+    for (const t of trackedList) {
+      if (t.waiters === 0) t.worker.ref();
+      t.waiters += 1;
+    }
+    try {
+      await Promise.all(batch);
+    } finally {
+      for (const t of trackedList) {
+        t.waiters -= 1;
+        if (t.waiters === 0) t.worker.unref();
+      }
+    }
+  }
+}
 
 export function matchesSnapshotStats(
   st: {
@@ -208,6 +237,7 @@ export function startBackgroundPrefixSha256(
         settled = true;
         cancelSignal?.removeEventListener('abort', onCancel);
         backgroundWorkerByPromise.delete(promise);
+        activeBackgroundSha256Promises.delete(promise);
         const valid = hex.length === PREFIX_SHA256_HEX_LENGTH ? hex : '';
         if (valid.length === 0) {
           void worker.terminate();
@@ -228,6 +258,7 @@ export function startBackgroundPrefixSha256(
       worker.unref();
     });
     backgroundWorkerByPromise.set(promise, { worker, waiters: 0 });
+    activeBackgroundSha256Promises.add(promise);
     return promise;
   } catch {
     return hashDeltaPrefixSha256(
@@ -242,7 +273,7 @@ export function startBackgroundPrefixSha256(
   }
 }
 
-export async function hashDeltaPrefixSha256(
+export function hashDeltaPrefixSha256(
   filePath: string,
   startOffset: number,
   snapshotSize: number,
@@ -251,44 +282,54 @@ export async function hashDeltaPrefixSha256(
   afterChunk?: (bytes: number) => Promise<void>,
   cancelSignal?: AbortSignal,
 ): Promise<string> {
-  if (cancelSignal?.aborted) return '';
-  if (snapshotSize <= startOffset) {
-    return hash.digest('hex');
-  }
-  let stream: fs.ReadStream | undefined;
-  const onCancel = () => stream?.destroy();
-  cancelSignal?.addEventListener('abort', onCancel, { once: true });
-  try {
-    // Because the Rust pruner and delta hasher are two separate reads, any
-    // concurrent growth or mtime change cannot rule out an equal-length rewrite
-    // + append on [startOffset, snapshotSize); fail closed unless the exact
-    // snapshot signature still holds both before and after reading.
-    if (!(await verifySnapshot()) || cancelSignal?.aborted) return '';
-    let bytesHashed = 0;
-    stream = fs.createReadStream(filePath, {
-      start: startOffset,
-      end: snapshotSize - 1,
-      highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-    });
-    for await (const chunk of stream) {
-      if (cancelSignal?.aborted) return '';
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        hash.update(buffer);
-        bytesHashed += buffer.length;
+  const promise = (async () => {
+    if (cancelSignal?.aborted) return '';
+    if (snapshotSize <= startOffset) {
+      return hash.digest('hex');
+    }
+    let stream: fs.ReadStream | undefined;
+    const onCancel = () => stream?.destroy();
+    cancelSignal?.addEventListener('abort', onCancel, { once: true });
+    try {
+      if (deltaHashBeforeReadHookForTest) {
+        await deltaHashBeforeReadHookForTest();
       }
-      if (afterChunk) await afterChunk(buffer.length);
-    }
-    if (cancelSignal?.aborted || bytesHashed !== snapshotSize - startOffset) {
+      // Because the Rust pruner and delta hasher are two separate reads, any
+      // concurrent growth or mtime change cannot rule out an equal-length rewrite
+      // + append on [startOffset, snapshotSize); fail closed unless the exact
+      // snapshot signature still holds both before and after reading.
+      if (!(await verifySnapshot()) || cancelSignal?.aborted) return '';
+      let bytesHashed = 0;
+      stream = fs.createReadStream(filePath, {
+        start: startOffset,
+        end: snapshotSize - 1,
+        highWaterMark: PREFIX_HASH_CHUNK_BYTES,
+      });
+      for await (const chunk of stream) {
+        if (cancelSignal?.aborted) return '';
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buffer.length > 0) {
+          hash.update(buffer);
+          bytesHashed += buffer.length;
+        }
+        if (afterChunk) await afterChunk(buffer.length);
+      }
+      if (cancelSignal?.aborted || bytesHashed !== snapshotSize - startOffset) {
+        return '';
+      }
+      return (await verifySnapshot()) ? hash.digest('hex') : '';
+    } catch {
       return '';
+    } finally {
+      cancelSignal?.removeEventListener('abort', onCancel);
+      stream?.destroy();
     }
-    return (await verifySnapshot()) ? hash.digest('hex') : '';
-  } catch {
-    return '';
-  } finally {
-    cancelSignal?.removeEventListener('abort', onCancel);
-    stream?.destroy();
-  }
+  })();
+  activeBackgroundSha256Promises.add(promise);
+  void promise.finally(() => {
+    activeBackgroundSha256Promises.delete(promise);
+  });
+  return promise;
 }
 
 export function attachBackgroundPrefixSha256(
