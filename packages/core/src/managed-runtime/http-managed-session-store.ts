@@ -1578,6 +1578,7 @@ class ManagedSessionStoreHttpClient {
         writerId: this.writerId,
         writerGeneration: this.grant!.writerGeneration,
         ...(pins ? { pins } : {}),
+        includeSubagents: true,
       });
     } catch (error) {
       if (

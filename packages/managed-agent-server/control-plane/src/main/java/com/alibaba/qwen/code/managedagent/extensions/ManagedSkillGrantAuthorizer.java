@@ -250,12 +250,21 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins) {
+        return authorizeSession(tenant, workspace, sessionId, requestedPins, false);
+    }
+
+    public AuthorizationSnapshot authorizeSession(
+            String tenant,
+            String workspace,
+            String sessionId,
+            List<Pin> requestedPins,
+            boolean includeSubagents) {
         if (requestedPins != null && requestedPins.size() > 32) {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
         boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
-        boolean subagentEnabled = policy.isSubagentApprovalModeEnabled();
+        boolean subagentEnabled = includeSubagents && policy.isSubagentApprovalModeEnabled();
         if (!skillEnabled && !subagentEnabled) {
             return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
         }
