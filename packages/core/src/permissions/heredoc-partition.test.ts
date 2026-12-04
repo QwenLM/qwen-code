@@ -1,0 +1,332 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { partitionDataSinkHeredocs } from './heredoc-partition.js';
+
+const shellTypeMock = vi.hoisted(() => ({
+  value: 'bash' as 'bash' | 'cmd' | 'powershell',
+}));
+
+vi.mock('../utils/shell-utils.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/shell-utils.js')>();
+  return {
+    ...actual,
+    getShellConfiguration: () => ({
+      ...actual.getShellConfiguration(),
+      shell: shellTypeMock.value,
+    }),
+  };
+});
+
+beforeEach(() => {
+  shellTypeMock.value = 'bash';
+});
+
+describe('partitionDataSinkHeredocs', () => {
+  it('partitions standalone cat/tee quoted-delimiter data-sink heredocs', () => {
+    const cmd = [
+      "cat <<'EOF' > /tmp/probe.mjs",
+      "import fs from 'node:fs';",
+      "const repo = 'cd /work/mini-repo';",
+      'EOF',
+      'node /tmp/probe.mjs',
+    ].join('\n');
+
+    const res = partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo');
+    expect(res).toEqual({
+      outerCommands: ["cat <<'EOF' > /tmp/probe.mjs", 'node /tmp/probe.mjs'],
+      outerWithoutBodies: [
+        "cat <<'EOF' > /tmp/probe.mjs",
+        'EOF',
+        'node /tmp/probe.mjs',
+      ].join('\n'),
+      bodies: [
+        [
+          "import fs from 'node:fs';",
+          "const repo = 'cd /work/mini-repo';",
+          'EOF',
+        ].join('\n'),
+      ],
+    });
+  });
+
+  it('accepts tee, /bin/cat, double-quoted delimiter, <<-, standard FD dups, >|, and safe preceding commands', () => {
+    expect(
+      partitionDataSinkHeredocs(
+        'mkdir -p /tmp/d && cd /tmp/d && grep -q foo /etc/hosts && /usr/bin/tee -a out.json <<"JSON" >/dev/null 2>&1\n{"ok":true}\nJSON',
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+
+    expect(
+      partitionDataSinkHeredocs(
+        'echo "build 123 #x" && /bin/cat <<-\'EOF\' >| /tmp/out.txt\n\thello\n\tEOF',
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toEqual({
+      outerCommands: [
+        'echo "build 123 #x"',
+        "/bin/cat <<-'EOF' >| /tmp/out.txt",
+      ],
+      outerWithoutBodies:
+        'echo "build 123 #x" && /bin/cat <<-\'EOF\' >| /tmp/out.txt\nEOF',
+      bodies: ['\thello\n\tEOF'],
+    });
+  });
+
+  it('returns null on any CR (pure CRLF, mixed LF/CRLF, or bare CR) to preserve Bash \\r word semantics', () => {
+    for (const cmd of [
+      "cat <<'EOF' > /tmp/a.txt\r\nhello\r\nEOF",
+      "cat <<'EOF' > /tmp/a.txt\nhello\r\nEOF",
+      "cat <<'EOF' > /tmp/a.txt\rhello\nEOF",
+    ]) {
+      expect(
+        partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
+      ).toBeNull();
+    }
+  });
+
+  it('partitions back-to-back data-sink heredocs but rejects an unsafe command between two heredocs', () => {
+    const twoSafe = [
+      "cat <<'A' > /tmp/a.txt",
+      'one',
+      'A',
+      "cat <<'B' > /tmp/b.txt",
+      'two',
+      'B',
+    ].join('\n');
+    const res = partitionDataSinkHeredocs(
+      twoSafe,
+      'run_shell_command',
+      '/repo',
+    );
+    expect(res?.bodies).toEqual(['one\nA', 'two\nB']);
+
+    const unsafeMiddle = [
+      "cat <<'A' > /tmp/a.txt",
+      'one',
+      'A',
+      'mkfifo /tmp/f',
+      "cat <<'B' > /tmp/f",
+      'two',
+      'B',
+    ].join('\n');
+    expect(
+      partitionDataSinkHeredocs(unsafeMiddle, 'run_shell_command', '/repo'),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['non-heredoc command', 'echo hi && ls -la', '/repo'],
+    ['monitor tool', "cat <<'EOF' > /tmp/a\nhi\nEOF", '/repo', 'monitor'],
+    ['executed bash heredoc', "bash <<'EOF'\necho hi\nEOF", '/repo'],
+    ['executed sh heredoc', "sh -s <<'EOF'\necho hi\nEOF", '/repo'],
+    ['unquoted delimiter', 'cat <<EOF > /tmp/a\n$(id)\nEOF', '/repo'],
+    ['here-string <<<', "cat <<<'hello'\n", '/repo'],
+    ['unclosed heredoc', "cat <<'EOF' > /tmp/a\nhello", '/repo'],
+    ['piped cat to bash', "cat <<'EOF' | bash\necho hi\nEOF", '/repo'],
+    [
+      'same-line trailing command',
+      "cat <<'EOF' > /tmp/a && echo hi\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'multiple heredocs on one line',
+      "cat <<'A' <<'B' > /tmp/a\nx\nA\ny\nB",
+      '/repo',
+    ],
+    ['bare background &', "echo hi & cat <<'EOF' > /tmp/a\nhi\nEOF", '/repo'],
+    ['non-standard FD dup >&3', "cat <<'EOF' >&3\nhi\nEOF", '/repo'],
+    ['non-standard FD dup <&3', "cat <<'EOF' <&3\nhi\nEOF", '/repo'],
+    ['direct /dev/fd/3 target', "cat <<'EOF' > /dev/fd/3\nhi\nEOF", '/repo'],
+    [
+      'direct /proc/self/fd/3 target',
+      "tee /proc/self/fd/3 <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'normalized /tmp/../dev/fd/3 target',
+      "cat <<'EOF' > /tmp/../dev/fd/3\nhi\nEOF",
+      '/repo',
+    ],
+    ['relative dev/fd/3 from root cwd', "cat <<'EOF' > dev/fd/3\nhi\nEOF", '/'],
+    [
+      'relative dev/fd/3 after cd /',
+      "cd / && cat <<'EOF' > dev/fd/3\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'relative proc/self/fd/3 after cd /dev/..',
+      "cd /dev/.. && tee proc/self/fd/3 <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'read-write <> dev/fd/3 after cd /',
+      "cd / && cat <<'EOF' <> dev/fd/3\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'cd /dev preceding heredoc',
+      "cd /dev && cat <<'EOF' > fd/3\nhi\nEOF",
+      '/repo',
+    ],
+    ['cwd inside /proc', "cat <<'EOF' > fd/3\nhi\nEOF", '/proc/self'],
+    ['tilde path ~/fd/3', "cat <<'EOF' > ~/fd/3\nhi\nEOF", '/repo'],
+    ['glob target /dev/f?/3', "tee /dev/f?/3 <<'EOF'\nhi\nEOF", '/repo'],
+    [
+      'preceding mkfifo',
+      "mkfifo /tmp/f && cat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'preceding ln -s',
+      "ln -s /dev/fd/3 /tmp/l && cat <<'EOF' > /tmp/l\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'preceding cp -s',
+      "cp -s /dev/fd/3 /tmp/l && cat <<'EOF' > /tmp/l\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'preceding git',
+      "git -C .s diff && cat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'preceding rg',
+      "rg --pre sh x /tmp/a && cat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    ['preceding env', "env cat <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    ['preceding printf', "printf hi && cat <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    ['leading env assignment', "FOO=1 cat <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    ['leading redirection', ">/tmp/f cat <<'EOF'\nhi\nEOF", '/repo'],
+    ['quoted command head', "'cat' <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    ['unquoted comment', "cat <<'EOF' > /tmp/f # note\nhi\nEOF", '/repo'],
+    [
+      'command substitution in outer line',
+      'echo "$(date)" && cat <<\'EOF\' > /tmp/f\nhi\nEOF',
+      '/repo',
+    ],
+    [
+      'backtick in outer line',
+      "echo `date` && cat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    ['backslash in outer line', "cat <<'EOF' > /tmp/a\\ b\nhi\nEOF", '/repo'],
+    [
+      'double-quoted expansion in outer line',
+      'echo "$USER" && cat <<\'EOF\' > /tmp/f\nhi\nEOF',
+      '/repo',
+    ],
+    ['bare cd before heredoc', "cd && cat <<'EOF' > out.txt\nhi\nEOF", '/repo'],
+    ['cd - before heredoc', "cd - && cat <<'EOF' > out.txt\nhi\nEOF", '/repo'],
+    [
+      'cd -P physical symlink traversal before heredoc',
+      "cd -P /tmp/sym/.. && cat <<'EOF' > fd/3\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'leading vertical tab \\vcat (Bash word char, not whitespace)',
+      "\vcat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'standalone \\v line preceding heredoc',
+      "\v\ncat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    ['leading form-feed \\fcat', "\fcat <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    ['leading NBSP \\u00a0cat', "\u00a0cat <<'EOF' > /tmp/f\nhi\nEOF", '/repo'],
+    [
+      'leading line separator \\u2028cat',
+      "\u2028cat <<'EOF' > /tmp/f\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'trailing non-ASCII whitespace redirect target',
+      "cat <<'EOF' > /tmp/a\nhi\nEOF\necho hi >\v",
+      '/repo',
+    ],
+    ['malformed >>&1 redirect', "cat <<'EOF' >>&1\nhi\nEOF", '/repo'],
+    ['malformed <>&1 redirect', "cat <<'EOF' <>&1\nhi\nEOF", '/repo'],
+    ['malformed &>| redirect', "cat <<'EOF' &>| /tmp/a\nhi\nEOF", '/repo'],
+    ['malformed >>| redirect', "cat <<'EOF' >>| /tmp/a\nhi\nEOF", '/repo'],
+    ['malformed <>| redirect', "cat <<'EOF' <>| /tmp/a\nhi\nEOF", '/repo'],
+    ['malformed &>&1 redirect', "cat <<'EOF' &>&1\nhi\nEOF", '/repo'],
+    [
+      'double semicolon ;;',
+      "echo hi ;; cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'single-quoted backslash in outer header (R3-1)',
+      "cat <<'EOF' > '/tmp/a\\' ' && rm -rf /tmp/x'\nhello\nEOF",
+      '/repo',
+    ],
+    [
+      'single-quoted backslash in trailing outer line (R3-1)',
+      "cat <<'EOF' > /tmp/a\nhello\nEOF\necho 'a\\' ' && rm -rf /tmp/x'",
+      '/repo',
+    ],
+    [
+      'Bash virtual network /dev/tcp target',
+      "cat <<'EOF' > /dev/tcp/127.0.0.1/80\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'Bash virtual network /dev/udp target',
+      "cat <<'EOF' > /dev/udp/127.0.0.1/53\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'path traversal through /usr/bin/../../ in preceding command (R4-1)',
+      "/usr/bin/../../tmp/evil/echo && cat <<'EOF' > /tmp/pipe\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'path traversal through /bin/../ in preceding command (R4-1)',
+      "/bin/../tmp/evil/true && cat <<'EOF' > /tmp/pipe\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'nested subdirectory /bin/sub/echo in preceding command (R4-1)',
+      "/bin/sub/echo && cat <<'EOF' > /tmp/pipe\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'external /usr/bin/cd path instead of bare cd builtin (R4-1)',
+      "/usr/bin/cd /tmp && cat <<'EOF' > out.txt\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'trailing slash /bin/echo/ in preceding command (R4-1)',
+      "/bin/echo/ && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+  ])(
+    'returns null for %s',
+    (_label, cmd, cwd, toolName = 'run_shell_command') => {
+      expect(partitionDataSinkHeredocs(cmd, toolName, cwd)).toBeNull();
+    },
+  );
+
+  it('returns null when shell is not bash', () => {
+    shellTypeMock.value = 'powershell';
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+  });
+});
