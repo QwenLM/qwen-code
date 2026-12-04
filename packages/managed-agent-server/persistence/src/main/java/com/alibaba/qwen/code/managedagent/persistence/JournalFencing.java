@@ -175,7 +175,7 @@ final class JournalFencing {
     // commits use without the tenant guard; taking them before the Session
     // row would close a cycle with those lanes on the same Session.
     void requireSessionStorageOpen(String tenantId, String workspaceId, String sessionId) {
-        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenantId,
+        WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, tenantId,
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
@@ -261,6 +261,12 @@ final class JournalFencing {
     JdbcHarnessPlacementStore.Placement requirePlacement(String tenant, String workspace,
             String session, String token, String writer, boolean newWork) {
         return JdbcHarnessPlacementStore.requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork);
+    }
+
+    JdbcHarnessPlacementStore.Placement requirePlacementReadOnly(String tenant, String workspace,
+            String session, String token, String writer, boolean newWork) {
+        return JdbcHarnessPlacementStore.requireCurrent(
+                jdbc, credentials, tenant, workspace, session, token, writer, newWork, false);
     }
 
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,

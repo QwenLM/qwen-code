@@ -1182,6 +1182,35 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('loads turn metadata after replay without animation frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_turn_navigation'],
+    });
+    const session = createMockSession({
+      replaySnapshot: createTextReplaySnapshot('restored transcript'),
+    });
+    sdkMocks.sessions.push(session);
+    let navigation: DaemonTurnNavigationSnapshot | undefined;
+
+    function Harness() {
+      navigation = useDaemonTurnNavigationState();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await act(async () => {
+      await vi.waitFor(() => expect(navigation?.mode).toBe('ready'));
+    });
+
+    expect(navigation?.sessionId).toBe(session.sessionId);
+    expect(session.getTurnIndexPage).toHaveBeenCalledExactlyOnceWith({
+      limit: 200,
+    });
+  });
+
   it('accepts a refreshed turn index while a peer deletion reloads history', async () => {
     vi.stubGlobal(
       'fetch',

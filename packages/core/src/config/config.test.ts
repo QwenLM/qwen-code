@@ -8438,6 +8438,106 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
+    describe('bundled autofix-pr tool activation', () => {
+      it('does not register autofix_pr during default initialization', async () => {
+        await initConfig();
+        expect(registeredToolNames()).not.toContain(ToolNames.AUTOFIX_PR);
+      });
+
+      it.each(['registered', 'deferred', 'disabled'] as const)(
+        'uses the existing registry with %s permissions',
+        async (status) => {
+          const config = await initConfig();
+          const registry = config.getToolRegistry();
+          const names = new Set<string>();
+          vi.spyOn(registry, 'getAllToolNames').mockImplementation(() => [
+            ...names,
+          ]);
+          const record = (name: string) => {
+            names.add(name);
+          };
+          const eager = vi
+            .spyOn(registry, 'registerFactory')
+            .mockImplementation(record);
+          const deferredFactory = vi
+            .spyOn(registry, 'registerPermissionDeferredFactory')
+            .mockImplementation(record);
+          const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+          eager.mockClear();
+          deferredFactory.mockClear();
+          refresh.mockClear();
+          vi.spyOn(
+            config.getPermissionManager()!,
+            'getToolRegistrationStatus',
+          ).mockResolvedValue(status);
+          const expectRegistrations = () => {
+            expect(eager).toHaveBeenCalledTimes(
+              status === 'registered' ? 1 : 0,
+            );
+            expect(deferredFactory).toHaveBeenCalledTimes(
+              status === 'deferred' ? 1 : 0,
+            );
+          };
+          await config.enableAutofixPrTool();
+          expect(config.getToolRegistry()).toBe(registry);
+          expectRegistrations();
+          expect(refresh).toHaveBeenCalledTimes(status === 'disabled' ? 0 : 1);
+          await config.enableAutofixPrTool();
+          expectRegistrations();
+        },
+      );
+
+      it('waits for the live chat tool declarations to refresh', async () => {
+        const config = makeConfig();
+        await config.initialize();
+        vi.spyOn(config.getToolRegistry(), 'getAllToolNames').mockReturnValue([
+          ToolNames.AUTOFIX_PR,
+        ]);
+        const refresh = deferred();
+        const setTools = vi
+          .spyOn(config.getLlmClient(), 'setTools')
+          .mockReturnValue(refresh.promise);
+        let completed = false;
+        const activation = config.enableAutofixPrTool().then(() => {
+          completed = true;
+        });
+        await vi.waitFor(() => expect(setTools).toHaveBeenCalledOnce());
+        expect(completed).toBe(false);
+        refresh.resolve();
+        await activation;
+        expect(completed).toBe(true);
+      });
+
+      it.each([
+        { bareMode: true },
+        { provisionalWorkspace: true },
+        { sessionExecutionEngine: 'managed' as const },
+      ])('skips activation in restricted sessions: %j', async (restriction) => {
+        const config = makeConfig({ ...restriction });
+        const registration = vi.spyOn(config, 'getPermissionManager');
+        await config.enableAutofixPrTool();
+        expect(registration).not.toHaveBeenCalled();
+      });
+
+      it('does not activate autofix_pr or refresh the parent chat from a subagent', async () => {
+        const config = makeConfig();
+        const registry = vi.spyOn(config, 'getToolRegistry');
+        const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+        await runWithAgentContext('autofix-child', () =>
+          config.enableAutofixPrTool(),
+        );
+        expect(registry).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it('unregisters autofix_pr when transitioning to a new session', async () => {
+        const config = await initConfig();
+        const unregister = vi.spyOn(config.getToolRegistry(), 'unregisterTool');
+        config.startNewSession('replacement-autofix-session');
+        expect(unregister).toHaveBeenCalledWith(ToolNames.AUTOFIX_PR);
+      });
+    });
+
     /** The session source service factory the CLI would wire for `config`. */
     const sourceServiceFactory = async (config: Config) => {
       const { SessionSourceService } = await import(

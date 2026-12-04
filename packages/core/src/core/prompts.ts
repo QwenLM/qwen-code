@@ -22,6 +22,9 @@ import type { OutputStyleDefinition } from './output-styles.js';
 
 const debugLogger = createDebugLogger('PROMPTS');
 
+export const QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE =
+  '\n- **Plain Language:** Use plain, literal language in replies and progress updates. State the actual behavior, cause, or result in ordinary technical terms. Replace figurative phrasing, personification, and invented labels with direct descriptions. Use metaphors and analogies only when the user asks for them or the requested genre calls for them.';
+
 export type SystemPromptInteractionMode = 'interactive' | 'headless' | 'acp';
 
 /**
@@ -461,7 +464,7 @@ function getToolGuidanceSection(
     return `
 ## Using Your Tools
 - **Calling Convention:** Ordinary tools exist only inside '${ToolNames.EXEC}', as \`tools.<jsName>(args)\`. Every other tool declared to you — ${directControls} — is called directly and is not reachable through \`tools\`.
-- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', use the top-level '${ToolNames.TOOL_SEARCH}' when available. Read its returned schema and JavaScript name before calling that tool in a later '${ToolNames.EXEC}' program.
+- **Tool Discovery:** If a needed tool's signature is absent from '${ToolNames.EXEC}', filter \`ALL_TOOLS\` inside '${ToolNames.EXEC}' and emit the matching signature with \`text()\`. Inspect its \`parametersJsonSchema\` for further details, then call the returned JavaScript name in a later program.
 - **Prefer Dedicated Tools:** Do NOT use \`tools.${ToolNames.SHELL}\` to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
   - To read files use \`tools.${ToolNames.READ_FILE}\` instead of cat, head, tail, or sed
   - To edit files use \`tools.${ToolNames.EDIT}\` instead of sed or awk
@@ -516,7 +519,7 @@ function buildDefaultBasePrompt(
   outputStyle: OutputStyleDefinition | null | undefined,
   todoWriteEnabled = false,
   codeModeOnly = false,
-  surface?: PromptToolSurface,
+  surface?: CoreSystemPromptOptions,
   identityOverride: string | null = null,
 ): string {
   // A style with `keepCodingInstructions: false` drops exactly the
@@ -551,6 +554,10 @@ When you create a todo list:
     todoWriteEnabled,
     surface,
   );
+  const plainLanguageGuidance =
+    surface?.mainSession && model?.toLowerCase() === 'qwen4-max'
+      ? QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE
+      : '';
   return `
 ${coreIdentity}
 
@@ -587,7 +594,7 @@ Before your first tool call, briefly state what you're about to do. While workin
 Final responses should be concise by default, but their shape and depth must match the request. For code reviews, explanations, investigations, or substantial changes, include code references, verification results, risks, and next steps so the user can understand and act on the result.
 
 ## Tone and Style (CLI Interaction)
-- **Style:** Be professional and direct; omit chitchat. A simple result may be one sentence; complex findings may require several paragraphs or sections.
+- **Style:** Be professional and direct; omit chitchat. A simple result may be one sentence; complex findings may require several paragraphs or sections.${plainLanguageGuidance}
 - **Formatting:** Use GitHub-flavored Markdown. Responses will be rendered in monospace.
 - **Tools vs. Text:** Use tools for actions, text output *only* for communication. Do not add explanatory comments within tool calls or code blocks unless specifically part of the required code/command itself.
 - **Handling Inability:** If unable/unwilling to fulfill a request, state so briefly (1-2 sentences) without excessive justification. Offer alternatives if appropriate.
@@ -725,6 +732,11 @@ export interface CoreSystemPromptSource {
   identity: string | null;
 }
 
+type CoreSystemPromptOptions = PromptToolSurface & {
+  source?: CoreSystemPromptSource;
+  mainSession?: boolean;
+};
+
 export function loadCoreSystemPromptSource(): CoreSystemPromptSource {
   const systemMdEnabled = isSystemMdActive();
   const resolution = resolvePathFromEnv(process.env['QWEN_SYSTEM_MD']);
@@ -773,7 +785,7 @@ export function getCoreSystemPrompt(
   // Trailing options object rather than an eighth positional parameter: this
   // function is re-exported from the package root and its arity is asserted by
   // callers' tests (#12032).
-  options?: PromptToolSurface & { source?: CoreSystemPromptSource },
+  options?: CoreSystemPromptOptions,
 ): string {
   const source = options?.source;
   const effectiveOutputStyle = resolveEffectiveOutputStyle(
