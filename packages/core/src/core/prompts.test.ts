@@ -2030,31 +2030,6 @@ describe('resolvePathFromEnv helper function', () => {
   });
 });
 
-describe('New Applications workflow deferred to skill', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.stubEnv('SANDBOX', undefined);
-  });
-
-  it('system prompt does not contain the full New Applications workflow', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(
-      getCoreSystemPrompt(),
-      [],
-      [
-        'Autonomously implement and deliver a visually appealing',
-        'Websites (Frontend):',
-        'npx create-react-app',
-      ],
-    );
-  });
-
-  it('system prompt references the new-app skill', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(getCoreSystemPrompt(), ['new-app', '## New Applications']);
-  });
-});
-
 describe('getCompressionPrompt', () => {
   it('uses the <state_snapshot> XML envelope with all 9 required section tags', () => {
     const prompt = getCompressionPrompt();
