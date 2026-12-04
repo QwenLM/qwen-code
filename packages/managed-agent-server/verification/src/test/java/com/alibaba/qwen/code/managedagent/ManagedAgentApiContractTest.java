@@ -631,6 +631,18 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void getAgentRevisionUsesThePositiveDecimalRevisionFormat() {
+        String schema = "/paths/~1v1~1agents~1{agentId}/get/parameters/0/schema";
+        for (String valid : List.of("1", "999999999999999999")) {
+            assertThat(CONTRACT.validate(schema, objectMapper.valueToTree(valid))).isEmpty();
+        }
+        for (String invalid : List.of("0", "01", "-1", "latest", "1000000000000000000")) {
+            assertThat(CONTRACT.validate(schema, objectMapper.valueToTree(invalid)))
+                    .as(invalid).isNotEmpty();
+        }
+    }
+
+    @Test
     void transcriptContractPromisesBoundedMessagesAndProjectedStreamHandoff() {
         String description = CONTRACT.operation("webShellTranscript").node()
                 .path("description").asText();
