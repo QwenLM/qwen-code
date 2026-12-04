@@ -383,12 +383,35 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
       './.github/workflows/desktop-release.yml',
     );
     expect(desktop.jobs.package.with.dry_run).toBe(true);
+    expect(desktop.jobs.package.if).toBe(
+      "github.repository == 'QwenLM/qwen-code' || github.event_name == 'workflow_dispatch'",
+    );
     expect(Object.keys(desktop.on).sort()).toEqual([
       'schedule',
       'workflow_dispatch',
     ]);
     expect(desktop.on.schedule).toEqual([{ cron: '0 16 * * *' }]);
     expect(desktopJob.defaults.run.shell).toBe('bash');
+  });
+
+  it('uploads fork dry-run installers, including Linux DEBs', () => {
+    const collect = release.jobs.build.steps.find(
+      (step) => step.name === 'Collect artifacts',
+    );
+    const upload = release.jobs.build.steps.find((step) =>
+      step.uses?.startsWith('actions/upload-artifact@'),
+    );
+
+    expect(collect.run).toContain("-name '*.deb'");
+    expect(collect.run).toContain("-name '*.AppImage'");
+    expect(upload).toBeDefined();
+    expect(upload.if).toBeUndefined();
+    expect(release.jobs.publish.if).toContain(
+      "github.repository == 'QwenLM/qwen-code'",
+    );
+    expect(release.jobs['sync-oss'].if).toContain(
+      "github.repository == 'QwenLM/qwen-code'",
+    );
   });
 
   it('gates publication on parallel checks of the same release commit', () => {

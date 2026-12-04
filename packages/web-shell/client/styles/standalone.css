@@ -30,8 +30,8 @@ body,
  */
 html,
 body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: #0b1115;
+  color: #edf5f4;
   overscroll-behavior-y: none;
 }
 
@@ -44,8 +44,8 @@ html.theme-light body {
 
 html.theme-dark,
 html.theme-dark body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: #0b1115;
+  color: #edf5f4;
   color-scheme: dark;
 }
 

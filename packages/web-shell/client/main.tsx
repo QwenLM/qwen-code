@@ -318,7 +318,7 @@ export function StandaloneApp({
     if (meta) {
       meta.setAttribute(
         'content',
-        documentTheme === 'light' ? '#ffffff' : '#0d0d0d',
+        documentTheme === 'light' ? '#ffffff' : '#0b1115',
       );
     }
   }, [documentTheme]);

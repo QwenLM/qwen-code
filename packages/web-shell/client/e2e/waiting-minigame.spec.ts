@@ -67,7 +67,7 @@ async function forceRandom(page: Page, value: number): Promise<void> {
 
 async function waitForGame(game: ReturnType<Page['locator']>): Promise<void> {
   await expect(
-    game.locator('[role="img"][aria-label="Qwen Code"]'),
+    game.locator('[role="img"][aria-label="Meduza Coder"]'),
   ).toHaveCount(0);
 }
 
@@ -126,7 +126,7 @@ test('shows the activity heatmap, moves the intro into Tetris and closes when th
 
   await forceRandom(page, 0.1);
   await start.click();
-  const intro = game.locator('[role="img"][aria-label="Qwen Code"]');
+  const intro = game.locator('[role="img"][aria-label="Meduza Coder"]');
   await expect(intro).toBeVisible();
   await page.waitForTimeout(500);
   await page.screenshot({
@@ -204,7 +204,7 @@ test('keeps the intro blocks still and starts Snake with an apple', async ({
   await expect(start).toBeVisible({ timeout: 8_000 });
   await forceRandom(page, 0.9);
   await start.click();
-  const intro = game.locator('[role="img"][aria-label="Qwen Code"]');
+  const intro = game.locator('[role="img"][aria-label="Meduza Coder"]');
   await expect(intro).toBeVisible();
   await page.waitForTimeout(700);
   await expect(intro).not.toHaveAttribute('data-settling', 'true');
@@ -282,7 +282,7 @@ test('keeps calendar days clickable next to the game entry with reduced motion',
   await expect(game.locator('[role="tooltip"]')).toBeVisible();
   await populated.click();
   await expect(
-    game.locator('[role="img"][aria-label="Qwen Code"]'),
+    game.locator('[role="img"][aria-label="Meduza Coder"]'),
   ).toHaveCount(0);
   await expect(game.locator('[data-state]')).toHaveCount(0);
   await expect(start).toBeVisible();

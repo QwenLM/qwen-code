@@ -908,7 +908,7 @@ export function WaitingMinigame({
               data-settling={introSettling ? 'true' : undefined}
               data-landed={introLanded ? 'true' : undefined}
               role="img"
-              aria-label="Qwen Code"
+              aria-label="Meduza Coder"
             >
               <div
                 className={styles.cells}
