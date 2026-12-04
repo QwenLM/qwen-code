@@ -946,11 +946,21 @@ describe('CoreToolScheduler', () => {
       for (const alreadyAborted of [true, false]) {
         const controller = new AbortController();
         if (alreadyAborted) controller.abort();
-        const queued = scheduler.schedule(
-          toolRequest('queued', tool.name, {}, 'prompt'),
-          controller.signal,
-        );
-        controller.abort();
+        let settled = false;
+        const queued = scheduler
+          .schedule(
+            toolRequest('queued', tool.name, {}, 'prompt'),
+            controller.signal,
+          )
+          .finally(() => {
+            settled = true;
+          });
+        queued.catch(() => {});
+        if (!alreadyAborted) {
+          await Promise.resolve();
+          expect(settled).toBe(false);
+          controller.abort();
+        }
         await expect(queued).rejects.toThrow(
           new Error(QUEUED_TOOL_CANCELLATION_MESSAGE),
         );
