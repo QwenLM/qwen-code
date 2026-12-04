@@ -265,8 +265,6 @@ class GlobToolInvocation extends BaseToolInvocation<
       const allFilteredEntries: GlobPath[] = [];
       const seenPaths = new Set<string>();
       let hitCollectionLimit = false;
-      let scannedFileCount = 0;
-      let omittedFileCount = 0;
 
       for (const searchDir of searchDirs) {
         const remainingEntries =
@@ -282,37 +280,36 @@ class GlobToolInvocation extends BaseToolInvocation<
           remainingEntries,
         );
         hitCollectionLimit ||= hitLimit;
-        const unseenEntries: GlobPath[] = [];
         for (const entry of entries) {
           // Deduplicate entries that might appear in overlapping directories
           const normalized = normalizePathForComparison(entry.fullpath());
           if (!seenPaths.has(normalized)) {
             seenPaths.add(normalized);
-            unseenEntries.push(entry);
+            allFilteredEntries.push(entry);
           }
         }
-        scannedFileCount += unseenEntries.length;
-        const deniedPaths = await selectPathsDeniedByPermissionRules(
-          this.config.getPermissionManager?.(),
-          ToolNames.GLOB,
-          this.config.getTargetDir(),
-          unseenEntries.map((entry) => entry.fullpath()),
-        );
-        omittedFileCount += deniedPaths.size;
-        if (deniedPaths.size > 0) {
-          debugLogger.debug('Files omitted by permission rules:', [
-            ...deniedPaths,
-          ]);
-        }
-        allFilteredEntries.push(
-          ...unseenEntries.filter(
-            (entry) => !deniedPaths.has(entry.fullpath()),
-          ),
-        );
       }
 
+      const scannedFileCount = allFilteredEntries.length;
+      const deniedPaths = await selectPathsDeniedByPermissionRules(
+        this.config.getPermissionManager?.(),
+        ToolNames.GLOB,
+        this.config.getTargetDir(),
+        () => allFilteredEntries.map((entry) => entry.fullpath()),
+        signal,
+      );
+      const omittedFileCount = deniedPaths.size;
+      if (omittedFileCount > 0) {
+        debugLogger.debug('Files omitted by permission rules:', [
+          ...deniedPaths,
+        ]);
+      }
       const omittedFilesNote = formatPermissionOmissionNote(omittedFileCount);
-      const filteredEntries = allFilteredEntries;
+      const filteredEntries = omittedFileCount
+        ? allFilteredEntries.filter(
+            (entry) => !deniedPaths.has(entry.fullpath()),
+          )
+        : allFilteredEntries;
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {

@@ -1043,9 +1043,14 @@ export class PermissionManager {
     return this.eagerToolAllowList !== null;
   }
 
-  hasDenyRules(): boolean {
-    return [...this.sessionRules.deny, ...this.persistentRules.deny].some(
-      (rule) => !rule.invalid,
+  hasDenyRules(toolName?: string): boolean {
+    const matches = (rule: PermissionRule) =>
+      !rule.invalid &&
+      (toolName === undefined ||
+        toolMatchesRuleToolName(rule.toolName, toolName));
+    return (
+      this.sessionRules.deny.some(matches) ||
+      this.persistentRules.deny.some(matches)
     );
   }
 

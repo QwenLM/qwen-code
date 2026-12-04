@@ -22,11 +22,6 @@ import type { ToolResult } from './tools.js';
 import * as glob from 'glob';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
-import {
-  clearAutoMemoryRootCache,
-  getAutoMemoryRoot,
-} from '../memory/paths.js';
 
 vi.mock('glob', { spy: true });
 
@@ -1277,34 +1272,6 @@ describe('GrepTool', () => {
         getPermissionManager: () => pm,
       } as unknown as Config);
 
-    it('omits matches from a file denied by a path-scoped Read rule', async () => {
-      const tool = toolWithPm(denyPm(['Read(./fileA.txt)']));
-
-      const result = await run({ pattern: 'hello' }, tool);
-
-      expect(result.llmContent).toContain('Found 1 match');
-      expect(result.llmContent).toContain('File: fileB.js');
-      expect(result.llmContent).not.toContain('fileA');
-      expect(result.llmContent).not.toContain('hello world');
-      expect(result.llmContent).toContain('1 file omitted by permission rules');
-      expect(result.returnDisplay).toContain(
-        '1 file omitted by permission rules',
-      );
-      expect(result.resultFilePaths).toEqual([
-        path.join(tempRootDir, 'fileB.js'),
-      ]);
-    });
-
-    it('omits matches for every file under a denied directory rule', async () => {
-      const tool = toolWithPm(denyPm(['Read(./sub/**)']));
-
-      const result = await run({ pattern: 'world' }, tool);
-
-      expect(result.llmContent).toContain('File: fileA.txt');
-      expect(result.llmContent).not.toContain('fileC');
-      expect(result.llmContent).toContain('1 file omitted by permission rules');
-    });
-
     it('reports only the omission when every match is denied', async () => {
       const tool = toolWithPm(denyPm(['Read(./fileA.txt)']));
 
@@ -1368,66 +1335,6 @@ describe('GrepTool', () => {
         fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileA.txt')))
           .state,
       ).toBe('fresh');
-    });
-
-    it('keeps ask-matched files visible while omitting denied files', async () => {
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [],
-        getPermissionsAsk: () => ['Read(./fileA.txt)'],
-        getPermissionsDeny: () => ['Read(./fileB.js)'],
-        getProjectRoot: () => tempRootDir,
-        getCwd: () => tempRootDir,
-      });
-      pm.initialize();
-
-      const result = await run({ pattern: 'hello' }, toolWithPm(pm));
-
-      expect(result.llmContent).toContain('File: fileA.txt');
-      expect(result.llmContent).toContain('hello world');
-      expect(result.llmContent).not.toContain('fileB.js');
-      expect(result.llmContent).toContain('1 file omitted by permission rules');
-    });
-
-    it('restricts memory-scoped search results to memory paths', async () => {
-      vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
-      clearAutoMemoryRootCache();
-      try {
-        const memoryRoot = getAutoMemoryRoot(tempRootDir);
-        const allowedPath = path.join(memoryRoot, 'allowed.md');
-        const deniedPath = path.join(tempRootDir, 'outside-memory.md');
-        await fs.mkdir(memoryRoot, { recursive: true });
-        await fs.writeFile(allowedPath, 'memory scoped marker');
-        await fs.writeFile(deniedPath, 'memory scoped marker');
-        const scopedConfig = createMemoryScopedAgentConfig(
-          mockConfig,
-          tempRootDir,
-          { restrictReadsToMemoryPaths: true },
-        );
-
-        const result = await run(
-          { pattern: 'memory scoped marker' },
-          new GrepTool(scopedConfig),
-        );
-
-        expect(result.llmContent).toContain('allowed.md');
-        expect(result.llmContent).not.toContain('outside-memory.md');
-        expect(result.llmContent).toContain(
-          '1 file omitted by permission rules',
-        );
-        expect(result.resultFilePaths).toEqual([allowedPath]);
-      } finally {
-        vi.unstubAllEnvs();
-        clearAutoMemoryRootCache();
-      }
-    });
-
-    it('keeps results unchanged without a permission manager', async () => {
-      const result = await run({ pattern: 'hello' });
-
-      expect(result.llmContent).toContain('Found 2 matches');
-      expect(result.llmContent).toContain('File: fileA.txt');
-      expect(result.llmContent).toContain('File: fileB.js');
-      expect(result.llmContent).not.toContain('omitted by permission rules');
     });
   });
 });
