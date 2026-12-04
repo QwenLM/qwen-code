@@ -600,9 +600,9 @@ it('marks the view stale with the daemon reason when the initial transcript load
       ['Live', 'Persisted', 'Stale'].includes(el.textContent ?? ''),
     );
     expect(badge?.textContent).toBe('Stale');
-    expect(
-      container.querySelector('[role="status"]')?.textContent,
-    ).toContain('Session is stale');
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'Session is stale',
+    );
   } finally {
     await act(async () => root.unmount());
   }
