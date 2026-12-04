@@ -315,12 +315,46 @@ describe('Managed package import', () => {
     },
   );
 
+  it('exposes allowedTools in standalone Skill inspection and ignores allowed-tools', async () => {
+    const root = path.join(temporary, 'source-allowed');
+    await fs.mkdir(root);
+    await fs.writeFile(
+      path.join(root, 'SKILL.md'),
+      [
+        '---',
+        'name: inspect',
+        'description: inspect files',
+        'allowed-tools: Bash',
+        'allowedTools:',
+        '  - Read',
+        '  - Bash(git status)',
+        '---',
+        'Body',
+      ].join('\n'),
+    );
+    const archive = path.join(temporary, 'source-allowed.tar.gz');
+    await tar.create({ file: archive, cwd: root, gzip: true }, ['SKILL.md']);
+    const source = await input(await fs.readFile(archive), 'skill');
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      { destination: path.join(temporary, 'output-allowed') },
+    );
+    expect(result.inspection.skills).toEqual([
+      {
+        name: 'inspect:inspect',
+        description: 'inspect files',
+        allowedTools: ['Read', 'Bash(git status)'],
+      },
+    ]);
+  });
+
   it('rejects unsupported Skill frontmatter and links before publication', async () => {
     const root = path.join(temporary, 'source');
     await fs.mkdir(root);
     await fs.writeFile(
       path.join(root, 'SKILL.md'),
-      '---\nname: inspect\ndescription: inspect\nallowed-tools: Read\n---\nBody',
+      '---\nname: inspect\ndescription: inspect\nhooks: {PreToolUse: []}\n---\nBody',
     );
     const archive = path.join(temporary, 'source.tar.gz');
     await tar.create({ file: archive, cwd: root, gzip: true }, ['SKILL.md']);
