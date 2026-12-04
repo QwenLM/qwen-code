@@ -81,11 +81,25 @@ and tools unavailable in the current subagent context are rejected before
 execution.
 
 A `tool_call` that is not a `{name, arguments}` envelope, and whose object
-validates as exactly one tool that is already visible, runs that tool. The
-response the model sees stays `tool_call`. The target keeps its own permission,
-hook, and approval checks. A hidden tool is not eligible, so this does not
-skip schema review. Two visible matches are refused and named. An envelope
-that includes a `name`, even a wrong one, is left unchanged.
+validates as exactly one tool on the model-facing declaration list, runs that
+tool. The response the model sees stays `tool_call`. The target keeps its own
+permission, hook, and approval checks. A hidden tool is not eligible, and
+neither is a tool withheld from that list. Under the legacy recall protocol
+that includes `manage_memory` and `search_memory`. Code Mode does not use
+this recovery, so `tool_call` stays refused there. A tool the current
+subagent context denies does not count as an allowed match. One allowed
+match still runs when other matches are denied. Two allowed matches are
+refused, and only those names are listed. When every match is denied and
+there is exactly one, the call returns that denial. An envelope that
+includes a `name` property, even when the value is not a string, is left
+unchanged. A value that is not an object keeps the schema error.
+
+The AUTO classifier projects that same unique match through the target's
+`toAutoClassifierInput`. No match, and more than one allowed match, stay
+fail-closed and do not copy the raw object. Post-compaction file restore,
+completed-tool resume, the bridged agent reminder, and microcompaction use
+the same match when they have the tool registry. Loop detection and the
+read-only exploration budget are not readers: both were removed.
 
 ## Compatibility
 
@@ -149,9 +163,15 @@ Review fingerprints are cached per chat, but the caller's current history is aut
   declaration list.
 - `tool_call` rejects malformed, unknown, visible, recursive, and
   context-forbidden targets.
-- A `tool_call` whose arguments are a visible tool's own parameters, with no
-  `name`, runs that tool. The same object does not run a hidden tool, and
-  two visible matches are refused.
+- A `tool_call` whose arguments are one declared tool's own parameters, with
+  no `name` property, runs that tool. The same object does not run a hidden
+  tool, an undeclared tool, a legacy memory tool, or any tool under Code
+  Mode. A `name` property of any type keeps the schema error. Two allowed
+  matches are refused and named. One allowed match still runs when a denied
+  tool would also accept the object. A single denied match returns that
+  denial.
+- The AUTO classifier projects that unique match through the target tool.
+  No match and several allowed matches do not copy the raw arguments.
 - A valid bridge call runs the underlying invocation and applies its
   permission and hook identity while returning a `tool_call` function response.
 - Direct calls and startup preloading continue to work unchanged.

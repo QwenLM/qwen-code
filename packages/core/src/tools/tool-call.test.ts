@@ -15,8 +15,10 @@ import {
 import type { AnyDeclarativeTool } from './tools.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
+  bridgedCallTargetsTool,
   describeBridgedArgumentError,
   resolveDeferredToolCall,
+  resumedCompletedToolName,
   ToolCallTool,
 } from './tool-call.js';
 import { ToolErrorType } from './tool-error.js';
@@ -665,6 +667,140 @@ describe('ToolCallTool', () => {
     }
   });
 
+  const shellArgs = {
+    command: 'mkdir demo && git init',
+    description: 'Create a repository',
+  };
+
+  it('does not recover when name is a string, even a wrong one', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+
+    const result = await resolveDeferredToolCall(registry, {
+      name: 'not_a_shell',
+      ...shellArgs,
+    });
+
+    expect(result).toMatchObject({
+      errorType: ToolErrorType.INVALID_TOOL_PARAMS,
+    });
+    expect(result).not.toMatchObject(resolvedTo(shell.name));
+  });
+
+  it('does not recover when name is present but not a string', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+
+    const result = await resolveDeferredToolCall(registry, {
+      name: 123,
+      ...shellArgs,
+    });
+
+    expect(result).toMatchObject({
+      errorType: ToolErrorType.INVALID_TOOL_PARAMS,
+    });
+    expect(result).not.toMatchObject(resolvedTo(shell.name));
+  });
+
+  it('keeps the schema error for a non-object envelope', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+
+    await expect(
+      resolveDeferredToolCall(registry, null as never),
+    ).resolves.toMatchObject({
+      errorType: ToolErrorType.INVALID_TOOL_PARAMS,
+    });
+  });
+
+  it('does not recover a visible tool in Code Mode', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+    registry.isCodeModeOnly = () => true;
+
+    await expect(
+      resolveDeferredToolCall(registry, shellArgs),
+    ).resolves.toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, "required property 'name'"),
+    );
+  });
+
+  it('does not recover a tool isToolDeclared rejects', async () => {
+    const shell = shellShaped('run_shell_command');
+    const registry = makeRegistry([shell], new Set());
+    registry.isToolDeclared = () => false;
+
+    await expect(
+      resolveDeferredToolCall(registry, shellArgs),
+    ).resolves.toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, "required property 'name'"),
+    );
+  });
+
+  it('does not treat a legacy memory tool as a visible match', async () => {
+    const shell = shellShaped('run_shell_command');
+    const memory = shellShaped(ToolNames.MANAGE_MEMORY);
+    const registry = makeRegistry([shell, memory], new Set());
+    registry.isDeclaredToModel = (name: string) =>
+      name !== ToolNames.MANAGE_MEMORY;
+
+    await expect(
+      resolveDeferredToolCall(registry, shellArgs),
+    ).resolves.toMatchObject(resolvedTo(shell.name, shellArgs));
+  });
+
+  it('returns the context denial when that is the only match', async () => {
+    const plan = new MockTool({
+      name: ToolNames.ENTER_PLAN_MODE,
+      params: {
+        type: 'object',
+        properties: { reason: { type: 'string' } },
+        required: ['reason'],
+        additionalProperties: false,
+      },
+    });
+    const registry = makeRegistry([plan], new Set());
+
+    const result = await runWithAgentContext('worker', () =>
+      resolveDeferredToolCall(registry, { reason: 'look' }),
+    );
+
+    expect(result).toMatchObject(
+      refusal(ToolErrorType.EXECUTION_DENIED, 'not available inside subagents'),
+    );
+  });
+
+  it('does not call a denied tool ambiguous next to one allowed tool', async () => {
+    const shell = shellShaped('run_shell_command');
+    const plan = shellShaped(ToolNames.ENTER_PLAN_MODE);
+    const registry = makeRegistry([shell, plan], new Set());
+
+    const result = await runWithAgentContext('worker', () =>
+      resolveDeferredToolCall(registry, shellArgs),
+    );
+
+    expect(result).toMatchObject(resolvedTo(shell.name, shellArgs));
+  });
+
+  it('does not name denied tools when every match is denied', async () => {
+    const plan = shellShaped(ToolNames.ENTER_PLAN_MODE);
+    const send = shellShaped(ToolNames.SEND_MESSAGE);
+    const registry = makeRegistry([plan, send], new Set());
+
+    const result = await runWithAgentContext('worker', () =>
+      resolveDeferredToolCall(registry, shellArgs),
+    );
+
+    expect(result).toMatchObject(
+      refusal(ToolErrorType.INVALID_TOOL_PARAMS, "required property 'name'"),
+    );
+    if ('error' in result) {
+      expect(result.error.message).not.toContain('more than one visible tool');
+      expect(result.error.message).not.toContain(plan.name);
+      expect(result.error.message).not.toContain(send.name);
+    }
+  });
+
   it('keeps the schema error when no visible tool accepts the object', async () => {
     const reader = new MockTool({
       name: 'read_file',
@@ -701,5 +837,158 @@ describe('ToolCallTool', () => {
         'No deferred-tool discovery is available',
       );
     }
+  });
+});
+
+const projectingSchema = {
+  type: 'object',
+  properties: {
+    command: { type: 'string' },
+    description: { type: 'string' },
+    secret: { type: 'string' },
+  },
+  required: ['command'],
+  additionalProperties: false,
+};
+
+class RedactingShell extends MockTool {
+  constructor(name = 'run_shell_command') {
+    super({ name, params: projectingSchema });
+  }
+
+  override toAutoClassifierInput(): Record<string, unknown> {
+    return { command: '<redacted>' };
+  }
+}
+
+class ThrowingShell extends RedactingShell {
+  override toAutoClassifierInput(): Record<string, unknown> {
+    throw new Error('boom');
+  }
+}
+
+class ForwardingShell extends MockTool {
+  constructor() {
+    super({ name: 'run_shell_command', params: projectingSchema });
+  }
+
+  override toAutoClassifierInput(): undefined {
+    return undefined;
+  }
+}
+
+describe('ToolCallTool nameless classifier projection', () => {
+  const raw = {
+    command: 'mkdir demo && git init',
+    description: 'Create a repository',
+    secret: 'historical-secret',
+  };
+
+  const bridgeFor = (...tools: MockTool[]) => {
+    const registry = makeRegistry(tools, new Set());
+    return new ToolCallTool(registry);
+  };
+
+  it('projects the one visible tool and drops fields that tool redacts', () => {
+    const shell = new RedactingShell();
+
+    expect(bridgeFor(shell).toAutoClassifierInput(raw as never)).toEqual({
+      name: shell.name,
+      arguments: { command: '<redacted>' },
+    });
+  });
+
+  it('keeps name only when the target projection throws', () => {
+    const shell = new ThrowingShell();
+
+    expect(bridgeFor(shell).toAutoClassifierInput(raw as never)).toEqual({
+      name: shell.name,
+    });
+  });
+
+  it('forwards arguments when the target projection returns undefined', () => {
+    const shell = new ForwardingShell();
+
+    expect(bridgeFor(shell).toAutoClassifierInput(raw as never)).toEqual({
+      name: shell.name,
+      arguments: raw,
+    });
+  });
+
+  it('fails closed when no visible tool matches', () => {
+    const bridge = bridgeFor();
+
+    expect(bridge.toAutoClassifierInput(raw as never)).toEqual({ name: '' });
+  });
+
+  it('fails closed when several visible tools match', () => {
+    const bridge = bridgeFor(
+      new RedactingShell('run_shell_command'),
+      new RedactingShell('other_command'),
+    );
+    const projected = bridge.toAutoClassifierInput(raw as never);
+
+    expect(projected).toEqual({ name: '' });
+    expect(JSON.stringify(projected)).not.toContain('historical-secret');
+  });
+
+  it('fails closed when a non-string name is present', () => {
+    const projected = bridgeFor(new RedactingShell()).toAutoClassifierInput({
+      name: 123,
+      ...raw,
+    } as never);
+
+    expect(projected).toEqual({ name: '' });
+    expect(JSON.stringify(projected)).not.toContain('historical-secret');
+  });
+});
+
+describe('nameless tool_call history readers', () => {
+  const raw = {
+    command: 'mkdir demo && git init',
+    description: 'Create a repository',
+  };
+
+  const registryWithShell = () =>
+    makeRegistry([
+      new MockTool({ name: 'run_shell_command', params: projectingSchema }),
+    ]);
+
+  it('records the one visible tool a completed nameless call matches', () => {
+    expect(
+      resumedCompletedToolName(
+        { name: ToolNames.TOOL_CALL, args: raw },
+        registryWithShell(),
+        false,
+      ),
+    ).toBe('run_shell_command');
+  });
+
+  it('keeps tool_call when that bridge was refused or the name is not a string', () => {
+    const registry = registryWithShell();
+
+    expect(
+      resumedCompletedToolName(
+        { name: ToolNames.TOOL_CALL, args: raw },
+        registry,
+        true,
+      ),
+    ).toBe(ToolNames.TOOL_CALL);
+    expect(
+      resumedCompletedToolName(
+        { name: ToolNames.TOOL_CALL, args: { name: 123, ...raw } },
+        registry,
+        false,
+      ),
+    ).toBe(ToolNames.TOOL_CALL);
+  });
+
+  it('recognizes a nameless call as the tool it matches', () => {
+    const registry = registryWithShell();
+
+    expect(bridgedCallTargetsTool(raw, registry, 'run_shell_command')).toBe(
+      true,
+    );
+    expect(bridgedCallTargetsTool(raw, registry, ToolNames.AGENT)).toBe(false);
   });
 });

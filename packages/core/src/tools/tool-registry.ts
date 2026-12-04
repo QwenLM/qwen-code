@@ -1059,8 +1059,7 @@ export class ToolRegistry {
     const includeDeferred = options?.includeDeferred === true;
     return Array.from(this.tools.values())
       .filter((tool) => this.isToolAvailable(tool.name))
-      .filter((tool) => this.isToolDeclared(tool.name))
-      .filter((tool) => this.isMemoryRecallToolDeclared(tool.name))
+      .filter((tool) => this.isDeclaredToModel(tool.name))
       .filter(
         (tool) =>
           includeDeferred ||
@@ -1118,9 +1117,7 @@ export class ToolRegistry {
     const plan = planCodeModeBindings(
       Array.from(this.tools.values()).filter(
         (tool) =>
-          this.isToolAvailable(tool.name) &&
-          this.isToolDeclared(tool.name) &&
-          this.isMemoryRecallToolDeclared(tool.name),
+          this.isToolAvailable(tool.name) && this.isDeclaredToModel(tool.name),
       ),
       (name) => this.isDeferredAndHidden(name),
       allowedNames,
@@ -1475,7 +1472,7 @@ export class ToolRegistry {
     const declarations: FunctionDeclaration[] = [];
     for (const name of toolNames) {
       const tool = this.getTool(name);
-      if (tool && this.isToolDeclared(tool.name)) {
+      if (tool && this.isDeclaredToModel(tool.name)) {
         declarations.push(tool.schema);
       }
     }
@@ -1490,6 +1487,15 @@ export class ToolRegistry {
     return (
       name !== ToolNames.PROPOSE_GOAL || this.config.isGoalProposalAvailable()
     );
+  }
+
+  /**
+   * True when {@link getFunctionDeclarations} may offer this tool. Legacy
+   * recall withholds `manage_memory` and `search_memory` even though
+   * {@link isToolDeclared} is true for them.
+   */
+  isDeclaredToModel(name: string): boolean {
+    return this.isToolDeclared(name) && this.isMemoryRecallToolDeclared(name);
   }
 
   /** True under `ToolMode.CodeModeOnly`, where `tool_call` is hidden and refused. */

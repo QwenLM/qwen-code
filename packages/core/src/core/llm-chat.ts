@@ -171,7 +171,7 @@ import {
 } from '../services/text-attachment-context.js';
 import {
   microcompactHistory,
-  getFunctionCallIdentity,
+  getFunctionCallIdentity as callIdOf,
   FILE_PATH_TOOLS,
   type MicrocompactMeta,
 } from '../services/microcompaction/microcompact.js';
@@ -3453,6 +3453,7 @@ export class LlmChat {
       this.config.getClearContextOnIdle(),
       {
         force: true,
+        toolRegistry: this.config.getToolRegistry(),
         preserveReadFileResult: (filePath) =>
           isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
       },
@@ -4053,7 +4054,7 @@ export class LlmChat {
             )
               unresolvedRead = true;
             for (const call of calls) {
-              const identity = getFunctionCallIdentity(call);
+              const identity = callIdOf(call, this.config.getToolRegistry());
               if (!identity) {
                 unresolvedRead = true;
                 continue;

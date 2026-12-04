@@ -135,14 +135,12 @@ import {
 } from '../memory/tree.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
-import {
-  ToolNames,
-  canonicalToolName,
-  resolveRegisteredToolName,
-} from '../tools/tool-names.js';
+import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
 import {
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
+  bridgedCallTargetsTool,
+  resumedCompletedToolName,
 } from '../tools/tool-call.js';
 import { ToolMode } from '../tools/code-mode.js';
 
@@ -3820,14 +3818,12 @@ export class LlmClient {
         // Bridged calls replay from history under the tool_call envelope;
         // seed the resolved target name so resume matches what the live
         // path records (recordCompletedToolCall sees the resolved name).
-        const callArgs = call.args as Record<string, unknown> | undefined;
-        const bridgedName = callArgs?.['name'];
         this.rememberCompletedToolName(
-          call.name === ToolNames.TOOL_CALL &&
-            typeof bridgedName === 'string' &&
-            !(call.id && refusedBridgeCallIds.has(call.id))
-            ? bridgedName
-            : call.name,
+          resumedCompletedToolName(
+            call,
+            this.config.getToolRegistry(),
+            !!(call.id && refusedBridgeCallIds.has(call.id)),
+          ),
         );
       }
     }
@@ -3847,6 +3843,7 @@ export class LlmClient {
         this.config.getClearContextOnIdle(),
         {
           ...opts,
+          toolRegistry: opts?.toolRegistry ?? this.config.getToolRegistry(),
           preserveReadFileResult: (filePath) =>
             isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
         },
@@ -5618,18 +5615,10 @@ export class LlmClient {
                 ) {
                   return false;
                 }
-                const bridgedName = (
-                  call.args as Record<string, unknown> | undefined
-                )?.['name'];
-                if (typeof bridgedName !== 'string') {
-                  return false;
-                }
-                const targetName = canonicalToolName(bridgedName);
-                return (
-                  (resolveRegisteredToolName(
-                    targetName,
-                    this.config.getToolRegistry().getAllToolNames(),
-                  ) ?? targetName) === ToolNames.AGENT
+                return bridgedCallTargetsTool(
+                  call.args,
+                  this.config.getToolRegistry(),
+                  ToolNames.AGENT,
                 );
               }),
             ) !== undefined;

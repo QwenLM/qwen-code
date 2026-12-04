@@ -14,9 +14,12 @@ import {
   setToolOutputRecovery,
 } from '../../tools/tool-output-recovery.js';
 
+import { MockTool } from '../../test-utils/mock-tool.js';
+import type { ToolRegistry } from '../../tools/tool-registry.js';
 import {
   collectResidentMemoryBodies,
   evaluateTimeBasedTrigger,
+  getFunctionCallIdentity,
   isClearedMediaPlaceholder,
   microcompactHistory,
   MICROCOMPACT_CLEARED_MESSAGE,
@@ -175,6 +178,35 @@ const DEFAULT_SETTINGS: ClearContextOnIdleSettings = {
   toolResultsThresholdMinutes: 5,
   toolResultsNumToKeep: 1,
 };
+
+describe('getFunctionCallIdentity nameless tool_call', () => {
+  it('uses the one visible tool when the registry is present', () => {
+    const reader = new MockTool({
+      name: 'read_file',
+      params: {
+        type: 'object',
+        properties: { file_path: { type: 'string' } },
+        required: ['file_path'],
+        additionalProperties: false,
+      },
+    });
+    const registry = {
+      getTool: (name: string) => (name === reader.name ? reader : undefined),
+      getAllToolNames: () => [reader.name],
+      isDeferredAndHidden: () => false,
+    } as unknown as ToolRegistry;
+    const call = {
+      name: 'tool_call',
+      args: { file_path: '/a.ts' },
+    };
+
+    expect(getFunctionCallIdentity(call)).toBeUndefined();
+    expect(getFunctionCallIdentity(call, registry)).toEqual({
+      name: 'read_file',
+      args: { file_path: '/a.ts' },
+    });
+  });
+});
 
 describe('evaluateTimeBasedTrigger', () => {
   it('should return null when disabled (-1)', () => {

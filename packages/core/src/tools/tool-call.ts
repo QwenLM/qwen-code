@@ -90,6 +90,8 @@ function declaredArgumentSchema(
 
 /**
  * The object is exactly one visible tool's arguments, and that tool accepts it.
+ * `build()` validates only. The invocation is discarded, and the tool does
+ * not run.
  */
 function acceptsDirectArguments(
   tool: AnyDeclarativeTool,
@@ -113,6 +115,14 @@ function acceptsDirectArguments(
   } catch {
     return false;
   }
+}
+
+/** Same declaration list as `getFunctionDeclarations`. */
+function omittedFromModel(registry: ToolRegistry, name: string): boolean {
+  if (typeof registry.isDeclaredToModel === 'function') {
+    return !registry.isDeclaredToModel(name);
+  }
+  return registry.isToolDeclared?.(name) === false;
 }
 
 /** The same context denials the bridge applies to a resolved target. */
@@ -144,6 +154,188 @@ function contextRefusal(
   return undefined;
 }
 
+type VisibleDirectClass =
+  | { kind: 'skip' }
+  | { kind: 'ambiguous'; names: string[] }
+  | { kind: 'denied'; resolution: DeferredToolCallResolution }
+  | {
+      kind: 'match';
+      tool: AnyDeclarativeTool;
+      arguments: Record<string, unknown>;
+    };
+
+/**
+ * A nameless object against the tools this session actually offers the model.
+ * Code Mode hides `tool_call`, so recovery is skipped there. A `name`
+ * property of any type keeps the bridge error. Denied tools are counted
+ * apart from allowed tools: one allowed match wins, two allowed matches are
+ * named, and a single denied match returns that denial.
+ */
+function classifyVisibleDirectCall(
+  registry: ToolRegistry | undefined,
+  envelope: unknown,
+  options?: DeferredToolCallOptions,
+): VisibleDirectClass {
+  if (
+    !registry ||
+    envelope === null ||
+    typeof envelope !== 'object' ||
+    Array.isArray(envelope)
+  ) {
+    return { kind: 'skip' };
+  }
+  const record = envelope as Record<string, unknown>;
+  if (registry.isCodeModeOnly?.() || Object.hasOwn(record, 'name')) {
+    return { kind: 'skip' };
+  }
+  const allowed: AnyDeclarativeTool[] = [];
+  const denied: DeferredToolCallResolution[] = [];
+  for (const name of registry.getAllToolNames?.() ?? []) {
+    if (
+      name === ToolNames.TOOL_CALL ||
+      name === ToolNames.TOOL_SEARCH ||
+      registry.isDeferredAndHidden?.(name) === true ||
+      omittedFromModel(registry, name)
+    ) {
+      continue;
+    }
+    const tool = registry.getTool(name);
+    if (!tool || !acceptsDirectArguments(tool, record)) {
+      continue;
+    }
+    const refusal = contextRefusal(tool.name, options);
+    if (refusal) {
+      denied.push(refusal);
+    } else {
+      allowed.push(tool);
+    }
+  }
+  if (allowed.length === 1) {
+    return {
+      kind: 'match',
+      tool: allowed[0],
+      arguments: structuredClone(record),
+    };
+  }
+  if (allowed.length > 1) {
+    return {
+      kind: 'ambiguous',
+      names: allowed.map((tool) => tool.name).sort(),
+    };
+  }
+  if (denied.length === 1) {
+    return { kind: 'denied', resolution: denied[0] };
+  }
+  return { kind: 'skip' };
+}
+
+/**
+ * The one declared tool whose own arguments this nameless object is.
+ * Undefined when the object is not that shape. Does not run the tool.
+ */
+export function matchVisibleDirectTool(
+  registry: ToolRegistry | undefined,
+  envelope: unknown,
+  options?: DeferredToolCallOptions,
+):
+  | { tool: AnyDeclarativeTool; arguments: Record<string, unknown> }
+  | undefined {
+  const classified = classifyVisibleDirectCall(registry, envelope, options);
+  return classified.kind === 'match'
+    ? { tool: classified.tool, arguments: classified.arguments }
+    : undefined;
+}
+
+function argumentRecord(args: unknown): Record<string, unknown> | undefined {
+  return args !== null && typeof args === 'object' && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Name a resumed history call should count as. A refused bridge stays
+ * `tool_call`. A nameless bridge counts as the one visible tool it matches.
+ */
+export function resumedCompletedToolName(
+  call: { name?: string; args?: unknown },
+  registry: ToolRegistry | undefined,
+  refused: boolean,
+): string {
+  const callName = call.name ?? '';
+  const bridgedName = argumentRecord(call.args)?.['name'];
+  if (
+    callName === ToolNames.TOOL_CALL &&
+    typeof bridgedName === 'string' &&
+    !refused
+  ) {
+    return bridgedName;
+  }
+  if (callName === ToolNames.TOOL_CALL && !refused) {
+    return (
+      matchVisibleDirectTool(registry, argumentRecord(call.args))?.tool.name ??
+      callName
+    );
+  }
+  return callName;
+}
+
+/**
+ * True when this `tool_call` envelope ran `toolName`, including a nameless
+ * match.
+ */
+export function bridgedCallTargetsTool(
+  args: unknown,
+  registry: ToolRegistry,
+  toolName: string,
+): boolean {
+  const callArgs = argumentRecord(args);
+  const bridgedName = callArgs?.['name'];
+  const targetName =
+    typeof bridgedName === 'string'
+      ? canonicalToolName(bridgedName)
+      : matchVisibleDirectTool(registry, callArgs)?.tool.name;
+  if (typeof targetName !== 'string') {
+    return false;
+  }
+  return (
+    (resolveRegisteredToolName(targetName, registry.getAllToolNames()) ??
+      targetName) === toolName
+  );
+}
+
+/**
+ * Classifier projection for a nameless `tool_call`. No match and several
+ * allowed matches return undefined so the caller keeps the fail-closed
+ * projection and does not copy the raw object.
+ */
+export function projectVisibleDirectToolCall(
+  registry: ToolRegistry | undefined,
+  envelope: unknown,
+  options?: DeferredToolCallOptions,
+): Record<string, unknown> | undefined {
+  const match = matchVisibleDirectTool(registry, envelope, options);
+  if (!match) {
+    return undefined;
+  }
+  try {
+    const projected = match.tool.toAutoClassifierInput(
+      structuredClone(match.arguments) as never,
+    );
+    if (projected === '') {
+      return { name: match.tool.name };
+    }
+    if (projected === undefined) {
+      return {
+        name: match.tool.name,
+        arguments: structuredClone(match.arguments),
+      };
+    }
+    return { name: match.tool.name, arguments: projected };
+  } catch {
+    return { name: match.tool.name };
+  }
+}
+
 /**
  * A small model calls `tool_call` with a visible tool's own arguments and
  * no `name`. When exactly one visible tool accepts that object, run it.
@@ -151,50 +343,25 @@ function contextRefusal(
  */
 function recoverVisibleDirectCall(
   registry: ToolRegistry,
-  envelope: Record<string, unknown>,
+  envelope: unknown,
   options?: DeferredToolCallOptions,
 ): DeferredToolCallResolution | undefined {
-  // A `name` means the model tried the bridge envelope. Keep that error.
-  if (typeof envelope['name'] === 'string') {
+  const classified = classifyVisibleDirectCall(registry, envelope, options);
+  if (classified.kind === 'skip') {
     return undefined;
   }
-  const matches: AnyDeclarativeTool[] = [];
-  for (const name of registry.getAllToolNames?.() ?? []) {
-    if (
-      name === ToolNames.TOOL_CALL ||
-      name === ToolNames.TOOL_SEARCH ||
-      registry.isDeferredAndHidden(name) ||
-      registry.isToolDeclared?.(name) === false
-    ) {
-      continue;
-    }
-    const tool = registry.getTool(name);
-    if (!tool || !acceptsDirectArguments(tool, envelope)) {
-      continue;
-    }
-    matches.push(tool);
-  }
-  if (matches.length === 0) {
-    return undefined;
-  }
-  if (matches.length > 1) {
-    const names = matches
-      .map((tool) => tool.name)
-      .sort()
-      .join(', ');
+  if (classified.kind === 'ambiguous') {
     return {
       error: bridgeRefusal(
-        `These arguments match more than one visible tool (${names}). Call one of them directly instead of tool_call.`,
+        `These arguments match more than one visible tool (${classified.names.join(', ')}). Call one of them directly instead of tool_call.`,
       ),
       errorType: ToolErrorType.INVALID_TOOL_PARAMS,
     };
   }
-  const target = matches[0];
-  const denied = contextRefusal(target.name, options);
-  if (denied) {
-    return denied;
+  if (classified.kind === 'denied') {
+    return classified.resolution;
   }
-  return { tool: target, arguments: structuredClone(envelope) };
+  return { tool: classified.tool, arguments: classified.arguments };
 }
 
 /**
@@ -451,6 +618,18 @@ export class ToolCallTool extends BaseDeclarativeTool<
   override toAutoClassifierInput(
     params: ToolCallParams,
   ): Record<string, unknown> {
+    // A nameless object may be one visible tool's own arguments. Project
+    // that tool. Anything else stays name-only so the raw object cannot leak.
+    if (
+      params === null ||
+      typeof params !== 'object' ||
+      Array.isArray(params) ||
+      !Object.hasOwn(params, 'name')
+    ) {
+      return (
+        projectVisibleDirectToolCall(this.registry, params) ?? { name: '' }
+      );
+    }
     // History parts are unvalidated: a malformed bridged entry may carry a
     // non-string name. Dereferencing it would throw, and the caller's catch
     // falls back to the raw envelope — leaking unredacted arguments into the
