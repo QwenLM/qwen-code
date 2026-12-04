@@ -19931,7 +19931,7 @@ export class Session implements SessionContext {
             if (startEmissionCancellation) return startEmissionCancellation;
           }
 
-          const permissionMode = String(approvalMode);
+          const permissionMode = String(this.config.getApprovalMode());
           const toolInvocationGuard = this.config.getToolInvocationGuard?.();
           if (toolInvocationGuard) {
             const invocationContext = getInvocationContext();
@@ -20981,7 +20981,7 @@ export class Session implements SessionContext {
                 args,
                 error.message,
                 isInterrupt,
-                String(approvalMode),
+                String(this.config.getApprovalMode()),
                 activeToolAbortSignal,
                 callId,
                 elapsedExecutionMs(),

@@ -11233,6 +11233,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
   type PlanShellOptions = {
     tools: MockTool[];
     executionMode?: ApprovalMode;
+    setDenialState?: ReturnType<typeof vi.fn>;
     mode?: () => ApprovalMode;
     setMode?: (mode: ApprovalMode) => void;
     setPlanMode?: Config['setPlanMode'];
@@ -11250,6 +11251,12 @@ describe('CoreToolScheduler Plan shell routing', () => {
 
   function buildPlanShellScheduler(options: PlanShellOptions) {
     const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
+    let denialState = {
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    };
     return schedulerWithCallbacks(
       makeSchedulerConfig(
         makeToolRegistry(undefined, {
@@ -11283,13 +11290,11 @@ describe('CoreToolScheduler Plan shell routing', () => {
             options.avoidPermissionPrompts ?? false,
           getOnPersistPermissionRule: () => options.persistPermissionRule,
           getToolInvocationGuard: () => options.toolInvocationGuard,
-          getAutoModeDenialState: () => ({
-            consecutiveBlock: 0,
-            consecutiveUnavailable: 0,
-            totalBlock: 0,
-            totalUnavailable: 0,
-          }),
-          setAutoModeDenialState: vi.fn(),
+          getAutoModeDenialState: () => denialState,
+          setAutoModeDenialState: (next: typeof denialState) => {
+            denialState = next;
+            options.setDenialState?.(next);
+          },
           getAutoModeSettings: () => ({}),
           getCwd: () => '/tmp',
           getWorkspaceContext: () => ({ isPathWithinWorkspace: () => true }),
@@ -11499,16 +11504,52 @@ describe('CoreToolScheduler Plan shell routing', () => {
   it('keeps one-time confirmation when the inherited AUTO classifier is unavailable', async () => {
     runSideQueryMock.mockRejectedValueOnce(new Error('classifier unavailable'));
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const setDenialState = vi.fn();
     const { waiting, onAllToolCallsComplete } = await awaitPlanShellApproval(
       {
         tools: [shellTool({ permission: 'ask', execute })],
         executionMode: ApprovalMode.AUTO,
+        setDenialState,
       },
       request('plan-auto-fallback', PYTHON),
     );
     expect(execute).not.toHaveBeenCalled();
     await waiting.confirmationDetails.onConfirm(ProceedOnce);
     await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    expect(execute).toHaveBeenCalledOnce();
+    expect(setDenialState).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        consecutiveUnavailable: 0,
+        consecutiveBlock: 0,
+      }),
+    );
+  });
+
+  it('preserves the Auto PM-allow fast path for unknown Plan shell calls', async () => {
+    runSideQueryMock.mockClear();
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const permissionManager = new PermissionManager({
+      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getCoreTools: () => undefined,
+      getApprovalMode: () => ApprovalMode.DEFAULT,
+      getProjectRoot: () => '/tmp',
+      getCwd: () => '/tmp',
+    });
+    permissionManager.initialize();
+    const evaluate = vi.spyOn(permissionManager, 'evaluate');
+    const { completed } = await runPlanShell(
+      {
+        tools: [shellTool({ permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        permissionManager,
+      },
+      request('auto-pm-allow', PYTHON),
+    );
+    expect(completed[0].status).toBe('success');
+    expect(evaluate).toHaveBeenCalled();
+    expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });
 

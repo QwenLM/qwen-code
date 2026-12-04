@@ -18,6 +18,6 @@ Issue #19035：规划阶段无法分类的 Shell 命令总是要求单次授权�
 
 ## 验证
 
-Agent 和 worktree 包装层向审批状态所有者读取所选策略，覆盖退出和重新进入 Plan。共享权限管理器分别记录主会话及子会话的 Auto 持有者，仅在最后一个持有者释放后恢复危险规则。Plan 要求的确认优先于 Auto-Edit 对 edit 形态的自动批准。CLI 与 ACP 的 PermissionRequest Hook 均继续报告会话模式 `plan`。
+Agent、worktree、子代理、外部执行器和 Workflow schema 包装层向审批状态所有者读取所选策略，覆盖退出和重新进入 Plan；普通派生配置仍保留自有属性隔离。共享权限管理器分别记录主会话及子会话的 Auto 持有者，仅在最后一个持有者释放后恢复危险规则，模式变更提示也说明该生命周期。Plan 要求的确认优先于 Auto-Edit 对 edit 形态的自动批准。CLI 与 ACP 的工具 Hook 均继续报告会话模式 `plan`，包括执行成功和失败的事件。
 
 使用受控模型，经公开 ACP 接口复现先选 YOLO／Auto 再进入 Plan。覆盖 CLI 调度器和 ACP：YOLO 直接运行未知探索命令；Auto 到达分类器并遵循允许、拒绝和回退结果；Default 仍要求确认。修改状态的命令及显式拒绝仍阻止执行。问题和最终计划审批继续等待。验证分类期间切换模式及 Plan 内改变执行策略。执行受影响单测、构建、bundle、类型、lint 和格式检查。受控模型证据不代表真实模型或 Desktop 验收。

@@ -238,14 +238,14 @@ export class PermissionManager {
     deny: [],
   };
 
+  private readonly autoRuleOwners = new Set<object>();
   /**
-   * Allow rules temporarily removed while the user is in AUTO mode.
+   * Allow rules temporarily removed while any AUTO owner is active.
    * Populated by `stripDangerousRulesForAutoMode` (called from
    * `Config.setApprovalMode` on AUTO entry) and drained by
-   * `restoreDangerousRules` (called on AUTO exit). `undefined` means
+   * `restoreDangerousRules` (after the last AUTO owner exits). `undefined` means
    * "no AUTO owner remains" — distinct from "no rules stripped".
    */
-  private readonly autoRuleOwners = new Set<object>();
   private strippedAllowRules?: {
     persistent: PermissionRule[];
     session: PermissionRule[];
@@ -1708,7 +1708,7 @@ export class PermissionManager {
   /**
    * Return a snapshot of currently-stashed dangerous allow rules.
    * Used by the UI to surface a "the following rules are disabled in AUTO
-   * mode" notice. Returns `undefined` when not currently in AUTO.
+   * mode" notice. Returns `undefined` when no AUTO owner holds the stash.
    */
   getStrippedDangerousRules():
     | {
