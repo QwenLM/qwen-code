@@ -128,9 +128,10 @@ describe('Telemetry Metrics', () => {
       expect.objectContaining({
         unit: '{character}',
         advice: {
-          explicitBucketBoundaries: expect.arrayContaining([
-            25_000, 200_000, 500_000,
-          ]),
+          explicitBucketBoundaries: [
+            0, 100, 1_000, 4_000, 10_000, 25_000, 50_000, 100_000, 200_000,
+            500_000, 1_000_000,
+          ],
         },
       }),
     );
@@ -139,7 +140,10 @@ describe('Telemetry Metrics', () => {
       expect.objectContaining({
         unit: '{token}',
         advice: {
-          explicitBucketBoundaries: expect.arrayContaining([16_384, 131_072]),
+          explicitBucketBoundaries: [
+            0, 32, 256, 1_024, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072,
+            262_144,
+          ],
         },
       }),
     );
