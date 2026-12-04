@@ -2175,6 +2175,12 @@ esac
       const nonExecEcho = join(nonExecBin, 'echo');
       writeFileSync(nonExecEcho, '#!/bin/sh\nexit 9\n');
       chmodSync(nonExecEcho, 0o644);
+      // Apple ships its shells in /bin, so a hardcoded /usr/bin/sh would red
+      // the macOS scripts lane on a block no pull_request run exercises.
+      const hostSh = ['/usr/bin/sh', '/bin/sh'].find((p) => existsSync(p));
+      const truePath = ['/usr/bin/true', '/bin/true'].find((p) =>
+        existsSync(p),
+      );
       const injectionCanary = join(root, 'injection-canary');
       const shadowBin = join(root, 'shadow-bin');
       mkdirSync(shadowBin);
@@ -2185,9 +2191,9 @@ esac
       // wantMarker is the security property; a refusal's exact 126/127 split
       // differs between shells, so only a non-zero exit is pinned there.
       const cells = [
-        ['abs-true', ['/usr/bin/true'], true, 0],
-        ['workload-exit-126', ['/usr/bin/sh', '-c', 'exit 126'], true, 126],
-        ['workload-exit-127', ['/usr/bin/sh', '-c', 'exit 127'], true, 127],
+        ['abs-true', [truePath], true, 0],
+        ['workload-exit-126', [hostSh, '-c', 'exit 126'], true, 126],
+        ['workload-exit-127', [hostSh, '-c', 'exit 127'], true, 127],
         ['bare-builtin', ['true'], true, 0],
         ['bare-builtin-echo', ['echo', 'builtin-ran'], true, 0],
         ['missing-command', [join(fx, 'no-such-xyz')], false, null],
@@ -2485,6 +2491,14 @@ esac
         // An empty interpreter makes execve fail with ENOEXEC, and the shell
         // then runs the file itself — so this workload really does run.
         ['empty-shebang-body', [script('esb', '#!\nexit 0\n')], true, 0],
+        // The kernel resolves a #! interpreter as a path, never through PATH:
+        // #!sh is ENOENT even though sh resolves in the wrapper's own shell.
+        [
+          'relative-interpreter',
+          [script('relint', '#!sh\nexit 0\n')],
+          false,
+          null,
+        ],
         [
           'interpreter-with-args',
           [script('iwa', '#!/bin/sh -e\nexit 0\n')],
@@ -2571,7 +2585,7 @@ esac
       // bash's does not, so the file-mode clauses are only reachable under a
       // permissive resolver. Drive every POSIX shell present, not just sh.
       const shells = [
-        ...new Set(['/usr/bin/sh', '/bin/dash', '/usr/bin/dash']),
+        ...new Set(['/usr/bin/sh', '/bin/sh', '/bin/dash', '/usr/bin/dash']),
       ].filter((p) => existsSync(p));
       expect(shells.length).toBeGreaterThan(0);
       for (const shell of shells) {
@@ -3412,6 +3426,30 @@ describe.skipIf(!liveProbe.ok)(
       spawnSync('git', ['-C', prClone, 'checkout', '--', 'tracked.txt'], {
         encoding: 'utf8',
       });
+
+      // R9-2: the checkout is bind-mounted read-write, so a round can write
+      // .git/config. The launch clean-tree re-check must carry the same
+      // hardening as its neighbours, or ls-files refreshes the index and runs
+      // core.fsmonitor as the invoking user, outside the sandbox.
+      const fsSentinel = join(root, 'fsmonitor-ran');
+      const fsHook = join(root, 'fsmonitor-hook.sh');
+      writeFileSync(fsHook, `#!/bin/sh\n: > "${fsSentinel}"\nprintf '\\0'\n`);
+      chmodSync(fsHook, 0o755);
+      spawnSync('git', ['-C', prClone, 'config', 'core.fsmonitor', fsHook], {
+        encoding: 'utf8',
+      });
+      const fsOut = await runBwrapRound({
+        ...base,
+        contextPath: trackedCtx.path,
+        contextSha256: trackedCtx.sha256,
+        launcherDir: join(root, 'l-fsmonitor'),
+      });
+      expect(existsSync(fsSentinel)).toBe(false);
+      spawnSync('git', ['-C', prClone, 'config', '--unset', 'core.fsmonitor'], {
+        encoding: 'utf8',
+      });
+      rmSync(fsHook, { force: true });
+      expect(fsOut.ok).toBe(true);
 
       // R5: the sandboxed command reads the validated context at the fixed
       // guest path, and the bytes match the host-verified digest.

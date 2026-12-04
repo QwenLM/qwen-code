@@ -77,8 +77,10 @@ import {
 import {
   CREDENTIAL_ENV,
   CREDENTIAL_PATHS,
+  GIT_HARDENING,
   GIT_SAFE_ENV_OVERRIDES,
   gitStatusArgs,
+  localFilterOverrides,
   promisorLazyFetchHardeningError,
 } from './verify-pr-prepare.mjs';
 import { scanIgnoredCredentials } from './verify-pr-credential-scan.mjs';
@@ -1406,7 +1408,7 @@ export function buildBwrapLaunchPlan({
     // here; the total bound above exists to terminate cycles, not to model
     // the kernel. A conservative one-argument rule is kept for the direct
     // case: it also refuses runnable `perl -w -T`, which is disclosed.
-    '  ;; *) [ $# -le 2 ] || exit 126\n' +
+    '  ;; *) case "$1" in /*) ;; *) exit 127 ;; esac\n     [ $# -le 2 ] || exit 126\n' +
     '     [ "$rd" -gt 0 ] || exit 126\n' +
     '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) ;; esac\n' +
     '}\n' +
@@ -1707,12 +1709,26 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   // git status trusts the index, so an assume-unchanged or skip-worktree bit
   // set after prepare hides a tracked edit from the check above. Same rule as
   // prepare: only a plain cached 'H' entry exposes its worktree state.
-  const flagged = spawnSync('git', ['-C', realPrClone, 'ls-files', '-v'], {
-    encoding: 'utf8',
-    env: gitSafeEnv,
-    timeout: 10000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  // The checkout is bind-mounted read-write, so a round can write .git/config.
+  // Without the same hardening the status call carries, ls-files refreshes the
+  // index and runs core.fsmonitor as the invoking user, outside the sandbox.
+  const flagged = spawnSync(
+    'git',
+    [
+      ...localFilterOverrides(realPrClone),
+      ...GIT_HARDENING,
+      '-C',
+      realPrClone,
+      'ls-files',
+      '-v',
+    ],
+    {
+      encoding: 'utf8',
+      env: gitSafeEnv,
+      timeout: 10000,
+      maxBuffer: 8 * 1024 * 1024,
+    },
+  );
   if (flagged.status !== 0) {
     return `prCloneDir index flags could not be read (${flagged.error?.code ?? flagged.status}): ${realPrClone}`;
   }

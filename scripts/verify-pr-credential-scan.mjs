@@ -37,6 +37,27 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
+import {
+  GIT_HARDENING,
+  GIT_SAFE_ENV_OVERRIDES,
+  localFilterOverrides,
+} from './verify-pr-prepare.mjs';
+
+// Every git call here reads a tree the PR controls. Without this, an
+// inherited GIT_DIR/GIT_WORK_TREE steers the scan to a decoy, and a
+// PR-contributed .git/config runs core.fsmonitor as the invoking user.
+const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
+delete gitSafeEnv.GIT_DIR;
+delete gitSafeEnv.GIT_WORK_TREE;
+delete gitSafeEnv.GIT_COMMON_DIR;
+delete gitSafeEnv.GIT_INDEX_FILE;
+const scanGitArgs = (root, args) => [...GIT_HARDENING, '-C', root, ...args];
+// Clean/smudge filters run when git reads worktree content, not when it reads
+// config, so only the listing surfaces need the per-repo filter overrides.
+const scanListArgs = (root, args) => [
+  ...localFilterOverrides(root),
+  ...scanGitArgs(root, args),
+];
 
 const CREDENTIAL_BASENAME =
   /^(?:\.env.*|.*\.env|.*\.env~|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa).*|.*credentials.*|\.git-credentials|\.npmrc|\.netrc|gha-creds-.*\.json)$/;
@@ -111,8 +132,9 @@ export function gitScanArgs(root) {
  */
 export function nestedGitRepos(root, { maxBuffer = 8 * 1024 * 1024 } = {}) {
   const git = (args) => {
-    const result = spawnSync('git', ['-C', root, ...args], {
+    const result = spawnSync('git', scanGitArgs(root, args), {
       encoding: 'utf8',
+      env: gitSafeEnv,
       maxBuffer,
     });
     if (result.status !== 0) {
@@ -190,8 +212,8 @@ export function credentialBearingConfig(
   const readScope = (scope) => {
     const result = spawnSync(
       'git',
-      ['-C', root, 'config', scope, '--includes', '--list', '--null'],
-      { encoding: 'utf8', maxBuffer },
+      scanGitArgs(root, ['config', scope, '--includes', '--list', '--null']),
+      { encoding: 'utf8', env: gitSafeEnv, maxBuffer },
     );
     if (result.status !== 0) {
       throw new Error(
@@ -202,16 +224,14 @@ export function credentialBearingConfig(
   };
   const worktreeConfig = spawnSync(
     'git',
-    [
-      '-C',
-      root,
+    scanGitArgs(root, [
       'config',
       '--local',
       '--includes',
       '--bool',
       'extensions.worktreeConfig',
-    ],
-    { encoding: 'utf8', maxBuffer },
+    ]),
+    { encoding: 'utf8', env: gitSafeEnv, maxBuffer },
   );
   const scopes = ['--local'];
   if (worktreeConfig.status === 0 && worktreeConfig.stdout.trim() === 'true') {
@@ -222,8 +242,8 @@ export function credentialBearingConfig(
     // readScope throws on any git error.
     const gitDir = spawnSync(
       'git',
-      ['-C', root, 'rev-parse', '--absolute-git-dir'],
-      { encoding: 'utf8', maxBuffer },
+      scanGitArgs(root, ['rev-parse', '--absolute-git-dir']),
+      { encoding: 'utf8', env: gitSafeEnv, maxBuffer },
     );
     if (gitDir.status !== 0) {
       throw new Error(
@@ -287,10 +307,15 @@ export function scanIgnoredCredentials(
       `credential-bearing git config in ${configHits[0]} — remove the credential from .git/config`,
     );
   }
-  const result = spawnSync('git', gitScanArgs(root), {
-    encoding: 'utf8',
-    maxBuffer,
-  });
+  const result = spawnSync(
+    'git',
+    scanListArgs(root, gitScanArgs(root).slice(2)),
+    {
+      encoding: 'utf8',
+      env: gitSafeEnv,
+      maxBuffer,
+    },
+  );
   if (result.status !== 0) {
     throw new Error(
       `could not list ignored files: ${(result.stderr || '').trim() || 'git failed'}`,
