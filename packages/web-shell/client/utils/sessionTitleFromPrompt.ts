@@ -20,6 +20,12 @@ export interface TitleFromPromptOptions {
    * reject).
    */
   truncate?: boolean;
+  /**
+   * Drop `<quoted-message>…</quoted-message>` fences around the quoted
+   * fragment before deriving the title, so the title reads as the quoted
+   * text plus the typed question (default: keep the markers).
+   */
+  stripQuoteFences?: boolean;
 }
 
 /**
@@ -47,10 +53,18 @@ export function titleFromPrompt(
     maxTitleLength = MAX_PROMPT_TITLE_LENGTH,
     allowMultiLine = false,
     truncate = false,
+    stripQuoteFences = false,
   } = options;
 
   let trimmed = text.trim();
   if (!trimmed) return undefined;
+  if (stripQuoteFences) {
+    // Quote chips serialize the quoted fragment as <quoted-message>…
+    // </quoted-message> inside the first prompt. The title is derived from
+    // the quoted text plus the typed question, so the fence wrappers drop
+    // out before whitespace normalization and the length cap.
+    trimmed = trimmed.replace(/<\/?quoted-message>/g, ' ').trim();
+  }
   if (/[\r\n]/.test(trimmed)) {
     if (!allowMultiLine) return undefined;
     trimmed = trimmed.replace(/[\r\n]+/g, ' ');
@@ -63,22 +77,28 @@ export function titleFromPrompt(
     .replace(/\s+/g, ' ')
     .trim();
 
+  const codePoints = Array.from(title);
+  if (codePoints.length < minTitleLength) return undefined;
+  // With truncate, the dropped tail is not part of the title, so the
+  // control-character scan and the slash guard run over the retained prefix
+  // only; the non-truncate path validates the whole title as before.
+  const retained =
+    truncate && codePoints.length > maxTitleLength
+      ? codePoints.slice(0, maxTitleLength).join('')
+      : title;
+
   // Control characters cannot be persisted as a title (the daemon rejects
   // them) and must not become a client-only pending label. A loop keeps the
   // source free of control-character regex literals (eslint no-control-regex).
-  for (const character of title) {
+  for (const character of retained) {
     const code = character.codePointAt(0) ?? 0;
     if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       return undefined;
     }
   }
 
-  const codePoints = Array.from(title);
-  if (codePoints.length < minTitleLength) return undefined;
-  if (codePoints.length > maxTitleLength && !truncate) return undefined;
+  if (!truncate && codePoints.length > maxTitleLength) return undefined;
   // `/verify-pr 15361` is already a title; `/review` alone is not.
-  if (/^\/\S+$/.test(title)) return undefined;
-  return codePoints.length > maxTitleLength
-    ? codePoints.slice(0, maxTitleLength).join('')
-    : title;
+  if (/^\/\S+$/.test(retained)) return undefined;
+  return retained;
 }

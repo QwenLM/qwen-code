@@ -97,4 +97,48 @@ describe('titleFromPrompt', () => {
     expect(titleFromPrompt('a', { minTitleLength: 1 })).toBe('a');
     expect(titleFromPrompt('abc')).toBeUndefined();
   });
+
+  it('strips quote-chip fences from the title when stripQuoteFences is set', () => {
+    const sideTaskOptions = {
+      minTitleLength: 1,
+      maxTitleLength: 200,
+      allowMultiLine: true,
+      truncate: true,
+      stripQuoteFences: true,
+    } as const;
+    expect(
+      titleFromPrompt(
+        '<quoted-message>\nFix mobile login\n</quoted-message>\nWhat broke?',
+        sideTaskOptions,
+      ),
+    ).toBe('Fix mobile login What broke');
+    expect(
+      titleFromPrompt('<quoted-message>\nFix login\n</quoted-message>', {
+        ...sideTaskOptions,
+      }),
+    ).toBe('Fix login');
+  });
+
+  it('still rejects a fence-wrapped prompt under the main-session defaults', () => {
+    expect(
+      titleFromPrompt('<quoted-message>\nFix login\n</quoted-message>'),
+    ).toBeUndefined();
+  });
+
+  it('validates the retained prefix when truncate drops the tail', () => {
+    expect(
+      titleFromPrompt('a'.repeat(200) + '\u001b', {
+        maxTitleLength: 200,
+        allowMultiLine: true,
+        truncate: true,
+      }),
+    ).toBe('a'.repeat(200));
+    expect(
+      titleFromPrompt('a'.repeat(199) + '\u001b' + 'b'.repeat(50), {
+        maxTitleLength: 200,
+        allowMultiLine: true,
+        truncate: true,
+      }),
+    ).toBeUndefined();
+  });
 });

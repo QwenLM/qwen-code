@@ -302,6 +302,7 @@ function SideTaskSession({
         maxTitleLength: 200,
         allowMultiLine: true,
         truncate: true,
+        stripQuoteFences: true,
       });
       if (!nextTitle) return;
       onTitleChange(tabId, nextTitle);
