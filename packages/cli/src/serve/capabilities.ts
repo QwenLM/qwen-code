@@ -180,6 +180,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'standalone_session_options_v1',
     (toggles) => toggles.standaloneSessionsAvailable === true,
   ],
+  [
+    'standalone_session_transcript_v1',
+    (toggles) => toggles.standaloneSessionsAvailable === true,
+  ],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [

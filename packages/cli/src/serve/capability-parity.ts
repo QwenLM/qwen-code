@@ -319,6 +319,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   standalone_session_options_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no standalone lane',
   ),
+  standalone_session_transcript_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no standalone lane',
+  ),
   session_transcript: {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
