@@ -711,7 +711,6 @@ function runtime(workspaceCwd: string) {
   return {
     bridge: { workspaceCwd } as unknown as AcpSessionBridge,
     workspaceCwd,
-    sessionRuntimeBaseDir: `${workspaceCwd}-runtime`,
     generationGuard: createWorkspaceGenerationGuard(),
   };
 }
@@ -757,14 +756,12 @@ it('restores the connections of every trusted workspace and prunes one without a
       expect(startConnection).toHaveBeenCalledWith({
         ...record,
         bridge: work.bridge,
-        sessionRuntimeBaseDir: work.sessionRuntimeBaseDir,
         generationGuard: work.generationGuard,
       });
       expect(startConnection).toHaveBeenCalledWith({
         ...record,
         workspaceCwd: '/elsewhere',
         bridge: elsewhere.bridge,
-        sessionRuntimeBaseDir: elsewhere.sessionRuntimeBaseDir,
         generationGuard: elsewhere.generationGuard,
       });
       await vi.waitFor(async () =>
@@ -850,7 +847,6 @@ it('supervises a connection saved after boot', async () => {
         expect(startConnection).toHaveBeenCalledWith({
           ...record,
           bridge: work.bridge,
-          sessionRuntimeBaseDir: work.sessionRuntimeBaseDir,
           generationGuard: work.generationGuard,
         }),
       );

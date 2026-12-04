@@ -143,9 +143,6 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
-import { TabReviewIcon, TabScheduledTaskIcon } from './ArtifactPanelTabIcons';
-import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
-import { RemoteSessionPanel } from './RemoteSessionPanel';
 import { SessionPanel } from './SessionPanel';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -376,12 +373,6 @@ export type ArtifactPanelTab =
       title: string;
       sessionId: string;
       workspaceCwd: string;
-    }
-  | {
-      id: string;
-      kind: 'remote-session';
-      title: string;
-      target: RemoteSessionTarget;
     }
   | {
       id: string;
@@ -1029,7 +1020,7 @@ export function ArtifactPanel({
                   }
                 >
                   {/* Another session's tab is named by its title alone. */}
-                  {tab.kind !== 'session' && tab.kind !== 'remote-session' && (
+                  {tab.kind !== 'session' && (
                     <span
                       className={`${styles.tabIcon} ${getArtifactPanelTabKind(tab) === 'artifact' ? styles.tabArtifactIcon : ''}`}
                       aria-hidden="true"
@@ -1921,8 +1912,6 @@ export function ArtifactPanel({
             onError={onError}
             onImageIngestionNotice={onImageIngestionNotice}
           />
-        ) : activeTab.kind === 'remote-session' ? (
-          <RemoteSessionPanel key={activeTab.id} target={activeTab.target} />
         ) : activeTab.kind === 'side_task' ? (
           <SideTaskPanel
             key={activeTab.id}
@@ -2127,6 +2116,67 @@ function CloseIcon() {
         stroke="currentColor"
         strokeWidth="1.7"
         strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function TabReviewIcon() {
+  return (
+    <svg
+      className={styles.tabIconSvg}
+      viewBox="0 0 24 24"
+      fill="none"
+      focusable="false"
+    >
+      <rect
+        x="3"
+        y="3"
+        width="18"
+        height="18"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <path
+        d="M9 9.5h6M12 6.5v6"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9 16h6"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function TabScheduledTaskIcon() {
+  return (
+    <svg
+      className={styles.tabIconSvg}
+      viewBox="0 0 24 24"
+      fill="none"
+      focusable="false"
+    >
+      <rect
+        x="4"
+        y="4"
+        width="16"
+        height="16"
+        rx="3"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M12 8v4l3 2"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );

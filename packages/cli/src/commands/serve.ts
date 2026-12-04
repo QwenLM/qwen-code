@@ -1464,12 +1464,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             serverUrl: hostTarget.serverUrl,
             workspaceId: hostTarget.workspaceId,
             workspaceCwd: runtime.workspaceCwd,
-            sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
-            localWorkspaceId: runtime.workspaceId,
-            localWorkspaceGeneration: runtime.workspaceGeneration,
             allowHttp: argv['agent-host-allow-http'] === true,
             generationGuard: runtime.generationGuard,
             ...(hostTarget.token ? { enrollmentToken: hostTarget.token } : {}),

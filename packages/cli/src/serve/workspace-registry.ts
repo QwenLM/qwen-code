@@ -56,7 +56,6 @@ export interface WorkspaceRuntime {
   readonly routeFileSystemFactory: WorkspaceFileSystemFactory;
   readonly clientMcpSenderRegistry: ClientMcpSenderRegistry;
   readonly generationGuard?: WorkspaceGenerationGuard;
-  workspaceGeneration?: string;
   readonly trustMaterialization?: string;
   runtimeCoordinator?: WorkspaceRuntimeCoordinator;
 }
@@ -116,6 +115,7 @@ function workspaceMemoryKey(workspaceCwd: string): string {
 }
 
 export interface WorkspaceGenerationGuard {
+  readonly id: string;
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
@@ -124,6 +124,7 @@ export interface WorkspaceGenerationGuard {
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
   return {
+    id: randomUUID(),
     get closed() {
       return closed;
     },
@@ -138,8 +139,6 @@ export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
 
 export interface WorkspaceRuntimeGeneration {
   readonly generationId: number;
-  /** Random UUID assigned per live runtime registration for remote matching. */
-  readonly workspaceGeneration?: string;
   readonly policyRevision: string;
   readonly runtime: WorkspaceRuntime;
   readonly guard: WorkspaceGenerationGuard;
@@ -315,32 +314,27 @@ export function createWorkspaceRegistry(
   const createEntry = (
     runtime: WorkspaceRuntime,
     generationId: number,
-  ): WorkspaceEntry => {
-    const workspaceGeneration = randomUUID();
-    runtime.workspaceGeneration = workspaceGeneration;
-    return {
-      workspaceId: runtime.workspaceId,
-      workspaceCwd: runtime.workspaceCwd,
-      ...(runtime.displayName !== undefined
-        ? { displayName: runtime.displayName }
-        : {}),
-      primary: runtime.primary,
-      removable: runtime.removable === true,
-      internal: isInternalWorkspaceRuntime(runtime),
-      registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
-      lastGenerationId: generationId,
-      state: 'active',
-      current: {
-        generationId,
-        workspaceGeneration,
-        policyRevision: 'boot',
-        runtime,
-        guard: runtime.generationGuard ?? createWorkspaceGenerationGuard(),
-      },
-      configuredRevision: 'boot',
-      appliedRevision: 'boot',
-    };
-  };
+  ): WorkspaceEntry => ({
+    workspaceId: runtime.workspaceId,
+    workspaceCwd: runtime.workspaceCwd,
+    ...(runtime.displayName !== undefined
+      ? { displayName: runtime.displayName }
+      : {}),
+    primary: runtime.primary,
+    removable: runtime.removable === true,
+    internal: isInternalWorkspaceRuntime(runtime),
+    registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
+    lastGenerationId: generationId,
+    state: 'active',
+    current: {
+      generationId,
+      policyRevision: 'boot',
+      runtime,
+      guard: runtime.generationGuard ?? createWorkspaceGenerationGuard(),
+    },
+    configuredRevision: 'boot',
+    appliedRevision: 'boot',
+  });
   const entries: WorkspaceEntry[] = [];
   const assertMemoryPathAvailable = (runtime: WorkspaceRuntime): void => {
     const encoded = workspaceMemoryKey(runtime.workspaceCwd);
@@ -520,11 +514,8 @@ export function createWorkspaceRegistry(
       }
       runtime.registrationIds = [...entry.registrationIds];
       const generationId = entry.lastGenerationId + 1;
-      const workspaceGeneration = randomUUID();
-      runtime.workspaceGeneration = workspaceGeneration;
       const generation: WorkspaceRuntimeGeneration = {
         generationId,
-        workspaceGeneration,
         policyRevision,
         runtime,
         guard: runtime.generationGuard ?? createWorkspaceGenerationGuard(),

@@ -115,9 +115,6 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
   ),
-  remote_session_access: NO_MANAGED_EQUIVALENT(
-    'direct browser access to delegated daemon sessions',
-  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(

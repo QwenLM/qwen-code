@@ -13,6 +13,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
 import {
+  isValidSessionAgentsSessionId,
+  readSessionAgents,
+} from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import {
   hashDaemonWorkspace,
   withDaemonSpan,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -8301,6 +8305,86 @@ export function registerSessionRoutes(
       });
     }
   });
+
+  app.get(
+    '/workspaces/:workspace/session/:id/agent-transcript',
+    async (req, res) => {
+      const route = 'GET /workspaces/:workspace/session/:id/agent-transcript';
+      const sessionId = requireSessionId(req, res);
+      if (sessionId === null) return;
+      const target = resolveQualifiedSessionTarget(req, res);
+      if (!target) return;
+      const { sourceSessionId, agentId, runId, workspaceGeneration } =
+        req.query;
+      const unavailable = () => {
+        res.status(404).json({ error: 'Remote agent session is unavailable' });
+      };
+      if (
+        target.kind !== 'ordinary' ||
+        target.runtime.workspaceId !== req.params['workspace'] ||
+        !isValidSessionAgentsSessionId(sourceSessionId) ||
+        typeof agentId !== 'string' ||
+        typeof runId !== 'string'
+      ) {
+        unavailable();
+        return;
+      }
+      const { runtime } = target;
+      const guard = runtime.generationGuard;
+      if (!guard || guard.closed || guard.id !== workspaceGeneration) {
+        unavailable();
+        return;
+      }
+
+      try {
+        const result = await withRequestAbortSignal(req, res, (signal) =>
+          runWithoutDebugLogSession(() =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              signal.throwIfAborted();
+              const state = await readSessionAgents(
+                runtime.workspaceCwd,
+                sourceSessionId,
+              );
+              const binding = state.bindings[agentId];
+              if (
+                !binding?.remotePersona ||
+                binding.nativeSessionId !== sessionId ||
+                !state.runs.some(
+                  (run) =>
+                    run.id === runId &&
+                    run.agentId === agentId &&
+                    run.lease === undefined,
+                )
+              ) {
+                return undefined;
+              }
+              guard.assertOpen();
+              const codec = getTranscriptCursorCodec(runtime);
+              return readDaemonLocalTranscriptPage(
+                runtime,
+                sessionId,
+                { limit: 100, direction: 'backward', signal },
+                codec,
+                (state) => codec.encode(state),
+                () => guard.assertOpen(),
+              );
+            }),
+          ),
+        );
+        if (!result) {
+          unavailable();
+          return;
+        }
+        res
+          .status(200)
+          .set('Cache-Control', 'no-store')
+          .type('application/json')
+          .send(serializeWorkspaceTranscriptResponse(result, sessionId));
+      } catch (err) {
+        sendBridgeError(res, err, { route, sessionId });
+      }
+    },
+  );
 
   app.get('/workspaces/:workspace/session/:id/transcript', async (req, res) => {
     const route = 'GET /workspaces/:workspace/session/:id/transcript';

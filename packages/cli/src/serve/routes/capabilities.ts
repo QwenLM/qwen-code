@@ -188,9 +188,6 @@ export function registerCapabilitiesRoutes(
         ...(entry.current?.runtime.provenance === 'live-conversation'
           ? { kind: 'live' as const }
           : {}),
-        ...(entry.state === 'active' && entry.current?.workspaceGeneration
-          ? { workspaceGeneration: entry.current.workspaceGeneration }
-          : {}),
       })),
       supportedLanguages: deps.languageCodes,
     };

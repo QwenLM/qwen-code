@@ -18,25 +18,6 @@ export interface ServeProtocolVersions {
   supported: ServeProtocolVersion[];
 }
 
-export interface DaemonWorkspaceCapability {
-  id: string;
-  cwd: string;
-  displayName?: string;
-  ssh?: { host: string; port?: number; directory: string };
-  primary: boolean;
-  trusted: boolean;
-  /** Whether persistent Agent collaboration is enabled for this workspace. */
-  agentCollaborationEnabled?: boolean;
-  /** Whether new sessions in this workspace can use Workflow. */
-  workflowsEnabled?: boolean;
-  /** Whether this runtime can be removed without restarting the daemon. */
-  removable?: boolean;
-  /** Daemon-owned Live conversation runtime. */
-  kind?: 'live';
-  /** Current live runtime generation UUID for direct remote-session matching. */
-  workspaceGeneration?: string;
-}
-
 export interface ServeCapabilityDescriptor {
   since: ServeProtocolVersion;
   /**
@@ -89,9 +70,6 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/sub-sessions`: a person starts or follows up a
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
-  // `POST /workspaces/:workspace/remote-sessions/resolve` and read-only
-  // remote transcript/events projections for delegated sessions.
-  remote_session_access: { since: 'v1' },
   session_prompt: { since: 'v1' },
   session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },

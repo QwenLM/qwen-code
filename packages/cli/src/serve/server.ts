@@ -169,7 +169,7 @@ import {
   registerWorkspaceQualifiedTrustRoutes,
   registerWorkspaceTrustRoutes,
 } from './routes/workspace-trust.js';
-import { registerSessionEventRoutes } from './routes/session-events.js';
+import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
 import {
   resolveRuntimeWorktreeRootSetting,
@@ -277,7 +277,10 @@ import {
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
-import { getActiveSseCount } from './routes/sse-events.js';
+import {
+  getActiveSseCount,
+  registerSseEventsRoutes,
+} from './routes/sse-events.js';
 import {
   registerWorkspaceQualifiedVoiceRoutes,
   registerWorkspaceVoiceRoutes,
@@ -4583,19 +4586,25 @@ export function createServeApp(
     ).startScheduledTaskKeepaliveForWorkspace = startKeepaliveForWorkspace;
   }
 
-  registerSessionEventRoutes(app, {
+  registerPermissionRoutes(app, {
     bridge: primaryBridge,
     workspaceRegistry,
     daemonLog,
     mutate,
     sendPermissionVoteError,
+    conversationRuntimeActivity,
+  });
+
+  registerSseEventsRoutes(app, {
+    bridge: primaryBridge,
+    workspaceRegistry,
+    daemonLog,
     writerIdleTimeoutMs: opts.writerIdleTimeoutMs,
     admissionCaps: sseAdmissionCaps,
     sendBridgeError,
     virtualSubagentSessions,
     resolveSubagentSessionRuntime,
     conversationRuntimeActivity,
-    isPrimaryWorkspaceTrusted,
   });
 
   // Official ACP Streamable HTTP transport (RFD #721) mounted at `/acp`

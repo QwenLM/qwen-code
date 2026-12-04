@@ -23,10 +23,8 @@ import {
   isAgentHostConnectionRunning,
   isCancellation,
   isRevocation,
-  markRemoteQwenTurn,
   MAX_CONCURRENT_HOST_TURNS,
   sessionSendServerFor,
-  settleRemoteQwenTurn,
   startAgentHostConnection,
   stopAgentHostConnection,
 } from './agent-host-client.js';
@@ -42,8 +40,6 @@ import {
   AGENT_HOST_ENROLLMENT_UNAVAILABLE,
   AGENT_HOST_REPLACEMENT_REQUIRED,
 } from '@qwen-code/qwen-code-core/agents/workspace-agents/types.js';
-import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 
 const { getAdapter, openRelay, hasRelay } = vi.hoisted(() => ({
   getAdapter: vi.fn<(...args: unknown[]) => AgentAdapter>(),
@@ -191,11 +187,6 @@ function fakeCoordinator(queue: HostTurnAssignment[]) {
 async function withHost(
   coordinator: ReturnType<typeof fakeCoordinator>,
   body: (workspaceCwd: string) => Promise<void>,
-  options: {
-    sessionRuntimeBaseDir?: string;
-    localWorkspaceId?: string;
-    localWorkspaceGeneration?: string;
-  } = {},
 ) {
   const qwenHome = await fs.mkdtemp(path.join(os.tmpdir(), 'host-v2-'));
   vi.stubEnv('QWEN_HOME', qwenHome);
@@ -210,15 +201,6 @@ async function withHost(
       ...target,
       bridge: {} as AcpSessionBridge,
       enrollmentToken: 'join-token',
-      ...(options.sessionRuntimeBaseDir
-        ? { sessionRuntimeBaseDir: options.sessionRuntimeBaseDir }
-        : {}),
-      ...(options.localWorkspaceId
-        ? { localWorkspaceId: options.localWorkspaceId }
-        : {}),
-      ...(options.localWorkspaceGeneration
-        ? { localWorkspaceGeneration: options.localWorkspaceGeneration }
-        : {}),
     });
     await body(qwenHome);
   } finally {
@@ -465,73 +447,6 @@ it('plans the qwen hidden session id when the coordinator has none', async () =>
     await vi.waitFor(() => expect(coordinator.results).toHaveLength(1));
     expect(nativeSessionId).toMatch(/^[0-9a-f-]{36}$/);
   });
-});
-
-it('writes remote Qwen turn bindings under the workspace runtime dir', async () => {
-  let dirDuringWrite: string | undefined;
-  const writeMock = vi.mocked(updateSessionAgents);
-  writeMock.mockImplementation(async () => {
-    dirDuringWrite = Storage.getRuntimeBaseDir();
-    return {} as Awaited<ReturnType<typeof updateSessionAgents>>;
-  });
-  try {
-    const sessionRuntimeBaseDir = path.join(os.tmpdir(), 'host-runtime-dir');
-    const hostTurn = assignment('run-1', { program: 'qwen' });
-    const workspaceCwd = path.join(os.tmpdir(), 'host-workspace');
-
-    await markRemoteQwenTurn(
-      workspaceCwd,
-      hostTurn,
-      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      sessionRuntimeBaseDir,
-    );
-    expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
-
-    dirDuringWrite = undefined;
-    await settleRemoteQwenTurn(workspaceCwd, hostTurn, sessionRuntimeBaseDir);
-    expect(dirDuringWrite).toBe(path.resolve(sessionRuntimeBaseDir));
-  } finally {
-    writeMock.mockImplementation(
-      async () => ({}) as Awaited<ReturnType<typeof updateSessionAgents>>,
-    );
-  }
-});
-
-it('scopes remote Qwen turn bindings to the runtime dir through the connection', async () => {
-  const dirsDuringWrite: string[] = [];
-  const writeMock = vi.mocked(updateSessionAgents);
-  writeMock.mockImplementation(async () => {
-    dirsDuringWrite.push(Storage.getRuntimeBaseDir());
-    return {} as Awaited<ReturnType<typeof updateSessionAgents>>;
-  });
-  try {
-    const sessionRuntimeBaseDir = path.join(os.tmpdir(), 'host-runtime-dir');
-    const coordinator = fakeCoordinator([
-      assignment('run-1', { program: 'qwen' }),
-    ]);
-    getAdapter.mockReturnValue({
-      program: 'qwen',
-      async runTurn() {
-        return { status: 'completed', outputText: 'ok' };
-      },
-    });
-    await withHost(
-      coordinator,
-      async () => {
-        await vi.waitFor(() => expect(coordinator.results).toHaveLength(1), {
-          timeout: 5_000,
-        });
-        const runtimeDir = path.resolve(sessionRuntimeBaseDir);
-        expect(dirsDuringWrite.length).toBeGreaterThanOrEqual(2);
-        expect(dirsDuringWrite.every((dir) => dir === runtimeDir)).toBe(true);
-      },
-      { sessionRuntimeBaseDir },
-    );
-  } finally {
-    writeMock.mockImplementation(
-      async () => ({}) as Awaited<ReturnType<typeof updateSessionAgents>>,
-    );
-  }
 });
 
 it('keeps a qwen binding relay across its run and closes it with the connection', async () => {
@@ -2682,55 +2597,4 @@ it('reports whether a connection is running', async () => {
     stopAgentHostConnection(target);
     expect(isAgentHostConnectionRunning(target)).toBe(false);
   });
-});
-
-it('decorates native_session events and turn results with remoteTarget when local workspace identity is provided', async () => {
-  const coordinator = fakeCoordinator([
-    assignment('run-target', { program: 'qwen' }),
-  ]);
-  getAdapter.mockReturnValue({
-    program: 'qwen',
-    runTurn: async (turn: AgentAdapterTurnInput) => {
-      turn.onEvent({
-        type: 'native_session',
-        nativeSessionId: 'hidden-qwen-session',
-      });
-      return {
-        status: 'completed',
-        outputText: 'done',
-        nativeSessionId: 'hidden-qwen-session',
-      };
-    },
-  });
-  await withHost(
-    coordinator,
-    async () => {
-      await vi.waitFor(() => expect(coordinator.results).toHaveLength(1));
-      const expectedTarget = {
-        version: 1,
-        kind: 'qwen-agent-session',
-        workspaceId: 'local-ws-1',
-        workspaceGeneration: 'local-gen-1',
-        program: 'qwen',
-        nativeSessionId: 'hidden-qwen-session',
-      };
-      const nativeEvents = coordinator.batches
-        .flatMap((batch) => batch.events)
-        .filter((ev) => ev.type === 'native_session');
-      expect(nativeEvents).toEqual([
-        expect.objectContaining({
-          type: 'native_session',
-          nativeSessionId: 'hidden-qwen-session',
-          remoteTarget: expectedTarget,
-        }),
-      ]);
-      expect(coordinator.results[0]?.result.remoteTarget).toEqual(
-        expectedTarget,
-      );
-    },
-    {
-      localWorkspaceId: 'local-ws-1',
-      localWorkspaceGeneration: 'local-gen-1',
-    },
-  );
 });

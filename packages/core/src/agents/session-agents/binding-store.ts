@@ -459,41 +459,6 @@ export async function findSessionAgentBinding(
 }
 
 /**
- * Whether this workspace has a stored Qwen Host ownership record pointing at
- * `nativeSessionId`. The Host persists `remotePersona` when it binds the
- * session to a coordinator assignment, and keeps it after the turn ends.
- */
-export async function hasStoredQwenHostSessionOwnership(
-  projectRoot: string,
-  nativeSessionId: string | undefined,
-): Promise<boolean> {
-  if (!nativeSessionId) return false;
-  const ids = (await listSessionAgentsSessionIds(projectRoot)).slice(
-    0,
-    MAX_BINDING_SCAN_FILES,
-  );
-  for (const chatSessionId of ids) {
-    let file: SessionAgentsFile | undefined;
-    try {
-      file = await readFileUnlocked(projectRoot, chatSessionId);
-    } catch {
-      continue;
-    }
-    if (!file) continue;
-    for (const binding of Object.values(file.bindings)) {
-      if (
-        binding.nativeSessionId === nativeSessionId &&
-        binding.remotePersona !== undefined &&
-        (binding.program === undefined || binding.program === 'qwen')
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
  * Whether an agent's native session (and with it the read cursor) can be
  * reused for a turn on `runtimeId` with `program`. A native session lives on
  * one runtime and belongs to one program; anywhere else the agent starts a

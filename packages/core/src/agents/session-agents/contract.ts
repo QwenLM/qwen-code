@@ -241,26 +241,6 @@ export interface QwenAgentMessageMeta {
 export const QWEN_AGENT_MESSAGE_META_KEY = 'qwenAgentMessage' as const;
 
 /**
- * Shared target identity for opening a delegated remote session directly in a
- * side panel (Phase 1 incremental mode uses workspaceId + workspaceGeneration +
- * nativeSessionId; durable ownerId is optional until Phase 2).
- */
-export type RemoteSessionTargetKind =
-  | 'qwen-session'
-  | 'qwen-agent-session'
-  | 'adapter-session';
-
-export interface RemoteSessionTarget {
-  version: 1;
-  kind: RemoteSessionTargetKind;
-  ownerId?: string;
-  workspaceId: string;
-  program: string;
-  nativeSessionId: string;
-  workspaceGeneration: string;
-}
-
-/**
  * In-flight state is NOT in the transcript. The daemon publishes it on the
  * workspace agent event stream (`GET /workspaces/:ws/agent/session-events?sessionId=`) as `run`
  * frames, keyed by session. The browser renders these as live agent messages
@@ -273,8 +253,11 @@ export interface SessionAgentRunFrame {
   author: SessionAgentAuthor;
   /** Available for managed-host runs even before a Host claims the run. */
   executionMode?: 'managed-host';
-  /** Validated remote session target reported by the owning Host lease. */
-  remoteTarget?: RemoteSessionTarget;
+  remoteSession?: {
+    workspaceId: string;
+    workspaceGeneration: string;
+    nativeSessionId: string;
+  };
   status: SessionAgentRunStatus;
   /** 1-based position among this agent's queued runs, when queued. */
   queuePosition?: number;
@@ -515,7 +498,7 @@ export type AgentAdapterEvent =
   | {
       type: 'native_session';
       nativeSessionId: string;
-      remoteTarget?: RemoteSessionTarget;
+      hostWorkspace?: { workspaceId: string; workspaceGeneration: string };
     }
   | { type: 'text_delta'; text: string }
   | { type: 'thought_delta'; text: string }
@@ -568,7 +551,6 @@ export interface AgentAdapterTurnResult {
   outputText: string;
   error?: string;
   nativeSessionId?: string;
-  remoteTarget?: RemoteSessionTarget;
   /** True when the requested resume was refused and a fresh session was used. */
   resumeRejected?: boolean;
   totalTokens?: number;

@@ -17,14 +17,6 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
-import type { DaemonWorkspaceCapability } from './capabilities.js';
-
-export type { DaemonWorkspaceCapability } from './capabilities.js';
-export type {
-  RemoteSessionAccessMode,
-  RemoteSessionCapabilities,
-  RemoteSessionResolutionResponse,
-} from './session-agents.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -183,6 +175,23 @@ export interface DaemonCapabilitiesLimits {
   maxSkillArchiveExpandedBytes?: number;
   maxSkillArchiveEntries?: number;
   maxSkillArchiveManifestBytes?: number;
+}
+
+export interface DaemonWorkspaceCapability {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  ssh?: { host: string; port?: number; directory: string };
+  primary: boolean;
+  trusted: boolean;
+  /** Whether persistent Agent collaboration is enabled for this workspace. */
+  agentCollaborationEnabled?: boolean;
+  /** Whether new sessions in this workspace can use Workflow. */
+  workflowsEnabled?: boolean;
+  /** Whether this runtime can be removed without restarting the daemon. */
+  removable?: boolean;
+  /** Daemon-owned Live conversation runtime. */
+  kind?: 'live';
 }
 
 export interface DaemonWorkspaceUpdate {

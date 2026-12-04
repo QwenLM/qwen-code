@@ -1,5 +1,4 @@
 import { randomUUID } from './utils/random-uuid.js';
-import { useSessionArtifactPanels } from './hooks/useSessionArtifactPanels';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -129,6 +128,7 @@ import type {
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
+  DaemonSessionSubSessionTaskStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonSessionArtifact,
   DaemonSessionSummary,
@@ -345,6 +345,10 @@ import {
   StopAllAgentsButton,
   type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
+import {
+  RemoteAgentSession,
+  type RemoteAgentRun,
+} from './components/workspace-agents/remote-agent-session';
 import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
@@ -1692,6 +1696,11 @@ export interface WebShellProps {
   chatMaxWidth?: number;
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
+  /**
+   * Channel type IDs offered for new connections. Omit for all available types
+   * or pass [] to hide setup. Existing connections remain manageable.
+   */
+  channelSetupTypes?: readonly string[];
   /** Persistent chat header options. */
   header?: WebShellChatHeaderOptions;
   /** Right extension panel options. */
@@ -2876,7 +2885,6 @@ function serializeArtifactPanelTabs(
           { id, title, kind: tab.kind, url: tab.url, viewport: tab.viewport },
         ];
       case 'source':
-      case 'remote-session':
         return [];
       case 'turn_calls':
         // Projection-local turn IDs can identify a different turn after reload.
@@ -4101,6 +4109,7 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
+  channelSetupTypes,
   activeCustomSidebarItemId,
   onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
@@ -7452,21 +7461,34 @@ export function App({
     },
     [getDefaultReviewPanelWidth],
   );
-  const showWorkspaceLockedError = useCallback(
-    () => pushToast('error', t('send.workspaceLocked')),
-    [pushToast, t],
-  );
-  const { openSessionPanel, openRemoteSessionPanel } = useSessionArtifactPanels(
-    {
-      lockedWorkspaceCwd,
-      showWorkspaceLockedError,
-      artifactPanelOpenRef,
-      getDefaultReviewPanelWidth,
-      setArtifactPanelTabs,
-      setActiveArtifactPanelTabId,
-      setArtifactPanelWidth,
-      setArtifactPanelOpen,
+  const openSessionPanel = useCallback(
+    (
+      task: Pick<
+        DaemonSessionSubSessionTaskStatus,
+        'sessionId' | 'workspaceCwd' | 'label'
+      >,
+    ) => {
+      if (lockedWorkspaceCwd && task.workspaceCwd !== lockedWorkspaceCwd) {
+        pushToast('error', t('send.workspaceLocked'));
+        return;
+      }
+      const tab: ArtifactPanelTab = {
+        id: `session:${task.sessionId}`,
+        kind: 'session',
+        title: task.label || task.sessionId.slice(0, 8),
+        sessionId: task.sessionId,
+        workspaceCwd: task.workspaceCwd,
+      };
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(tab.id);
+      setArtifactPanelWidth((width) =>
+        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
+      );
+      setArtifactPanelOpen(true);
     },
+    [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
@@ -26464,6 +26486,25 @@ export function App({
       submitAgentChat,
     ],
   );
+  const [remoteAgentRun, setRemoteAgentRun] = useState<RemoteAgentRun>();
+  useEffect(() => setRemoteAgentRun(undefined), [connection.sessionId]);
+  const canOpenRemoteAgentSession =
+    Boolean(daemonTarget) && !lockedWorkspaceCwd && !lockedWorkspaceCapability;
+  const remoteAgentRunOrigins =
+    remoteAgentRun && canOpenRemoteAgentSession && daemonTarget
+      ? [focusedHostOrigin, ...fanoutOrigins].filter(
+          (origin) =>
+            daemonTarget.coversOrigin(origin) &&
+            (origin === focusedHostOrigin
+              ? ordinaryWorkspaces
+              : workspacesByOrigin.get(origin)
+            )?.some(
+              (entry) =>
+                entry.id === remoteAgentRun.remoteSession.workspaceId &&
+                entry.trusted,
+            ),
+        )
+      : [];
   const sessionAgentTail = useMemo(
     () =>
       sessionAgentRuns.runs.length > 0 ||
@@ -26478,17 +26519,16 @@ export function App({
             onRespond={respondToSessionAgentPermission}
             onRetry={retrySessionAgentRun}
             onOpenRemoteSession={
-              lockedWorkspaceCwd ? undefined : openRemoteSessionPanel
+              canOpenRemoteAgentSession ? setRemoteAgentRun : undefined
             }
           />
         </>
       ) : undefined,
     [
       agentChatEntry.pendingMentions,
+      canOpenRemoteAgentSession,
       cancelSessionAgentRun,
       currentRunFocus,
-      lockedWorkspaceCwd,
-      openRemoteSessionPanel,
       respondToSessionAgentPermission,
       retrySessionAgentRun,
       sessionAgentRuns.runs,
@@ -27145,9 +27185,7 @@ export function App({
     tabs: lockedWorkspaceCwd
       ? artifactPanelTabs.filter(
           (tab) =>
-            (tab.kind !== 'session' ||
-              tab.workspaceCwd === lockedWorkspaceCwd) &&
-            tab.kind !== 'remote-session',
+            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
         )
       : artifactPanelTabs,
     contextUsageControls,
@@ -29068,19 +29106,13 @@ export function App({
                       />
                     ) : activePanel === 'channels' ? (
                       <ChannelsManagerPage
+                        channelSetupTypes={channelSetupTypes}
                         onClose={
                           channelSidebarEnabled && navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
-                        // A cleared session keeps clientId and workspaceCwd,
-                        // so the workspace comparison alone would still send
-                        // an id the daemon no longer knows (400).
-                        clientId={
-                          connection.sessionId ? connection.clientId : undefined
-                        }
-                        sessionWorkspaceCwd={connection.workspaceCwd}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
                       />
@@ -31251,6 +31283,16 @@ export function App({
                 onDismiss={dismissEnvironmentPanel}
               />
             )}
+            {canOpenRemoteAgentSession &&
+              remoteAgentRun &&
+              remoteAgentRun.sessionId === connection.sessionId && (
+                <RemoteAgentSession
+                  key={JSON.stringify([remoteAgentRun.runId, remoteAgentRun.remoteSession])}
+                  run={remoteAgentRun}
+                  origins={remoteAgentRunOrigins}
+                  onClose={() => setRemoteAgentRun(undefined)}
+                />
+              )}
             {!managedMode && artifactPanelOpen && useFloatingArtifactPanel && (
               <Drawer
                 open

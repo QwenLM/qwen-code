@@ -25,7 +25,6 @@ import {
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 const mockShouldLaunchBrowser = vi.hoisted(() => vi.fn(() => true));
 const mockRunQwenServe = vi.hoisted(() => vi.fn());
-const mockStartAgentHostConnection = vi.hoisted(() => vi.fn());
 const mockRunManagedWebServe = vi.hoisted(() => vi.fn());
 const mockApplyOpenWithAuth = vi.hoisted(() =>
   vi.fn((options: { token?: string }) => {
@@ -54,9 +53,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 vi.mock('qrcode-terminal', () => ({ default: mockQr }));
 vi.mock('../serve/run-qwen-serve.js', () => ({
   runQwenServe: mockRunQwenServe,
-}));
-vi.mock('../serve/agent-host-client.js', () => ({
-  startAgentHostConnection: mockStartAgentHostConnection,
 }));
 vi.mock('../serve/managed-web-serve.js', () => ({
   runManagedWebServe: mockRunManagedWebServe,
@@ -658,38 +654,6 @@ describe('serve rate limit env parsing', () => {
         rateLimitWindowMs: 60000,
       }),
       expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
-    );
-  });
-
-  it('joins an Agent Host with the local workspace identity and generation', async () => {
-    const runtime = {
-      trusted: true,
-      workspaceId: 'local-workspace',
-      workspaceCwd: '/tmp/local-workspace',
-      workspaceGeneration: 'local-generation',
-      sessionRuntimeBaseDir: '/tmp/local-runtime',
-      generationGuard: { closed: false },
-      bridge: {},
-    };
-    mockRunQwenServe.mockResolvedValueOnce({
-      url: 'http://127.0.0.1:4170/',
-      webShellMounted: false,
-      getPrimaryWorkspaceRuntime: () => runtime,
-    });
-
-    await startServeHandlerWithArgs(
-      '--no-web --agent-host-server https://coordinator.example --agent-host-workspace-id coordinator-workspace',
-    );
-
-    await vi.waitFor(() =>
-      expect(mockStartAgentHostConnection).toHaveBeenCalledWith(
-        expect.objectContaining({
-          workspaceId: 'coordinator-workspace',
-          localWorkspaceId: 'local-workspace',
-          localWorkspaceGeneration: 'local-generation',
-          sessionRuntimeBaseDir: '/tmp/local-runtime',
-        }),
-      ),
     );
   });
 

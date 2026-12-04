@@ -859,7 +859,6 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_source_metadata',
   'session_side_task',
   'session_sub_session_send',
-  'remote_session_access',
   'session_prompt',
   'session_references',
   'session_turn_status',
@@ -6781,7 +6780,6 @@ describe('createServeApp', () => {
           primary: true,
           trusted: true,
           workflowsEnabled: false,
-          workspaceGeneration: expect.any(String),
         },
       ]);
 
@@ -6984,7 +6982,6 @@ describe('createServeApp', () => {
         trusted: true,
         workflowsEnabled: false,
         kind: 'live',
-        workspaceGeneration: expect.any(String),
       });
       expect(response.body.features).not.toContain('multi_workspace_sessions');
       expect(response.body.limits).toHaveProperty('maxSessionsPerWorkspace');
@@ -25353,8 +25350,8 @@ describe('createServeApp', () => {
             worktree: expect.objectContaining({ slug: 'catalog-worktree' }),
           }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
-        // Metadata stays cached; each later view revalidates the sidecar.
+        // A pending filesystem notification can invalidate the catalog before
+        // the next view. The worktree sidecar must be revalidated either way.
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
         listSessionsSpy.mockRestore();

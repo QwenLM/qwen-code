@@ -74,7 +74,6 @@ import {
   type HostTurnAssignment,
   type HostTurnEventBatch,
   type HostTurnResult,
-  type RemoteSessionTarget,
   type SessionAgentAuthor,
   type SessionAgentPermissionPrompt,
   type SessionAgentProgram,
@@ -384,8 +383,6 @@ interface LiveRun {
    */
   offeredFreshPrompt?: boolean;
   nativeSessionId?: string;
-  /** Validated remote session target reported by the authenticated Host lease. */
-  remoteTarget?: RemoteSessionTarget;
   totalTokens?: number;
   sendCount: number;
   /** Serializes `session_send` handling so records keep their order. */
@@ -560,8 +557,6 @@ interface FinishOutcome {
   outputText: string;
   error?: string;
   nativeSessionId?: string;
-  /** Validated remote session target reported by the authenticated Host lease. */
-  remoteTarget?: RemoteSessionTarget;
   totalTokens?: number;
   /** The program refused the resume and used a fresh native session. */
   resumeRejected?: boolean;
@@ -1614,6 +1609,7 @@ export class SessionAgentOrchestrator {
     delete live.author.runtimeId;
     // The Host never ran it: nothing it streamed belongs to the next attempt.
     delete live.frame.permission;
+    delete live.frame.remoteSession;
     delete live.frame.outputText;
     delete live.frame.thoughtText;
     delete live.frame.steps;
@@ -1684,9 +1680,6 @@ export class SessionAgentOrchestrator {
       ...(result.result.error ? { error: result.result.error } : {}),
       ...(result.result.nativeSessionId
         ? { nativeSessionId: result.result.nativeSessionId }
-        : {}),
-      ...(result.result.remoteTarget
-        ? { remoteTarget: result.result.remoteTarget }
         : {}),
       ...(result.result.totalTokens !== undefined
         ? { totalTokens: result.result.totalTokens }
@@ -2371,13 +2364,11 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
-        if (
-          event.remoteTarget &&
-          live.remote &&
-          event.remoteTarget.program === live.remote.program &&
-          event.remoteTarget.nativeSessionId === event.nativeSessionId
-        ) {
-          live.remoteTarget = event.remoteTarget;
+        if (live.remote?.program === 'qwen' && event.hostWorkspace) {
+          frame.remoteSession = {
+            ...event.hostWorkspace,
+            nativeSessionId: event.nativeSessionId,
+          };
         }
         break;
       case 'text_delta':
@@ -2687,16 +2678,6 @@ export class SessionAgentOrchestrator {
     const retryable =
       outcome.status === 'offline' || live.abortReason === 'shutdown';
     const nativeSessionId = outcome.nativeSessionId ?? live.nativeSessionId;
-    const remoteTarget = outcome.remoteTarget;
-    if (
-      live.remote &&
-      remoteTarget?.program === live.remote.program &&
-      remoteTarget.nativeSessionId === nativeSessionId
-    ) {
-      live.remoteTarget = remoteTarget;
-    } else if (live.remoteTarget?.nativeSessionId !== nativeSessionId) {
-      live.remoteTarget = undefined;
-    }
     const totalTokens = outcome.totalTokens ?? live.totalTokens;
     /** What this turn costs the session's agent token budget. */
     const chargedTokens = totalTokens ?? UNREPORTED_TURN_TOKENS;
@@ -3373,7 +3354,6 @@ export class SessionAgentOrchestrator {
       ...live.frame,
       author: this.authorOf(live),
       status: live.run.status,
-      ...(live.remoteTarget ? { remoteTarget: live.remoteTarget } : {}),
       ...(live.frame.steps ? { steps: [...live.frame.steps] } : {}),
     };
     if (position !== undefined) frame.queuePosition = position;

@@ -177,10 +177,6 @@ export function registerAgentHostRuntimeRoutes(
         bridge: runtime.bridge,
         workspaceCwd: runtime.workspaceCwd,
         localWorkspaceId: runtime.workspaceId,
-        sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
-        ...(runtime.workspaceGeneration
-          ? { localWorkspaceGeneration: runtime.workspaceGeneration }
-          : {}),
         serverUrl: url,
         workspaceId: input.workspaceId,
         enrollmentToken: input.enrollmentToken,
