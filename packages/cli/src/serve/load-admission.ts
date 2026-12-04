@@ -29,16 +29,24 @@ export interface LoadAdmissionSnapshot {
   readonly eventLoopLagP99Ms: number;
   /** 0 until the first interval tick lands. */
   readonly sampledAtMs: number;
+  /**
+   * Present and false when the CPU signal could not be read: `loadRatio` is
+   * then not a measurement (the default reader substitutes 0). Omitted means
+   * readable (or no sample yet).
+   */
+  readonly loadReadable?: boolean;
 }
 
 export interface LoadAdmissionSignals {
   readonly loadRatio: number;
   readonly eventLoopLagP99Ms: number;
   /**
-   * False when the CPU signal could not be read (core count unavailable).
-   * The tick then skips the CPU state machine instead of feeding it a
-   * fabricated 0, which would release a latched `cpu_load` on a reading
-   * that carries no information. Omitted means readable.
+   * False when the CPU signal could not be read (no core count, or a
+   * non-finite load average). The ratio is then ignored by the CPU state
+   * machine. The default reader caches the first positive core count, so
+   * with a finite load average it only reports false before any readable
+   * sample; a `readSignals` seam may report it at any time. Omitted means
+   * readable.
    */
   readonly loadReadable?: boolean;
 }
@@ -114,11 +122,12 @@ function advanceSignal(
  * returns an empty array on Android/Termux (libuv cannot read /proc/stat)
  * while /proc/loadavg stays readable, so `loadavg / 0` is `Infinity`:
  * `Infinity >= LOAD_RATIO_ENTER` holds on every sample and
- * `Infinity < LOAD_RATIO_EXIT` never does, which latches `cpu_load`
- * permanently. An unreadable core count is not evidence of overload, so the
- * CPU signal reports 0 and the event-loop lag / observation-gap signals keep
- * guarding admission. Core count stays host scope on purpose (see the note
- * in createLoadAdmissionMonitor).
+ * `Infinity < LOAD_RATIO_EXIT` never does, so a latched `cpu_load` could
+ * only clear through the quiet-loop arm of the exit condition. An unreadable
+ * core count is not evidence of overload, so the CPU signal reports 0 and the
+ * event-loop lag / observation-gap signals keep guarding admission. Core
+ * count stays host scope on purpose (see the note in
+ * createLoadAdmissionMonitor).
  */
 export function hostLoadRatio(loadavg1m: number, cores: number): number {
   if (!Number.isFinite(loadavg1m) || !(cores > 0)) return 0;
@@ -197,16 +206,20 @@ export function createLoadAdmissionMonitor(
     // daemon capacity: engage only when the loop already feels the
     // pressure; release once it is healthy again, even if host load stays
     // high.
-    // An unreadable CPU signal is a non-reading, not a reading of zero: skip
-    // the state machine so it neither latches nor releases on it. Releasing
-    // on a fabricated 0 would also let the corroboration-OR clear an already
-    // latched cpu_load, and block the clear while the loop stays busy.
-    if (latest.loadReadable !== false) {
-      advanceSignal(cpu, latest.loadRatio, LOAD_RATIO_ENTER, LOAD_RATIO_EXIT, {
+    // An unreadable CPU signal is a non-reading, not a reading of zero. NaN
+    // satisfies neither the enter nor the value arm of the exit, so it can
+    // not latch cpu_load, and an already latched one clears only on real
+    // evidence: a quiet loop. A fed 0 would clear it while the loop is busy.
+    advanceSignal(
+      cpu,
+      latest.loadReadable === false ? Number.NaN : latest.loadRatio,
+      LOAD_RATIO_ENTER,
+      LOAD_RATIO_EXIT,
+      {
         enter: latest.eventLoopLagP99Ms >= LOAD_CORROBORATION_ENTER_MS,
         exit: latest.eventLoopLagP99Ms < LOAD_CORROBORATION_EXIT_MS,
-      });
-    }
+      },
+    );
     advanceSignal(
       lag,
       latest.eventLoopLagP99Ms,
@@ -252,6 +265,7 @@ export function createLoadAdmissionMonitor(
       loadRatio: latest.loadRatio,
       eventLoopLagP99Ms: latest.eventLoopLagP99Ms,
       sampledAtMs,
+      ...(latest.loadReadable === false ? { loadReadable: false } : {}),
     };
     frozen = verdict;
     return verdict;

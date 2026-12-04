@@ -938,9 +938,7 @@ describe('load admission with an unreadable core count (Android/Termux)', () => 
   });
 
   it('still divides by the core count when it is readable', async () => {
-    vi.spyOn(os, 'cpus').mockReturnValue(
-      new Array(2).fill({}) as os.CpuInfo[],
-    );
+    vi.spyOn(os, 'cpus').mockReturnValue(new Array(2).fill({}) as os.CpuInfo[]);
     vi.spyOn(os, 'loadavg').mockReturnValue([1, 1, 1]);
     const snap = await sampleDefaultReader();
     expect(snap.sampledAtMs).toBeGreaterThan(0);
@@ -969,7 +967,7 @@ describe('load admission with an unreadable CPU signal (non-reading)', () => {
   it('does not latch cpu_load on an unreadable signal even with high lag', () => {
     const monitor = createLoadAdmissionMonitor({ readSignals: () => signals });
     signals = {
-      loadRatio: 0,
+      loadRatio: LOAD_RATIO_ENTER,
       eventLoopLagP99Ms: 300,
       loadReadable: false,
     };
@@ -979,20 +977,31 @@ describe('load admission with an unreadable CPU signal (non-reading)', () => {
     monitor.dispose();
   });
 
-  it('does not release an already latched cpu_load on an unreadable reading', () => {
+  it('releases a latched cpu_load on a non-reading only once the loop is quiet', () => {
     const monitor = createLoadAdmissionMonitor({ readSignals: () => signals });
     signals = { loadRatio: LOAD_RATIO_ENTER, eventLoopLagP99Ms: 300 };
     tick(LOAD_ADMISSION_SUSTAIN_SAMPLES);
     expect(monitor.snapshot().reason).toBe('cpu_load');
-    // Core count drops out while the loop is quiet: a fabricated 0 would
-    // satisfy both exit clauses and clear the latch; a non-reading must not.
-    signals = { loadRatio: 0, eventLoopLagP99Ms: 5, loadReadable: false };
+    // Core count drops out while the loop is still busy: a substitute 0
+    // would clear the latch through the value arm; a non-reading must not.
+    signals = {
+      loadRatio: 0,
+      eventLoopLagP99Ms: LOAD_CORROBORATION_EXIT_MS,
+      loadReadable: false,
+    };
     tick(LOAD_ADMISSION_SUSTAIN_SAMPLES * 3);
     expect(monitor.snapshot().reason).toBe('cpu_load');
-    // A real low reading still releases it.
-    signals = { loadRatio: 0.1, eventLoopLagP99Ms: 5 };
+    // A quiet loop is a real measurement, so a lasting dropout can not pin
+    // the refusal.
+    signals = { loadRatio: 0, eventLoopLagP99Ms: 5, loadReadable: false };
     tick(LOAD_ADMISSION_SUSTAIN_SAMPLES);
     expect(monitor.snapshot().overloaded).toBe(false);
     monitor.dispose();
+  });
+
+  it('prints n/a instead of a substitute ratio in the refusal message', () => {
+    const refusal = new SystemOverloadedError('event_loop_lag', 0, 1500, false);
+    expect(refusal.message).toContain('load ratio n/a');
+    expect(refusal.message).not.toContain('0.00');
   });
 });

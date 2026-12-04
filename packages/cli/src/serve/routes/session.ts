@@ -3601,6 +3601,7 @@ export function registerSessionRoutes(
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           );
         }
         inFlightBranchWorkspaces.add(workspaceCwd);
@@ -3717,6 +3718,7 @@ export function registerSessionRoutes(
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           );
         }
         const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
@@ -6901,6 +6903,7 @@ export function registerSessionRoutes(
                       load.reason ?? 'cpu_load',
                       load.loadRatio,
                       load.eventLoopLagP99Ms,
+                      load.loadReadable,
                     ),
                     {
                       operation: 'branch',

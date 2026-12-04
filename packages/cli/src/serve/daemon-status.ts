@@ -929,7 +929,11 @@ export async function buildDaemonStatusResponse(
       message:
         `System overloaded (${loadAdmissionSnapshot.reason}); new sessions ` +
         'are paused until load subsides ' +
-        `(load ratio ${loadAdmissionSnapshot.loadRatio.toFixed(2)}, ` +
+        `(load ratio ${
+          loadAdmissionSnapshot.loadReadable === false
+            ? 'n/a'
+            : loadAdmissionSnapshot.loadRatio.toFixed(2)
+        }, ` +
         `event-loop p99 ${Math.round(loadAdmissionSnapshot.eventLoopLagP99Ms)} ms).`,
     });
   }

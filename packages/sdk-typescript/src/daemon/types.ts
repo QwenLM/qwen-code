@@ -1234,6 +1234,9 @@ export interface DaemonStatusReport {
       loadRatio: number;
       eventLoopLagP99Ms: number;
       sampledAtMs: number;
+      /** False when the CPU signal was unreadable; `loadRatio` is then not a
+       *  measurement. */
+      loadReadable?: boolean;
     };
     channel: { live: boolean };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
