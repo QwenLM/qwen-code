@@ -225,6 +225,16 @@ independently via `server.replicas` and `harness.replicas`.
   `max-active=20` (roughly up to 6 server replicas against bundled MySQL before
   raising `max_connections` or migrating to a dedicated external MySQL
   instance).
+- **Harness resident Sessions**: `harness.maxSessions` (empty by default) sets
+  `QWEN_HOSTED_HARNESS_MAX_SESSIONS` on Harness Pods. A Pod that holds or is
+  opening that many Sessions claims no more, and keeps serving the ones it
+  holds. Empty leaves only the limit of eight concurrent cold opens, so one busy
+  Pod can keep claiming until it runs out of memory. Idle Sessions are suspended
+  after about 10 minutes, so the limit mainly bounds bursts. A Session's memory
+  grows with its history, and each Pod's message-body cache can take up to
+  256 MiB, so leave room for both within `harness.resources.limits.memory`. When
+  every Pod is at its limit, a Turn that needs a claim fails with
+  `hosted_harness_capacity_unavailable` after the 120-second claim deadline.
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
   Node.js reads `NODE_EXTRA_CA_CERTS` at process start, rotating the internal CA

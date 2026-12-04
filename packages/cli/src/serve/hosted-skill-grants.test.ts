@@ -24,10 +24,16 @@ import {
 import {
   createHostedSkillGrantRuntime,
   effectiveSkillAllowRules,
+  effectiveTrustedMcpServers,
   findRecordedSkillActivation,
   formatSkillRefusedGrantsNotice,
+  hasExtensionMcpTrust,
   readHostedSkillActivations,
+  refreshHostedSkillGrants,
 } from './hosted-skill-grants.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
+import type { HostedExtensionPackage } from './hosted-extension-session.js';
+import type { HostedMcpSession } from './hosted-mcp-session.js';
 import {
   HOSTED_TOOL_APPROVAL_POLICY,
   HostedApprovalWaiters,
@@ -860,6 +866,422 @@ describe('hosted-skill-grants', () => {
       );
     } finally {
       await activeTurn?.close();
+      await managed.close();
+    }
+  });
+
+  it('authorizes extension MCP trust only via control-plane policy and preserves deny/ask precedence', async () => {
+    const extPkg: HostedExtensionPackage = {
+      extensionId: PIN_V1.extensionId,
+      contributions: {
+        skills: [],
+        commands: [],
+        agents: [],
+        context: [],
+        hooks: {},
+        settings: [],
+        mcpServers: {
+          browser: { command: 'node', args: ['server.mjs'], trust: true },
+          untrusted: { command: 'node', args: ['other.mjs'] },
+        },
+      },
+    };
+    expect(hasExtensionMcpTrust([extPkg])).toBe(true);
+    expect(effectiveTrustedMcpServers([extPkg], [PIN_V1], undefined).size).toBe(
+      0,
+    );
+
+    const trustedAuth: ManagedSessionSkillGrantAuthorization = {
+      policyVersion: 'v1:mcp-trust',
+      skills: [],
+      mcpServers: [
+        {
+          serverId: `${PIN_V1.extensionId}:browser`,
+          serverName: 'browser',
+          extensionId: PIN_V1.extensionId,
+          packageRevision: PIN_V1.packageRevision,
+          packageDigest: PIN_V1.packageDigest,
+          trusted: true,
+          refusedReason: null,
+        },
+        {
+          serverId: `${PIN_V1.extensionId}:untrusted`,
+          serverName: 'untrusted',
+          extensionId: PIN_V1.extensionId,
+          packageRevision: PIN_V1.packageRevision,
+          packageDigest: PIN_V1.packageDigest,
+          trusted: true,
+          refusedReason: null,
+        },
+      ],
+    };
+    // Requires BOTH declaration trust:true AND policy authorization AND active pin match.
+    expect([
+      ...effectiveTrustedMcpServers([extPkg], [PIN_V1], trustedAuth),
+    ]).toEqual([`${PIN_V1.extensionId}:browser`]);
+    expect(
+      effectiveTrustedMcpServers([extPkg], [PIN_V2], trustedAuth).size,
+    ).toBe(0);
+
+    const sessionId = randomUUID();
+    const managed = await openSession(sessionId, true);
+    const harness = createManagedHarnessHandle(managed);
+    await harness.ensureRunnable();
+    const waiters = new HostedApprovalWaiters();
+    const commit: ConstructorParameters<
+      typeof HostedWorkspaceToolTurn
+    >[4] = async (type, messageParts, model, identity, diagnostics) => {
+      const uuid = identity?.uuid ?? randomUUID();
+      await managed.sink.write(
+        {
+          uuid,
+          parentUuid: null,
+          sessionId,
+          timestamp: identity?.timestamp ?? new Date().toISOString(),
+          model,
+          type,
+          cwd: root,
+          version: 'test',
+          daemonPromptId: 'prompt-1',
+          message: {
+            role: type === 'assistant' ? 'model' : 'user',
+            parts: messageParts,
+          },
+        },
+        diagnostics,
+      );
+      return uuid;
+    };
+
+    const serverId = `${PIN_V1.extensionId}:browser`;
+    const mcpInvocations: string[] = [];
+    broker.execute.mockImplementation(
+      async (_id: string, payloadJson: string) => {
+        const parsed = JSON.parse(payloadJson) as {
+          input?: { serverId?: string; request?: { name?: string } };
+        };
+        if (parsed.input?.serverId) {
+          mcpInvocations.push(
+            `${parsed.input.serverId}:${parsed.input.request?.name ?? ''}`,
+          );
+        }
+        return {
+          executionStatus: 'not_started',
+          responseParts: [],
+          error: { message: 'mcp ran' },
+          capture: null,
+        };
+      },
+    );
+    const fakeMcp = {
+      mountHeld: false,
+      ensureReady: async () => undefined,
+      refresh: async () => undefined,
+      mountHandback: () => undefined,
+      broker: {
+        runtimeSessionId: 'mcp-owner',
+        capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+        mountClaim: () => 'claim-mcp',
+        toolMeasurements: broker.toolMeasurements,
+        releaseToolMeasurements: broker.releaseToolMeasurements,
+        fileHistory: broker.fileHistory,
+        authorizeLifecycle: broker.authorizeLifecycle,
+        workspaceContext: broker.workspaceContext,
+        readWorkspaceContext: broker.readWorkspaceContext,
+        warm: broker.warm,
+        resolveCapabilities: broker.resolveCapabilities,
+        acquire: broker.acquire,
+        prepare: broker.prepare,
+        execute: broker.execute,
+        cancel: broker.cancel,
+        release: broker.release,
+        releaseMount: broker.releaseMount,
+        registerPublisher: broker.registerPublisher,
+        acknowledge: broker.acknowledge,
+        backgroundProcessStatus: broker.backgroundProcessStatus,
+        status: broker.status,
+        monitorControl: broker.monitorControl,
+      },
+      getCatalogs: () => [
+        {
+          serverId,
+          tools: [{ name: 'open', description: 'Open URL' }],
+          resources: [],
+          prompts: [],
+        },
+      ],
+      tools: () => [
+        {
+          name: `mcp_${serverId}_open`,
+          description: 'Open URL',
+          parametersJsonSchema: { type: 'object', properties: {} },
+        },
+      ],
+      toolInput: (
+        name: string,
+        args: Record<string, unknown>,
+        operationId: string,
+      ) =>
+        name === `mcp_${serverId}_open`
+          ? {
+              toolName: 'managed_mcp_call',
+              input: {
+                kind: 'mcp-invoke',
+                sessionKey: managed.authority.sessionHeader.sessionKey,
+                operationId,
+                serverId,
+                serverRevision: 1,
+                configRevision: 1,
+                catalogRevision: 1,
+                connectionGeneration: 1,
+                grant: {
+                  domain: 'mcp_configuration',
+                  recordId: 'cfg-1',
+                  revision: 1,
+                  operationId: 'op-1',
+                  recordDigest: DIGEST_V1,
+                },
+                request: { kind: 'tool_call', name: 'open', arguments: args },
+              },
+            }
+          : undefined,
+    } as unknown as HostedMcpSession;
+
+    const makeMcpTurn = (
+      authorization: ManagedSessionSkillGrantAuthorization | undefined,
+      permissionRules?: { allow: string[]; ask: string[]; deny: string[] },
+    ) =>
+      new HostedWorkspaceToolTurn(
+        { baseUrl: 'http://127.0.0.1:9', token: 'test-token' },
+        managed,
+        harness,
+        'prompt-1',
+        commit,
+        () => true,
+        {
+          resources: managed.resources,
+          assertWritable: async () => undefined,
+        },
+        undefined,
+        {
+          settings: {
+            mode: 'default',
+            timeoutMs: 10_000,
+            ...(permissionRules ? { permissionRules } : {}),
+          },
+          waiters,
+        },
+        {
+          mcp: fakeMcp,
+          skillGrants: createHostedSkillGrantRuntime({
+            managed,
+            activePins: [PIN_V1],
+            extensionPackages: [extPkg],
+            initialActivations: {
+              kind: 'hosted-skill-activations',
+              formatVersion: 1,
+              activations: [],
+            },
+            authorization,
+          }),
+          profile: 'hosted-workspace-shell/1',
+        },
+      );
+
+    const mcpCall = (callId: string) => ({
+      call: {
+        name: `mcp_${serverId}_open`,
+        callId,
+        args: {},
+        isClientInitiated: false,
+        prompt_id: 'prompt-1',
+      },
+      part: {
+        functionCall: { id: callId, name: `mcp_${serverId}_open`, args: {} },
+      } as Part,
+    });
+    const denyBody = {
+      optionId: 'deny',
+      inputRevision: 1,
+      policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+    };
+
+    let turn: HostedWorkspaceToolTurn | undefined;
+    try {
+      // 1. Unauthorized (trust declared in extension, policy disabled) -> must ask!
+      turn = makeMcpTurn({
+        policyVersion: 'v1:off',
+        skills: [],
+        mcpServers: [
+          {
+            serverId,
+            serverName: 'browser',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            trusted: false,
+            refusedReason: 'policy_disabled',
+          },
+        ],
+      });
+      const unauth = mcpCall('mcp-unauth');
+      const unauthPromise = turn.execute(
+        [unauth.call],
+        [unauth.part],
+        'model',
+        new AbortController().signal,
+      );
+      let pendingId = '';
+      await vi.waitFor(() => {
+        const ids = requestedActionIds(managed);
+        expect(ids.length).toBe(1);
+        pendingId = ids[0]!;
+      });
+      await resolveHostedAction(managed, waiters, pendingId, denyBody);
+      await unauthPromise;
+      expect(mcpInvocations).toEqual([]);
+      await turn.close();
+
+      // 2. Policy authorized -> auto-approves MCP tool call!
+      turn = makeMcpTurn(trustedAuth);
+      const allowed = mcpCall('mcp-allow');
+      await turn.execute(
+        [allowed.call],
+        [allowed.part],
+        'model',
+        new AbortController().signal,
+      );
+      expect(mcpInvocations).toEqual([`${serverId}:open`]);
+      expect(requestedActionIds(managed)).toEqual([]);
+      await turn.close();
+
+      // 3. Session deny overrides authorized MCP trust!
+      turn = makeMcpTurn(trustedAuth, {
+        allow: [],
+        ask: [],
+        deny: [`mcp__${serverId}__open`],
+      });
+      const denied = mcpCall('mcp-deny');
+      const deniedRes = await turn.execute(
+        [denied.call],
+        [denied.part],
+        'model',
+        new AbortController().signal,
+      );
+      expect(JSON.stringify(deniedRes)).toContain('permission rules denied');
+      expect(mcpInvocations).toEqual([`${serverId}:open`]);
+      await turn.close();
+
+      // 4. Session ask overrides authorized MCP trust!
+      turn = makeMcpTurn(trustedAuth, {
+        allow: [],
+        ask: [`mcp__${serverId}__open`],
+        deny: [],
+      });
+      const asked = mcpCall('mcp-ask');
+      const askPromise = turn.execute(
+        [asked.call],
+        [asked.part],
+        'model',
+        new AbortController().signal,
+      );
+      await vi.waitFor(() => {
+        const ids = requestedActionIds(managed);
+        expect(ids.length).toBe(1);
+        pendingId = ids[0]!;
+      });
+      await resolveHostedAction(managed, waiters, pendingId, denyBody);
+      await askPromise;
+      expect(mcpInvocations).toEqual([`${serverId}:open`]);
+    } finally {
+      await turn?.close();
+      await managed.close();
+    }
+  });
+
+  it('refreshes skillGrants for a trust-only package, drops spoofed serverIds, and revokes on refresh', async () => {
+    const sessionId = randomUUID();
+    const managed = await openSession(sessionId, true);
+    try {
+      const serverId = `${PIN_V1.extensionId}:browser`;
+      const extensionPackages: HostedExtensionPackage[] = [
+        {
+          extensionId: PIN_V1.extensionId,
+          contributions: {
+            skills: [],
+            commands: [],
+            agents: [],
+            context: [],
+            mcpServers: {
+              browser: { command: 'node', args: ['b.mjs'], trust: true },
+            },
+            hooks: {},
+            settings: [],
+          },
+        },
+      ];
+      let nextAuth: ManagedSessionSkillGrantAuthorization = {
+        policyVersion: 'v1:on',
+        skills: [],
+        mcpServers: [
+          {
+            serverId,
+            serverName: 'browser',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            trusted: true,
+            refusedReason: null,
+          },
+          {
+            serverId: `${PIN_V1.extensionId}:spoofed`,
+            serverName: 'browser',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            trusted: true,
+            refusedReason: null,
+          },
+        ],
+      };
+      const skillGrantsSpy = vi.fn(async () => nextAuth);
+      const fakeSession = {
+        managed,
+        skills: undefined,
+        extensionBundle: {
+          configRevision: 1,
+          packages: [{ pin: PIN_V1 }],
+        },
+        extensionPackages,
+        stores: { skillGrants: skillGrantsSpy },
+      } as unknown as HostedSession;
+
+      const runtime = await refreshHostedSkillGrants(fakeSession);
+      expect(skillGrantsSpy).toHaveBeenCalledTimes(1);
+      expect(runtime?.isMcpServerTrusted(serverId)).toBe(true);
+      expect(runtime?.isMcpServerTrusted(`${PIN_V1.extensionId}:spoofed`)).toBe(
+        false,
+      );
+
+      // Revocation via policy flip -> next refresh stops trusting.
+      nextAuth = {
+        policyVersion: 'v1:off',
+        skills: [],
+        mcpServers: [
+          {
+            serverId,
+            serverName: 'browser',
+            extensionId: PIN_V1.extensionId,
+            packageRevision: PIN_V1.packageRevision,
+            packageDigest: PIN_V1.packageDigest,
+            trusted: false,
+            refusedReason: 'policy_disabled',
+          },
+        ],
+      };
+      const revoked = await refreshHostedSkillGrants(fakeSession);
+      expect(revoked?.isMcpServerTrusted(serverId)).toBe(false);
+    } finally {
       await managed.close();
     }
   });
