@@ -86,18 +86,29 @@ public class HarnessWorkPoll {
     /**
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
+     * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
-            int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
+            int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+            List<StartedClaim> startedClaims) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null);
         }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, null);
+        }
+    }
+
+    public record StartedClaim(String tenantId, String sessionId, long placementEpoch) {
     }
 
     /**
@@ -108,7 +119,10 @@ public class HarnessWorkPoll {
             Map<String, Object> load) {
     }
 
-    /** {@code answer}: whether the offers answer a poll at once; a placement-only re-offer alone does not. */
+    /**
+     * {@code answer}: whether the offers answer a poll at once; a placement-only re-offer alone does not, nor one
+     * whose load the poller has started.
+     */
     private record Offers(List<ClaimOffer> claims, boolean answer) {
         static final Offers NONE = new Offers(List.of(), false);
     }
@@ -220,6 +234,7 @@ public class HarnessWorkPoll {
                         && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
+                        && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
     }
@@ -363,7 +378,8 @@ public class HarnessWorkPoll {
                 Map<String, Object> load = load(claim.placement());
                 if (load != null) {
                     offers.add(offer(claim, load));
-                    answer = true;
+                    // A claim whose load the poller started leaves with the next reply sent for another reason.
+                    answer |= !started(poll, claim.placement());
                 }
             }
         }
@@ -506,6 +522,11 @@ public class HarnessWorkPoll {
                     placement.tenantId(), placement.sessionId(), failure.getMessage(), failure);
             return null;
         }
+    }
+
+    private static boolean started(Poll poll, Placement placement) {
+        return poll.startedClaims() != null && poll.startedClaims().contains(
+                new StartedClaim(placement.tenantId(), placement.sessionId(), placement.epoch()));
     }
 
     private static ClaimOffer offer(Claim claim, Map<String, Object> load) {

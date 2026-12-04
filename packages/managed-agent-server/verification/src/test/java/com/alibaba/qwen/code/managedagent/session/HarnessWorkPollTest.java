@@ -26,6 +26,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -103,6 +104,9 @@ class HarnessWorkPollTest {
                         DIGEST, FEATURES, 1, 0, CAPABILITIES, -1)),
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
                         DIGEST, FEATURES, 1, 0, CAPABILITIES, 101)),
+                () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
+                        DIGEST, FEATURES, 1, 0, CAPABILITIES, 0, Collections.nCopies(101,
+                                new HarnessWorkPoll.StartedClaim("t", "held", 4)))),
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
                         DIGEST, FEATURES, 1, 0, null)),
                 () -> work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b",
@@ -203,6 +207,10 @@ class HarnessWorkPollTest {
                 .isEqualTo(2);
         // An earlier Harness sends none.
         assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).preparationSlots()).isZero();
+        assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).startedClaims()).isNull();
+        assertThat(json.readValue(poll + ",\"startedClaims\":[{\"tenantId\":\"t\",\"sessionId\":\"held\","
+                + "\"placementEpoch\":4}]}", HarnessWorkPoll.Poll.class).startedClaims())
+                .containsExactly(new HarnessWorkPoll.StartedClaim("t", "held", 4));
         var item = new HarnessWorkPoll.RequestItem("prep-1", "t", null, 0, "POST", "/p", Map.of(), null, 1);
         assertThat(json.readTree(json.writeValueAsBytes(item)).get("sessionId").isNull()).isTrue();
     }
@@ -566,6 +574,35 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void aReofferWhoseLoadThePollerStartedWaitsForTheNextRequest() throws Exception {
+        var held = claim("held", 4);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(held));
+        when(harness.claimLoad("t", "held", held.placement())).thenReturn(Map.of("sessionId", "held"));
+        var decision = new Request("t", "other", "request-1", 2, 99,
+                new Exchange("POST", "/session/other/decision", Map.of(), new byte[3]));
+        var arrived = new AtomicBoolean();
+        when(requests.deliver("boot-b", 32, 16L << 20))
+                .thenAnswer(call -> arrived.get() ? List.of(decision) : List.of());
+        when(requests.findPendingBoots(Set.of("boot-b")))
+                .thenAnswer(call -> arrived.get() ? Set.of("boot-b") : Set.of());
+
+        // A claim at another epoch is not the one whose load started, so it answers at once.
+        assertThat(work.poll("test-token", startedPoll(new HarnessWorkPoll.StartedClaim("t", "held", 3)))
+                .get(1, TimeUnit.SECONDS).claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held");
+
+        var pending = work.poll("test-token", startedPoll(new HarnessWorkPoll.StartedClaim("t", "held", 4)));
+        Thread.sleep(700);
+        assertThat(pending).isNotDone();
+        arrived.set(true);
+
+        var reply = pending.get(1, TimeUnit.SECONDS);
+        assertThat(reply.claims()).extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held");
+        assertThat(reply.claims().getFirst().load()).containsEntry("sessionId", "held");
+        assertThat(reply.requests()).extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+    }
+
+    @Test
     void aSessionWhoseLoadCannotBeBuiltIsNeverClaimed() throws Exception {
         var released = placement("released", 2);
         when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
@@ -858,6 +895,11 @@ class HarnessWorkPollTest {
 
     private static HarnessWorkPoll.Poll poll(int freeSlots, long waitMillis) {
         return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, freeSlots, waitMillis, CAPABILITIES);
+    }
+
+    private static HarnessWorkPoll.Poll startedPoll(HarnessWorkPoll.StartedClaim started) {
+        return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, 1, 20_000, CAPABILITIES, 0,
+                List.of(started));
     }
 
     private static Placement placement(String session, long epoch) {
