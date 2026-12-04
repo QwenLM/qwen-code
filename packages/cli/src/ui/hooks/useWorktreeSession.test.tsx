@@ -177,13 +177,14 @@ describe('useWorktreeSession', () => {
     await writeWorktreeSession(sidecarPath, sample);
     const readActual = WorktreeSessionService.readWorktreeSession;
     let releaseFirst!: () => void;
-    let releaseLater!: () => void;
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const laterGate = new Promise<void>((resolve) => {
-      releaseLater = resolve;
-    });
+    // Only the mount read is held. Every read issued after the retained
+    // binding exists must publish immediately: holding those too makes the
+    // outcome depend on when the directory watcher happens to deliver the
+    // retained write (macOS coalesces such events), not on the older-read
+    // guard this case is about.
     const read = vi
       .spyOn(WorktreeSessionService, 'readWorktreeSession')
       .mockImplementation(async (filePath, options) => {
@@ -191,40 +192,68 @@ describe('useWorktreeSession', () => {
         const observed = await readActual(filePath, options);
         if (invocation === 1) {
           await firstGate;
-        } else {
-          await laterGate;
         }
         return observed;
       });
-    const { result } = renderHook(() =>
-      useWorktreeSession(makeMockConfig(sidecarPath)),
-    );
-    await vi.waitFor(() => {
-      expect(read).toHaveBeenCalledOnce();
-    });
 
-    await writeWorktreeSession(sidecarPath, {
-      ...sample,
-      worktreeRemoved: {
-        archiveKey: 'session.1.1.worktree-snapshot.tar.gz',
-      },
+    let notifyWatcherBlocked!: () => void;
+    let releaseWatcher!: () => void;
+    const watcherBlocked = new Promise<void>((resolve) => {
+      notifyWatcherBlocked = resolve;
     });
-    await vi.waitFor(() => {
-      expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const watcherReleased = new Promise<void>((resolve) => {
+      releaseWatcher = resolve;
     });
-    releaseLater();
-    await Promise.all(read.mock.results.slice(1).map((entry) => entry.value));
+    watcherGate.active = {
+      directory: path.dirname(sidecarPath),
+      started: notifyWatcherBlocked,
+      release: watcherReleased,
+    };
 
-    expect(result.current).toBeNull();
-    releaseFirst();
-    await act(async () => {
-      await read.mock.results[0]!.value;
-    });
-    expect(result.current).toBeNull();
-    await expect(fs.readFile(sidecarPath, 'utf8')).resolves.toContain(
-      'session.1.1.worktree-snapshot.tar.gz',
-    );
-    read.mockRestore();
+    try {
+      const config = makeMockConfig(sidecarPath);
+      const { result } = renderHook(() => useWorktreeSession(config));
+      await vi.waitFor(() => {
+        expect(read).toHaveBeenCalledOnce();
+      });
+      await watcherBlocked;
+
+      // Release watcher setup only now, so its read observes the retained
+      // binding and publishes the null state the older read must not beat.
+      await writeWorktreeSession(sidecarPath, {
+        ...sample,
+        worktreeRemoved: {
+          archiveKey: 'session.1.1.worktree-snapshot.tar.gz',
+        },
+      });
+      releaseWatcher();
+      await vi.waitFor(() => {
+        expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+      const laterReads = await Promise.all(
+        read.mock.results.slice(1).map((entry) => entry.value),
+      );
+      expect(
+        laterReads[laterReads.length - 1]?.worktreeRemoved?.archiveKey,
+      ).toBe('session.1.1.worktree-snapshot.tar.gz');
+      await vi.waitFor(() => {
+        expect(result.current).toBeNull();
+      });
+
+      releaseFirst();
+      await act(async () => {
+        await read.mock.results[0]!.value;
+      });
+      expect(result.current).toBeNull();
+      await expect(fs.readFile(sidecarPath, 'utf8')).resolves.toContain(
+        'session.1.1.worktree-snapshot.tar.gz',
+      );
+    } finally {
+      releaseFirst();
+      releaseWatcher();
+      watcherGate.active = undefined;
+      read.mockRestore();
+    }
   });
 
   it('reacts to sidecar deletion (clear)', async () => {
