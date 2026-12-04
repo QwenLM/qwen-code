@@ -1797,39 +1797,17 @@ function selectAnchoredPageUuids(
 // them. realtime_message is deliberately absent: a realtime user record is
 // a genuine user turn start even though it is not a page start (see
 // isReplayPageStart).
-const REPLAY_MID_TURN_USER_SUBTYPES: ReadonlySet<string> = new Set([
-  'goal_runtime',
-  'notification',
-  'cron',
-  'mid_turn_user_message',
-  // Session multi-agent records render inline and never open a turn.
-  'agent_mention',
-  'agent_message',
-] satisfies ReadonlyArray<NonNullable<ChatRecord['subtype']>>);
-
-export function isReplayTurnStartType(
-  type: ChatRecord['type'] | undefined,
-  subtype: string | undefined,
-): boolean {
-  return (
-    type === 'user' &&
-    (subtype === undefined || !REPLAY_MID_TURN_USER_SUBTYPES.has(subtype))
-  );
-}
+import {
+  findBoundaryAtOrBefore,
+  isReplayTurnStartType,
+} from './session-transcript-replay-bounds.js';
+export { findBoundaryAtOrBefore, isReplayTurnStartType };
 
 function isReplayTurnStart(index: TranscriptIndex, uuid: string): boolean {
   const entry = index.byUuid.get(uuid);
   return isReplayTurnStartType(entry?.type, entry?.subtype);
 }
 
-// A backward page can safely start at a replay turn start or at the
-// assistant record owning any following tool results. The turn loop
-// persists one assistant record per model response and records each tool
-// run's results as one contiguous batch before the next assistant record,
-// so the nearest matching assistant below a tool_result run owns it.
-// Realtime conversation records are the exception: they interleave at
-// wall-clock time and own no tool results, so the walk must pass through
-// them instead of splitting the pair.
 function isReplayPageStart(index: TranscriptIndex, uuid: string): boolean {
   const entry = index.byUuid.get(uuid);
   return (
@@ -1837,25 +1815,6 @@ function isReplayPageStart(index: TranscriptIndex, uuid: string): boolean {
     (entry?.type === 'assistant' ||
       isReplayTurnStartType(entry?.type, entry?.subtype))
   );
-}
-
-// Walk backward from `from` toward the nearest item matching `isBoundary`,
-// never below `floor`. The returned index is a boundary only if one exists
-// within the bound; otherwise it is `floor` itself, so callers must re-check
-// the result. Shared by the uuid-indexed reader and the record-array
-// selectors (ACP bulk replay) so the walk/floor/accept policy lives in one
-// place.
-export function findBoundaryAtOrBefore<T>(
-  items: ArrayLike<T>,
-  from: number,
-  floor: number,
-  isBoundary: (item: T) => boolean,
-): number {
-  let candidate = from;
-  while (candidate > floor && !isBoundary(items[candidate]!)) {
-    candidate--;
-  }
-  return candidate;
 }
 
 function findReplayBoundaryAtOrBefore(
