@@ -1384,8 +1384,7 @@ export function buildBwrapLaunchPlan({
     '            resolve_exec "$ra" $((rd - 1))\n' +
     '            return 0\n' +
     '          fi\n' +
-    // After -S an unresolvable word is an option argument, not the program.
-    '          [ "$re_split" = 1 ] || exit 127\n' +
+    // Past -S an unresolvable word is an option argument, not the program.
     '          shift; continue ;;\n' +
     '      esac\n' +
     '    done\n' +
