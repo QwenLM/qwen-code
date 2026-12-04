@@ -49,12 +49,16 @@ import {
   assertSessionRestorable,
   deleteDaemonSessionIfOrphan,
   deleteDaemonSessions,
+  moveDaemonSession,
   resolveSessionIdForRestore,
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
   DaemonDrainingError,
 } from './session-archive.js';
+import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
+import { Session } from '../../acp-integration/session/Session.js';
 import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
+import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 import {
   makeRetainedSession,
   makeRetentionRepo,
@@ -65,6 +69,7 @@ import {
   executeWorktreeCleanup,
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
+  withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
 import * as worktreeOwnership from './worktree-ownership-op.js';
 import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
@@ -476,6 +481,199 @@ describe('SessionArchiveCoordinator', () => {
   });
 });
 
+it('refuses to move a session when an in-flight task binding commits after close starts', async () => {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-task-')),
+  );
+  const runtimeDir = path.join(root, 'runtime');
+  const sourceCwd = path.join(root, 'source');
+  const targetCwd = path.join(root, 'target');
+  const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+  const source = new SessionService(sourceCwd, { runtimeBaseDir: runtimeDir });
+  const target = new SessionService(targetCwd, { runtimeBaseDir: runtimeDir });
+  const rename = fs.promises.rename.bind(fs.promises);
+
+  let startPublish!: () => void;
+  const publishing = new Promise<void>((resolve) => {
+    startPublish = resolve;
+  });
+  let allowPublish!: () => void;
+  const canPublish = new Promise<void>((resolve) => {
+    allowPublish = resolve;
+  });
+  let startClose!: () => void;
+  const closing = new Promise<void>((resolve) => {
+    startClose = resolve;
+  });
+
+  try {
+    fs.mkdirSync(sourceCwd);
+    fs.mkdirSync(targetCwd);
+    writeSessionFile(sourceCwd, sessionId, 'active', sourceCwd, runtimeDir);
+
+    await Storage.runWithResolvedRuntimeBaseDir(runtimeDir, async () => {
+      const cronFile = getCronFilePath(sourceCwd);
+      const renameSpy = vi
+        .spyOn(fs.promises, 'rename')
+        .mockImplementation(async (from, to) => {
+          if (to === cronFile) {
+            startPublish();
+            await canPublish;
+          }
+          await rename(from, to);
+        });
+      syncBuiltinESMExports();
+
+      let live = true;
+      const bridge = {
+        closeSession: vi.fn(async () => {
+          live = false;
+          startClose();
+        }),
+        hasSessionAttachments: vi.fn().mockResolvedValue(false),
+        ensureDefaultSessionPersisted: vi.fn().mockResolvedValue(undefined),
+        getSessionSummary: () => {
+          if (!live) throw new SessionNotFoundError(sessionId);
+          return {
+            sessionId,
+            workspaceCwd: sourceCwd,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          };
+        },
+        spawnOrAttach: vi.fn(),
+        updateSessionMetadata: vi.fn(),
+      };
+      const binding = createScheduledTaskWithExistingSession(
+        { workspaceCwd: sourceCwd, runtimeBaseDir: runtimeDir, bridge },
+        { sessionId, cron: '0 9 * * *', prompt: 'p', recurring: true },
+        { source: 'rest' },
+      );
+
+      let moving: Promise<void> | undefined;
+      try {
+        await Promise.race([publishing, binding]);
+        expect(await readCronTasks(sourceCwd)).toEqual([]);
+        moving = moveDaemonSession({
+          sessionId,
+          source,
+          target,
+          bridge,
+          assertCanMutate: () => {},
+        });
+        await Promise.race([closing, moving]);
+        allowPublish();
+
+        const task = await binding;
+        await expect(moving).rejects.toMatchObject({
+          reason: 'scheduled_task',
+        });
+        await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+          'active',
+        );
+        await expect(
+          target.getSessionLocation(sessionId),
+        ).resolves.toBeUndefined();
+        expect(await readCronTasks(sourceCwd)).toEqual([task]);
+      } finally {
+        allowPublish();
+        await Promise.allSettled([binding, moving]);
+        renameSpy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['attachments', 'late attachments', 'worktree', 'managed'] as const)(
+  'preserves the source when %s prevent a move',
+  async (blocker) => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-preflight-')),
+    );
+    try {
+      const runtimeBaseDir = path.join(root, 'runtime');
+      const sourceCwd = path.join(root, 'source');
+      const targetCwd = path.join(root, 'target');
+      const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+      fs.mkdirSync(sourceCwd);
+      fs.mkdirSync(targetCwd);
+      const source = new SessionService(sourceCwd, { runtimeBaseDir });
+      const target = new SessionService(targetCwd, { runtimeBaseDir });
+      writeSessionFile(
+        sourceCwd,
+        sessionId,
+        'active',
+        sourceCwd,
+        runtimeBaseDir,
+      );
+      if (blocker === 'worktree') {
+        fs.writeFileSync(source.getWorktreeSessionPath(sessionId), '{}');
+      }
+      if (blocker === 'managed') {
+        fs.appendFileSync(
+          source.getSessionTranscriptPath(sessionId),
+          `${JSON.stringify({
+            uuid: 'engine-record',
+            parentUuid: null,
+            sessionId,
+            cwd: sourceCwd,
+            type: 'system',
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          })}\n`,
+        );
+      }
+      const hasSessionAttachments = vi
+        .fn()
+        .mockResolvedValue(blocker === 'attachments');
+      const closeSession = vi.fn(async () => {
+        if (blocker === 'late attachments') {
+          hasSessionAttachments.mockResolvedValue(true);
+        }
+      });
+      const reason = blocker === 'late attachments' ? 'attachments' : blocker;
+
+      await expect(
+        Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+          moveDaemonSession({
+            sessionId,
+            source,
+            target,
+            bridge: {
+              closeSession,
+              hasSessionAttachments,
+              getSessionSummary: () => ({
+                sessionId,
+                workspaceCwd: sourceCwd,
+                createdAt: '2024-01-01T00:00:00.000Z',
+                clientCount: 1,
+                hasActivePrompt: false,
+              }),
+            },
+            assertCanMutate: () => {},
+          }),
+        ),
+      ).rejects.toMatchObject({ reason });
+
+      expect(closeSession).toHaveBeenCalledTimes(
+        blocker === 'late attachments' ? 1 : 0,
+      );
+      await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+        'active',
+      );
+      await expect(
+        target.getSessionLocation(sessionId),
+      ).resolves.toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 describe('archiveDaemonSessions', () => {
   let runtimeDir: string;
   let workspaceDir: string;
@@ -716,6 +914,89 @@ describe('archiveDaemonSessions', () => {
     expect(byId['other']!.enabled).toBeUndefined(); // unrelated — untouched
   });
 
+  it('archives an idle live session whose scheduler lists an enabled bound durable task', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440059';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    await updateCronTasks(workspaceDir, () => [
+      {
+        id: 'bound-live',
+        cron: '0 9 * * *',
+        prompt: 'p',
+        recurring: true,
+        enabled: true,
+        createdAt: 1_700_000_000_000,
+        lastFiredAt: null,
+        sessionId,
+      },
+    ]);
+
+    const liveSessionLike = Object.create(Session.prototype) as Session;
+    Object.assign(liveSessionLike, {
+      sessionId,
+      disposed: false,
+      disposedActiveWorkHolds: [],
+      mcpAppCalls: new Map(),
+      cwdRestorePending: false,
+      historyMutationActive: false,
+      goalProcessing: false,
+      cronProcessing: false,
+      pendingCronChildren: 0,
+      cronAbortController: null,
+      cronCompletion: null,
+      cronQueue: [],
+      notificationQueue: [],
+      activeNotificationAcceptances: new Set(),
+      notificationCompletion: null,
+      currentAgentNotificationTaskId: null,
+      currentWorkflowNotificationTaskId: null,
+      currentShellNotificationActive: false,
+      config: {
+        getBackgroundTaskRegistry: () => ({
+          listUnfinalizedBackgroundAgentIds: () => [],
+        }),
+        getBackgroundShellRegistry: () => ({
+          hasRunningEntries: () => false,
+        }),
+        getWorkflowRunRegistry: () => ({
+          listStartingRunIds: () => [],
+          list: () => [],
+        }),
+        isCronEnabled: () => true,
+        getCronScheduler: () => ({
+          disabled: false,
+          list: () => [{ durable: true, boundSessionId: sessionId }],
+          hasGatesInFlight: () => false,
+        }),
+      },
+    });
+
+    const closeSession = vi.fn(
+      async (id: string, _ctx?: unknown, opts?: { requireIdle?: boolean }) => {
+        if (opts?.requireIdle) {
+          const holds = liveSessionLike.collectActiveWorkHolds({
+            includeScheduledTasks: true,
+          });
+          if (holds.length > 0) {
+            throw new SessionBusyError(id);
+          }
+        }
+      },
+    );
+
+    const result = await archiveDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.archived).toEqual([sessionId]);
+    const tasks = await readCronTasks(workspaceDir);
+    expect(tasks[0]?.enabled).toBe(false);
+  });
+
   it('reports task maintenance failure after archiving the transcript', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440051';
     writeSessionFile(workspaceDir, sessionId, 'active');
@@ -929,10 +1210,13 @@ describe('archiveDaemonSessions', () => {
       bridge: {
         closeSession: vi.fn(async (sessionId) => {
           if (sessionId === archivedId) {
+            // Attach before orchestration continues: an awaited pending
+            // promise in finally must not be this rejection's first handler.
             competingMaintenance = coordinator.runExclusiveMany(
               [blockedId],
               () => blocked,
             );
+            competingMaintenance.catch(() => {});
           }
         }),
       },
@@ -1728,6 +2012,130 @@ describe('deleteDaemonSessions', () => {
     ).toBe(false);
   });
 
+  it('keeps a busy session intact when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440171';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionBusyError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: expect.stringContaining(sessionId) }],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('keeps a closing session intact instead of bypassing the delete idle guard', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440172';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closingError = new SessionNotFoundError(
+      sessionId,
+      'The session is already closing',
+      'session_closing',
+    );
+    const closeSession = vi.fn().mockRejectedValue(closingError);
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: closingError.message }],
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('deletes a reaped persisted session when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440173';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionNotFoundError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [sessionId],
+      notFound: [],
+      errors: [],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      false,
+    );
+  });
+
+  it('deletes an idle session while preserving a busy sibling in the same requireIdle batch', async () => {
+    const idleId = '550e8400-e29b-41d4-a716-446655440174';
+    const busyId = '550e8400-e29b-41d4-a716-446655440175';
+    writeSessionFile(workspaceDir, idleId, 'active');
+    writeSessionFile(workspaceDir, busyId, 'active');
+    const closeSession = vi.fn().mockImplementation(async (id: string) => {
+      if (id === busyId) throw new SessionBusyError(busyId);
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [idleId, busyId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [idleId],
+      notFound: [],
+      errors: [{ sessionId: busyId, error: expect.stringContaining(busyId) }],
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledExactlyOnceWith(idleId);
+    expect(fs.existsSync(sessionPath(workspaceDir, idleId, 'active'))).toBe(
+      false,
+    );
+    expect(fs.existsSync(sessionPath(workspaceDir, busyId, 'active'))).toBe(
+      true,
+    );
+  });
+
   it('removes a scheduled task bound to the deleted session', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440070';
     writeSessionFile(workspaceDir, sessionId, 'active');
@@ -2348,6 +2756,70 @@ describe('deleteDaemonSessions worktree cleanup', () => {
     await expect(pending).resolves.toMatchObject({ removed: [sessionId] });
   });
 
+  it('preserves the synchronous coordinator prefix for archive without a sidecar', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440090';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const coordinator = new SessionArchiveCoordinator();
+
+    const pending = archiveDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: cleanupBridge(),
+      coordinator,
+    });
+
+    expect(() => coordinator.assertNotTransitioning(sessionId)).toThrow(
+      SessionArchivingError,
+    );
+    await expect(pending).resolves.toMatchObject({ archived: [sessionId] });
+  });
+
+  it('preserves the synchronous coordinator prefix for unarchive without a sidecar', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440091';
+    writeSessionFile(workspaceDir, sessionId, 'archived');
+    const coordinator = new SessionArchiveCoordinator();
+
+    const pending = unarchiveDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      coordinator,
+    });
+
+    expect(() => coordinator.assertNotTransitioning(sessionId)).toThrow(
+      SessionArchivingError,
+    );
+    await expect(pending).resolves.toMatchObject({ unarchived: [sessionId] });
+  });
+
+  it('holds every no-sidecar batch coordinator before returning and preserves close order', async () => {
+    const firstId = '550e8400-e29b-41d4-a716-446655440094';
+    const secondId = '550e8400-e29b-41d4-a716-446655440095';
+    writeSessionFile(workspaceDir, firstId, 'active');
+    writeSessionFile(workspaceDir, secondId, 'active');
+    const coordinator = new SessionArchiveCoordinator();
+    const closeSession = vi.fn(async (_sessionId: string) => {});
+
+    const pending = archiveDaemonSessions({
+      sessionIds: [firstId, secondId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession },
+      coordinator,
+    });
+
+    for (const sessionId of [firstId, secondId]) {
+      expect(() => coordinator.assertNotTransitioning(sessionId)).toThrow(
+        SessionArchivingError,
+      );
+    }
+    await expect(pending).resolves.toMatchObject({
+      archived: [firstId, secondId],
+    });
+    expect(closeSession.mock.calls.map(([sessionId]) => sessionId)).toEqual([
+      firstId,
+      secondId,
+    ]);
+  });
+
   it('keeps worktree content and binding across archive and unarchive', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440089';
     const { service, worktreePath } = setupWorktreeSession(sessionId);
@@ -2545,6 +3017,122 @@ describe('deleteDaemonSessions worktree cleanup', () => {
     expect(fs.existsSync(worktreePath)).toBe(true);
     expect(warnings()).toContain('worktree cleanup preserved checkout');
   });
+
+  it.each(['active', 'archived'] as const)(
+    'keeps the checkout, warns, and unlinks a dangling %s sidecar symlink without poisoning sibling cleanup',
+    async (archiveState) => {
+      const sessionId = '550e8400-e29b-41d4-a716-4466554400b1';
+      const healthyId = '550e8400-e29b-41d4-a716-4466554400b2';
+      const { service, worktreePath } = setupWorktreeSession(sessionId, {
+        record: false,
+      });
+      fs.rmSync(service.getWorktreeSessionPath(sessionId));
+      writeSessionFile(workspaceDir, sessionId, archiveState);
+      const danglingSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        archiveState,
+      );
+      fs.mkdirSync(path.dirname(danglingSidecar), { recursive: true });
+      fs.symlinkSync(
+        path.join(runtimeDir, 'missing-sidecar-target'),
+        danglingSidecar,
+      );
+
+      const result = await deleteDaemonSessions({
+        sessionIds: [sessionId],
+        service,
+        bridge: cleanupBridge(),
+        coordinator: new SessionArchiveCoordinator(),
+      });
+
+      expect(result.removed).toEqual([sessionId]);
+      expect(result.errors).toEqual([]);
+      expect(fs.existsSync(worktreePath)).toBe(true);
+      expect(warnings()).toContain('worktree cleanup preserved checkout');
+      expect(warnings()).toContain('unsafe sidecar file type');
+      expect(
+        fs.lstatSync(danglingSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+
+      // The unlinked dangling sidecar must not poison subsequent healthy
+      // worktree deletions in the same workspace.
+      const healthy = setupWorktreeSession(healthyId);
+      const healthyResult = await deleteDaemonSessions({
+        sessionIds: [healthyId],
+        service: healthy.service,
+        bridge: cleanupBridge(),
+        coordinator: new SessionArchiveCoordinator(),
+      });
+
+      expect(healthyResult.removed).toEqual([healthyId]);
+      expect(healthyResult.errors).toEqual([]);
+      expect(fs.existsSync(healthy.worktreePath)).toBe(false);
+      expect(warnings()).not.toContain('unreadable sibling sidecar');
+    },
+  );
+
+  it('keeps the checkout, warns, and unlinks a self-referencing sidecar symlink loop', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-4466554400b3';
+    const { service, worktreePath } = setupWorktreeSession(sessionId);
+    const sidecarPath = service.getWorktreeSessionPath(sessionId);
+    fs.rmSync(sidecarPath);
+    fs.symlinkSync(sidecarPath, sidecarPath);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service,
+      bridge: cleanupBridge(),
+      coordinator: new SessionArchiveCoordinator(),
+    });
+
+    expect(result.removed).toEqual([sessionId]);
+    expect(result.errors).toEqual([]);
+    expect(fs.existsSync(worktreePath)).toBe(true);
+    expect(warnings()).toContain('worktree cleanup preserved checkout');
+    expect(warnings()).toContain('unsafe sidecar file type');
+    expect(
+      fs.lstatSync(sidecarPath, { throwIfNoEntry: false }),
+    ).toBeUndefined();
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'does not take the delete fast path when the archived sidecar parent is unreadable',
+    async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-4466554400b4';
+      writeSessionFile(workspaceDir, sessionId, 'active');
+      const service = new SessionService(workspaceDir);
+      const archivedDir = path.dirname(
+        service.getWorktreeSessionPathForArchiveState(sessionId, 'archived'),
+      );
+      fs.mkdirSync(archivedDir, { recursive: true });
+      fs.chmodSync(archivedDir, 0o000);
+
+      let result: Awaited<ReturnType<typeof deleteDaemonSessions>>;
+      try {
+        result = await deleteDaemonSessions({
+          sessionIds: [sessionId],
+          service,
+          bridge: cleanupBridge(),
+          coordinator: new SessionArchiveCoordinator(),
+        });
+      } finally {
+        fs.chmodSync(archivedDir, 0o700);
+      }
+
+      expect(result.removed).toEqual([]);
+      expect(result.errors).toEqual([
+        expect.objectContaining({
+          sessionId,
+          error: expect.stringContaining('EACCES'),
+        }),
+      ]);
+      expect(
+        fs.existsSync(sessionPath(workspaceDir, sessionId, 'active')),
+      ).toBe(true);
+      expect(warnings()).toContain('worktree cleanup preserved checkout');
+      expect(warnings()).toContain('EACCES');
+    },
+  );
 
   it('keeps the checkout and warns when the marker names another session', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440095';
@@ -4226,6 +4814,96 @@ describe('retained snapshot archive lifecycle', () => {
       fs.rmSync(extraLink, { force: true });
     }
   });
+
+  it.each(['active', 'archived'] as const)(
+    'fails closed on a dangling sidecar symlink instead of running the %s fast path lock-free',
+    async (sourceState) => {
+      const workspace = path.join(root, `dangling-${sourceState}`);
+      const runtimeBaseDir = path.join(root, `storage-dangling-${sourceState}`);
+      const service = new SessionService(workspace, { runtimeBaseDir });
+      const sessionId = `550e8400-e29b-41d4-a716-44665544${sourceState === 'active' ? '0092' : '0093'}`;
+      const sidecarPath = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        sourceState,
+      );
+      const oppositeState = sourceState === 'active' ? 'archived' : 'active';
+      const transcriptPath = sessionPath(
+        workspace,
+        sessionId,
+        sourceState,
+        runtimeBaseDir,
+      );
+      const oppositeTranscriptPath = sessionPath(
+        workspace,
+        sessionId,
+        oppositeState,
+        runtimeBaseDir,
+      );
+      writeSessionFile(
+        workspace,
+        sessionId,
+        sourceState,
+        workspace,
+        runtimeBaseDir,
+      );
+      fs.symlinkSync(path.join(root, 'missing-sidecar-target'), sidecarPath);
+      const localCoordinator = new SessionArchiveCoordinator();
+
+      const result =
+        sourceState === 'active'
+          ? await archiveDaemonSessions({
+              sessionIds: [sessionId],
+              service,
+              bridge: { closeSession: async () => {} },
+              coordinator: localCoordinator,
+            })
+          : await unarchiveDaemonSessions({
+              sessionIds: [sessionId],
+              service,
+              coordinator: localCoordinator,
+            });
+      const moved = 'archived' in result ? result.archived : result.unarchived;
+
+      expect(moved).toEqual([]);
+      expect(result.errors).toHaveLength(1);
+      expect(String(result.errors[0]?.error)).toContain(
+        'Could not read worktree sidecar for archive lock: unsafe sidecar file type',
+      );
+      expect(fs.existsSync(transcriptPath)).toBe(true);
+      expect(fs.existsSync(oppositeTranscriptPath)).toBe(false);
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'does not treat an unreadable sidecar parent as a missing sidecar',
+    async () => {
+      const workspace = path.join(root, 'unreadable-parent');
+      const service = new SessionService(workspace, {
+        runtimeBaseDir: path.join(root, 'storage-unreadable-parent'),
+      });
+      const sessionId = '550e8400-e29b-41d4-a716-446655440096';
+      const sidecarPath = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const sidecarParent = path.dirname(sidecarPath);
+      fs.mkdirSync(sidecarParent, { recursive: true });
+      fs.chmodSync(sidecarParent, 0o000);
+      let moved = false;
+
+      try {
+        await expect(
+          withWorktreeArchiveMove(service, sessionId, 'active', async () => {
+            moved = true;
+            return 'moved';
+          }),
+        ).rejects.toThrow(/EACCES/);
+        expect(moved).toBe(false);
+      } finally {
+        fs.chmodSync(sidecarParent, 0o700);
+      }
+    },
+  );
 
   it('does not fail archive for an unbound missing checkout with no snapshot pair', async () => {
     const target = makeRetentionRepo(root, 'primary');

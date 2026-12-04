@@ -63,6 +63,7 @@ const CONNECT_ERROR_CODES = new Set([
 const AMBIGUOUS_POST_COMMIT_ERROR_CODES = new Set([
   'ECONNABORTED',
   'ECONNRESET',
+  'ERR_SOCKET_CLOSED',
   'UND_ERR_SOCKET',
 ]);
 
@@ -432,6 +433,7 @@ function isDnsFailureMessage(message: string): boolean {
  */
 const PEER_SOCKET_CLOSED_MESSAGE_FRAGMENTS = [
   'socket closed',
+  'socket is closed',
   'socket hang up',
   'other side closed',
   'socket connection was closed unexpectedly',

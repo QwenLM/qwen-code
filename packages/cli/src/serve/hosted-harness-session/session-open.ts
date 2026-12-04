@@ -286,7 +286,7 @@ export function registerHostedSessionOpenRoutes({
     | 'cleanupOriginalRecovery'
   >;
   extensionsManager: HostedExtensionsManager;
-}): void {
+}): { freeColdOpenSlots: () => number } {
   const { suspensions, dropSuspension, armFor, noteActivity } = suspension;
   const {
     refusedAdoptions,
@@ -717,7 +717,8 @@ export function registerHostedSessionOpenRoutes({
         if (
           placement.instanceId !== contract.instanceId ||
           placement.bootId !== contract.bootId ||
-          store.allowInsecureHttp === true ||
+          (store.allowInsecureHttp === true &&
+            store.baseUrl !== options?.insecureSessionStoreOrigin) ||
           !store.writerToken
         )
           throw new Error('Harness placement does not name this owner.');
@@ -839,6 +840,8 @@ export function registerHostedSessionOpenRoutes({
       const definition = resident.definition;
       if (
         ![
+          HOSTED_WORKSPACE_FILE_PROFILE,
+          HOSTED_WORKSPACE_FILE_PROFILE_V3,
           'hosted-workspace-shell/1',
           HOSTED_WORKSPACE_SHELL_PROFILE_V3,
           'hosted-workspace-shell/4',
@@ -3715,4 +3718,8 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'session_context_busy');
     next();
   });
+
+  return {
+    freeColdOpenSlots: () => Math.max(0, coldOpenLimit - coldOpensInFlight),
+  };
 }

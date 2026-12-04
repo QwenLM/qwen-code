@@ -783,7 +783,7 @@ describe('scripts suite timeout', () => {
       ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
     }
     expect(
-      readFileSync(join(tests, 'qwen-autofix-workflow.test.js'), 'utf8'),
+      readFileSync(join(tests, 'qwen-autofix-fixtures.js'), 'utf8'),
       'the deferred-findings harness bounds its subprocess with its own figure',
     ).toContain('QWEN_SCRIPTS_TEST_TIMEOUT_MS');
   });

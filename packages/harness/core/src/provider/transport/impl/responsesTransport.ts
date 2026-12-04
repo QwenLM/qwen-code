@@ -10,7 +10,10 @@ import type { ModelStreamEvent } from '../../event/modelStreamEvent.js';
 import type { ModelTransport } from '../modelTransport.js';
 import { OPENAI_RESPONSES, type ModelProtocol } from '../modelProtocol.js';
 import type { CustomClient } from '../../../client/customClient.js';
-import { buildResponsesStreamReq } from './responses-factory/request/responsesStreamReqFactory.js';
+import {
+  buildResponsesStreamReq,
+  type ResponsesSystemPromptPlacement,
+} from './responses-factory/request/responsesStreamReqFactory.js';
 import { buildResponsesStreamEvents } from './responses-factory/response/responsesStreamRespFactory.js';
 
 /**
@@ -24,11 +27,15 @@ import { buildResponsesStreamEvents } from './responses-factory/response/respons
 export class ResponsesTransport implements ModelTransport {
   readonly protocol: ModelProtocol = OPENAI_RESPONSES;
 
+  constructor(
+    private readonly systemPromptPlacement: ResponsesSystemPromptPlacement = 'instructions',
+  ) {}
+
   async *stream(
     client: CustomClient,
     request: ModelStreamRequest,
   ): AsyncGenerator<ModelStreamEvent> {
-    const req = buildResponsesStreamReq(request);
+    const req = buildResponsesStreamReq(request, this.systemPromptPlacement);
     const frames = client.api.inference.responses.stream(req, {
       signal: request.control?.signal,
     });

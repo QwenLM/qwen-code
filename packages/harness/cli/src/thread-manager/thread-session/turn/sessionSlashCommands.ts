@@ -103,7 +103,7 @@ export function createSessionSlashHandler(
     input,
     _precedingInputBlocks,
     _imageContentBlocks,
-    _attachments,
+    attachments,
     context,
   ) => {
     if (parseCompactInvocation(input)) {
@@ -149,6 +149,8 @@ export function createSessionSlashHandler(
               buildUnknownCommandFallbackPrompt(slashCommandResult),
               { isMeta: true, permissionMode },
             ),
+            // 前导空白可能已触发附件收集；重收集会把未交付的 PDF 正文变成已读提示。
+            ...attachments,
           ],
           shouldQuery: true,
           attachmentInput: input,
@@ -175,6 +177,9 @@ export function createSessionSlashHandler(
         ],
         shouldQuery: true,
         commandInvocationId: slashCommandResult.commandInvocationId,
+        skillActivations: slashCommandResult.skillActivation
+          ? [slashCommandResult.skillActivation]
+          : undefined,
         attachmentInput: expandedPrompt,
         ...pickQueryOverrides(slashCommandResult),
       };
