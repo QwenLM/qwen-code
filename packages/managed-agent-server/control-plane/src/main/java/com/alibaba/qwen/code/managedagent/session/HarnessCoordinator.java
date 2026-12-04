@@ -1048,14 +1048,18 @@ public class HarnessCoordinator {
                 }
                 return handOffToHolder(turn, holder, leaseLost);
             }
-            try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
-                    bootId, lastEventId, turn.harnessEventEpoch())) {
-                requireLease(leaseLost);
-                if (!Objects.equals(turn.harnessEventEpoch(), stream.eventEpoch())) {
-                    throw new IllegalStateException("Hosted Harness event epoch changed");
-                }
-                if (!stream.recoveryBlocked(lastEventId)) {
-                    return consumeStream(turn, bootId, stream, leaseLost);
+            // An ingest-capable Harness publishes its own events, so observing it
+            // here would race its pusher; the park waits for the journal instead.
+            if (!harness.supportsEventIngest()) {
+                try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
+                        bootId, lastEventId, turn.harnessEventEpoch())) {
+                    requireLease(leaseLost);
+                    if (!Objects.equals(turn.harnessEventEpoch(), stream.eventEpoch())) {
+                        throw new IllegalStateException("Hosted Harness event epoch changed");
+                    }
+                    if (!stream.recoveryBlocked(lastEventId)) {
+                        return consumeStream(turn, bootId, stream, leaseLost);
+                    }
                 }
             }
         } catch (RuntimeException error) {

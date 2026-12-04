@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import org.junit.jupiter.api.AfterEach;
@@ -113,12 +114,19 @@ class HarnessCoordinatorPullHeldTest {
         TurnRecord blocked = new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST, "RUNNING", true,
                 "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
                 AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1);
-        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+        // #18638: a parked Turn is observed only through the fenced observation
+        // sweep, which names the boot that ran it.
+        var target = new HarnessObservationTarget("tenant", "session", "turn", "boot-1", "epoch-1", 0);
+        when(harness.observationBootIds()).thenReturn(List.of("boot-1"));
+        when(store.hasDueHarnessRecoveryParked(anyLong())).thenReturn(true);
+        when(store.findHarnessRecoveryParked(anyLong(), eq(List.of("boot-1")), eq(50)))
+                .thenReturn(List.of(target));
+        when(store.claimHarnessObservation(eq(target), anyString(), any(Duration.class)))
                 .thenReturn(Optional.of(blocked));
         when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
-        dispatch();
+        coordinator.recoverExpiredTurns();
 
         verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
                 eq(7L), anyLong());

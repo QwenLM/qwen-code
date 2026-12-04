@@ -6838,7 +6838,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'host transcript',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, registry } = makeHarness();
+      const { app, registry } = await makeHarness();
       const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
       const params = {
         sourceSessionId,
