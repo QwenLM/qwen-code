@@ -3381,6 +3381,13 @@ export interface components {
             extensionId: string | null;
             modelInvocable: boolean;
             userInvocable: boolean;
+            allowedTools?: string[];
+            activeGrants?: string[];
+            refusedGrants?: {
+                rule: string;
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+            }[];
         };
         ManagedDiagnosticMcpServer: {
             serverId: string;
@@ -3427,6 +3434,14 @@ export interface components {
                 description?: string;
                 uri?: string;
                 mimeType?: string;
+            }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
             }[];
         };
         ManagedDiagnosticResources: {
@@ -3746,6 +3761,12 @@ export interface components {
             skills: {
                 name: string;
                 description: string;
+                allowedTools?: string[];
+                refusedGrants?: {
+                    rule: string;
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+                }[];
             }[];
             mcpServers: {
                 name: string;
@@ -3753,6 +3774,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;

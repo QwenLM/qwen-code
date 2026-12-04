@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.BlockRecoveryRequest;
@@ -18,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
@@ -77,6 +79,8 @@ public class ManagedSessionStoreController {
     private ManagedSessionModelConfigs modelConfigs;
     @Autowired
     private HarnessEventIngest eventIngest;
+    @Autowired(required = false)
+    private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
     @Value("${qwen.managed-agent.action-parking.enabled:false}")
@@ -96,6 +100,21 @@ public class ManagedSessionStoreController {
     }
 
     public record QueueClaim(String workspaceId, String writerId, long writerGeneration, String promptId, boolean initialOnly) { }
+
+    public record SkillGrantsQuery(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotBlank @Size(max = 512) String writerId,
+            @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
+            List<ManagedExtensionPackages.Pin> pins,
+            Boolean includeMcpTrust) {
+        public SkillGrantsQuery(
+                String workspaceId,
+                String writerId,
+                long writerGeneration,
+                List<ManagedExtensionPackages.Pin> pins) {
+            this(workspaceId, writerId, writerGeneration, pins, null);
+        }
+    }
 
     public record ModelConfigQuery(
             @NotBlank @Size(max = 512) String workspaceId,
@@ -144,6 +163,22 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         var selected = store.approvalSelection(tenant.tenantId(), sessionId, writerToken, request);
         return selected == null ? NullNode.getInstance() : selected;
+    }
+
+    @PostMapping("/skill-grants:query")
+    @Transactional(readOnly = true)
+    public Object skillGrants(TenantContext tenant, @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody SkillGrantsQuery request) {
+        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        request.workspaceId(), request.writerId(), request.writerGeneration(), null));
+        if (skillGrantAuthorizer == null) {
+            return NullNode.getInstance();
+        }
+        return skillGrantAuthorizer.authorizeSession(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.pins(),
+                Boolean.TRUE.equals(request.includeMcpTrust()));
     }
 
     static RuntimeLifecycleAuthority lifecycleAuthority(HttpHeaders headers) {

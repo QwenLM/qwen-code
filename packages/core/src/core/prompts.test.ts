@@ -286,7 +286,7 @@ describe('Core System Prompt (prompts.ts)', () => {
     [
       'headless',
       'a non-interactive CLI agent',
-      'Never ask the user a question',
+      'no reply can be received after your response',
     ],
     [
       'acp',

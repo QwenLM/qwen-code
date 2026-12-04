@@ -799,6 +799,18 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
             extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            if (!harness.supportsSkillAllowedTools()
+                    && extensionPackages.requiresSkillAllowedToolsCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support Skill allowedTools.");
+            }
+            if (!harness.supportsMcpTrust()
+                    && extensionPackages.requiresMcpTrustCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension MCP trust.");
+            }
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
