@@ -5,16 +5,17 @@
  */
 
 import { existsSync, realpathSync, promises as fsp } from 'node:fs';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import {
+  Agent,
   createServer,
   request as httpRequest,
   ServerResponse,
   type Server,
 } from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
@@ -60,10 +61,7 @@ import {
   type ChannelWorkerControlState,
 } from './channel-worker-manager.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
-import {
-  getServeAppLifecycle,
-  type ServeAppLifecycle,
-} from './serve-app-lifecycle.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { ChannelControlWorkspaceLimitError } from './channel-control-capacity.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import { tagListener } from './local-control/index.js';
@@ -117,6 +115,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
   upsertSessionPr,
@@ -167,6 +166,7 @@ import {
   SessionLimitExceededError,
   SessionNotFoundError,
   SessionResetPendingError,
+  SystemOverloadedError,
   TotalSessionLimitExceededError,
   WorkspaceDrainingError,
   WorkspaceMismatchError,
@@ -498,21 +498,56 @@ const nonTrustedEmbedOpts: ServeOptions = {
   hostname: '0.0.0.0',
 };
 
-// Direct app tests bypass runQwenServe's reconciler cleanup.
-const createdApps = new Set<ReturnType<typeof createServeAppImpl>>();
-const createdAppLifecycles = new Map<
-  ReturnType<typeof createServeAppImpl>,
-  { lifecycle: ServeAppLifecycle; server: ReturnType<typeof createServer> }
+// Supertest connects to 127.0.0.1 even when its default listener binds `::`.
+// On macOS a different IPv4 listener can own the same port and answer instead.
+const createdApps = new Map<
+  express.Application,
+  { server: Server; agent: Agent } | undefined
 >();
 
+function listenForRequests(app: express.Application) {
+  const server = createServer(app);
+  getServeAppLifecycle(app).bindServer(server);
+  const listening = once(server, 'listening');
+  // A bind failure before the first request must not surface as an
+  // unattributed unhandled rejection; createConnection still handles it.
+  void listening.catch(() => undefined);
+  server.listen(0, '127.0.0.1');
+  server.unref();
+  // An explicit host binds asynchronously. Preserve Supertest's synchronous
+  // request builder while delaying the first connection until its port exists.
+  const agent = Object.assign(new Agent(), {
+    createConnection(
+      _options: unknown,
+      done: (error: Error | null, socket?: Socket) => void,
+    ) {
+      void listening.then(() => {
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+          done(new Error('Fixture listener closed before the request'));
+          return;
+        }
+        done(null, connect(address.port, address.address));
+      }, done);
+    },
+  });
+  const fixture = { server, agent };
+  createdApps.set(app, fixture);
+  return fixture;
+}
+
 function request(target: Parameters<typeof supertest>[0]) {
-  const bound = createdAppLifecycles.get(
-    target as ReturnType<typeof createServeAppImpl>,
-  );
-  return supertest(bound?.server ?? target);
+  const app = target as express.Application;
+  if (!createdApps.has(app)) return supertest(target);
+  const { server, agent } = createdApps.get(app) ?? listenForRequests(app);
+  if (server.listening) return supertest(server);
+  return supertest
+    .agent('http://127.0.0.1')
+    .use((req: supertest.Test) => req.agent(agent));
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
+  expectFixtureIntervalsReleased();
   const deps = args[2];
   const app = createServeAppImpl(
     args[0],
@@ -525,44 +560,135 @@ function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
         }
       : deps,
   );
-  createdApps.add(app);
-  if (deps?.liveConversationWorkspace) {
-    const lifecycle = getServeAppLifecycle(app);
-    const server = createServer(app);
-    lifecycle.bindServer(server);
-    server.listen(0);
-    server.unref();
-    createdAppLifecycles.set(app, { lifecycle, server });
-  }
+  createdApps.set(app, undefined);
+  if (deps?.liveConversationWorkspace) listenForRequests(app);
   return app;
 }
 
 async function stopCreatedApps() {
-  for (const app of createdApps) {
-    (
-      app.locals as { stopExtensionGenerationReconciler?: () => void }
-    ).stopExtensionGenerationReconciler?.();
-    const bound = createdAppLifecycles.get(app);
-    if (bound) {
-      await bound.lifecycle.close().catch(() => undefined);
+  const errors: unknown[] = [];
+  for (const app of createdApps.keys()) {
+    try {
+      await getServeAppLifecycle(app).close();
+    } catch (error) {
+      errors.push(error);
     }
   }
-  createdAppLifecycles.clear();
   createdApps.clear();
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to close direct serve test apps');
+  }
 }
 
-afterEach(stopCreatedApps);
+// Observe real sweepers through the ordinary afterEach, so teardown failures
+// name the route fixture that left a repeating timer behind. The guard is
+// installed by every direct-app fixture, not only by tests that ask for it.
+// Plain wrappers rather than vi spies keep the observation alive across a
+// nested afterEach that restores mocks before this module-level hook runs.
+let fixtureIntervalObserver:
+  | {
+      scheduled: Map<NodeJS.Timeout, number | undefined>;
+      cleared: Set<NodeJS.Timeout>;
+      restore: () => void;
+    }
+  | undefined;
+function expectFixtureIntervalsReleased() {
+  if (fixtureIntervalObserver) return;
+  // A test that mocked the timer API owns interval observation; wrapping its
+  // mock would hide the calls it asserts on.
+  if (vi.isMockFunction(globalThis.setInterval)) return;
+  const scheduled = new Map<NodeJS.Timeout, number | undefined>();
+  const cleared = new Set<NodeJS.Timeout>();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((
+    ...args: Parameters<typeof originalSetInterval>
+  ) => {
+    const handle = originalSetInterval(...args);
+    scheduled.set(handle, args[1]);
+    return handle;
+  }) as typeof originalSetInterval;
+  globalThis.clearInterval = ((
+    handle?: Parameters<typeof originalClearInterval>[0],
+  ) => {
+    cleared.add(handle as NodeJS.Timeout);
+    return originalClearInterval(handle);
+  }) as typeof originalClearInterval;
+  fixtureIntervalObserver = {
+    scheduled,
+    cleared,
+    restore: () => {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+    },
+  };
+}
+function assertFixtureIntervalsReleased() {
+  const observer = fixtureIntervalObserver;
+  fixtureIntervalObserver = undefined;
+  if (!observer) return;
+  try {
+    const leaked = [...observer.scheduled.keys()].filter(
+      (handle) => !observer.cleared.has(handle),
+    );
+    expect(
+      leaked.map((handle) => `${observer.scheduled.get(handle)}ms`).join(', '),
+      'intervals surviving app teardown',
+    ).toBe('');
+  } finally {
+    observer.restore();
+  }
+}
 
-it('stops extension generation reconcilers for direct app tests', async () => {
-  const stopExtensionGenerationReconciler = vi.fn();
-  createdApps.add({
-    locals: { stopExtensionGenerationReconciler },
-  } as ReturnType<typeof createServeAppImpl>);
+afterEach(async () => {
+  await stopCreatedApps();
+  // Socket 'close' handlers run after the destroy returns; give the event
+  // loop a few turns so their interval cleanup is observable.
+  for (let turn = 0; turn < 5; turn++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assertFixtureIntervalsReleased();
+});
+
+it('drains direct app fixtures even without a bound listener', async () => {
+  const bridge = fakeBridge();
+  createServeApp(baseOpts, undefined, { bridge });
 
   await stopCreatedApps();
 
-  expect(stopExtensionGenerationReconciler).toHaveBeenCalledOnce();
-  expect(createdApps.size).toBe(0);
+  expect(bridge.shutdownCalls).toBe(1);
+});
+
+it('keeps simultaneous requests on their own fixture listener until teardown', async () => {
+  const publicApp = createServeApp(baseOpts);
+  const privateApp = createServeApp({ ...baseOpts, token: 'secret' });
+  const requests = [publicApp, privateApp, publicApp, privateApp].map((app) =>
+    request(app).get('/capabilities').set('Host', `127.0.0.1:${baseOpts.port}`),
+  );
+  const responses = await Promise.all(requests);
+  expect(responses.map((response) => response.status)).toEqual([
+    200, 401, 200, 401,
+  ]);
+  const listeners = [
+    createdApps.get(publicApp)!.server,
+    createdApps.get(privateApp)!.server,
+  ];
+  const addresses = listeners.map((server) => server.address() as AddressInfo);
+  expect(addresses.map((address) => address.address)).toEqual([
+    '127.0.0.1',
+    '127.0.0.1',
+  ]);
+  expect(addresses[0].port).not.toBe(addresses[1].port);
+  const contender = createServer();
+  try {
+    const bound = once(contender, 'listening');
+    contender.listen(addresses[0].port, '127.0.0.1');
+    await expect(bound).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  } finally {
+    if (contender.listening) await contender[Symbol.asyncDispose]();
+  }
+  await stopCreatedApps();
+  expect(listeners.map((server) => server.listening)).toEqual([false, false]);
 });
 
 it('disposes app-owned resources during direct lifecycle shutdown', async () => {
@@ -734,6 +860,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_side_task',
   'session_sub_session_send',
   'session_prompt',
+  'session_references',
   'session_turn_status',
   'session_turn_feedback',
   'session_attachments',
@@ -776,6 +903,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_tasks',
   'session_agents',
   'session_agent_trace',
+  'scheduled_task_owner_selection',
   'scheduled_task_gate',
   'autofix_pr_watches',
   'session_monitor_tool_correlation',
@@ -786,6 +914,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_close',
   'session_archive',
   'session_archive_idle_guard',
+  'session_delete_idle_guard',
   'session_storage_conflict_repair',
   'session_metadata',
   'session_organization',
@@ -836,9 +965,11 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_setup',
   'workspace_github_prs',
   'workspace_github_pr_files',
+  'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
+  'workspace_input_history',
   'workspace_mcp_restart',
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
   // core's `generateSessionRecap` for one-sentence session summaries).
@@ -869,6 +1000,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_branch_worktree',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'workspace_channel_observed_contacts',
   'workspace_display_name',
   'workspace_qualified_rest_core',
@@ -886,8 +1018,10 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
+  'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -919,6 +1053,15 @@ const EXPECTED_REGISTERED_FEATURES = [
         feature,
         'hosted_harness_private_v1',
         'managed_session_journal_delta_v1',
+      ];
+    }
+    if (feature === 'workspace_file_upload') {
+      return [
+        feature,
+        'turn_skill_file_snapshot',
+        'turn_skill_session_effects_check',
+        'turn_extension_store_lease',
+        'session_retire_if_idle',
       ];
     }
     if (feature === 'workspace_skills') {
@@ -963,9 +1106,11 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_setup' &&
       f !== 'workspace_github_prs' &&
       f !== 'workspace_github_pr_files' &&
+      f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
+      f !== 'workspace_input_history' &&
       f !== 'workspace_permissions' &&
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
@@ -973,6 +1118,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_mod_rows' &&
       f !== 'session_generation' &&
       f !== 'workspace_generation' &&
+      f !== 'workspace_generation_options' &&
       f !== 'session_btw' &&
       f !== 'session_btw_stream' &&
       f !== 'auth_device_flow' &&
@@ -988,6 +1134,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_branch_worktree' &&
       f !== 'workspace_model_reload' &&
       f !== 'channel_delivery' &&
+      f !== 'scheduled_task_multi_delivery' &&
       f !== 'workspace_channel_observed_contacts' &&
       f !== 'workspace_display_name' &&
       f !== 'workspace_qualified_rest_core' &&
@@ -1005,13 +1152,16 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_session_metadata' &&
       f !== 'session_worktree_persistence_v1' &&
       f !== 'session_worktree_reset_v1' &&
+      f !== 'session_worktree_restore_v1' &&
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
+      f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web',
   ),
   'workspace_settings',
+  'workspace_model_preferences',
   'workspace_permissions',
   'workspace_voice',
   'workspace_voice_transcription',
@@ -1022,14 +1172,17 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_setup',
   'workspace_github_prs',
   'workspace_github_pr_files',
+  'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
+  'workspace_input_history',
   'workspace_mcp_restart',
   'session_recap',
   'session_mod_rows',
   'session_generation',
   'workspace_generation',
+  'workspace_generation_options',
   'session_btw',
   'session_btw_stream',
   'session_shell_command',
@@ -1055,6 +1208,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_reload',
   'workspace_model_reload',
   'channel_delivery',
+  'scheduled_task_multi_delivery',
   'channel_reload',
   'channel_control',
   'channel_management',
@@ -1093,8 +1247,10 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_metadata',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
+  'session_worktree_restore_v1',
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
+  'session_move_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -1263,8 +1419,9 @@ interface FakeBridgeOpts {
   cancelSessionTaskImpl?: (
     sessionId: string,
     taskId: string,
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow',
+    taskKind: Parameters<AcpSessionBridge['cancelSessionTask']>[2],
     context?: BridgeClientRequestContext,
+    source?: Parameters<AcpSessionBridge['cancelSessionTask']>[4],
   ) => Promise<{ cancelled: boolean }>;
   controlSessionWorkflowTaskImpl?: (
     sessionId: string,
@@ -1604,8 +1761,9 @@ interface FakeBridge extends AcpSessionBridge {
   cancelSessionTaskCalls: Array<{
     sessionId: string;
     taskId: string;
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow';
+    taskKind: Parameters<AcpSessionBridge['cancelSessionTask']>[2];
     context?: BridgeClientRequestContext;
+    source?: Parameters<AcpSessionBridge['cancelSessionTask']>[4];
   }>;
   controlSessionWorkflowTaskCalls: Array<{
     sessionId: string;
@@ -2917,14 +3075,21 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       sessionTurnIndexCalls.push(req);
       return sessionTurnIndexImpl(req);
     },
-    async cancelSessionTask(sessionId, taskId, taskKind, context) {
+    async cancelSessionTask(sessionId, taskId, taskKind, context, source) {
       cancelSessionTaskCalls.push({
         sessionId,
         taskId,
         taskKind,
         ...(context ? { context } : {}),
+        ...(source ? { source } : {}),
       });
-      return cancelSessionTaskImpl(sessionId, taskId, taskKind, context);
+      return cancelSessionTaskImpl(
+        sessionId,
+        taskId,
+        taskKind,
+        context,
+        source,
+      );
     },
     async controlSessionWorkflowTask(
       sessionId,
@@ -3112,6 +3277,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
           size: data.byteLength,
         }),
       );
+    },
+    async hasSessionAttachments() {
+      return sessionAttachments.size > 0;
     },
     async removeSessionAttachment(_sessionId, attachmentId) {
       return sessionAttachments.delete(attachmentId);
@@ -3462,6 +3630,62 @@ describe('detectFromLoopback (#4335 / 3272581557)', () => {
 });
 
 describe('createServeApp', () => {
+  it('restores multi-channel scheduled delivery authorization on server boot', async () => {
+    const workspace = await fsp.realpath(
+      await fsp.mkdtemp(path.join(serverTestEnvironmentRoot, 'scheduled-')),
+    );
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+    const taskId = 'report';
+    const targets = [
+      { channelName: 'team-a', type: 'chat', id: 'default' },
+      { channelName: 'team-b', type: 'chat', id: 'default' },
+    ] as const;
+    const firedAt = Date.now();
+    await updateCronTasks(workspace, () => [
+      {
+        id: taskId,
+        sessionId,
+        cron: '0 9 * * *',
+        prompt: 'Send the report',
+        recurring: true,
+        createdAt: firedAt - 60_000,
+        lastFiredAt: null,
+        deliveries: targets.map((target) => ({ kind: 'channel', target })),
+      },
+    ]);
+
+    const bridge = fakeBridge();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    const app = createServeApp({ ...baseOpts, workspace }, undefined, {
+      bridge,
+      manageScheduledTaskSessions: true,
+      primaryWorkspaceTrusted: true,
+      channelDeliveryAuthorizations: authorizations,
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(bridge.resumeCalls).toContainEqual(
+          expect.objectContaining({ sessionId }),
+        ),
+      );
+      const fire = {
+        source: 'scheduled' as const,
+        sessionId,
+        taskId,
+        deliveryId: `${taskId}:${firedAt}`,
+        firedAt,
+        targets,
+      };
+      expect(
+        authorizations.consume(workspace, { ...fire, targets: [targets[0]] }),
+      ).toBe(false);
+      expect(authorizations.consume(workspace, fire)).toBe(true);
+      expect(authorizations.consume(workspace, fire)).toBe(false);
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+
   it.each([
     'managed',
     'unowned',
@@ -3749,6 +3973,38 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'session_retire_if_idle') {
+          expect(predicate({ sessionRetireIfIdleAvailable: true })).toBe(true);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              sessionRetireIfIdleAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
+        if (feature === 'turn_extension_store_lease') {
+          expect(predicate({ turnExtensionStoreLeaseAvailable: true })).toBe(
+            true,
+          );
+          expect(predicate({})).toBe(false);
+          continue;
+        }
+        if (
+          feature === 'turn_skill_file_snapshot' ||
+          feature === 'turn_skill_session_effects_check'
+        ) {
+          expect(predicate({ turnSkillFileSnapshotAvailable: true })).toBe(
+            true,
+          );
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              turnSkillFileSnapshotAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
         if (feature === 'require_auth') {
           expect(predicate({ requireAuth: true })).toBe(true);
           expect(predicate({ requireAuth: false })).toBe(false);
@@ -3863,6 +4119,16 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'workspace_model_preferences') {
+          expect(predicate({ modelPreferencesAvailable: true })).toBe(true);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              modelPreferencesAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
         if (feature === 'workspace_voice_transcription') {
           expect(predicate({ voiceTranscriptionAvailable: true })).toBe(true);
           expect(predicate({ voiceTranscriptionAvailable: false })).toBe(false);
@@ -3974,16 +4240,19 @@ describe('createServeApp', () => {
           );
           continue;
         }
-        if (feature === 'workspace_generation') {
-          expect(predicate({ workspaceGenerationAvailable: true })).toBe(true);
-          expect(predicate({ workspaceGenerationAvailable: false })).toBe(
-            false,
-          );
+        if (
+          feature === 'workspace_generation' ||
+          feature === 'workspace_generation_options'
+        ) {
+          const key =
+            feature === 'workspace_generation'
+              ? 'workspaceGenerationAvailable'
+              : 'workspaceGenerationOptionsAvailable';
+          expect(predicate({ [key]: true })).toBe(true);
+          expect(predicate({ [key]: false })).toBe(false);
           expect(predicate({})).toBe(false);
           expect(
-            getAdvertisedServeFeatures(undefined, {
-              workspaceGenerationAvailable: true,
-            }),
+            getAdvertisedServeFeatures(undefined, { [key]: true }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
@@ -4860,6 +5129,7 @@ describe('createServeApp', () => {
     });
 
     it('returns 404 (not the shell) for a missing asset', async () => {
+      expectFixtureIntervalsReleased();
       // fallthrough:false — a stale/renamed chunk must 404, not fall through to
       // the SPA fallback and get a 200 index.html, even on a browser nav.
       const app = createServeApp(baseOpts, undefined, { webShellDir });
@@ -4884,6 +5154,7 @@ describe('createServeApp', () => {
     ])(
       'serves page document %s without bypassing API authentication',
       async (pagePath) => {
+        expectFixtureIntervalsReleased();
         const app = createServeApp(
           { ...baseOpts, token: 'secret' },
           undefined,
@@ -4894,7 +5165,7 @@ describe('createServeApp', () => {
             .get(path)
             .set('Host', host)
             .set('Accept', 'text/html');
-          expect(document.status).toBe(200);
+          expect(document.status, `GET ${path} as HTML`).toBe(200);
           expect(document.text).toContain('<div id="root">');
         }
         await request(app)
@@ -4932,7 +5203,7 @@ describe('createServeApp', () => {
           .set('Authorization', 'Bearer secret');
         expect(api.text).not.toContain('<div id="root">');
         if (pagePath === '/goals') {
-          expect(api.status).toBe(200);
+          expect(api.status, `GET ${pagePath} as authenticated JSON`).toBe(200);
           expect(api.headers['content-type']).toContain('application/json');
           expect(api.body.goals).toEqual([]);
         }
@@ -5047,6 +5318,7 @@ describe('createServeApp', () => {
     });
 
     it('leaves non-navigation API misses as JSON 404s', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp(baseOpts, undefined, { webShellDir });
       const res = await request(app)
         .get('/no/such/route')
@@ -6266,24 +6538,81 @@ describe('createServeApp', () => {
       ).toThrow('cannot manage scheduled task sessions');
     });
 
-    it('advertises workspace generation only when the primary bridge supports it', async () => {
-      const supportedBridge = fakeBridge();
-      supportedBridge.generateWorkspaceContent = async function* () {};
-      const supported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(supported.body.features).toContain('workspace_generation');
+    it.each([true, false])(
+      'advertises prompt-only generation for an open primary bridge with trusted=%s',
+      async (trusted) => {
+        const bridge = fakeBridge();
+        const generationGuard = createWorkspaceGenerationGuard();
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge,
+            trusted,
+            generationGuard,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
+          bridge,
+          workspaceRegistry: registry,
+        });
+        const generationFeatures = async () => {
+          const response = await request(app)
+            .get('/capabilities')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+          return response.body.features.filter((feature: string) =>
+            feature.startsWith('workspace_generation'),
+          );
+        };
+        expect(await generationFeatures()).toEqual([]);
 
-      delete supportedBridge.generateWorkspaceContent;
-      const unsupported = await request(
-        createServeApp(baseOpts, undefined, { bridge: supportedBridge }),
-      )
-        .get('/capabilities')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(unsupported.body.features).not.toContain('workspace_generation');
-    });
+        bridge.generateWorkspaceContent = async function* () {};
+        expect(await generationFeatures()).toEqual(
+          trusted
+            ? ['workspace_generation', 'workspace_generation_options']
+            : ['workspace_generation'],
+        );
+
+        generationGuard.close();
+        expect(await generationFeatures()).toEqual([]);
+      },
+    );
+
+    it.each([true, false])(
+      'advertises generation options for a secondary-only bridge with trusted=%s',
+      async (trusted) => {
+        const primaryBridge = fakeBridge();
+        const secondaryBridge = fakeBridge();
+        secondaryBridge.generateWorkspaceContent = async function* () {};
+        const registry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary-id',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge: primaryBridge,
+          }),
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'secondary-id',
+            workspaceCwd: '/work/secondary',
+            primary: false,
+            bridge: secondaryBridge,
+            trusted,
+          }),
+        ]);
+        const app = createServeApp(baseOpts, undefined, {
+          bridge: primaryBridge,
+          workspaceRegistry: registry,
+        });
+        const response = await request(app)
+          .get('/capabilities')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(response.body.features).not.toContain('workspace_generation');
+        expect(
+          response.body.features.includes('workspace_generation_options'),
+        ).toBe(trusted);
+      },
+    );
 
     it('returns the v1 envelope', async () => {
       const previousQwenHome = process.env['QWEN_HOME'];
@@ -6470,6 +6799,46 @@ describe('createServeApp', () => {
       expect(after.body.workspaces).toHaveLength(2);
     });
 
+    it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
+      const invokeWorkspaceCommand = vi
+        .fn()
+        .mockResolvedValueOnce({ restartRequired: true })
+        .mockResolvedValueOnce({ restartRequired: false });
+      const bridge = {
+        ...fakeBridge({ knownClientIds: ['client-1'] }),
+        invokeWorkspaceCommand,
+        publishWorkspaceEvent: vi.fn(),
+      } as unknown as AcpSessionBridge;
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp({ ...baseOpts, token: 'secret' }, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        persistSetting: vi.fn(async () => undefined),
+      });
+      const save = (scope: 'user' | 'workspace', value: boolean) =>
+        request(app)
+          .post('/workspace/settings')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer secret')
+          .set('X-Qwen-Client-Id', 'client-1')
+          .send({ scope, key: 'experimental.generatedUi', value });
+
+      const user = await save('user', true).expect(200);
+      expect(user.body.requiresRestart).toBe(true);
+      const workspace = await save('workspace', false).expect(200);
+      expect(workspace.body).toMatchObject({
+        requiresRestart: false,
+        restartCheckCoversAllWorkspaces: true,
+      });
+    });
+
     it('fans a user-scope Session Workflow write out to sibling workspace bridges (R6-4)', async () => {
       // A user-scope write persists to the global user file and flips the
       // gate for every workspace, but each runtime owns its own bridge. The
@@ -6485,6 +6854,7 @@ describe('createServeApp', () => {
         publishWorkspaceEvent: primaryPublish,
       } as unknown as AcpSessionBridge;
       const secondaryBridge = {
+        ...fakeBridge(),
         invokeWorkspaceCommand: secondaryInvoke,
         publishWorkspaceEvent: secondaryPublish,
       } as unknown as AcpSessionBridge;
@@ -6966,6 +7336,9 @@ describe('createServeApp', () => {
           'workspace_voice_transcription',
         );
         expect(applying.body.features).not.toContain('workspace_generation');
+        expect(applying.body.features).not.toContain(
+          'workspace_generation_options',
+        );
       } finally {
         await fsp.rm(tempHome, { recursive: true, force: true });
         restoreEnv('QWEN_HOME', previousQwenHome);
@@ -7086,6 +7459,7 @@ describe('createServeApp', () => {
     });
 
     it('omits mcp_workspace_pool / mcp_pool_restart when mcpPoolActive=false (F2 #4175 commit 5)', async () => {
+      expectFixtureIntervalsReleased();
       // Mirrors the env-var kill switch path: `run-qwen-serve.ts` infers
       // `mcpPoolActive: false` when the parent process has
       // `QWEN_SERVE_NO_MCP_POOL=1`. Verify the capability envelope
@@ -7281,6 +7655,7 @@ describe('createServeApp', () => {
     });
 
     it('returns workspace MCP status from the bridge', async () => {
+      expectFixtureIntervalsReleased();
       const payload: ServeWorkspaceMcpStatus = {
         v: 1,
         workspaceCwd: WS_BOUND,
@@ -7817,6 +8192,9 @@ describe('createServeApp', () => {
     });
 
     it('caches local workspace extension status briefly', async () => {
+      expectFixtureIntervalsReleased();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
       const restore = mockExtensionManagerMethods();
       try {
         const bridge = fakeBridge();
@@ -7826,19 +8204,26 @@ describe('createServeApp', () => {
           { bridge },
         );
 
-        const first = await request(app)
-          .get('/workspace/extensions')
-          .set('Host', `127.0.0.1:${baseOpts.port}`);
-        const second = await request(app)
-          .get('/workspace/extensions')
-          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        const read = () =>
+          request(app)
+            .get('/workspace/extensions')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+        const first = await read();
+        const second = await read();
 
         expect(first.status).toBe(200);
         expect(second.status).toBe(200);
         expect(
           vi.mocked(ExtensionManager.prototype.refreshCache),
         ).toHaveBeenCalledTimes(1);
+
+        clock.mockReturnValue(now + 2_001);
+        expect((await read()).status).toBe(200);
+        expect(
+          vi.mocked(ExtensionManager.prototype.refreshCache),
+        ).toHaveBeenCalledTimes(2);
       } finally {
+        clock.mockRestore();
         restore();
       }
     });
@@ -9961,6 +10346,7 @@ describe('createServeApp', () => {
     });
 
     it('rejects extension mutations when the operation queue is full', async () => {
+      expectFixtureIntervalsReleased();
       let releaseInstall: (() => void) | undefined;
       const installBlocker = new Promise<void>((resolve) => {
         releaseInstall = resolve;
@@ -9995,7 +10381,7 @@ describe('createServeApp', () => {
           Array.from({ length: 10 }, () => install()),
         );
         const rejected = await install();
-        const legacyRequests = Promise.all([
+        const [checkUpdatesResponse, refresh] = await Promise.all([
           request(app)
             .post('/workspace/extensions/check-updates')
             .set('Host', `127.0.0.1:${tokenOpts.port}`)
@@ -10009,10 +10395,6 @@ describe('createServeApp', () => {
             .set('X-Qwen-Client-Id', 'client-1')
             .send({}),
         ]);
-        const releaseTimer = setTimeout(() => releaseInstall?.(), 100);
-        const [checkUpdatesResponse, refresh] = await legacyRequests;
-        clearTimeout(releaseTimer);
-
         releaseInstall?.();
 
         expect(accepted.every((res) => res.status === 202)).toBe(true);
@@ -12189,9 +12571,97 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error).toBe(
-        '`kind` must be "agent", "shell", "monitor", or "workflow"',
+        '`kind` must be "agent", "shell", "monitor", "workflow", or "cron"',
       );
       expect(bridge.cancelSessionTaskCalls).toEqual([]);
+    });
+
+    it('cancels a cron task through the bridge', async () => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/cron-1/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ kind: 'cron' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ cancelled: true });
+      expect(bridge.cancelSessionTaskCalls).toEqual([
+        {
+          sessionId: 's-1',
+          taskId: 'cron-1',
+          taskKind: 'cron',
+          context: { clientId: 'client-1' },
+        },
+      ]);
+    });
+
+    it.each([
+      { kind: 'agent', source: 'wakeup' },
+      { kind: 'cron', source: 'unsupported' },
+    ])('rejects invalid kind/source combinations: %j', async (body) => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/task-1/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .send(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe(
+        '`source` must be "cron" or "wakeup" for a cron task',
+      );
+      expect(bridge.cancelSessionTaskCalls).toEqual([]);
+    });
+
+    it('forwards the selected cron wakeup source through the bridge', async () => {
+      const bridge = fakeBridge({
+        cancelSessionTaskImpl: async () => ({ cancelled: true }),
+      });
+      const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
+      const app = createServeApp(
+        { ...tokenOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+
+      const res = await request(app)
+        .post('/session/s-1/tasks/shared-source/cancel')
+        .set('Host', `127.0.0.1:${tokenOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .set('X-Qwen-Client-Id', 'client-1')
+        .send({ kind: 'cron', source: 'wakeup' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ cancelled: true });
+      expect(bridge.cancelSessionTaskCalls).toEqual([
+        {
+          sessionId: 's-1',
+          taskId: 'shared-source',
+          taskKind: 'cron',
+          context: { clientId: 'client-1' },
+          source: 'wakeup',
+        },
+      ]);
     });
 
     it('cancels a workflow task through the bridge', async () => {
@@ -13254,6 +13724,7 @@ describe('createServeApp', () => {
     });
 
     it('uploads and reads session-scoped binary media', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp(
         { ...baseOpts, token: 'secret', workspace: WS_BOUND },
         undefined,
@@ -16055,6 +16526,64 @@ describe('createServeApp', () => {
       }
     });
 
+    it('refuses a fresh worktree session before creating a worktree while overloaded', async () => {
+      const createUserWorktree = vi.fn().mockResolvedValue({
+        success: true,
+        worktree: {
+          path: `${WS_BOUND}/.qwen/worktrees/overloaded`,
+          branch: '',
+        },
+      });
+      const bridge = fakeBridge({
+        spawnImpl: async () => {
+          throw new SystemOverloadedError('cpu_load', 2.5, 20);
+        },
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        {
+          bridge,
+          getLoadAdmissionSnapshot: () => ({
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.5,
+            eventLoopLagP99Ms: 20,
+            sampledAtMs: 1_000,
+          }),
+        },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        createUserWorktree,
+        removeUserWorktree: () => Promise.resolve(),
+      });
+      mockBranchOps.getHeadCommit = () => Promise.resolve('abc123');
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'overloaded' } });
+
+        expect(res.status).toBe(503);
+        expect(res.headers['retry-after']).toBe('15');
+        expect(res.body).toMatchObject({
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.5,
+          eventLoopLagP99Ms: 20,
+        });
+        expect(createUserWorktree).not.toHaveBeenCalled();
+        expect(bridge.calls).toHaveLength(0);
+      } finally {
+        mockBranchOps.getHeadCommit = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
     it('500 when worktree creation fails without a typed code (R12-1)', async () => {
       // A genuine environment fault carries no code and stays a 500: the
       // merge-state 409 must not swallow real daemon failures.
@@ -17209,6 +17738,66 @@ describe('createServeApp', () => {
         expect(bridge.calls[0].worktree).toBeUndefined();
       } finally {
         mockBranchOps.getHeadCommit = undefined;
+      }
+    });
+
+    it('refuses a fresh branch before git mutation while overloaded', async () => {
+      const rollbackCalls: string[] = [];
+      const bridge = fakeBridge({
+        spawnImpl: async () => {
+          throw new SystemOverloadedError('cpu_load', 2.5, 20);
+        },
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        {
+          bridge,
+          getLoadAdmissionSnapshot: () => ({
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.5,
+            eventLoopLagP99Ms: 20,
+            sampledAtMs: 1_000,
+          }),
+        },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+      });
+      mockBranchOps.getHeadCommit = () => Promise.resolve('abc123');
+      mockBranchOps.checkoutRef = () => {
+        rollbackCalls.push('checkout');
+        return Promise.resolve();
+      };
+      mockBranchOps.deleteBranch = () => {
+        rollbackCalls.push('delete');
+        return Promise.resolve();
+      };
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ branch: { name: 'feat/overloaded' } });
+
+        expect(res.status).toBe(503);
+        expect(res.headers['retry-after']).toBe('15');
+        expect(res.body).toMatchObject({
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.5,
+          eventLoopLagP99Ms: 20,
+        });
+        expect(rollbackCalls).toEqual([]);
+        expect(bridge.calls).toHaveLength(0);
+      } finally {
+        mockWt.impl = undefined;
+        mockBranchOps.getHeadCommit = undefined;
+        mockBranchOps.checkoutRef = undefined;
+        mockBranchOps.deleteBranch = undefined;
       }
     });
 
@@ -21461,6 +22050,307 @@ describe('createServeApp', () => {
       expect(bridge.promptCalls[0]?.req).not.toHaveProperty('idempotencyKey');
     });
 
+    it('requires proof from the admission runtime before accepting the skill effects check', async () => {
+      const bridge = fakeBridge();
+      bridge.updateTurnSkillLease = vi.fn(async () => ({
+        digest: 'd'.repeat(64),
+      }));
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const submit = (pinSkills: boolean) =>
+        request(app)
+          .post('/session/session-A/prompt')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            prompt: [{ type: 'text', text: 'guarded' }],
+            pinSkills,
+            requireSessionSkillEffects: true,
+          });
+      expect((await submit(false)).status).toBe(400);
+      const declined = await submit(true);
+      expect(declined.status).toBe(409);
+      expect(declined.body).toMatchObject({
+        code: 'turn_skill_session_effects_unavailable',
+        sessionId: 'session-A',
+        definitivelyNotStarted: true,
+      });
+      expect(bridge.updateTurnSkillLease).toHaveBeenLastCalledWith(
+        'session-A',
+        expect.any(String),
+        'release',
+      );
+      expect(bridge.promptCalls).toHaveLength(0);
+    });
+
+    it('admits only a confirmed extension generation and binds retries to it', async () => {
+      const bridge = fakeBridge();
+      const digest = 'c'.repeat(64);
+      bridge.updateTurnSkillLease = vi.fn(
+        async (_session, _key, action, _digest, generation) => {
+          if (action === 'prepare' && generation === 7)
+            return { digest, extensionGeneration: 7 };
+          if (action === 'prepare' && generation === 5)
+            return { unsupportedExtensionComponent: true as const };
+          return {};
+        },
+      );
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const sid = 'session-A';
+      const submit = (generation: number, idempotencyKey: string) =>
+        request(app)
+          .post(`/session/${sid}/prompt`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            prompt: [{ type: 'text', text: 'extension prompt' }],
+            pinSkills: true,
+            pinExtensions: true,
+            expectedExtensionGeneration: generation,
+            idempotencyKey,
+          });
+      const unmanaged = await submit(5, 'unmanaged');
+      expect(unmanaged.status).toBe(409);
+      expect(unmanaged.body).toMatchObject({
+        code: 'turn_extension_component_unsupported',
+        sessionId: sid,
+        definitivelyNotStarted: true,
+      });
+      const unavailable = await submit(6, 'not-admitted');
+      expect(unavailable.status).toBe(409);
+      expect(unavailable.body).toMatchObject({
+        code: 'turn_extension_generation_unavailable',
+        sessionId: sid,
+        definitivelyNotStarted: true,
+      });
+      expect(bridge.promptCalls).toHaveLength(0);
+      const first = await submit(7, 'same');
+      expect(first.status).toBe(202);
+      expect(first.body.extensionGeneration).toBe(7);
+      expect((await submit(7, 'same')).body).toMatchObject({
+        extensionGeneration: 7,
+        promptId: first.body.promptId,
+        deduplicated: true,
+      });
+      expect((await submit(8, 'same')).status).toBe(409);
+      expect(bridge.promptCalls).toHaveLength(1);
+    });
+
+    it('replays the pinned admission cursor after later events and fences an epoch change', async () => {
+      let cursor = 3;
+      let epoch = 'first-epoch';
+      const bridge = fakeBridge({
+        getSessionLastEventIdImpl: () => cursor,
+        getSessionEventEpochImpl: () => epoch,
+      });
+      bridge.updateTurnSkillLease = vi.fn(async () => ({
+        digest: 'a'.repeat(64),
+      }));
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const submit = () =>
+        request(app)
+          .post('/session/session-A/prompt')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            pinSkills: true,
+            idempotencyKey: 'pin-replay-cursor',
+            prompt: [{ type: 'text', text: 'hello' }],
+          });
+      const first = await submit();
+      expect(first.status).toBe(202);
+      cursor = 10;
+      const replay = await submit();
+      expect(replay.body).toMatchObject({
+        promptId: first.body.promptId,
+        lastEventId: 3,
+        eventEpoch: epoch,
+        deduplicated: true,
+      });
+      epoch = 'another-epoch';
+      const stale = await submit();
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('turn_skill_receipt_conflict');
+      expect(stale.body.definitivelyNotStarted).toBeUndefined();
+      expect(bridge.promptCalls).toHaveLength(1);
+    });
+
+    it('pins one skill snapshot for concurrent retries and returns its original receipt', async () => {
+      const digest = 'a'.repeat(64);
+      const bridge = fakeBridge();
+      let completeCapture!: () => void;
+      const capturing = new Promise<void>((resolve) => {
+        completeCapture = resolve;
+      });
+      const update = vi.fn(
+        async (_session: string, _key: string, action: string) => {
+          if (action === 'prepare') {
+            await capturing;
+            return { digest };
+          }
+          return {};
+        },
+      );
+      bridge.updateTurnSkillLease = update;
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const capability = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(capability.body.features).toContain('turn_skill_file_snapshot');
+      const body = {
+        prompt: [{ type: 'text', text: 'pinned' }],
+        pinSkills: true,
+        idempotencyKey: 'pin-1',
+        expectedSkillDigest: digest,
+      };
+      const submit = (params = body) =>
+        request(app)
+          .post('/session/session-A/prompt')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send(params);
+      const first = submit().then((response) => response);
+      const retry = submit().then((response) => response);
+      try {
+        await vi.waitFor(() => expect(update).toHaveBeenCalled());
+      } finally {
+        completeCapture();
+      }
+      const receipts = await Promise.all([first, retry]);
+      expect(receipts.map((r) => r.status)).toEqual([202, 202]);
+      expect(receipts.map((r) => r.body.skillDigest)).toEqual([digest, digest]);
+      expect(new Set(receipts.map((r) => r.body.promptId)).size).toBe(1);
+      expect(receipts.filter((r) => r.body.deduplicated)).toHaveLength(1);
+      expect(
+        update.mock.calls.filter(([, , action]) => action === 'prepare'),
+      ).toHaveLength(1);
+      expect(bridge.promptCalls).toHaveLength(1);
+      expect(bridge.promptCalls[0]?.req).not.toHaveProperty('pinSkills');
+      expect(bridge.promptCalls[0]?.req).not.toHaveProperty(
+        'expectedSkillDigest',
+      );
+
+      const wrong = await submit({
+        ...body,
+        expectedSkillDigest: 'b'.repeat(64),
+      });
+      expect(wrong.status).toBe(409);
+      expect(wrong.body.code).toBe('turn_skill_receipt_conflict');
+      const differentPayload = await submit({
+        ...body,
+        prompt: [{ type: 'text', text: 'other' }],
+      });
+      expect(differentPayload.status).toBe(409);
+      const mismatchedNew = await submit({
+        ...body,
+        idempotencyKey: 'pin-other',
+        expectedSkillDigest: 'b'.repeat(64),
+      });
+      expect(mismatchedNew.status).toBe(409);
+      expect(mismatchedNew.body.code).toBe('turn_skill_digest_mismatch');
+      expect(bridge.promptCalls).toHaveLength(1);
+    });
+
+    it('returns exact retirement identities, busy refusal, and the stored receipt', async () => {
+      const sessionId = 'session-A';
+      const eventEpoch = '869de41b-bf9e-44ee-aa21-ab64a3af220a';
+      const operationId = '4279fbbe-7845-49a8-87fe-9cd4cc61b19c';
+      const pathName = `/session/${sessionId}/retirements/${operationId}`;
+      const bridge = fakeBridge({
+        getSessionEventEpochImpl: () => eventEpoch,
+        summaryImpl: () => ({
+          sessionId,
+          workspaceCwd: WS_BOUND,
+          createdAt: '2026-11-01T00:00:00Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        }),
+      });
+      let busy = true;
+      let fsyncPending = true;
+      let received:
+        | Awaited<ReturnType<NonNullable<typeof bridge.retireSessionIfIdle>>>
+        | undefined;
+      bridge.getSessionRetirement = (id, operation) =>
+        id === sessionId && (!operation || operation === operationId)
+          ? received
+          : undefined;
+      bridge.retireSessionIfIdle = vi.fn(async (identity) => {
+        if (busy)
+          throw Object.assign(new Error('held'), {
+            code: 'session_retire_busy',
+          });
+        received = fsyncPending
+          ? { ...identity, state: 'retiring', awaitingFenceSync: true }
+          : { ...identity, state: 'retired' };
+        return received;
+      });
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+      const host = `127.0.0.1:${baseOpts.port}`;
+      const caps = await request(app).get('/capabilities').set('Host', host);
+      expect(caps.body.features).toContain('session_retire_if_idle');
+      const status = await request(app)
+        .get(`/session/${sessionId}/status`)
+        .set('Host', host);
+      expect(status.status).toBe(200);
+      expect(status.body).toMatchObject({ sessionId, eventEpoch });
+      const put = () =>
+        request(app)
+          .put(pathName)
+          .set('Host', host)
+          .send({ expectedEventEpoch: eventEpoch });
+      const refused = await put();
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        sessionId,
+        eventEpoch,
+        operationId,
+        definitivelyNotStarted: true,
+        code: 'session_retire_busy',
+      });
+      expect((await request(app).get(pathName).set('Host', host)).status).toBe(
+        404,
+      );
+      busy = false;
+      const pending = await put();
+      expect(pending.status).toBe(202);
+      expect(pending.body).toEqual({
+        sessionId,
+        eventEpoch,
+        operationId,
+        state: 'retiring',
+        awaitingFenceSync: true,
+      });
+      expect((await request(app).get(pathName).set('Host', host)).body).toEqual(
+        pending.body,
+      );
+      expect(bridge.retireSessionIfIdle).toHaveBeenCalledTimes(2);
+      fsyncPending = false;
+      const accepted = await put();
+      expect(accepted.status).toBe(200);
+      expect(accepted.body).toEqual({
+        sessionId,
+        eventEpoch,
+        operationId,
+        state: 'retired',
+      });
+      expect((await put()).body).toEqual(accepted.body);
+      expect((await request(app).get(pathName).set('Host', host)).body).toEqual(
+        accepted.body,
+      );
+      expect(bridge.retireSessionIfIdle).toHaveBeenCalledTimes(3);
+    });
+
     it('scopes idempotency keys per session (W4)', async () => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -24460,8 +25350,9 @@ describe('createServeApp', () => {
             worktree: expect.objectContaining({ slug: 'catalog-worktree' }),
           }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
-        expect(readSidecar).toHaveBeenCalledTimes(1);
+        // A pending filesystem notification can invalidate the catalog before
+        // the next view. The worktree sidecar must be revalidated either way.
+        expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
         listSessionsSpy.mockRestore();
         mockWt.readSidecar = undefined;
@@ -24514,7 +25405,9 @@ describe('createServeApp', () => {
           expect.objectContaining({ sessionId }),
         ]);
         expect(result.sessions[0]).not.toHaveProperty('worktree');
-        expect(mockWt.readSidecar).toHaveBeenCalledOnce();
+        // A historical missing checkout needs an ownership reread before
+        // considering its snapshot, but must not be enriched for this owner.
+        expect(mockWt.readSidecar).toHaveBeenCalledTimes(2);
         expect(mockWt.readMarkerLenient).toHaveBeenCalledOnce();
       } finally {
         mockWt.readSidecar = undefined;
@@ -25198,20 +26091,10 @@ describe('createServeApp', () => {
           displayName: 'before concurrent write',
           worktree: { slug: 'before-sidecar-write' },
         });
-        expect(
-          (
-            await listWorkspaceSessionsForResponse(
-              fakeBridge(),
-              WS_BOUND,
-              options,
-              readOptions,
-            )
-          ).sessions[0],
-        ).toMatchObject({
-          displayName: 'before concurrent write',
-          worktree: { slug: 'before-sidecar-write' },
-        });
 
+        // Watched directory invalidation may reflect the external transcript
+        // overwrite immediately; when directory watching is silent, the short
+        // revalidation window guarantees refresh by 2,050ms.
         await new Promise((resolve) => setTimeout(resolve, 2_050));
         expect(
           (
@@ -27886,8 +28769,27 @@ describe('createServeApp', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ ...summary, lastUserPromptAt: timestamp });
-      expect(read).toHaveBeenCalledWith('s-time');
+      expect(read).toHaveBeenCalledWith('s-time', 'active', {
+        allowSidecarWrite: false,
+      });
       expect(read.mock.instances[0]?.getProjectRoot()).toBe(WS_BOUND);
+
+      read.mockClear();
+      read.mockResolvedValueOnce(timestamp);
+      const trustedApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+      const trustedRes = await request(trustedApp)
+        .get('/session/s-time/status')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(trustedRes.status).toBe(200);
+      expect(trustedRes.body).toEqual({
+        ...summary,
+        lastUserPromptAt: timestamp,
+      });
+      expect(read).toHaveBeenCalledWith('s-time');
       read.mockRestore();
     });
 
@@ -27917,6 +28819,7 @@ describe('createServeApp', () => {
     });
 
     it('200 with the live session summary', async () => {
+      expectFixtureIntervalsReleased();
       const summary: BridgeSessionSummary = {
         sessionId: 's-1',
         workspaceCwd: WS_BOUND,
@@ -27995,6 +28898,83 @@ describe('createServeApp', () => {
           source: 'create',
         });
         expect(res.body.prs).toMatchObject([{ number: 7, source: 'create' }]);
+        expect(res.body.prsUnreadable).toBeUndefined();
+      } finally {
+        await fsp.rm(sidecarPath, { force: true });
+      }
+    });
+
+    it('sets prsUnreadable on GET /session/:id/status when the PR sidecar is corrupt and no live bindings exist', async () => {
+      const sessionId = 's-pr-hydrate-corrupt';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(sidecarPath, '{not valid json', 'utf8');
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBe(true);
+        expect(res.body.prs).toBeUndefined();
+      } finally {
+        await fsp.rm(sidecarPath, { force: true });
+      }
+    });
+
+    it('omits prsUnreadable on GET /session/:id/status when live in-memory prs exist despite a corrupt sidecar', async () => {
+      const sessionId = 's-pr-hydrate-corrupt-with-live';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(sidecarPath, '{not valid json', 'utf8');
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+        prs: [
+          {
+            number: 9,
+            url: 'https://github.com/o/r/pull/9',
+            state: 'open',
+            source: 'create',
+          },
+        ],
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBeUndefined();
+        expect(res.body.prs).toMatchObject([{ number: 9 }]);
       } finally {
         await fsp.rm(sidecarPath, { force: true });
       }
@@ -28051,10 +29031,10 @@ describe('createServeApp', () => {
       }
     });
 
-    it('still serves the summary when the hydration sidecar is unreadable', async () => {
-      // readSessionPrs rethrows non-ENOENT I/O errors (a directory at the
-      // sidecar path is EISDIR); the status route's hydration catch must omit
-      // the bindings, not fail the summary read.
+    it('still serves the summary with prsUnreadable:true when the hydration sidecar is unreadable', async () => {
+      // readSessionPrsDetailed rethrows non-ENOENT I/O errors (a directory at
+      // the sidecar path is EISDIR); the status route's hydration catch must
+      // omit the bindings and set prsUnreadable:true, not fail the summary read.
       const sessionId = 's-pr-hydrate-unreadable';
       const service = new SessionService(WS_BOUND);
       const sidecarPath = service.getPrSessionPathForArchiveState(
@@ -28083,6 +29063,7 @@ describe('createServeApp', () => {
         expect(res.status).toBe(200);
         expect(res.body.sessionId).toBe(sessionId);
         expect(res.body.prs).toBeUndefined();
+        expect(res.body.prsUnreadable).toBe(true);
         expect(bridge.seedSessionPrsCalls).toHaveLength(0);
       } finally {
         await fsp.rm(sidecarPath, { recursive: true, force: true });
@@ -28261,6 +29242,7 @@ describe('createServeApp', () => {
     });
 
     it('GET /session/:id/artifacts returns 404 for an unknown session', async () => {
+      expectFixtureIntervalsReleased();
       const bridge = fakeBridge({
         getSessionArtifactsImpl: async (sessionId) => {
           throw new SessionNotFoundError(sessionId);
@@ -28274,7 +29256,10 @@ describe('createServeApp', () => {
       );
 
       expect(res.status).toBe(404);
-      expect(res.body.sessionId).toBe('ghost');
+      expect(res.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: 'ghost',
+      });
       expect(bridge.sessionArtifactsCalls).toEqual([
         { sessionId: 'ghost', context: { clientId: 'client-1' } },
       ]);
@@ -29012,6 +29997,7 @@ describe('createServeApp', () => {
       { value: 'invalid' },
       { value: 'on', persist: true },
       { value: 'off', persist: false },
+      { value: 'on', persistIfUnset: true },
     ])('rejects invalid Workflow mode request %j', async (input) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -29023,50 +30009,60 @@ describe('createServeApp', () => {
       expect(bridge.setConfigOptionCalls).toHaveLength(0);
     });
 
-    it('routes reasoning effort to the session owner and returns its current options', async () => {
-      const configOptions = [
-        {
-          id: 'reasoning_effort',
-          name: 'Reasoning effort',
-          type: 'select' as const,
-          currentValue: 'medium',
-          options: [{ value: 'medium', name: 'Medium' }],
-        },
-      ];
-      const bridge = fakeBridge({
-        setConfigOptionImpl: async () => ({
-          configOptions,
-          _meta: { 'qwenCode/reasoningSelectionPersisted': true },
-        }),
-      });
-      const app = createServeApp(baseOpts, undefined, { bridge });
-
-      const res = await request(app)
-        .post('/session/session-A/config-option')
-        .set('Host', `127.0.0.1:${baseOpts.port}`)
-        .send({
-          sessionId: 'spoofed-B',
-          configId: 'reasoning_effort',
-          value: 'medium',
-          persist: true,
+    it.each([
+      [{ persist: true }, 'qwenCode/persistReasoningSelection'],
+      [{ persistIfUnset: true }, 'qwenCode/seedReasoningDefault'],
+    ] as const)(
+      'routes reasoning with %j to the owner',
+      async (options, metadataKey) => {
+        const configOptions = [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select' as const,
+            currentValue: 'medium',
+            options: [{ value: 'medium', name: 'Medium' }],
+          },
+        ];
+        const bridge = fakeBridge({
+          setConfigOptionImpl: async () => ({
+            configOptions,
+            _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+          }),
         });
+        const app = createServeApp(baseOpts, undefined, { bridge });
 
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ configOptions, persisted: true });
-      expect(bridge.setConfigOptionCalls).toEqual([
-        {
-          sessionId: 'session-A',
-          req: {
-            sessionId: 'session-A',
+        const res = await request(app)
+          .post('/session/session-A/config-option')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            sessionId: 'spoofed-B',
             configId: 'reasoning_effort',
             value: 'medium',
-            _meta: { 'qwenCode/persistReasoningSelection': true },
-          },
-        },
-      ]);
-    });
+            ...options,
+          });
 
-    it('rejects a non-boolean persist option', async () => {
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ configOptions, persisted: true });
+        expect(bridge.setConfigOptionCalls).toEqual([
+          {
+            sessionId: 'session-A',
+            req: {
+              sessionId: 'session-A',
+              configId: 'reasoning_effort',
+              value: 'medium',
+              _meta: { [metadataKey]: true },
+            },
+          },
+        ]);
+      },
+    );
+
+    it.each([
+      { persist: 'yes' },
+      { persistIfUnset: 'yes' },
+      { persist: true, persistIfUnset: true },
+    ])('rejects invalid reasoning persistence options %j', async (options) => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
 
@@ -29076,7 +30072,7 @@ describe('createServeApp', () => {
         .send({
           configId: 'reasoning_effort',
           value: 'medium',
-          persist: 'yes',
+          ...options,
         });
 
       expect(res.status).toBe(400);
@@ -30560,6 +31556,233 @@ describe('createServeApp', () => {
             entry.startsWith('.branch-worktree-'),
           ),
         ).toEqual([]);
+      } finally {
+        mockWt.impl = undefined;
+        mockBranchOps.getHeadCommit = undefined;
+        await fsp.rm(repo, { recursive: true, force: true });
+        await fsp.rm(runtimeDir, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses a worktree branch with 503 system_overloaded before creating a worktree or committing when overloaded', async () => {
+      const repo = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-branch-overload-pre-'),
+      );
+      const runtimeDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-branch-overload-rt-'),
+      );
+      const slug = 'overload-pre';
+      const worktreePath = path.join(repo, '.qwen', 'worktrees', slug);
+      try {
+        await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo });
+        await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], {
+          cwd: repo,
+        });
+        await fsp.writeFile(path.join(repo, 'README.md'), 'base\n', 'utf8');
+        await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
+        await execFileAsync(
+          'git',
+          [
+            '-c',
+            'user.name=Qwen Test',
+            '-c',
+            'user.email=qwen@example.com',
+            'commit',
+            '-m',
+            'base',
+          ],
+          { cwd: repo },
+        );
+        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+          cwd: repo,
+        });
+        const baseCommit = stdout.trim();
+        mockBranchOps.getHeadCommit = async () => baseCommit;
+        const createUserWorktree = vi.fn();
+        mockWt.impl = () => ({
+          isGitRepository: async () => true,
+          getRepoTopLevel: async () => repo,
+          getCurrentBranch: async () => 'main',
+          getUserWorktreePath: () => worktreePath,
+          createUserWorktree,
+        });
+        const branchSession = vi.fn();
+        const bridge = fakeBridge({
+          summaryImpl: (sessionId) => {
+            if (sessionId !== 'source-session') {
+              throw new SessionNotFoundError(sessionId);
+            }
+            return {
+              sessionId,
+              workspaceCwd: repo,
+              createdAt: '2026-08-16T00:00:00.000Z',
+              clientCount: 1,
+              hasActivePrompt: false,
+            };
+          },
+        });
+        bridge.getSessionExecutionSnapshot = () => ({
+          workspaceCwd: repo,
+          effectiveCwd: repo,
+        });
+        bridge.branchSession = branchSession;
+        const runtime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'branch-overload-pre',
+          workspaceCwd: repo,
+          sessionRuntimeBaseDir: runtimeDir,
+          primary: true,
+          bridge,
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: repo },
+          undefined,
+          {
+            workspaceRegistry: createWorkspaceRegistry([runtime]),
+            getLoadAdmissionSnapshot: () => ({
+              enabled: true,
+              overloaded: true,
+              reason: 'cpu_load',
+              loadRatio: 2.6,
+              eventLoopLagP99Ms: 18,
+              sampledAtMs: 1_000,
+            }),
+          },
+        );
+
+        const res = await request(app)
+          .post('/session/source-session/branch')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug } });
+
+        expect(res.status).toBe(503);
+        expect(res.headers['retry-after']).toBe('15');
+        expect(res.body).toMatchObject({
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.6,
+          eventLoopLagP99Ms: 18,
+        });
+        expect(createUserWorktree).not.toHaveBeenCalled();
+        expect(branchSession).not.toHaveBeenCalled();
+      } finally {
+        mockWt.impl = undefined;
+        mockBranchOps.getHeadCommit = undefined;
+        await fsp.rm(repo, { recursive: true, force: true });
+        await fsp.rm(runtimeDir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves 503 system_overloaded when loadSession refuses after worktree branch publication', async () => {
+      const repo = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-branch-overload-race-'),
+      );
+      const runtimeDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-branch-overload-race-rt-'),
+      );
+      const slug = 'overload-race';
+      const worktreePath = path.join(repo, '.qwen', 'worktrees', slug);
+      try {
+        await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo });
+        await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], {
+          cwd: repo,
+        });
+        await fsp.writeFile(path.join(repo, 'README.md'), 'base\n', 'utf8');
+        await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
+        await execFileAsync(
+          'git',
+          [
+            '-c',
+            'user.name=Qwen Test',
+            '-c',
+            'user.email=qwen@example.com',
+            'commit',
+            '-m',
+            'base',
+          ],
+          { cwd: repo },
+        );
+        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+          cwd: repo,
+        });
+        const baseCommit = stdout.trim();
+        mockBranchOps.getHeadCommit = async () => baseCommit;
+        mockWt.impl = () => ({
+          isGitRepository: async () => true,
+          getRepoTopLevel: async () => repo,
+          getCurrentBranch: async () => 'main',
+          getUserWorktreePath: () => worktreePath,
+          createUserWorktree: async () => {
+            await fsp.mkdir(path.dirname(worktreePath), { recursive: true });
+            await execFileAsync(
+              'git',
+              ['worktree', 'add', '--detach', worktreePath, baseCommit],
+              { cwd: repo },
+            );
+            return {
+              success: true,
+              worktree: { slug, path: worktreePath, branch: '' },
+            };
+          },
+        });
+        const bridge = fakeBridge({
+          summaryImpl: (sessionId) => {
+            if (sessionId !== 'source-session') {
+              throw new SessionNotFoundError(sessionId);
+            }
+            return {
+              sessionId,
+              workspaceCwd: repo,
+              createdAt: '2026-08-16T00:00:00.000Z',
+              clientCount: 1,
+              hasActivePrompt: false,
+            };
+          },
+          loadImpl: async () => {
+            throw new SystemOverloadedError('cpu_load', 2.8, 30);
+          },
+        });
+        bridge.getSessionExecutionSnapshot = () => ({
+          workspaceCwd: repo,
+          effectiveCwd: repo,
+        });
+        bridge.branchSession = vi.fn(async (_src, req) => ({
+          sessionId: req.targetSessionId!,
+          workspaceCwd: repo,
+          displayName: 'Branched',
+          forkedFrom: 'source-session',
+        })) as unknown as AcpSessionBridge['branchSession'];
+        const runtime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'branch-overload-race',
+          workspaceCwd: repo,
+          sessionRuntimeBaseDir: runtimeDir,
+          primary: true,
+          bridge,
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: repo },
+          undefined,
+          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
+        );
+
+        const res = await request(app)
+          .post('/session/source-session/branch')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug } });
+
+        expect(res.status).toBe(503);
+        expect(res.headers['retry-after']).toBe('15');
+        expect(res.body).toMatchObject({
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.8,
+          eventLoopLagP99Ms: 30,
+          // The branch + worktree are committed before the refusing
+          // loadSession; the body must expose the branched id so the
+          // caller can rehydrate the same child once load subsides
+          // (retrying the slug would otherwise hit worktree_exists).
+          sessionId: expect.any(String),
+        });
+        expect(res.body.sessionId).not.toBe('source-session');
       } finally {
         mockWt.impl = undefined;
         mockBranchOps.getHeadCommit = undefined;
@@ -35716,6 +36939,7 @@ describe('createServeApp', () => {
     }
 
     it('returns a paged transcript and does not expose EventBus cursors', async () => {
+      expectFixtureIntervalsReleased();
       const sid = '55555555-bbbb-cccc-dddd-aaaaaaaaaaaa';
       // The default route reads daemon-local (no ACP child), so the page is
       // replayed from the persisted file and the bridge page method is never
@@ -38350,6 +39574,41 @@ describe('createServeApp', () => {
       });
     });
 
+    it('validates and forwards the idle-only delete guard', async () => {
+      const sid = '11111111-bbbb-cccc-dddd-eeeeeeeeeeec';
+      await writeSession(sid);
+      const bridge = fakeBridge({
+        closeImpl: async (sessionId) => {
+          throw new SessionNotFoundError(sessionId);
+        },
+      });
+      const app = createArchiveApp(bridge);
+
+      const invalid = await request(app)
+        .post('/sessions/delete')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ sessionIds: [sid], requireIdle: 'yes' });
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.code).toBe('invalid_request');
+      await expect(fsp.access(sessionFilePath(sid))).resolves.toBeUndefined();
+
+      const deleted = await request(app)
+        .post('/sessions/delete')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ sessionIds: [sid], requireIdle: true });
+      expect(deleted.status).toBe(200);
+      expect(deleted.body).toEqual({
+        removed: [sid],
+        notFound: [],
+        errors: [],
+      });
+      expect(bridge.closeCalls[0]?.closeOpts).toEqual({
+        forDeletion: true,
+        requireIdle: true,
+      });
+      await expect(fsp.access(sessionFilePath(sid))).rejects.toThrow();
+    });
+
     it('requires an explicit boolean to repair active/archive conflicts', async () => {
       const sid = '11111111-bbbb-cccc-dddd-eeeeeeeeeeea';
       await writeSession(sid);
@@ -38453,6 +39712,7 @@ describe('createServeApp', () => {
     });
 
     it('invalidates catalogs only after an archive mutation settles', async () => {
+      expectFixtureIntervalsReleased();
       const sid = '11111111-bbbb-cccc-dddd-eeeeeeeeeeed';
       await writeSession(sid);
       let closeStarted!: () => void;
@@ -39796,6 +41056,7 @@ describe('createServeApp', () => {
     });
 
     it('404 on unknown session', async () => {
+      expectFixtureIntervalsReleased();
       const bridge = fakeBridge({
         updateMetadataImpl: (sessionId) => {
           throw new SessionNotFoundError(sessionId);
@@ -40339,14 +41600,6 @@ describe('createServeApp', () => {
   });
 
   describe('bearer auth', () => {
-    it('is open by default (loopback developer convenience)', async () => {
-      const app = createServeApp(baseOpts);
-      const res = await request(app)
-        .get('/health')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(res.status).toBe(200);
-    });
-
     // Switched probe endpoint from `/health` to `/capabilities` for
     // these auth-rejection tests because per #3889 review A8dZT
     // `/health` is now intentionally registered BEFORE the bearer
@@ -40468,6 +41721,7 @@ describe('createServeApp', () => {
 
   describe('assembled middleware boundaries', () => {
     it('mounts rate limiting after auth and exposes the limiter on app locals', async () => {
+      expectFixtureIntervalsReleased();
       const app = createServeApp({
         ...baseOpts,
         token: 'secret',
@@ -41806,6 +43060,7 @@ describe('createServeApp', () => {
     });
 
     it('keeps valid webhook sources when a sibling source is malformed', async () => {
+      expectFixtureIntervalsReleased();
       const previousQwenHome = process.env['QWEN_HOME'];
       const tempHome = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'qwen-channel-webhooks-bad-source-'),
@@ -41948,6 +43203,47 @@ describe('createServeApp', () => {
           route: 'POST /session',
           limit: 10,
           scope: 'total',
+        }),
+      );
+    });
+
+    it('503 + Retry-After 15 + readings and daemon log when bridge throws SystemOverloadedError', async () => {
+      const bridge = fakeBridge({
+        spawnImpl: async () => {
+          throw Object.assign(new SystemOverloadedError('cpu_load', 2.5, 120), {
+            operation: 'spawn',
+            workspaceCwd: '/work/a',
+            sourceSessionId: 'sess-src',
+          });
+        },
+      });
+      const daemonLog = fakeDaemonLog();
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        daemonLog,
+      });
+      const res = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: '/work/a' });
+      expect(res.status).toBe(503);
+      expect(res.headers['retry-after']).toBe('15');
+      expect(res.body).toMatchObject({
+        code: 'system_overloaded',
+        reason: 'cpu_load',
+        loadRatio: 2.5,
+        eventLoopLagP99Ms: 120,
+      });
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'load admission rejected',
+        expect.objectContaining({
+          route: 'POST /session',
+          reason: 'cpu_load',
+          loadRatio: 2.5,
+          eventLoopLagP99Ms: 120,
+          operation: 'spawn',
+          workspaceCwd: '/work/a',
+          sourceSessionId: 'sess-src',
         }),
       );
     });
@@ -45344,7 +46640,11 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
       ),
       primary: true,
       trusted: true,
-      env: { mode: 'parent-process', overlayKeys: [] },
+      env: {
+        mode: 'parent-process',
+        overlayKeys: [],
+        effectiveEnv: process.env,
+      },
       bridge,
       workspaceService: {} as DaemonWorkspaceService,
       routeFileSystemFactory: fsFactory,
@@ -45375,10 +46675,12 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
     );
     expect(locals.workspaceRegistry!.primary.primary).toBe(true);
     expect(locals.workspaceRegistry!.primary.trusted).toBe(false);
-    expect(locals.workspaceRegistry!.primary.env).toEqual({
-      mode: 'parent-process',
-      overlayKeys: [],
-    });
+    expect(locals.workspaceRegistry!.primary.env).toEqual(
+      expect.objectContaining({
+        mode: 'parent-process',
+        overlayKeys: [],
+      }),
+    );
     expect(locals.workspaceRegistry!.list()).toEqual([
       locals.workspaceRegistry!.primary,
     ]);
@@ -51784,6 +53086,8 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
     );
     const port = (handle.server.address() as { port: number }).port;
     const http = await import('node:http');
+    const writes = vi.spyOn(http.ServerResponse.prototype, 'write');
+    const watchdog = AbortSignal.timeout(12_000);
     const outcome = await new Promise<{
       sawEvicted: boolean;
       done: boolean;
@@ -51795,6 +53099,7 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
           port,
           path: '/session/sess-A/events',
           agent: false,
+          signal: watchdog,
         },
         (res) => {
           if (res.statusCode !== 200) {
@@ -51806,44 +53111,51 @@ describe('SSE reaper arming and eviction frame delivery (review R1-6/R1-7)', () 
             res.resume();
             return;
           }
-          let buf = '';
+          let tail = '';
           let sawEvicted = false;
-          let resumed = false;
           res.pause();
-          setTimeout(() => {
-            resumed = true;
-            res.resume();
-          }, 600).unref();
-          res.on('data', (c) => {
-            if (!resumed) return;
-            buf += c.toString();
-            if (
-              buf.includes('event: client_evicted') &&
-              buf.includes('writer_idle_timeout')
-            ) {
-              sawEvicted = true;
-            }
+          // Resume after the real reaper queues the terminal frame. A fixed
+          // delay can resume the peer before the reaper runs on a loaded host.
+          void vi
+            .waitFor(
+              () => {
+                expect(
+                  writes.mock.calls.some(
+                    ([chunk]) =>
+                      typeof chunk === 'string' &&
+                      chunk.startsWith('event: client_evicted\n'),
+                  ),
+                ).toBe(true);
+              },
+              { timeout: 10_000 },
+            )
+            .then(
+              () => res.resume(),
+              () => req.destroy(new Error('terminal eviction was not queued')),
+            );
+          res.on('data', (chunk: Buffer) => {
+            const text = tail + chunk.toString();
+            sawEvicted ||=
+              text.includes('event: client_evicted') &&
+              text.includes('writer_idle_timeout');
+            tail = text.slice(-1024);
           });
           res.on('end', () => resolve({ sawEvicted, done: true }));
           res.on('error', (e) =>
-            resolve({ sawEvicted, done: false, error: e.code }),
+            resolve({ sawEvicted, done: false, error: e.code ?? e.message }),
           );
         },
       );
       req.on('error', (e) =>
-        resolve({ sawEvicted: false, done: false, error: e.code }),
+        resolve({ sawEvicted: false, done: false, error: e.code ?? e.message }),
       );
       req.end();
-      setTimeout(
-        () => resolve({ sawEvicted: false, done: false, error: 'timeout' }),
-        5000,
-      ).unref();
     });
     expect(outcome.error).toBeUndefined();
     expect(outcome.done).toBe(true);
     expect(outcome.sawEvicted).toBe(true);
     await expectSseSlotReleased(beforeActive);
-  });
+  }, 15_000);
 
   it('frees the slot via the 5s RST fallback when a buffered-frame eviction peer never resumes', async () => {
     // Graceful branch (review R2-1), driven by REAL kernel backpressure: an
@@ -53426,4 +54738,168 @@ describe('Deferred #17502 review pins (issue #17554, follow-up 4)', () => {
       { timeout: 5_000 },
     );
   }, 15_000);
+
+  it('reports an interval that survives a nested restore hook', () => {
+    createServeApp(baseOpts);
+    // This describe's afterEach restores mocks before the module-level guard
+    // runs. Simulate that ordering: the guard must observe timers through its
+    // own wrappers, not through restored spy history. The interval is real
+    // because fake timers would install a mock the guard deliberately skips;
+    // it is cleared immediately and never awaited.
+    vi.restoreAllMocks();
+    const leaked = setInterval(() => {}, 60_000);
+    try {
+      expect(() => assertFixtureIntervalsReleased()).toThrow('60000ms');
+    } finally {
+      clearInterval(leaked);
+    }
+  });
+});
+
+it('auto-records prompt, mid-turn-message, and shell inputs into workspace input history', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-input-hist-'));
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  await fsp.mkdir(home, { recursive: true });
+  await fsp.mkdir(workspace, { recursive: true });
+  vi.stubEnv('QWEN_HOME', home);
+  const bridge = fakeBridge({
+    enqueueMidTurnImpl: (_sessionId, message, _context, messageId) =>
+      message === 'rejected mid turn'
+        ? { accepted: false }
+        : { accepted: true, messageId: messageId ?? 'mid-default' },
+    getMidTurnMessagesImpl: () => ({
+      messages: [],
+      settledMessageIds: ['replayed-id'],
+      promotedMessageIds: [],
+    }),
+  });
+  const app = createServeApp(
+    { ...baseOpts, token: 'tkn', workspace, enableSessionShell: true },
+    undefined,
+    { bridge },
+  );
+  try {
+    const created = await request(app)
+      .post('/session')
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ cwd: workspace });
+    expect(created.status).toBe(200);
+    const sessionId = created.body.sessionId as string;
+
+    // 1. Prompt with submittedPrompt metadata records the user-typed original.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'expanded file contents' }],
+        _meta: { 'qwen.submittedPrompt': 'check @src/a.ts' },
+      })
+      .expect(202);
+
+    // 2. Host-generated prompts explicitly opt out of composer history.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'scheduled command' }],
+        suppressInputHistory: true,
+      })
+      .expect(202);
+
+    // 3. A normal prompt without optional metadata is still recorded.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ prompt: [{ type: 'text', text: 'normal user prompt' }] })
+      .expect(202);
+
+    // 4. Channel-marked prompt must NOT enter composer input history.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [{ type: 'text', text: 'external channel message' }],
+        _meta: { 'qwen.channel.prompt': true },
+      })
+      .expect(202);
+
+    // 5. Mid-turn message records into prompt history.
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ message: '  follow up mid turn  ', messageId: 'fresh-id' })
+      .expect(200);
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ message: 'rejected mid turn' })
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.accepted).toBe(false);
+      });
+    await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        message: 'different text from the replayed id',
+        messageId: 'replayed-id',
+      })
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toEqual({
+          accepted: true,
+          messageId: 'replayed-id',
+        });
+      });
+
+    // 6. Shell command records into shell history.
+    await request(app)
+      .post(`/session/${sessionId}/shell`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({ command: 'git status' })
+      .expect(200);
+
+    await vi.waitFor(async () => {
+      const promptHist = await request(app)
+        .get('/workspace/input-history?kind=prompt')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170');
+      expect(promptHist.status).toBe(200);
+      expect(promptHist.body.entries).toEqual([
+        'check @src/a.ts',
+        'normal user prompt',
+        'follow up mid turn',
+      ]);
+
+      const shellHist = await request(app)
+        .get('/workspace/input-history?kind=shell')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170');
+      expect(shellHist.status).toBe(200);
+      expect(shellHist.body.entries).toEqual(['git status']);
+    });
+  } finally {
+    await stopCreatedApps();
+    vi.unstubAllEnvs();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
 });

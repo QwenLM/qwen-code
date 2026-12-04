@@ -14,6 +14,7 @@ import {
   AcpChildCapacityExceededError,
   RequestedSessionIdRejectedError,
   StandaloneSessionSpawnError,
+  SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
@@ -222,6 +223,11 @@ function createHarness(exportChannel?: string): Harness {
     provenance: 'live-conversation',
     trusted: true,
     removable: false,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: bridge as unknown as AcpSessionBridge,
     workspaceService: { getWorkspaceProvidersStatus },
   } as unknown as WorkspaceRuntime;
@@ -2975,7 +2981,7 @@ describe('StandaloneSessionService', () => {
       harness.bridge,
       root.canonicalRoot,
       { conversationKind: 'standalone-top-level' },
-      { runtimeBaseDir: '/runtime' },
+      { runtimeBaseDir: '/runtime', worktreeRoot: '.qwen/worktrees' },
     );
   });
 
@@ -4134,6 +4140,31 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.killSession).not.toHaveBeenCalled();
     expect(harness.quarantineRuntime).not.toHaveBeenCalled();
     expect(harness.reservation.release).toHaveBeenCalledOnce();
+  });
+
+  it('rethrows a load-admission refusal instead of a rolled-back 500', async () => {
+    vi.spyOn(
+      SessionService.prototype,
+      'findSessionIdIgnoringCase',
+    ).mockResolvedValue(undefined);
+    const harness = createHarness();
+    const refusal = new SystemOverloadedError('cpu_load', 2.5, 20);
+    harness.bridge.spawnStandaloneSession.mockRejectedValueOnce(
+      new StandaloneSessionSpawnError(false, refusal),
+    );
+
+    await expect(
+      harness.service.createWithInitialPrompt({ sessionId }, 'do the task'),
+    ).rejects.toBe(refusal);
+
+    expect(harness.bridge.killSession).not.toHaveBeenCalled();
+    expect(harness.quarantineRuntime).not.toHaveBeenCalled();
+    expect(harness.reservation.release).toHaveBeenCalledOnce();
+    // Expected backpressure must not emit creation-failure diagnostics.
+    expect(harness.warn).not.toHaveBeenCalledWith(
+      'Standalone session creation failed.',
+      expect.anything(),
+    );
   });
 
   it.each([

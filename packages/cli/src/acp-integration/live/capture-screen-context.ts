@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { constants } from 'node:fs';
 import { lstat, open, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -146,18 +147,20 @@ class CaptureScreenContextInvocation extends BaseToolInvocation<
       signal.throwIfAborted();
       const screenshot = await readPrivateScreenshot(screenshotPath);
       signal.throwIfAborted();
+      const screenContext = {
+        appName: result.appName,
+        ...(result.windowTitle ? { windowTitle: result.windowTitle } : {}),
+        // A browser Host has no accessibility tree for the screen it shares.
+        // Reporting an empty string would read as "the screen holds no text".
+        ...(result.accessibilityText
+          ? { accessibilityText: result.accessibilityText }
+          : {}),
+      };
       const serializedContext = escapeJsonTagCharacters(
-        JSON.stringify({
-          appName: result.appName,
-          ...(result.windowTitle ? { windowTitle: result.windowTitle } : {}),
-          // A browser Host has no accessibility tree for the screen it shares.
-          // Reporting an empty string would read as "the screen holds no text".
-          ...(result.accessibilityText
-            ? { accessibilityText: result.accessibilityText }
-            : {}),
-        }),
+        JSON.stringify(screenContext),
       );
       return {
+        ...codeModeFields(() => ({ screenContext })),
         llmContent: [
           {
             text:
@@ -189,6 +192,8 @@ export class CaptureScreenContextTool extends BaseDeclarativeTool<
   CaptureScreenContextParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'screenContext?: {appName: string; windowTitle?: string; accessibilityText?: string}';
   constructor(
     private readonly capture: ScreenContextCapturer,
     private readonly captureDirectory = join(tmpdir(), 'qwen-live-appshot'),

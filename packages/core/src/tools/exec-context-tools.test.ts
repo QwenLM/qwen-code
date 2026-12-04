@@ -13,6 +13,7 @@ import { MockTool } from '../test-utils/mock-tool.js';
 import { ExecTool } from './exec.js';
 import { ToolRegistry } from './tool-registry.js';
 import { ToolNames } from './tool-names.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   runWithToolCallRuntime,
   type ToolCallRuntimeContext,
@@ -71,11 +72,16 @@ function setup(
       };
     },
   );
-  const run = (source: string, signal = new AbortController().signal) =>
-    runWithToolCallRuntime({ parentCallId: 'exec-test', dispatch }, () =>
-      new ExecTool(config).build({ source }).execute(signal),
+  const run = (
+    source: string,
+    signal = new AbortController().signal,
+    allowedToolNames?: readonly string[],
+  ) =>
+    runWithToolCallRuntime(
+      { parentCallId: 'exec-test', dispatch, allowedToolNames },
+      () => new ExecTool(config).build({ source }).execute(signal),
     );
-  return { run, dispatch, registry };
+  return { config, run, dispatch, registry };
 }
 
 function outputText(result: ToolResult): string {
@@ -85,6 +91,22 @@ function outputText(result: ToolResult): string {
 }
 
 describe('exec context tool results', () => {
+  it('reserves the session evaluator for the unfiltered tool surface', async () => {
+    const { config, run } = setup(ToolNames.READ_FILE, {}, 'fixture');
+    const session = new CodeModeSession();
+    vi.spyOn(config, 'getCodeModeSession').mockReturnValue(session);
+    try {
+      await run('var exampleCount = 7;');
+      expect(outputText(await run('text(exampleCount)'))).toBe('7');
+      expect(
+        outputText(await run('text(typeof exampleCount)', undefined, [])),
+      ).toBe('undefined');
+      expect(outputText(await run('text(exampleCount)'))).toBe('7');
+    } finally {
+      session.dispose();
+    }
+  });
+
   it.each([false, true])(
     'does not add nested skill results without explicit text output, including later failure: %s',
     async (fail) => {
@@ -173,6 +195,26 @@ describe('exec context tool results', () => {
     expect(outputText(result)).not.toContain('toolResults');
   });
 
+  it.each([
+    [{ hookStopReason: 'halt' }],
+    [
+      {
+        hookStopReason: 'halt',
+        error: new Error('halt'),
+        executionStatus: 'not_started' as const,
+      },
+    ],
+  ])('ends the script and carries a nested hook stop: %o', async (response) => {
+    const { run, dispatch } = setup(ToolNames.READ_FILE, response, 'read');
+    const result = await run(
+      'text("before stop"); try { await tools.read_file({}); } catch {} text("after stop"); await tools.write_file({});',
+    );
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0]).toBe(ToolNames.READ_FILE);
+    expect(result.hookStopReason).toBe('halt');
+    expect(outputText(result)).toBe('before stop');
+  });
+
   it('keeps nonterminal goal proposals callable without ending the script', async () => {
     const { run, dispatch } = setup(
       ToolNames.UPDATE_GOAL,
@@ -184,6 +226,24 @@ describe('exec context tool results', () => {
     );
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(result.terminateTurn).toBeUndefined();
+  });
+
+  it('keeps a skill reloadable when a hook stops the script before it can print the body', async () => {
+    const { run, registry } = setup(
+      ToolNames.SKILL,
+      { hookStopReason: 'halt' },
+      'skill instructions',
+    );
+    const clearLoadedSkills = vi.fn();
+    Object.assign(registry.getTool(ToolNames.SKILL)!, { clearLoadedSkills });
+
+    const result = await run(
+      "text((await tools.skill({skill: 'test'})).output)",
+    );
+
+    expect(result.hookStopReason).toBe('halt');
+    expect(outputText(result)).toBe('');
+    expect(clearLoadedSkills).toHaveBeenCalledOnce();
   });
 
   it('clears loaded skill tracking if cancellation prevents delivery', async () => {
@@ -204,6 +264,51 @@ describe('exec context tool results', () => {
     });
     controller.abort();
     await expect(pending).rejects.toThrow();
+    expect(clearLoadedSkills).toHaveBeenCalledOnce();
+  }, 40_000);
+
+  it('clears an interrupted skill at abort without clearing again when it settles', async () => {
+    const { run, dispatch, registry } = setup(
+      ToolNames.SKILL,
+      { executionStatus: 'cancelled' },
+      'skill body',
+    );
+    const clearLoadedSkills = vi.fn();
+    Object.assign(registry.getTool(ToolNames.SKILL)!, { clearLoadedSkills });
+    let releaseSkill!: () => void;
+    const heldSkill = new Promise<void>((resolve) => {
+      releaseSkill = resolve;
+    });
+    let finishSkill!: () => void;
+    const skillSettled = new Promise<void>((resolve) => {
+      finishSkill = resolve;
+    });
+    const original = dispatch.getMockImplementation()!;
+    dispatch.mockImplementation(async (...args) => {
+      await heldSkill;
+      try {
+        return await original(...args);
+      } finally {
+        finishSkill();
+      }
+    });
+
+    const controller = new AbortController();
+    const pending = run(
+      "await tools.skill({skill: 'test'});",
+      controller.signal,
+    );
+    try {
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), {
+        timeout: 30_000,
+      });
+      controller.abort();
+      expect(clearLoadedSkills).toHaveBeenCalledOnce();
+      await expect(pending).rejects.toThrow();
+    } finally {
+      releaseSkill();
+      if (dispatch.mock.calls.length > 0) await skillSettled;
+    }
     expect(clearLoadedSkills).toHaveBeenCalledOnce();
   }, 40_000);
 

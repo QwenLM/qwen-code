@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config, HookSystem } from '@qwen-code/qwen-code-core';
 import {
+  loadSettings,
   LoadedSettings,
   type Settings,
   type SettingsFile,
@@ -17,6 +18,7 @@ import {
 import { resolveHookSettingsForConfig } from '../../config/hook-settings.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { hooksCommand } from './hooksCommand.js';
+import { MessageType } from '../types.js';
 import {
   hashProjectHooks,
   loadHookApprovals,
@@ -278,7 +280,14 @@ describe('/hooks reload with real settings files', () => {
       fs.writeFileSync(settings[scope].path, malformed);
       fs.writeFileSync(
         settings.user.path,
-        JSON.stringify({ hooks: { PostToolUse: hook('echo edited') } }),
+        JSON.stringify({
+          hooks: {
+            PostToolUse: [
+              ...hook('echo edited'),
+              { hooks: [{ type: 'mcp_tool' }] },
+            ],
+          },
+        }),
       );
 
       expect(await hooksCommand.action!(context, '')).toEqual({
@@ -307,6 +316,13 @@ describe('/hooks reload with real settings files', () => {
       );
       expect(entries().some(({ eventName }) => eventName === 'Stop')).toBe(
         false,
+      );
+      expect(context.ui.addItem).toHaveBeenCalledWith(
+        {
+          type: MessageType.WARNING,
+          text: 'Hook #1 in entry #2 for PostToolUse from user config has a missing or unsupported "type" and was skipped.',
+        },
+        expect.any(Number),
       );
       expect(context.ui.addItem).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -363,6 +379,128 @@ describe('/hooks reload with real settings files', () => {
     expect(system.map(({ config }) => config)).toEqual([
       expect.objectContaining({ command: 'echo system edited' }),
     ]);
+  });
+
+  it('shows a warning for a hook the reload skips', async () => {
+    const { config, settings, context, entries } = await setup();
+    fs.writeFileSync(
+      settings.workspace.path,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { hooks: [{ type: 'mcp_tool', server: 'scanner', tool: 'scan' }] },
+          ],
+        },
+      }),
+    );
+
+    await hooksCommand.action!(context, '');
+
+    const warning =
+      'Hook #1 in entry #1 for PreToolUse from project config has a missing or unsupported "type" and was skipped.';
+    expect(entries().some(({ eventName }) => eventName === 'PreToolUse')).toBe(
+      false,
+    );
+    expect(context.ui.addItem).toHaveBeenCalledWith(
+      { type: MessageType.WARNING, text: warning },
+      expect.any(Number),
+    );
+    expect(config.getWarnings()).toContain(warning);
+  });
+
+  it('distinguishes an empty configuration from a skipped hook in the text listing', async () => {
+    const { settings, context } = await setup();
+    fs.writeFileSync(settings.workspace.path, '{}');
+    fs.writeFileSync(settings.user.path, '{}');
+    await hooksCommand.action!(context, '');
+
+    const textContext = {
+      ...context,
+      executionMode: 'non_interactive' as const,
+    };
+    expect(await hooksCommand.action!(textContext, '')).toMatchObject({
+      type: 'message',
+      messageType: 'info',
+      content: expect.stringContaining('No hooks configured.'),
+    });
+
+    fs.writeFileSync(
+      settings.user.path,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              hooks: [{ type: 'command', command: 'node', args: 'check.js' }],
+            },
+          ],
+        },
+      }),
+    );
+    await hooksCommand.action!(context, '');
+
+    expect(await hooksCommand.action!(textContext, '')).toEqual({
+      type: 'message',
+      messageType: 'warning',
+      content:
+        'No hooks were loaded.\nHook #1 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
+    });
+  });
+
+  it('reserves exec project placeholders on load and reload and displays raw arguments', async () => {
+    const { settings, context, entries } = await setup();
+    const projectVar = '${QWEN_PROJECT_DIR}';
+    const tokenVar = '${HOOK_TEST_TOKEN}';
+    vi.stubEnv('QWEN_PROJECT_DIR', '/outer project');
+    vi.stubEnv('GEMINI_PROJECT_DIR', '/another project');
+    vi.stubEnv('HOOK_TEST_TOKEN', 'fixture-token-value');
+    vi.stubEnv('HOOK_TEST_TYPE', 'command');
+    const command = '${GEMINI_PROJECT_DIR}/bin/hook';
+    const raw = {
+      type: '${HOOK_TEST_TYPE}',
+      command,
+      args: [projectVar, tokenVar],
+    };
+    fs.writeFileSync(
+      settings.user.path,
+      JSON.stringify({
+        $version: 4,
+        hooks: {
+          Stop: [
+            {
+              hooks: [raw, { type: 'command', command: `echo ${projectVar}` }],
+            },
+          ],
+        },
+      }),
+    );
+    const expected = {
+      type: 'command',
+      command,
+      args: [projectVar, 'fixture-token-value'],
+      argsForDisplay: [projectVar, tokenVar],
+    };
+    expect(
+      loadSettings(path.join(directory, 'repo'), {
+        skipLoadEnvironment: true,
+        workspaceTrusted: true,
+      }).getUserHooks()?.['Stop'],
+    ).toMatchObject([
+      { hooks: [expected, { command: 'echo /outer project' }] },
+    ]);
+    await hooksCommand.action!(context, '');
+    expect(entries().map(({ config }) => config)).toContainEqual(
+      expect.objectContaining(expected),
+    );
+    const listed = await hooksCommand.action!(
+      { ...context, executionMode: 'non_interactive' },
+      '',
+    );
+    expect(listed).toMatchObject({
+      content: expect.stringContaining(`${command} ${projectVar} ${tokenVar}`),
+    });
+    expect(listed).not.toMatchObject({
+      content: expect.stringContaining('fixture-token-value'),
+    });
   });
 
   it('removes deleted project hooks from the live registry', async () => {

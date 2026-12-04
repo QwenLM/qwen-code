@@ -167,10 +167,10 @@ describe('Managed raw package compiler', () => {
   });
 
   it.each([
-    'allowed-tools: Read',
     'hooks: {PreToolUse: []}',
     'model: large',
     'paths: [src/**]',
+    'arguments: [target]',
   ])(
     'rejects dynamic Skill declarations before static conversion: %s',
     async (declaration) => {
@@ -183,6 +183,65 @@ describe('Managed raw package compiler', () => {
       ).rejects.toThrow('unsupported');
     },
   );
+
+  it('compiles allowedTools rules, accepts non-portable local rules, and ignores allowed-tools', async () => {
+    await file(
+      'skills/ops/SKILL.md',
+      [
+        '---',
+        'name: ops',
+        'description: run diagnostics',
+        'allowedTools:',
+        '  - Read',
+        '  - Bash(git status)',
+        '  - Edit(src/**)',
+        '---',
+        'Run diagnostics.',
+      ].join('\n'),
+    );
+    await file(
+      'skills/legacy/SKILL.md',
+      [
+        '---',
+        'name: legacy',
+        'description: legacy frontmatter',
+        'allowed-tools: Read',
+        '---',
+        'Legacy instructions.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.skills.map((skill) => [skill.name, skill]),
+    );
+    expect(byName.get('fixture:ops')?.allowedTools).toEqual([
+      'Read',
+      'Bash(git status)',
+      'Edit(src/**)',
+    ]);
+    expect(byName.get('fixture:legacy')?.allowedTools).toBeUndefined();
+  });
+
+  it.each([
+    ['non-array', 'allowedTools: Read'],
+    ['duplicate rule', 'allowedTools:\n  - Read\n  - Read'],
+    ['malformed rule', 'allowedTools:\n  - "Bash(git status"'],
+    ['empty specifier', 'allowedTools:\n  - "Read()"'],
+    ['whitespace-only specifier', 'allowedTools:\n  - "Read( )"'],
+    ['empty shell specifier', 'allowedTools:\n  - "Bash()"'],
+    ['whitespace-only shell specifier', 'allowedTools:\n  - "Bash( )"'],
+    ['unbalanced close paren', 'allowedTools:\n  - "Bash)"'],
+    ['empty rule', 'allowedTools:\n  - ""'],
+    ['untrimmed rule', 'allowedTools:\n  - " Read "'],
+  ])('rejects invalid Skill allowedTools (%s)', async (_label, declaration) => {
+    await file(
+      'skills/invalid/SKILL.md',
+      `---\nname: invalid\ndescription: fixture\n${declaration}\n---\nBody`,
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('allowedTools');
+  });
 
   it('checks unsupported fields in source format before a converter can discard them', async () => {
     await fs.rm(path.join(root, 'qwen-extension.json'));
@@ -247,6 +306,31 @@ describe('Managed raw package compiler', () => {
       0o111,
     );
     expect(result.packageDigest).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('reserves the Python bytecode setting for new archives and reloads existing content', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        settings: [
+          { name: 'Python bytecode', envVar: 'PYTHONDONTWRITEBYTECODE' },
+        ],
+      }),
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    expect(compiled.contributions.settings[0]?.envVar).toBe(
+      'PYTHONDONTWRITEBYTECODE',
+    );
+    await expect(
+      prepareManagedExtensionPackage(
+        { source: root, type: 'local' },
+        { target, destination: path.join(temporary, 'output') },
+      ),
+    ).rejects.toThrow('setting.envVar: PYTHONDONTWRITEBYTECODE is reserved');
   });
 
   it('refuses an installed copy without a separately supplied original source', async () => {
