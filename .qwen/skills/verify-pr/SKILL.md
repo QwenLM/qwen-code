@@ -1042,12 +1042,14 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        after it; an env -S string whose quotes span words; and two option
        words after a non-env interpreter. The last has a one-word workaround
        — write perl -wT rather than perl -w -T.
-     - Three refusals are deliberate over-refusals, where the workload would
-       run somewhere: an option between `-S` and the program, such as
-       `-u NAME`; two option words after a non-env interpreter; and a builtin
-       with no external counterpart (umask is one) that bash can run through
-       its exec builtin but dash cannot. Name an external program instead.
-       The other refusals above cannot run at all.
+     - Several of those refusals are deliberate over-refusals: the workload
+       would run, and the conservative side is taken so a round that never
+       started is never certified. Any `env` option other than `-S` is one —
+       `-i`, `-v`, `--debug`, `--unset=NAME` and `--chdir=DIR` all run. So are
+       two option words after a non-env interpreter, with the one-word
+       workaround above, and a builtin with no external counterpart that bash
+       can run through its exec builtin but dash cannot. This is a
+       conservative bound, not an enumeration of everything that can run.
      - Two chain mechanisms are bounded differently. A direct shebang recurses
        inside one execve and the kernel refuses the sixth indirection, so the
        walker refuses it too. Each env -S hop is a fresh process whose
