@@ -9,6 +9,7 @@ import path from 'node:path';
 import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
 import {
   partitionDataSinkHeredocs,
+  trimBashSpaces,
   type DataSinkHeredocPartition,
 } from './heredoc-partition.js';
 import {
@@ -941,7 +942,7 @@ export class PermissionManager {
         const segments: string[] = [];
         const queue: Array<{ text: string; depth: number }> = [];
         const enqueue = (raw: string, depth: number): void => {
-          const trimmed = raw.replace(/^[ \t]+|[ \t]+$/g, '');
+          const trimmed = trimBashSpaces(raw);
           if (trimmed && !seen.has(trimmed)) {
             seen.add(trimmed);
             segments.push(trimmed);

@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { partitionDataSinkHeredocs } from './heredoc-partition.js';
+import {
+  partitionDataSinkHeredocs,
+  trimBashSpaces,
+} from './heredoc-partition.js';
 
 const shellTypeMock = vi.hoisted(() => ({
   value: 'bash' as 'bash' | 'cmd' | 'powershell',
@@ -328,5 +331,28 @@ describe('partitionDataSinkHeredocs', () => {
         '/repo',
       ),
     ).toBeNull();
+  });
+});
+
+describe('trimBashSpaces', () => {
+  it('trims only ASCII spaces and tabs while preserving other whitespace and interior spacing', () => {
+    expect(trimBashSpaces('  \t hello \t world \t  ')).toBe('hello \t world');
+    expect(trimBashSpaces('   \t\t  ')).toBe('');
+    expect(trimBashSpaces('')).toBe('');
+    expect(trimBashSpaces('\vcat\v')).toBe('\vcat\v');
+    expect(trimBashSpaces('\fcat\f')).toBe('\fcat\f');
+    expect(trimBashSpaces('\rcat\r')).toBe('\rcat\r');
+    expect(trimBashSpaces('\u00a0cat\u00a0')).toBe('\u00a0cat\u00a0');
+    expect(trimBashSpaces('\u2028cat\u2029')).toBe('\u2028cat\u2029');
+  });
+
+  it('runs in linear/O(1)-interior time on wide fixed-width whitespace gaps', () => {
+    const wide = `colA${' '.repeat(50_000)}colB`;
+    const padded = `  \t${wide}\t  `;
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i++) {
+      expect(trimBashSpaces(padded)).toBe(wide);
+    }
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });

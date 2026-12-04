@@ -4665,6 +4665,32 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       pmForcedAsk: true,
     });
   });
+
+  it('evaluates fixed-width table heredocs with wide interior whitespace in linear time under restrictive rules', async () => {
+    const pm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Bash(rm *)', 'Write(.qwen/settings.json)'],
+    });
+    const rows = Array.from(
+      { length: 8 },
+      (_, i) => `row_${i}${' '.repeat(12_000)}value_${i}`,
+    );
+    const cmd = `cat <<'EOF' > /tmp/table.txt\n${rows.join('\n')}\nEOF`;
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    const t0 = performance.now();
+    expect(pm.hasRelevantRules(ctx)).toBe(true);
+    expect(await pm.evaluate(ctx)).toBe('allow');
+    expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
+    expect(pm.hasMatchingAskRule(ctx)).toBe(false);
+    // Previously `/^[ \t]+|[ \t]+$/g` backtracked quadratically on each
+    // 12,000-space interior gap across both body and full-command splits.
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
 });
 
 // ─── PermissionManager integration tests with toolParams ─────────────────────
