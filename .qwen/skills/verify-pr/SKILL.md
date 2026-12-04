@@ -1018,6 +1018,8 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
      - The command after `--` is resolved the way exec resolves it, then its
        shebang chain is walked: every program in the chain must be an
        executable regular file, and an `env` shebang's target is resolved too.
+       Without `-S` the kernel hands env the whole tail as one argument, so a
+       multi-word tail names one program, not a program plus arguments.
        Resolvability alone is not enough — a shell resolver accepts a script
        with a missing interpreter, and some shells accept a directory. A
        resolved name with no slash is a shell builtin and has no file to

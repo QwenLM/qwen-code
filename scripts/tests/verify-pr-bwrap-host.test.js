@@ -2150,6 +2150,13 @@ esac
         '#!/bin/sh\nexit 0\n',
         0o644,
       );
+      let deepChain = script('deep0', '#!/bin/sh\nexit 0\n');
+      for (let i = 1; i <= 12; i++) {
+        deepChain = script(
+          `deep${i}`,
+          `#!/usr/bin/env -S ${deepChain}\nexit 0\n`,
+        );
+      }
       const shadowBin = join(root, 'shadow-bin');
       mkdirSync(shadowBin);
       const shadowHead = join(shadowBin, 'head');
@@ -2330,6 +2337,31 @@ esac
           {},
           '/nonexistent-bin',
         ],
+        // Without -S the kernel hands env the whole tail as one argument, so
+        // a multi-word tail names a program that does not exist.
+        [
+          'env-multiword-without-S',
+          [script('etwa', '#!/usr/bin/env sh -c "exit 0"\n')],
+          false,
+          null,
+        ],
+        // An empty interpreter makes execve fail with ENOEXEC, and the shell
+        // then runs the file itself — so this workload really does run.
+        ['empty-shebang-body', [script('esb', '#!\nexit 0\n')], true, 0],
+        [
+          'interpreter-with-args',
+          [script('iwa', '#!/bin/sh -e\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'S-as-last-word',
+          [script('slast', '#!/usr/bin/env -S\nexit 0\n')],
+          false,
+          null,
+        ],
+        // A chain deeper than the bound is refused, and must not hang.
+        ['deep-env-chain', [deepChain], false, null],
         // A reader that resolves and is executable but cannot run: a presence
         // check passes it, so the reader is proven by running it instead.
         [

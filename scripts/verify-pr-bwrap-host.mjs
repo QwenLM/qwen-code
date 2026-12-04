@@ -1366,6 +1366,12 @@ export function buildBwrapLaunchPlan({
     // other option makes env itself fail: the target is not resolvable.
     '        -*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
     '        *)\n' +
+    // Without -S the kernel passes the whole tail as one argument, so the
+    // program is that entire string, not its first word.
+    '          if [ "$re_split" = 0 ]; then\n' +
+    '            resolve_exec "$*" $((rd - 1))\n' +
+    '            return 0\n' +
+    '          fi\n' +
     '          ra=$1\n' +
     '          case "$ra" in\n' +
     '            "$dq"*"$dq") ra=${ra#"$dq"}; ra=${ra%"$dq"} ;;\n' +
