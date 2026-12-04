@@ -524,6 +524,11 @@ export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} не показывает прогресса уже ${v?.elapsed}. Возможно, застрял.`,
   'collab.run.stop': 'Остановить',
+  'collab.remote.openSession': 'Открыть сеанс',
+  'collab.remote.recentMessages': 'Последние сообщения с хоста агента',
+  'collab.remote.unavailable':
+    'Удалённый сеанс недоступен через это подключение.',
+  'collab.remote.empty': 'Сообщений пока нет.',
   'collab.run.retry': 'Повторить',
   'collab.run.retrying': 'Повтор…',
   'collab.run.dismiss': 'Скрыть',
@@ -773,6 +778,10 @@ export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `لم يُظهر ${v?.agent} أي تقدم منذ ${v?.elapsed}. قد يكون عالقاً.`,
   'collab.run.stop': 'إيقاف',
+  'collab.remote.openSession': 'فتح الجلسة',
+  'collab.remote.recentMessages': 'الرسائل الأخيرة من مضيف الوكيل',
+  'collab.remote.unavailable': 'الجلسة البعيدة غير متاحة عبر هذا الاتصال.',
+  'collab.remote.empty': 'لا توجد رسائل بعد.',
   'collab.run.retry': 'إعادة المحاولة',
   'collab.run.retrying': 'جارٍ إعادة المحاولة…',
   'collab.run.dismiss': 'تجاهل',
