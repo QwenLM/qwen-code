@@ -420,12 +420,25 @@ describe('readOutboundFile', () => {
     const path = join(workspace, 'report.txt');
     writeFileSync(path, 'hello');
     const real = fsHooks.realFstatSync!;
-    fsHooks.fstatSync
-      .mockImplementationOnce(real as never)
-      .mockImplementationOnce(((fd: number) => {
-        const stat = real(fd);
-        return { ...stat, mtimeMs: stat.mtimeMs + 1 };
-      }) as never);
+    // The identity probe (`bigint`) also stats the descriptor on platforms
+    // without procfs, so only the plain read-path calls are counted; a
+    // positional once-queue would land the fake stat on the probe there.
+    let plainCalls = 0;
+    fsHooks.fstatSync.mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean },
+    ) => {
+      const stat = real(fd, options as never);
+      if (options?.bigint) return stat;
+      plainCalls += 1;
+      if (plainCalls !== 2) return stat;
+      // Keep the Stats prototype: spreading drops isFile() and friends.
+      return Object.assign(
+        Object.create(Object.getPrototypeOf(stat)) as object,
+        stat,
+        { mtimeMs: stat.mtimeMs + 1 },
+      );
+    }) as never);
 
     expect(() => readOutboundFile(path, workspace)).toThrow(
       /changed while it was being read/,
@@ -799,8 +812,15 @@ describe('buildFileTools', () => {
   /** Report a size the real file does not have, without writing it to disk. */
   function reportSize(size: number): void {
     const real = fsHooks.realFstatSync!;
-    fsHooks.fstatSync.mockImplementationOnce(((fd: number) => {
-      const stat = real(fd);
+    // Only the plain read-path stats are faked: the identity probe (called
+    // with `bigint`) also stats the descriptor where procfs is unavailable,
+    // and it must still see the real file it opened.
+    fsHooks.fstatSync.mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean },
+    ) => {
+      const stat = real(fd, options as never);
+      if (options?.bigint) return stat;
       // Keep the Stats prototype: spreading drops isFile() and friends.
       return Object.assign(
         Object.create(Object.getPrototypeOf(stat)) as object,
