@@ -97,11 +97,11 @@ qwen-session-scan prune-transcript <file_path> \
 1. **阈值与开关（`packages/core/src/services/session-scanner.ts`）：**
    - 默认阈值 `RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024`（`2 MiB`）。
    - 支持 `QWEN_TRANSCRIPT_INDEX_MIN_BYTES`（测试覆盖）与 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` / `QWEN_DISABLE_RUST_SESSION_SCAN=1` 关闭开关。
-   - `forEachPrunedTranscriptLine(filePath, options, onLine)` 采用流式逐行读取 `stdout`（不受 `execFile` 缓冲上限约束），并在 `AbortSignal` 触发时立即终止子进程。
+   - `forEachPrunedTranscriptLine(filePath, options, onLine)` 采用流式逐行读取 `stdout`（不受 `execFile` 缓冲上限约束），配备 30 秒空闲进度看门狗（每收到一块 `stdout` 即重置）与按字节规模放宽的总上限（`2 s/MiB`，最高 15 分钟），避免慢盘/网络盘超大文件被误超时重扫，并在 `AbortSignal` 触发时立即终止子进程。
 2. **后台异步 `prefixSha256`（`packages/core/src/services/session-transcript-prefix-hash.ts` 与 `session-transcript-reader.ts`）：**
-   - 全量构建（`usedBase === undefined`）走 Rust 快轨时，同时启动一个 `.unref()` 的 Node `Worker`（`eval: true`）在独立 OS 线程上用 OpenSSL `crypto.createHash('sha256')` 计算 `file[0..snapshotSize)`。
-   - Worker 读前与读后各执行一次 `fstatSync(fd)`，严格校验 `(dev, ino)`、`size === snapshotSize` 与 `new Date(mtimeMs).toISOString() === lastUpdated`（`allowAppend = false`）；哈希窗口内发生任意修改、原地改写或增长均返回 `''`（fail-closed），彻底杜绝「等长原地改写前缀 + 追加」绕过校验的竞态。
-   - 增量扩展（`usedBase !== undefined`）走 Rust 快轨时，复用已校验的 `prefixHash`，以异步 `fs.createReadStream` 并在前后做同样严格快照校验，增量更新 `[scanStartOffset, snapshotSize)` 区间。
+   - 全量构建（`usedBase === undefined`）走 Rust 快轨时，同时启动一个 `.unref()` 的 Node `Worker`（`eval: true`）在独立 OS 线程上用 OpenSSL `crypto.createHash('sha256')` 计算 `file[0..snapshotSize)`（小于 `512 KiB` 的测试覆盖阈值同步直算以规避 Worker 启动开销）。
+   - Worker 读前执行严格 `fstatSync(fd)` 校验 `(dev, ino)`、`size === snapshotSize` 与 `new Date(mtimeMs).toISOString() === lastUpdated`（`allowAppend = false`），杜绝「打开前已发生等长原地改写前缀 + 追加」被误算入摘要；读完 `[0, snapshotSize)` 后执行允许良性追加的 `fstatSync(fd)` 校验（`size > snapshotSize` 或等长且 `mtime` 未变，`allowAppend = true`），保证活跃流式写入期间的大会话仍能产出有效摘要并走增量扩展，同时任何中途原地改写仍会被下一次 `verifyPrefixSha256` 捕获并 fail-closed。
+   - 增量扩展（`usedBase !== undefined`）走 Rust 快轨时，复用已校验的 `prefixHash`，以异步 `fs.createReadStream` 并在前后采用同样「读前严格 / 读后允许追加」校验，增量更新 `[scanStartOffset, snapshotSize)` 区间。
    - `IncrementalIndexState` 在 `estimateIncrementalIndexStateBytes` 中按固定 64 字符预留字节预算并持有 `prefixSha256Promise?: Promise<string>`；两个异步消费者（增量扩展与写 `.prompt-time.json`）经支持取消的 `resolveIncrementalPrefixSha256(state, signal)` 获取精确 64 位 SHA-256，既 100% 兼容协议，又不阻塞 `turn-index` / `hooks` / `transcript` / `load`。
 
 ---
@@ -109,6 +109,6 @@ qwen-session-scan prune-transcript <file_path> \
 ## 4. 验证与验收标准
 
 1. **JS 与 Rust 逐字段全等：** 覆盖全部裁剪 subtype、畸形 JSON、单行多 JSON、重复顶层键、转义键名、CRLF/LF 行尾、带 `provenance`/`inlineData`/`<qwen:user-prompt-submit-context>` 的 `user`、带 `thought`/`functionCall` 的 `assistant`、`tool_result`、增量扩展（`startOffset > 0`）与 `max_line_bytes` 超限（`SessionTranscriptPageTooLargeError`），验证 Rust 快轨与 JS 轨产出的 `TranscriptIndex` 完全相等。
-2. **本机真实大文件对拍与提速实测：** 在本机 20–214 MB 真实 `.jsonl` 上验证 `byUuid`、`navigationTurns`、`replayUuids`、`branchPointsByAssistantUuid`、`deletedTelemetry`、`executionEngine` 与 `prefixSha256` 双轨 100% 一致，并实测延迟提速与事件循环最大卡顿改善。
+2. **可复现大文件对拍与提速实测：** 运行 `node scripts/bench-transcript-index.mjs --size-mb 64`（或 `--file <local.jsonl> --cwd <ws>`）复现 Rust 轨与 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` 双臂的耗时提速、事件循环延迟与 `readTurnIndexPage`/`readPage`/`getLastUserPromptAt` 100% 深度一致。
 3. **安全与生命周期：** 软链与 FIFO 转录安全拒绝不阻塞；后台 SHA-256 Worker 在文件并发改写时 fail-closed 返回 `''` 且 `.unref()` 不阻碍进程退出。
 4. **CI 漂移门禁：** 在 `.github/workflows/verify-session-scan-helper.yml` 中补充 `prune-transcript` 三平台行为对拍，并同步更新 `.github/workflows/.size-baseline`。

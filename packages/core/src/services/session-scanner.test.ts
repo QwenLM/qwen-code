@@ -6,9 +6,11 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
@@ -1235,6 +1237,103 @@ describe('forEachPrunedTranscriptLine env controls', () => {
     expect(second).toBeUndefined();
     expect(spawns).toBe(hasLocalScanner ? 1 : 0);
   });
+
+  it.runIf(hasLocalScanner)(
+    'resets idle watchdog while stdout streams steadily and times out only on a real stall',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+
+      // 1) Steady streaming across >2x idleTimeoutMs succeeds.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        const line = '{"uuid":"u1"}';
+        const totalBytes = Buffer.byteLength(line) * 4 + 4;
+        setTimeout(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: totalBytes, endsWithNewline: true })}\n`,
+          );
+        }, 15);
+        for (let i = 0; i < 4; i += 1) {
+          setTimeout(
+            () => {
+              proc.stdout.write(`${i * 15}\t${line.length}\t${line}\n`);
+              if (i === 3) {
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', 0, null);
+              }
+            },
+            45 + i * 35,
+          );
+        }
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const seen: string[] = [];
+      const steadyMeta = await forEachPrunedTranscriptLine(
+        '/tmp/steady.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 70,
+          maxTimeoutMs: 1_000,
+        },
+        (text) => {
+          seen.push(text);
+        },
+      );
+      expect(steadyMeta).toEqual({ bytesRead: 56, endsWithNewline: true });
+      expect(seen).toHaveLength(4);
+
+      // 2) Stalled helper producing no stdout trips idleTimeoutMs and returns undefined.
+      let killed = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          killed = true;
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const stalledMeta = await forEachPrunedTranscriptLine(
+        '/tmp/stalled.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 50,
+          maxTimeoutMs: 1_000,
+        },
+        () => {},
+      );
+      expect(killed).toBe(true);
+      expect(stalledMeta).toBeUndefined();
+    },
+  );
 });
 
 describe.runIf(hasLocalScanner)(
@@ -1530,6 +1629,64 @@ describe.runIf(hasLocalScanner)(
         endsWithNewline: true,
       });
       expect(sliced).toEqual(expectedMeta.slice(400, 550));
+    });
+
+    it('matches --threads 1 byte-for-byte against multi-threaded --threads 4 on a >2 MiB fixture', async () => {
+      const file = path.join(tempDir, 'mt-2mib.jsonl');
+      const pad = 'P'.repeat(3000);
+      const lines: string[] = [];
+      for (let i = 0; i < 750; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `mt-${i}`,
+            parentUuid: i === 0 ? null : `mt-${i - 1}`,
+            sessionId: 's-mt',
+            timestamp: '2026-12-04T00:00:00.000Z',
+            type: i % 5 === 0 ? 'user' : 'assistant',
+            provenance: i % 5 === 0 ? 'real_user' : undefined,
+            toolCallResult: { big: pad },
+            message: {
+              role: i % 5 === 0 ? 'user' : 'model',
+              parts: [{ text: `record-${i}-中文🚀` }],
+            },
+          }) + (i % 4 === 0 ? '\r\n' : '\n'),
+        );
+      }
+      const content = lines.join('');
+      fs.writeFileSync(file, content);
+      const size = Buffer.byteLength(content);
+      expect(size).toBeGreaterThan(2 * 1024 * 1024);
+
+      const single: Array<[number, number, string]> = [];
+      const parallel: Array<[number, number, string]> = [];
+      const meta1 = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: size,
+          maxLineBytes: 1024 * 1024,
+          threads: 1,
+        },
+        (text, offset, length) => {
+          single.push([offset, length, text]);
+        },
+      );
+      const meta4 = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: size,
+          maxLineBytes: 1024 * 1024,
+          threads: 4,
+        },
+        (text, offset, length) => {
+          parallel.push([offset, length, text]);
+        },
+      );
+
+      expect(meta4).toEqual(meta1);
+      expect(parallel).toEqual(single);
+      expect(parallel).toHaveLength(750);
     });
 
     it('throws RustTranscriptLineTooLargeError with measuredBytes when a line exceeds maxLineBytes', async () => {

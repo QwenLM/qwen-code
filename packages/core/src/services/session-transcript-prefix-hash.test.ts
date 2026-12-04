@@ -297,4 +297,40 @@ describe('session-transcript-prefix-hash', () => {
     };
     expect(await resolveIncrementalPrefixSha256(holder)).toBe(expected);
   });
+
+  it('allows a benign append landing mid-hash (pre-read strict, post-read allowAppend)', async () => {
+    const file = path.join(tempDir, 'mid-append.jsonl');
+    const part1 = Buffer.from('{"uuid":"u1"}\n');
+    const part2 = Buffer.from('{"uuid":"u2"}\n'.repeat(25_000));
+    const trailingAppend = Buffer.from('{"uuid":"u3-appended"}\n');
+    fs.writeFileSync(file, Buffer.concat([part1, part2]));
+    const snapshotSize = part1.length + part2.length;
+    const expected = crypto
+      .createHash('sha256')
+      .update(part1)
+      .update(part2)
+      .digest('hex');
+
+    const seenAllowAppend: boolean[] = [];
+    const baseHash = crypto.createHash('sha256').update(part1);
+    const hex = await hashDeltaPrefixSha256(
+      file,
+      part1.length,
+      snapshotSize,
+      baseHash.copy(),
+      async (allowAppend) => {
+        seenAllowAppend.push(allowAppend);
+        const st = fs.statSync(file);
+        return allowAppend ? st.size >= snapshotSize : st.size === snapshotSize;
+      },
+      async () => {
+        if (fs.statSync(file).size === snapshotSize) {
+          fs.appendFileSync(file, trailingAppend);
+        }
+      },
+    );
+    expect(seenAllowAppend).toEqual([false, true]);
+    expect(fs.statSync(file).size).toBe(snapshotSize + trailingAppend.length);
+    expect(hex).toBe(expected);
+  });
 });

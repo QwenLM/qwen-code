@@ -10550,4 +10550,89 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       expect(largeMapClones).toBe(2);
     },
   );
+
+  it.runIf(hasScanner)(
+    'exercises the default >2 MiB multi-threaded Rust path end-to-end with exact JS parity',
+    async () => {
+      const sid = '77777777-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      const pad = 'M'.repeat(3200);
+      const lines: string[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 700; i += 1) {
+        const uuid = `big-${i}`;
+        const isUser = i % 10 === 0;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: sid,
+            timestamp: `2026-12-04T02:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+            type: isUser ? 'user' : 'assistant',
+            ...(isUser
+              ? { provenance: 'real_user', daemonPromptId: `dp-${i}` }
+              : {}),
+            cwd: workspaceCwd,
+            toolCallResult: { stdout: pad },
+            message: {
+              role: isUser ? 'user' : 'model',
+              parts: [{ text: isUser ? `turn-${i}` : `reply-${i}` }],
+            },
+          }),
+        );
+        prev = uuid;
+      }
+      const payload = `${lines.join('\n')}\n`;
+      expect(Buffer.byteLength(payload)).toBeGreaterThan(2 * 1024 * 1024);
+      await fs.writeFile(filePath, payload, 'utf8');
+
+      // Default 2 MiB threshold (no QWEN_TRANSCRIPT_INDEX_MIN_BYTES override)
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      resetSessionTranscriptIndexCacheForTest();
+      await fs.rm(sidecarPath, { force: true });
+      const rustTurns = await reader.readTurnIndexPage(sid);
+      const rustPage = await reader.readPage(sid, { limit: 25 });
+      const rustRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      const rustPrompt = await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const rustSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      await fs.rm(sidecarPath, { force: true });
+      const jsTurns = await reader.readTurnIndexPage(sid);
+      const jsPage = await reader.readPage(sid, { limit: 25 });
+      const jsRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      const jsPrompt = await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const jsSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+      expect(rustTurns.turns).toEqual(jsTurns.turns);
+      expect(rustTurns.totalTurns).toBe(70);
+      expect(rustPage.records).toEqual(jsPage.records);
+      expect(rustRestore?.runtime).toEqual(jsRestore?.runtime);
+      expect(rustPrompt).toBe(jsPrompt);
+      expect(rustSidecar.prefixSha256).toBe(
+        createHash('sha256').update(payload).digest('hex'),
+      );
+      expect(rustSidecar.prefixSha256).toBe(jsSidecar.prefixSha256);
+    },
+  );
 });

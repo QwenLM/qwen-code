@@ -21,6 +21,9 @@ export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
+const PRUNE_IDLE_TIMEOUT_MS = 30_000;
+const PRUNE_MS_PER_MIB = 2_000;
+const PRUNE_MAX_TIMEOUT_MS = 15 * 60_000;
 const EXIT_CODE_LINE_TOO_LARGE = 3;
 
 const SUPPORTED_TARGETS: Record<string, string> = {
@@ -457,6 +460,8 @@ export interface RustPruneTranscriptOptions {
   endOffset: number;
   maxLineBytes: number;
   threads?: number;
+  idleTimeoutMs?: number;
+  maxTimeoutMs?: number;
   signal?: AbortSignal;
   binaryPath?: string;
 }
@@ -609,11 +614,33 @@ export async function forEachPrunedTranscriptLine(
     });
   });
 
-  const timeoutTimer = setTimeout(() => {
+  const idleTimeoutMs = options.idleTimeoutMs ?? PRUNE_IDLE_TIMEOUT_MS;
+  const rangeMiB = Math.ceil(
+    Math.max(0, options.endOffset - options.startOffset) / (1024 * 1024),
+  );
+  const maxTimeoutMs =
+    options.maxTimeoutMs ??
+    Math.min(
+      PRUNE_MAX_TIMEOUT_MS,
+      Math.max(idleTimeoutMs, rangeMiB * PRUNE_MS_PER_MIB),
+    );
+
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = () => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      killChild();
+    }, idleTimeoutMs);
+    if (typeof idleTimer.unref === 'function') idleTimer.unref();
+  };
+  armIdleTimer();
+
+  const maxTimer = setTimeout(() => {
     timedOut = true;
     killChild();
-  }, SCAN_TIMEOUT_MS);
-  if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+  }, maxTimeoutMs);
+  if (typeof maxTimer.unref === 'function') maxTimer.unref();
 
   const onAbort = () => {
     killChild();
@@ -664,6 +691,7 @@ export async function forEachPrunedTranscriptLine(
 
   try {
     for await (const chunk of stdout) {
+      armIdleTimer();
       options.signal?.throwIfAborted();
       const decoded = decoder.write(
         Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
@@ -702,7 +730,8 @@ export async function forEachPrunedTranscriptLine(
     await closePromise;
     stdout.destroy();
     stderr.destroy();
-    clearTimeout(timeoutTimer);
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
     if (options.signal) {
       options.signal.removeEventListener('abort', onAbort);
     }

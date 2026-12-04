@@ -181,6 +181,19 @@ jobs:
               const sliceOut = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + Buffer.byteLength(l2 + "\n"))], { encoding: "utf8", timeout: 10000 });
               assert.equal(sliceOut.trimEnd().split("\n").length, 2);
 
+              // Multi-threaded (>1 MiB, >=2 workers) parity: --threads 1 must match --threads 4 byte-for-byte
+              const mtFile = path.join(tmp, "mt-transcript.jsonl");
+              const mtPad = "Z".repeat(2048);
+              const mtLines = [];
+              for (let i = 0; i < 600; i += 1) {
+                mtLines.push(JSON.stringify({ uuid: "m-" + i, parentUuid: i === 0 ? null : "m-" + (i - 1), sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "assistant", toolCallResult: { big: mtPad }, message: { role: "model", parts: [{ text: "ok-" + i }] } }));
+              }
+              fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
+              assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
+              const mtSingle = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtParallel = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtParallel, mtSingle, "multi-threaded prune-transcript output must match --threads 1 byte-for-byte");
+
               let overflowCode = 0;
               try {
                 execFileSync(committed, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
