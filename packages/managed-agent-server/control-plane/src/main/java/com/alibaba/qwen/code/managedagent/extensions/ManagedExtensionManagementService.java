@@ -211,6 +211,11 @@ public class ManagedExtensionManagementService {
                         tenant, session.workspace().getWorkspaceId(), pins)) {
             throw unsupported();
         }
+        if (!harness.supportsMcpTrust()
+                && packages.requiresMcpTrustCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
         return invoke(() -> harness.applyExtensions(tenant, sessionId, request), sessionId, operationId);
     }
 

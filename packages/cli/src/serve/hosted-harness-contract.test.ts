@@ -79,6 +79,7 @@ describe('Hosted Harness private contract', () => {
         'client-files/1',
         'session-extension-packages/1',
         'skill-allowed-tools/1',
+        'mcp-trust/1',
         'managed-package-preparation/1',
         'managed-runtime-skill-import/1',
         'recovery-cleanup/1',
