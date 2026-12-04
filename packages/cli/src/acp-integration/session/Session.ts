@@ -76,12 +76,12 @@ import {
 import {
   buildSessionHistoryFromConversation,
   cloneApiHistory,
-  findApiHistoryPromptIndex,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { resolveRewindCutPoints } from './rewind-cut-points.js';
 import {
   captureHookExecutionOwner,
   enterHookExecutionOwner,
@@ -5849,31 +5849,7 @@ export class Session implements SessionContext {
   }
 
   getRewindCutPoints(promptIds: readonly string[]): Map<string, number> {
-    const cutPoints = new Map<string, number>();
-    if (promptIds.length === 0) return cutPoints;
-    const recorder = this.config.getChatRecordingService();
-    const candidates = new Set(
-      promptIds.filter(
-        (id) => !recorder || recorder.getRewindTurnIndex(id) >= 0,
-      ),
-    );
-    if (candidates.size === 0) return cutPoints;
-    const seen = new Set<string>();
-    const snapshots = this.config.getFileHistoryService().getSnapshots();
-    for (const { promptId } of snapshots) {
-      if (seen.has(promptId)) candidates.delete(promptId);
-      seen.add(promptId);
-    }
-    if (candidates.size === 0) return cutPoints;
-    // Read once per listing. captureHistorySnapshot would overwrite the
-    // boundary used by restoreHistory.
-    const history = this.config.getLlmClient()!.getChat().getHistoryShallow();
-    const start = getStartupContextLength(history, { includeCompressed: true });
-    for (const id of candidates) {
-      const index = findApiHistoryPromptIndex(history, id, start);
-      if (index >= 0) cutPoints.set(id, index);
-    }
-    return cutPoints;
+    return resolveRewindCutPoints(this.config, promptIds);
   }
 
   restoreHistory(history: Content[]): void {

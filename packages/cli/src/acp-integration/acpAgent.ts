@@ -5,6 +5,7 @@
  */
 
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { selectResolvableSnapshots } from './session/rewind-cut-points.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   SUBSCRIPTION_MODELS_CACHED,
@@ -11880,38 +11881,26 @@ class QwenAgent implements Agent {
           );
         }
         const fhs = session.getConfig().getFileHistoryService();
-        const snapshots = fhs.getSnapshots();
-        const prefix = (sessionId as string) + '########';
-        const candidates = snapshots
-          .map((s, idx) => ({ s, idx }))
-          .filter(
-            ({ s }) =>
-              s.promptId.startsWith(prefix) &&
-              /^\d+$/.test(s.promptId.slice(prefix.length)),
-          );
-        const cutPoints = session.getRewindCutPoints(
-          candidates.map(({ s }) => s.promptId),
-        );
         const results = await Promise.all(
-          candidates
-            .filter(({ s }) => cutPoints.has(s.promptId))
-            .map(async ({ s, idx }) => {
-              const stats = await fhs.getDiffStats(s.promptId);
-              const daemonPromptId = session.getRewindDaemonPromptId(
-                s.promptId,
-              );
-              return {
-                promptId: s.promptId,
-                ...(daemonPromptId ? { daemonPromptId } : {}),
-                turnIndex: idx,
-                timestamp: s.timestamp.toISOString(),
-                diffStats: {
-                  filesChanged: stats?.filesChanged?.length ?? 0,
-                  insertions: stats?.insertions ?? 0,
-                  deletions: stats?.deletions ?? 0,
-                },
-              };
-            }),
+          selectResolvableSnapshots(
+            fhs.getSnapshots(),
+            sessionId as string,
+            (ids) => session.getRewindCutPoints(ids),
+          ).map(async ({ s, idx }) => {
+            const stats = await fhs.getDiffStats(s.promptId);
+            const daemonPromptId = session.getRewindDaemonPromptId(s.promptId);
+            return {
+              promptId: s.promptId,
+              ...(daemonPromptId ? { daemonPromptId } : {}),
+              turnIndex: idx,
+              timestamp: s.timestamp.toISOString(),
+              diffStats: {
+                filesChanged: stats?.filesChanged?.length ?? 0,
+                insertions: stats?.insertions ?? 0,
+                deletions: stats?.deletions ?? 0,
+              },
+            };
+          }),
         );
         return { snapshots: results } as unknown as Record<string, unknown>;
       }
