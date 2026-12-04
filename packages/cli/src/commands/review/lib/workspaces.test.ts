@@ -747,10 +747,22 @@ describe('declaredBuildHeapMb', () => {
 });
 
 describe('hasUnmodeledWorkspaceGlob', () => {
+  it.each([
+    'packages/{a,b}',
+    'packages/cli?',
+    'packages/[ab]',
+    'packages/@(a|b)',
+    'packages/{a,b}/*',
+    '!packages/{a,b}',
+  ])('is true for unsupported non-star glob %s', (glob) => {
+    expect(hasUnmodeledWorkspaceGlob([glob])).toBe(true);
+  });
+
   it('is false for the shapes the walker models — literals and a trailing /*', () => {
     expect(hasUnmodeledWorkspaceGlob(GLOBS)).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['packages/*', 'apps/web'])).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['!packages/desktop'])).toBe(false);
+    expect(hasUnmodeledWorkspaceGlob(['packages/foo(bar)'])).toBe(false);
   });
 
   it('is true for `**`, an inner `*`, or a `foo-*` prefix the walker cannot model', () => {
