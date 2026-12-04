@@ -367,6 +367,12 @@ describe('registerRemoteSessionRoutes', () => {
     vi.mocked(entry.runtime.bridge.subscribeEvents).mockImplementation(
       (_sessionId, options) => ({
         async *[Symbol.asyncIterator]() {
+          yield {
+            id: 1,
+            v: 1 as const,
+            type: 'session_update' as const,
+            data: { sessionUpdate: 'agent_message_chunk' },
+          };
           if (!options?.signal?.aborted) {
             await new Promise<void>((resolve) => {
               options?.signal?.addEventListener('abort', () => resolve(), {
