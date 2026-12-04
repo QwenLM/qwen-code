@@ -105,7 +105,6 @@ import type {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { startSharedLoopRound } from './shared-loop-round.js';
 import type { InteractiveToolCall } from '../../services/interactive-mod-tool-scheduler.js';
 import { createInkToolExecutor } from './ink-tool-executor.js';
@@ -168,6 +167,7 @@ import {
   type TrackedExecutingToolCall,
   type TrackedWaitingToolCall,
 } from './useReactToolScheduler.js';
+import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { useSessionStats } from '../contexts/SessionContext.js';
@@ -8074,18 +8074,22 @@ export const useLlmStream = (
               toolCallWithSnapshotFileName,
             );
 
-            await atomicWriteJSON(toolCallWithSnapshotFilePath, {
-              history,
-              clientHistory,
-              ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-              toolCall: {
-                callId: toolCall.request.callId,
-                name: toolCall.request.name,
-                args: toolCall.request.args,
+            await atomicWriteJSON(
+              toolCallWithSnapshotFilePath,
+              {
+                history,
+                clientHistory,
+                ...(promptIds?.some(Boolean) ? { promptIds } : {}),
+                toolCall: {
+                  callId: toolCall.request.callId,
+                  name: toolCall.request.name,
+                  args: toolCall.request.args,
+                },
+                promptId,
+                filePath,
               },
-              promptId,
-              filePath,
-            });
+              { flush: false },
+            );
           } catch (error) {
             onDebugMessage(
               `Failed to create checkpoint for ${filePath}: ${getErrorMessage(
