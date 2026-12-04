@@ -125,7 +125,7 @@
 
 ### Harness 侧
 
-- 在 `hosted-harness` profile 下，设置了 `QWEN_MANAGED_HARNESS_WORK_URL` 时运行 poll 循环，使用 `QWEN_HOSTED_HARNESS_INSTANCE_ID` 和 `QWEN_SERVER_TOKEN`。该 URL 是控制面的内部 origin，只有 loopback 上允许明文 HTTP。缺少实例 ID，或 Harness 监听器启用了 TLS（认领要经这个监听器加载）时，启动会拒绝。只有设置了该 URL，Harness 才声明 `work-pull/1`；池要求各成员能力完全一致，所以每个池成员都要设置它。
+- 在 `hosted-harness` profile 下，设置了 `QWEN_MANAGED_HARNESS_WORK_URL` 时运行 poll 循环，使用 `QWEN_HOSTED_HARNESS_INSTANCE_ID` 和 `QWEN_SERVER_TOKEN`。该 URL 是控制面的内部 origin。默认只有 loopback 允许明文 HTTP，预发显式开启方式见 [P5 Work 传输配置](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md#13-兼容性发布与回滚)。缺少实例 ID，或 Harness 监听器启用了 TLS（认领要经这个监听器加载）时，启动会拒绝。只有设置了该 URL，Harness 才声明 `work-pull/1`；池要求各成员能力完全一致，所以每个池成员都要设置它。
 - 每个认领的 `load` 请求体交给现有的 load 处理逻辑执行，就像 Java 发来的一样：Harness 把它提交到自己 loopback 监听器上的 `/session/{sessionId}/load`。它像任何 load 一样占用一个冷启动槽位。load 会像现在一样拒绝没有把本进程列为 writer 和 placement owner 的描述符。这项检查只保护这条 load 路径（§15）。
 - load 中的 writer 获取会消费预留。load 失败时，Harness 记录日志，让预留自然过期。
 - 带有认领的应答会列出本进程的全部有效预留，所以只有上一次这样的应答没有带上的认领才是新的。空应答不改变任何记录，因为 poll 的截止时间可能在某个认领提交的过程中到达，下一次 poll 会重提供它。对加载中或已失败的认领的重提供不会再次加载。应答只带这类重提供时，Harness 先暂停一秒再 poll，而不是立即 poll，因为 writer 获取之前 Java 会立即应答。

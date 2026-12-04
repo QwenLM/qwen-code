@@ -74,6 +74,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // remote transcript/events projections for delegated sessions.
   remote_session_access: { since: 'v1' },
   session_prompt: { since: 'v1' },
+  session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
   // `POST /session/:id/feedback` records a per-turn satisfied/not-satisfied
   // mark into the owning session's telemetry pipeline (`user_feedback`).
@@ -195,6 +196,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_close: { since: 'v1' },
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
+  session_delete_idle_guard: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -514,6 +516,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // direct workspace notifications. Presence describes the route/event
   // contract; current worker availability is reported per delivery.
   channel_delivery: { since: 'v1' },
+  // Scheduled-task CRUD accepts a list of destinations, one per Channel instance.
+  scheduled_task_multi_delivery: { since: 'v1' },
   // Daemon supports reloading its daemon-managed channel worker via
   // `POST /workspace/channel/reload`. The worker is stopped and relaunched;
   // on relaunch it re-reads settings.json (channels / proxy / per-channel

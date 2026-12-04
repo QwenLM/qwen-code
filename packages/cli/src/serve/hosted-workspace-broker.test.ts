@@ -19,11 +19,12 @@ import {
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
-let server: Server;
+const servers: Server[] = [];
 afterEach(async () => {
-  server?.closeAllConnections();
-  if (server)
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await server[Symbol.asyncDispose]();
+  }
 });
 const identity = {
   protocolVersion: 1,
@@ -244,7 +245,7 @@ async function fixture(
     body: Record<string, unknown>,
   ) => { code?: number; body?: unknown; drop?: boolean },
 ) {
-  server = createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     expect(req.headers.authorization).toBe('Bearer test');
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -262,6 +263,7 @@ async function fixture(
     res.end(JSON.stringify(response.body));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
   const address = server.address();
   if (!address || typeof address === 'string')
     throw new Error('No fixture listener');
@@ -888,6 +890,57 @@ it.each(['runtime_idempotency_conflict', 'runtime_execution_conflict'])(
     expect(paths).toEqual([
       '/internal/runtime-broker/v1/executions/execution:start',
     ]);
+  },
+);
+
+it.each([
+  { window: undefined, settles: false },
+  { window: 360_000, settles: true },
+])(
+  'observes a late result according to the requested window ($window)',
+  async ({ window, settles }) => {
+    let now = 0;
+    let polls = 0;
+    const broker = await fixture((path) => {
+      const isPoll = !path.endsWith(':start');
+      if (isPoll) {
+        polls++;
+        now = 180_000;
+      }
+      return {
+        body: {
+          ...identity,
+          executionCallId: 'execution',
+          status:
+            polls < 2
+              ? { state: 'executing' }
+              : {
+                  state: 'settled',
+                  result: { executionStatus: 'success', responseParts: [] },
+                },
+        },
+      };
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const result = broker.execute(
+        'execution',
+        '{}',
+        new AbortController().signal,
+        window,
+      );
+      if (settles) {
+        await expect(result).resolves.toMatchObject({
+          executionStatus: 'success',
+        });
+        expect(polls).toBe(2);
+      } else {
+        await expect(result).rejects.toThrow('observation window');
+        expect(polls).toBe(1);
+      }
+    } finally {
+      clock.mockRestore();
+    }
   },
 );
 

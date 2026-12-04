@@ -1033,7 +1033,7 @@ class Issue13181QueryBudgetTest {
             assertThat(renewals).isGreaterThanOrEqualTo(2);
             assertThat(fixture.ledger.count("from ma_session_journal_tx")).isZero();
             assertThat(fixture.ledger.count("from ma_session_head", "for update"))
-                    .isGreaterThanOrEqualTo(2 * (renewals + 1));
+                    .isGreaterThanOrEqualTo(renewals + 1);
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                 verifier.runOnce();
                 assertThat(data.operationStatus(binding.path("sessionKey"), "pub-1", PUBLICATION_TOKEN, "async-heartbeat")
@@ -1176,12 +1176,12 @@ class Issue13181QueryBudgetTest {
         // install) each authorize from the activation state in the head row.
         assertThat(fixture.ledger.count("from ma_session_journal_tx",
                 "for update")).isZero();
-        // Positive control: admission and verification together lock the head
-        // row twelve times, so the zero above cannot pass vacuously on a
-        // broken store.
+        // Positive control: admission and verification still lock the head row
+        // after collapsing duplicate per-transaction head locks, so the zero
+        // above cannot pass vacuously on a broken store.
         assertThat(fixture.ledger.count(
                 "from ma_session_head", "for update"))
-                .isEqualTo(12);
+                .isBetween(6L, 7L);
     }
 
     @Test

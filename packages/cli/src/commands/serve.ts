@@ -61,6 +61,23 @@ function blockForever(): Promise<never> {
 }
 
 const DEFAULT_SERVE_HOSTNAME = '127.0.0.1';
+const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+
+export function validateHostedHarnessPullFlags(args: readonly string[]): void {
+  const forbidden = new Set([
+    '--port',
+    '-p',
+    '--hostname',
+    '--tls-cert',
+    '--tls-key',
+  ]);
+  const match = args.find((arg) => forbidden.has(arg.split('=')[0]!));
+  if (match) {
+    throw new Error(
+      `${match.split('=')[0]} is not supported when ${HOSTED_HARNESS_WORK_URL_ENV} is set; pull-mode Hosted Harness runs without a local HTTP listener.`,
+    );
+  }
+}
 
 export function validateManagedLocalFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -1040,6 +1057,22 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
       process.exit(1);
+    }
+    if (
+      argv.profile === 'hosted-harness' &&
+      process.env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined
+    ) {
+      try {
+        const serveIndex = process.argv.indexOf('serve');
+        if (serveIndex >= 0) {
+          validateHostedHarnessPullFlags(process.argv.slice(serveIndex + 1));
+        }
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      }
     }
     const managedRuntimeBrokerUrl =
       argv['managed-runtime-broker-url'] ??

@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { type Server } from 'node:http';
 import supertest from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedMcpSession } from './hosted-mcp-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
@@ -961,5 +962,58 @@ describe('idle suspension', () => {
     expect(busy.status).toBe(409);
     expect(busy.body.code).toBe('hosted_ownership_release_busy');
     release();
+  });
+
+  it('stopWriterRenewal stops both writer and activation lease renewals', async () => {
+    const renewActivation = vi.spyOn(
+      LocalManagedSessionAuthority.prototype,
+      'renewActivation',
+    );
+    const server = await app(false, 'pod-a', true);
+    try {
+      const created = await headers(supertest(server).post('/session')).send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: {
+          ...store(),
+          leaseDurationMs: 1_200,
+          writerToken: 'a'.repeat(32),
+        },
+        harnessPlacement: {
+          instanceId: 'pod-a',
+          bootId: BOOT_ID,
+          placementEpoch: 1,
+        },
+      });
+      expect(created.status).toBe(200);
+      await vi.waitFor(() => expect(renewActivation).toHaveBeenCalled(), {
+        timeout: 3_000,
+      });
+      await expect(
+        renewActivation.mock.results[0]!.value,
+      ).resolves.toBeDefined();
+      await Promise.allSettled(
+        renewActivation.mock.results.map((result) => result.value),
+      );
+      const registration = (
+        server as Server & {
+          harnessRegistration?: { stopWriterRenewal: (id: string) => void };
+        }
+      ).harnessRegistration!;
+      // Match owns()'s case-insensitive lookup and stop both periodic loops.
+      registration.stopWriterRenewal(SESSION_ID.toUpperCase());
+      expect(state.writerRenewalStops).toBe(1);
+      await Promise.allSettled(
+        renewActivation.mock.results.map((result) => result.value),
+      );
+      const callsAfterStop = renewActivation.mock.calls.length;
+      await sleep(1_000);
+      expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
+      expect(statsOf(server).cleanSuspensions).toBe(0);
+      expect(statsOf(server).blockedTeardowns).toBe(0);
+      await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+    } finally {
+      renewActivation.mockRestore();
+    }
   });
 });
