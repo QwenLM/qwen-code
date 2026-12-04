@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import type { RemoteSessionTarget } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -76,10 +77,12 @@ it('renders persisted and live events using their daemon session-update envelope
       ),
     );
     expect(container.textContent).toContain('Persisted prompt');
+    // Fourth argument: the resume watermark (absent on a non-live page).
     expect(mocks.subscribe).toHaveBeenCalledWith(
       origin,
       target,
       expect.anything(),
+      { lastEventId: undefined },
     );
     const handlers = mocks.subscribe.mock
       .calls[0]?.[2] as RemoteSessionStreamHandlers;
@@ -392,6 +395,94 @@ it('renders localized zh-CN badges and empty state', async () => {
     expect(container.textContent).toContain('只读');
     expect(container.textContent).toContain('实时');
     expect(container.textContent).toContain('暂无会话消息记录。');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps the live stream when loading older messages fails', async () => {
+  const target: RemoteSessionTarget = {
+    version: 1,
+    kind: 'qwen-agent-session',
+    workspaceId: 'host',
+    workspaceGeneration: 'generation',
+    program: 'qwen',
+    nativeSessionId: 'hidden-session',
+  };
+  const origin = 'https://host.example';
+  mocks.resolve.mockResolvedValue({
+    status: 'ready',
+    origin,
+    resolution: {
+      target,
+      workspaceCwd: '/host',
+      live: true,
+      accessMode: 'read-only',
+    },
+  });
+  const unsubscribe = vi.fn();
+  mocks.subscribe.mockReset();
+  mocks.subscribe.mockReturnValue(unsubscribe);
+  mocks.transcript
+    .mockReset()
+    .mockResolvedValueOnce({
+      live: true,
+      accessMode: 'read-only',
+      hasMore: true,
+      nextCursor: 'c1',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'First page' },
+          },
+        },
+      ],
+    })
+    .mockRejectedValueOnce(new DaemonHttpError(500, undefined, 'boom'));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <RemoteSessionPanel target={target} />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('First page');
+    const button = container.querySelector(
+      '[data-testid="remote-session-load-older"]',
+    );
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    // A paging failure is not a load failure: the stream must stay attached.
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="remote-session-paging-error"]'),
+    ).not.toBeNull();
+    const handlers = mocks.subscribe.mock.calls.at(
+      -1,
+    )?.[2] as RemoteSessionStreamHandlers;
+    await act(async () =>
+      handlers.onEvent({
+        id: 9,
+        v: 1,
+        type: 'session_update',
+        data: {
+          sessionId: target.nativeSessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'After failure' },
+          },
+        },
+      }),
+    );
+    expect(container.textContent).toContain('After failure');
   } finally {
     await act(async () => root.unmount());
   }

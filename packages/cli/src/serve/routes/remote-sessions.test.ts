@@ -13,6 +13,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { replayTranscriptRecordPage } from '../../acp-integration/session/history-replay-page.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
 import {
@@ -23,12 +24,30 @@ import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js'
 import { createServeApp } from '../server.js';
 import { registerRemoteSessionRoutes } from './remote-sessions.js';
 
+vi.mock(
+  '../../acp-integration/session/history-replay-page.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../acp-integration/session/history-replay-page.js')
+      >();
+    return {
+      ...actual,
+      replayTranscriptRecordPage: vi.fn(actual.replayTranscriptRecordPage),
+    };
+  },
+);
+
 function createRuntime(options: {
   workspaceId: string;
   workspaceCwd: string;
   primary: boolean;
   trusted: boolean;
-  liveSessions?: Map<string, { source?: { type: string } }>;
+  liveSessions?: Map<
+    string,
+    { source?: { type: string }; hasActivePrompt?: boolean }
+  >;
+  lastEventId?: number;
 }): WorkspaceRuntime {
   const liveSessions = options.liveSessions ?? new Map();
   return {
@@ -44,10 +63,11 @@ function createRuntime(options: {
         if (!found) throw new SessionNotFoundError(sessionId);
         return {
           sessionId,
-          hasActivePrompt: false,
+          hasActivePrompt: found.hasActivePrompt === true,
           ...(found.source ? { sourceType: found.source.type } : {}),
         };
       },
+      getSessionLastEventId: () => options.lastEventId ?? 0,
       subscribeEvents: vi.fn(),
     } as unknown as WorkspaceRuntime['bridge'],
     workspaceService: {} as WorkspaceRuntime['workspaceService'],
@@ -64,7 +84,10 @@ describe('registerRemoteSessionRoutes', () => {
   let server: ReturnType<express.Express['listen']>;
   let baseUrl: string;
   let registry: ReturnType<typeof createWorkspaceRegistry>;
-  let liveSessions: Map<string, { source?: { type: string } }>;
+  let liveSessions: Map<
+    string,
+    { source?: { type: string }; hasActivePrompt?: boolean }
+  >;
   let primaryLiveSessions: Map<string, { source?: { type: string } }>;
   let primaryTrusted: boolean;
   let origHome: string | undefined;
@@ -97,6 +120,7 @@ describe('registerRemoteSessionRoutes', () => {
         primary: false,
         trusted: true,
         liveSessions,
+        lastEventId: 42,
       }),
       createRuntime({
         workspaceId: 'ws-untrusted',
@@ -599,5 +623,73 @@ describe('registerRemoteSessionRoutes', () => {
     expect(authed.body).toMatchObject({
       code: 'workspace_not_found',
     });
+  });
+
+  it('finalizes a dangling tool call when a live-but-idle session is read', async () => {
+    const nativeSessionId = '66666666-6666-4666-8666-666666666666';
+    const entry = registry.getEntryByWorkspaceId('ws-secondary')!;
+    const gen = entry.current!.workspaceGeneration!;
+    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, () =>
+      updateSessionAgents(
+        secondaryCwd,
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+        (file) => {
+          file.bindings['agent-2'] = {
+            agentId: 'agent-2',
+            nativeSessionId,
+            program: 'qwen',
+            remotePersona: { name: 'Host test agent' },
+          };
+        },
+      ),
+    );
+    const reader = runWithWorkspaceRuntimeStorage(
+      entry.current!.runtime,
+      () => new SessionTranscriptReader(secondaryCwd),
+    );
+    const filePath = reader.getSessionFilePath(nativeSessionId);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: nativeSessionId,
+        timestamp: '2026-12-04T00:00:00.000Z',
+        type: 'user',
+        cwd: secondaryCwd,
+        message: { role: 'user', parts: [{ text: 'live idle' }] },
+      }) + '\n',
+    );
+    const url = `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen`;
+
+    liveSessions.set(nativeSessionId, {
+      source: { type: 'agent-host' },
+      hasActivePrompt: false,
+    });
+    const idle = await fetch(url);
+    expect(idle.status).toBe(200);
+    const idleBody = (await idle.json()) as {
+      live: boolean;
+      lastEventId?: number;
+    };
+    expect(idleBody.live).toBe(true);
+    // Watermark captured before the read, so the client can resume the stream.
+    expect(idleBody.lastEventId).toBe(42);
+    const idleArgs = vi
+      .mocked(replayTranscriptRecordPage)
+      .mock.calls.at(-1)?.[0];
+    expect(idleArgs?.finalizeDangling).toBe(true);
+
+    liveSessions.set(nativeSessionId, {
+      source: { type: 'agent-host' },
+      hasActivePrompt: true,
+    });
+    const active = await fetch(url);
+    expect(active.status).toBe(200);
+    const activeArgs = vi
+      .mocked(replayTranscriptRecordPage)
+      .mock.calls.at(-1)?.[0];
+    expect(activeArgs?.finalizeDangling).toBe(false);
   });
 });

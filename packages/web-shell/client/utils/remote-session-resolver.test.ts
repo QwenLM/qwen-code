@@ -289,6 +289,26 @@ describe('subscribeRemoteSessionEvents', () => {
     unsubscribe();
   });
 
+  it('resumes the stream from the transcript watermark', async () => {
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      body: { getReader: () => ({ read: async () => ({ done: true }) }) },
+    })) as unknown as typeof fetch;
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent: vi.fn(), onStale: vi.fn(), onError: vi.fn() },
+      { lastEventId: 42 },
+    );
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    const url = String(
+      (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock
+        .calls[0]?.[0],
+    );
+    expect(url).toContain('lastEventId=42');
+    unsubscribe();
+  });
+
   it('aborts an in-flight read on unsubscribe and suppresses onClose and onError', async () => {
     let capturedSignal: AbortSignal | undefined;
     const read = vi.fn(

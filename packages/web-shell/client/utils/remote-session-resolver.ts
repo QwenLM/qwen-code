@@ -287,6 +287,10 @@ export interface RemoteTranscriptPage {
   nextCursor?: string;
   live: boolean;
   accessMode: 'read-only';
+  /** Live-stream watermark captured by the daemon before it read the page, so
+   * the client can resume the SSE stream where the snapshot ends instead of
+   * losing the frames published in between. */
+  lastEventId?: number;
 }
 
 export async function fetchRemoteSessionTranscript(
@@ -335,6 +339,7 @@ export function subscribeRemoteSessionEvents(
   origin: string,
   target: RemoteSessionTarget,
   handlers: RemoteSessionStreamHandlers,
+  options?: { lastEventId?: number },
 ): () => void {
   const controller = new AbortController();
   const params = new URLSearchParams({
@@ -342,6 +347,11 @@ export function subscribeRemoteSessionEvents(
     kind: target.kind,
     program: target.program,
   });
+  // The daemon replays only when a watermark is supplied; without it every
+  // frame published between the transcript read and this attach is lost.
+  if (options?.lastEventId !== undefined) {
+    params.set('lastEventId', String(options.lastEventId));
+  }
   const url = `${origin}/workspaces/${encodeURIComponent(target.workspaceId)}/remote-sessions/${encodeURIComponent(target.nativeSessionId)}/events?${params.toString()}`;
 
   void (async () => {

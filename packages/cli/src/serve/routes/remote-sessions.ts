@@ -398,6 +398,34 @@ export function registerRemoteSessionRoutes(
           return;
         }
 
+        // A dangling tool call is finalized unless a prompt is running, the
+        // same rule the daemon's own transcript route uses; `ownership.live`
+        // only says the summary read succeeded, so a live-but-idle session
+        // would replay an abandoned call as still running.
+        const readActivePrompt = (): boolean => {
+          if (!ownership.live) return false;
+          try {
+            return binding.runtime.bridge.getSessionSummary(sessionId)
+              .hasActivePrompt;
+          } catch (error) {
+            if (error instanceof SessionNotFoundError) return false;
+            throw error;
+          }
+        };
+        const activePromptBeforeRead = readActivePrompt();
+        // Watermark captured BEFORE the page read: the client resumes the SSE
+        // stream from here, so frames published between this snapshot and the
+        // subscribe are replayed instead of lost.
+        const resumeWatermark = ownership.live
+          ? (() => {
+              try {
+                return binding.runtime.bridge.getSessionLastEventId(sessionId);
+              } catch (error) {
+                if (error instanceof SessionNotFoundError) return undefined;
+                throw error;
+              }
+            })()
+          : undefined;
         const limit = parseLimitQuery(req.query['limit']);
         const cursor = queryString(req, 'cursor');
         const page = await runWithWorkspaceRuntimeStorage(
@@ -430,10 +458,12 @@ export function registerRemoteSessionRoutes(
               ) {
                 throw new SessionTranscriptSnapshotUnavailableError(sessionId);
               }
+              const activePromptAfterRead = readActivePrompt();
               const replay = await replayTranscriptRecordPage({
                 sessionId,
                 page: records,
-                finalizeDangling: !ownership.live,
+                finalizeDangling:
+                  !activePromptBeforeRead && !activePromptAfterRead,
                 encodeCursor: (state) =>
                   encodeSessionTranscriptCursor(
                     state,
@@ -481,6 +511,9 @@ export function registerRemoteSessionRoutes(
             sessionId,
             accessMode: ownership.accessMode,
             live: ownership.live,
+            ...(resumeWatermark !== undefined
+              ? { lastEventId: resumeWatermark }
+              : {}),
           });
       } catch (error) {
         sendBridgeError(

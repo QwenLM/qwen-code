@@ -155,10 +155,18 @@ function ReadOnlyRemoteSessionView({
   const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
+  // A failed "load older" keeps the loaded transcript and the live stream:
+  // folding it into `error` tore the subscription down while the badge still
+  // said Live (the subscribe effect depends on `error`).
+  const [pagingError, setPagingError] = useState<string | undefined>();
+  const [lastEventId, setLastEventId] = useState<number | undefined>();
   const [staleReason, setStaleReason] = useState<string | undefined>();
   const [live, setLive] = useState(resolution.live);
   const [reloadTick, setReloadTick] = useState(0);
   const olderAbortRef = useRef<AbortController | null>(null);
+  // Frames replayed from the resume watermark can repeat what the first page
+  // already showed; keep the rendered list stable.
+  const seenEventsRef = useRef(new Set<string>());
 
   useEffect(() => {
     olderAbortRef.current?.abort();
@@ -169,6 +177,9 @@ function ReadOnlyRemoteSessionView({
     setHasEarlierMessages(false);
     setNextCursor(undefined);
     setError(undefined);
+    setPagingError(undefined);
+    setLastEventId(undefined);
+    seenEventsRef.current = new Set();
     setStaleReason(undefined);
 
     void fetchRemoteSessionTranscript(origin, resolution.target, {
@@ -180,6 +191,7 @@ function ReadOnlyRemoteSessionView({
         setEvents(page.events ?? []);
         setHasEarlierMessages(page.hasMore === true);
         setNextCursor(page.nextCursor);
+        setLastEventId(page.lastEventId);
         setLive(page.live);
         setLoading(false);
       })
@@ -215,7 +227,7 @@ function ReadOnlyRemoteSessionView({
     const abort = new AbortController();
     olderAbortRef.current = abort;
     setLoadingOlder(true);
-    setError(undefined);
+    setPagingError(undefined);
 
     void fetchRemoteSessionTranscript(origin, resolution.target, {
       limit: 100,
@@ -241,7 +253,7 @@ function ReadOnlyRemoteSessionView({
         ) {
           setStaleReason(err.message);
         } else {
-          setError(
+          setPagingError(
             err instanceof Error
               ? err.message
               : t('collab.remoteSession.loadError'),
@@ -257,6 +269,9 @@ function ReadOnlyRemoteSessionView({
       resolution.target,
       {
         onEvent: (ev) => {
+          const key = JSON.stringify(ev);
+          if (seenEventsRef.current.has(key)) return;
+          seenEventsRef.current.add(key);
           setEvents((prev) => [...prev, ev as RemoteTranscriptEvent]);
         },
         onStale: (reason) => {
@@ -271,9 +286,18 @@ function ReadOnlyRemoteSessionView({
           setLive(false);
         },
       },
+      { lastEventId },
     );
     return unsubscribe;
-  }, [error, live, loading, origin, resolution.target, staleReason]);
+  }, [
+    error,
+    lastEventId,
+    live,
+    loading,
+    origin,
+    resolution.target,
+    staleReason,
+  ]);
 
   const messages = useMemo(() => projectTranscriptEvents(events), [events]);
 
@@ -328,6 +352,15 @@ function ReadOnlyRemoteSessionView({
       {error && (
         <div className="border-b border-border bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
+        </div>
+      )}
+
+      {pagingError && (
+        <div
+          className="border-b border-border bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          data-testid="remote-session-paging-error"
+        >
+          {pagingError}
         </div>
       )}
 
