@@ -41,6 +41,8 @@
 }
 
 .body {
+  /* Keep the absolute native selects inside the form's scrollable area. */
+  position: relative;
   display: flex;
   max-height: min(66vh, 650px);
   flex-direction: column;

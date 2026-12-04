@@ -358,17 +358,30 @@ test('creates and deletes a typed Channel configuration', async ({
 
   await page.getByRole('button', { name: 'Channels', exact: true }).click();
   await page.getByRole('button', { name: 'Configure DingTalk' }).click();
-  await expect(
-    page.getByRole('heading', { name: 'Configure DingTalk' }),
-  ).toBeVisible();
   const editor = page.getByRole('dialog');
+  const title = editor.getByRole('heading', { name: 'Configure DingTalk' });
+  await expect(title).toBeVisible();
+  for (const height of [500, 768]) {
+    await page.setViewportSize({ width: 1366, height });
+    await expect
+      .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBe(0);
+  }
+  const instanceName = editor.getByLabel('Instance name');
+  await instanceName.hover();
+  await page.mouse.wheel(0, 500);
+  await expect(instanceName).not.toBeInViewport();
+  await expect(title).toBeInViewport({ ratio: 1 });
+  await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
+    ratio: 1,
+  });
   await expect(editor.getByLabel('Workspace')).toContainText('Main workspace');
   await editor.getByLabel('Workspace').click();
   await page.getByRole('option', { name: 'Release workspace' }).click();
   await expect(editor.getByLabel('Workspace')).toContainText(
     'Release workspace',
   );
-  await page.getByLabel('Instance name').fill('release-bot');
+  await instanceName.fill('release-bot');
   await page.getByLabel('Client ID (AppKey)').fill('ding-client-id');
   await page.getByLabel('Client Secret (AppSecret)').fill('ding-client-secret');
   await expect(page.getByLabel('Direct message policy')).toContainText(
