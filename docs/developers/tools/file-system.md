@@ -135,14 +135,14 @@ notebook_edit(
 
 `glob` finds files matching specific glob patterns (e.g., `src/**/*.ts`, `*.md`), returning absolute paths sorted by modification time (newest first).
 
-Both `glob` and `grep_search` use the calling agent's workspace roots when `path` is omitted. In the main session, these include directories added via `context.includeDirectories`. A subagent scoped to its own working directory searches only that directory, and a worktree-scoped agent searches only its worktree.
+Both `glob` and `grep_search` use the calling agent's workspace roots when `path` is omitted. An ordinary main session includes directories from `context.includeDirectories`. The `--bare` and `--safe-mode` flags ignore that setting but still accept directories supplied on the command line. Provisional workspaces and read-only agent-host sessions ignore both sources of additional directories. A subagent scoped to its own working directory searches only that directory, and a worktree-scoped agent searches only its worktree.
 
 - **Tool name:** `glob`
 - **Display name:** Glob
 - **File:** `glob.ts`
 - **Parameters:**
   - `pattern` (string, required): The glob pattern to match against (e.g., `"*.py"`, `"src/**/*.js"`).
-  - `path` (string, optional): Specify a directory to limit the search to it. Omit to search all of the calling agent's workspace roots.
+  - `path` (string, optional): Specify a directory to limit the search to it. The default scope is the calling agent's workspace roots. If Glob reaches its collection limit, later roots may go unsearched.
 - **Behavior:**
   - Searches for files matching the glob pattern within the specified directory.
   - Returns a list of absolute paths, sorted with the most recently modified files first.
