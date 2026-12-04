@@ -88,10 +88,18 @@ function projectTranscriptEvents(
   const messages: ProjectedMessage[] = [];
   for (let i = 0; i < events.length; i++) {
     const raw = events[i]!;
+    if (
+      raw.type !== 'session_update' ||
+      !raw['data'] ||
+      typeof raw['data'] !== 'object'
+    ) {
+      continue;
+    }
+    const data = raw['data'] as RemoteTranscriptEvent;
     const payload =
-      raw['update'] && typeof raw['update'] === 'object'
-        ? (raw['update'] as RemoteTranscriptEvent)
-        : raw;
+      data['update'] && typeof data['update'] === 'object'
+        ? (data['update'] as RemoteTranscriptEvent)
+        : data;
     const kind =
       typeof payload['sessionUpdate'] === 'string'
         ? payload['sessionUpdate']
@@ -229,7 +237,7 @@ function ReadOnlyRemoteSessionView({
   }, [origin, resolution.target, reloadTick]);
 
   useEffect(() => {
-    if (!live || staleReason) return;
+    if (loading || error || !live || staleReason) return;
     const unsubscribe = subscribeRemoteSessionEvents(
       origin,
       resolution.target,
@@ -247,7 +255,7 @@ function ReadOnlyRemoteSessionView({
       },
     );
     return unsubscribe;
-  }, [live, origin, resolution.target, staleReason]);
+  }, [error, live, loading, origin, resolution.target, staleReason]);
 
   const messages = useMemo(() => projectTranscriptEvents(events), [events]);
   const isHostRunActive =

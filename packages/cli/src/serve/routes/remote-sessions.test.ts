@@ -11,8 +11,9 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import { getSseOccupancy } from '../sse-occupancy.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -103,6 +104,14 @@ describe('registerRemoteSessionRoutes', () => {
     registerRemoteSessionRoutes(app, {
       workspaceRegistry: registry,
       isPrimaryWorkspaceTrusted: () => true,
+      admissionCaps: {
+        aggregate: 1,
+        byListener: {
+          primary: undefined,
+          'local-control': undefined,
+          'remote-access': undefined,
+        },
+      },
     });
     server = await new Promise((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -296,9 +305,29 @@ describe('registerRemoteSessionRoutes', () => {
       ),
     );
 
-    // Ensure storage directory exists cleanly even when JSONL is absent yet.
-    const storage = new Storage(secondaryCwd);
-    await fs.mkdir(storage.getProjectTempDir(), { recursive: true });
+    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, async () => {
+      const filePath = new SessionTranscriptReader(
+        secondaryCwd,
+      ).getSessionFilePath(nativeSessionId);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(
+        filePath,
+        `${JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: nativeSessionId,
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: secondaryCwd,
+          version: '1.0.0',
+          message: {
+            role: 'user',
+            parts: [{ text: 'Persisted Host conversation' }],
+          },
+        })}\n`,
+      );
+    });
 
     const ok = await fetch(
       `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen`,
@@ -311,12 +340,58 @@ describe('registerRemoteSessionRoutes', () => {
     };
     expect(body.accessMode).toBe('read-only');
     expect(body.live).toBe(false);
-    expect(Array.isArray(body.events)).toBe(true);
+    expect(body.events).toContainEqual(
+      expect.objectContaining({
+        v: 1,
+        type: 'session_update',
+        data: expect.objectContaining({
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'Persisted Host conversation' },
+        }),
+      }),
+    );
+    expect(body).not.toHaveProperty('records');
+    expect(body).not.toHaveProperty('filePath');
 
     // Unknown workspace must return 404, never fall back to primary.
     const unknown = await fetch(
       `${baseUrl}/workspaces/ws-does-not-exist/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen`,
     );
     expect(unknown.status).toBe(404);
+  });
+
+  it('counts a live read-only stream against admission and releases its slot on disconnect', async () => {
+    const nativeSessionId = '66666666-6666-4666-8666-666666666666';
+    liveSessions.set(nativeSessionId, { source: { type: 'agent' } });
+    const entry = registry.getEntryByWorkspaceId('ws-secondary')!.current!;
+    vi.mocked(entry.runtime.bridge.subscribeEvents).mockImplementation(
+      (_sessionId, options) => ({
+        async *[Symbol.asyncIterator]() {
+          if (!options?.signal?.aborted) {
+            await new Promise<void>((resolve) => {
+              options?.signal?.addEventListener('abort', () => resolve(), {
+                once: true,
+              });
+            });
+          }
+        },
+      }),
+    );
+    const url = `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/events?workspaceGeneration=${entry.workspaceGeneration}&kind=qwen-agent-session`;
+    const controller = new AbortController();
+    try {
+      const initial = await fetch(url, { signal: controller.signal });
+      expect(initial.status).toBe(200);
+      expect(getSseOccupancy().total).toBe(1);
+      const refused = await fetch(url, { signal: controller.signal });
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({
+        code: 'sse_connection_limit_exceeded',
+      });
+      expect(entry.runtime.bridge.subscribeEvents).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort();
+    }
+    await vi.waitFor(() => expect(getSseOccupancy().total).toBe(0));
   });
 });

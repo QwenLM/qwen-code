@@ -1685,6 +1685,9 @@ export class SessionAgentOrchestrator {
       ...(result.result.nativeSessionId
         ? { nativeSessionId: result.result.nativeSessionId }
         : {}),
+      ...(result.result.remoteTarget
+        ? { remoteTarget: result.result.remoteTarget }
+        : {}),
       ...(result.result.totalTokens !== undefined
         ? { totalTokens: result.result.totalTokens }
         : {}),
@@ -2684,6 +2687,16 @@ export class SessionAgentOrchestrator {
     const retryable =
       outcome.status === 'offline' || live.abortReason === 'shutdown';
     const nativeSessionId = outcome.nativeSessionId ?? live.nativeSessionId;
+    const remoteTarget = outcome.remoteTarget;
+    if (
+      live.remote &&
+      remoteTarget?.program === live.remote.program &&
+      remoteTarget.nativeSessionId === nativeSessionId
+    ) {
+      live.remoteTarget = remoteTarget;
+    } else if (live.remoteTarget?.nativeSessionId !== nativeSessionId) {
+      live.remoteTarget = undefined;
+    }
     const totalTokens = outcome.totalTokens ?? live.totalTokens;
     /** What this turn costs the session's agent token budget. */
     const chargedTokens = totalTokens ?? UNREPORTED_TURN_TOKENS;

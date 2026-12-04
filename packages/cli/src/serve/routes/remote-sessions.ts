@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import type { Application, Request, Response } from 'express';
 import { hasStoredQwenAgentSessionOwnership } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type {
@@ -11,6 +12,7 @@ import type {
   RemoteSessionTargetKind,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
+  encodeSessionTranscriptCursor,
   SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptReader,
@@ -20,12 +22,21 @@ import type {
   RemoteSessionCapabilities,
   RemoteSessionResolutionResponse,
 } from '@qwen-code/sdk/daemon';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
+import { replayTranscriptRecordPage } from '../../acp-integration/session/history-replay-page.js';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
 } from '../../runtime/agent-session-source.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  resolveWriterIdleBudgetMs,
+  type SseAdmissionCaps,
+} from '../daemon-status.js';
+import { omitSkillDetailsForSdkSurface } from '../skill-details-redaction.js';
+import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
@@ -35,6 +46,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { forceCloseSseResponse } from './sse-events.js';
 
 const MAX_ID_LENGTH = 256;
 const DEFAULT_TRANSCRIPT_LIMIT = 100;
@@ -43,6 +55,9 @@ const GENERATION_WATCH_INTERVAL_MS = 2_000;
 export interface RemoteSessionRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
   isPrimaryWorkspaceTrusted: () => boolean;
+  admissionCaps?: SseAdmissionCaps;
+  daemonLog?: DaemonLogger;
+  writerIdleTimeoutMs?: number;
 }
 
 function isNonEmptyBoundedString(value: unknown): value is string {
@@ -456,12 +471,40 @@ export function registerRemoteSessionRoutes(
               binding.runtime.workspaceCwd,
             );
             try {
-              return await reader.readPage(sessionId, {
+              const records = await reader.readPage(sessionId, {
                 limit,
                 direction: 'backward',
                 ...(cursor !== undefined ? { cursor } : {}),
                 maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
               });
+              if (
+                records.records.some((record) => record.sessionId !== sessionId)
+              ) {
+                throw new Error(
+                  'Transcript contains records from another session.',
+                );
+              }
+              const replay = await replayTranscriptRecordPage({
+                sessionId,
+                page: records,
+                finalizeDangling: !ownership.live,
+                encodeCursor: (state) =>
+                  encodeSessionTranscriptCursor(
+                    state,
+                    binding.runtime.workspaceCwd,
+                  ),
+              });
+              const { updates, ...metadata } = replay;
+              return {
+                ...metadata,
+                events: updates.map((data) =>
+                  omitSkillDetailsForSdkSurface({
+                    v: 1,
+                    type: 'session_update',
+                    data,
+                  }),
+                ),
+              };
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return {
@@ -544,6 +587,18 @@ export function registerRemoteSessionRoutes(
         return;
       }
 
+      if (
+        !checkSseAdmission({
+          surface: 'restEvents',
+          req,
+          res,
+          caps: deps.admissionCaps,
+          daemonLog: deps.daemonLog,
+          logContext: { sessionId },
+        })
+      )
+        return;
+
       const abort = new AbortController();
       const lastEventIdHeader = req.header('last-event-id');
       const lastEventIdRaw =
@@ -554,7 +609,7 @@ export function registerRemoteSessionRoutes(
           : undefined;
       const snapshot = req.query['snapshot'] === '1';
 
-      let iter: AsyncIterator<unknown>;
+      let iter: AsyncIterator<BridgeEvent>;
       try {
         const iterable = binding.runtime.bridge.subscribeEvents(sessionId, {
           signal: abort.signal,
@@ -580,6 +635,10 @@ export function registerRemoteSessionRoutes(
         return;
       }
 
+      const releaseSseCount = countSseStream('restEvents', req, res);
+      const writerIdleBudgetMs = resolveWriterIdleBudgetMs(
+        deps.writerIdleTimeoutMs,
+      );
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -591,6 +650,7 @@ export function registerRemoteSessionRoutes(
         if (closed) return;
         closed = true;
         clearInterval(generationTimer);
+        releaseSseCount();
         if (staleReason && !res.writableEnded) {
           res.write(
             `event: remote_session_stale\ndata: ${JSON.stringify({ reason: staleReason })}\n\n`,
@@ -629,7 +689,7 @@ export function registerRemoteSessionRoutes(
       }, GENERATION_WATCH_INTERVAL_MS);
       generationTimer.unref?.();
 
-      req.on('close', () => {
+      res.once('close', () => {
         closeStream();
       });
 
@@ -642,11 +702,23 @@ export function registerRemoteSessionRoutes(
             closeStream(staleReason);
             break;
           }
-          const ev = next.value as { id?: number; type?: string };
-          if (typeof ev?.id === 'number') {
-            res.write(`id: ${ev.id}\n`);
+          const ev = omitSkillDetailsForSdkSurface(next.value);
+          const id = typeof ev.id === 'number' ? `id: ${ev.id}\n` : '';
+          if (!res.write(`${id}data: ${JSON.stringify(ev)}\n\n`)) {
+            const timer =
+              writerIdleBudgetMs > 0
+                ? setTimeout(
+                    () => forceCloseSseResponse(res),
+                    writerIdleBudgetMs,
+                  )
+                : undefined;
+            timer?.unref();
+            try {
+              await once(res, 'drain', { signal: abort.signal });
+            } finally {
+              clearTimeout(timer);
+            }
           }
-          res.write(`data: ${JSON.stringify(ev)}\n\n`);
         }
       } catch {
         // Abort / teardown ends the stream cleanly.

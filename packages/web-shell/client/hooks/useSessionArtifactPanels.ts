@@ -82,7 +82,7 @@ export function useSessionArtifactPanels({
         return;
       }
       openTab({
-        id: remoteSessionTabId(target),
+        id: `${remoteSessionTabId(target)}:${run.runId}`,
         kind: 'remote-session',
         title: run.author.name || target.nativeSessionId.slice(0, 8),
         target,

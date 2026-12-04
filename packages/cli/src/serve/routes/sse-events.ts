@@ -149,7 +149,7 @@ export function getActiveSseCount(): number {
  * (TLSSocket._parent); a final destroy() fallback guarantees the close
  * is at least attempted if both reset paths fail.
  */
-function forceCloseSseResponse(res: Response): void {
+export function forceCloseSseResponse(res: Response): void {
   const socket = res.socket;
   if (!socket || socket.destroyed) {
     try {

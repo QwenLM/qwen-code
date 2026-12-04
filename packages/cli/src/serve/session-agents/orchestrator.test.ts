@@ -661,6 +661,47 @@ describe('SessionAgentOrchestrator', () => {
     );
   });
 
+  it('publishes the fenced Host target first reported on turn completion', async () => {
+    const { orchestrator, lastFrame } = harness({
+      roster: [carol],
+      extra: { loadDefinition: async () => ({ systemPrompt: 'Review code.' }) },
+    });
+    const { runs } = await orchestrator.mention(SESSION, {
+      text: '@carol check this',
+      clientMessageId: 'm1',
+    });
+    const runId = runs[0]!.runId;
+    const assignment = await orchestrator.pickupForHost('h1', ['claude']);
+    expect(assignment).toBeDefined();
+    const remoteTarget = {
+      version: 1,
+      kind: 'adapter-session',
+      workspaceId: 'host-workspace',
+      workspaceGeneration: 'host-generation',
+      program: 'claude',
+      nativeSessionId: 'adapter-session-id',
+    } as const;
+
+    expect(
+      await orchestrator.completeHostTurn('h1', {
+        sessionId: SESSION,
+        runId,
+        attempt: assignment!.attempt,
+        leaseId: assignment!.leaseId,
+        result: {
+          status: 'completed',
+          outputText: 'Finished',
+          nativeSessionId: remoteTarget.nativeSessionId,
+          remoteTarget,
+        },
+      }),
+    ).toEqual({ ok: true });
+    expect(lastFrame(runId)).toMatchObject({
+      status: 'completed',
+      remoteTarget,
+    });
+  });
+
   it('replaces a re-answered remote permission and releases a lost pickup', async () => {
     const { orchestrator, frames } = harness({
       roster: [{ ...carol, agentType: undefined }],
