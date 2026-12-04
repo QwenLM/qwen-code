@@ -343,6 +343,49 @@ class ManagedSkillAllowedToolsTest {
         assertThat(mcpExactToolDeny.permittedRules()).containsExactly("mcp__github__issue_list");
         assertThat(mcpExactToolDeny.refusedGrants()).extracting(RefusedGrant::rule)
                 .containsExactly("mcp__github", "mcp__github__*");
+
+        // MCP cross-spelling equivalence (dots/colons normalize to '_' as in Core mcpSegmentSpellings).
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my_server__*"));
+        var mcpNormalizedDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my.server__tool", "mcp__my:server__tool", "mcp__my.server", "mcp__other.server__tool"));
+        assertThat(mcpNormalizedDeny.permittedRules()).containsExactly("mcp__other.server__tool");
+        assertThat(mcpNormalizedDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my.server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my:server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my.server", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my.server__*"));
+        var mcpDottedWildcardDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my_server__tool", "mcp__my_server", "mcp__other_server__tool"));
+        assertThat(mcpDottedWildcardDeny.permittedRules()).containsExactly("mcp__other_server__tool");
+        assertThat(mcpDottedWildcardDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my_server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my_server", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my_server__my_tool"));
+        var mcpCrossSpellingExactDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my.server__my_tool", "mcp__my_server__my.tool", "mcp__my.server__other_tool"));
+        assertThat(mcpCrossSpellingExactDeny.permittedRules()).containsExactly("mcp__my.server__other_tool");
+        assertThat(mcpCrossSpellingExactDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my.server__my_tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my_server__my.tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my.server__tool"));
+        var mcpReverseExactDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my_server__tool", "mcp__my_server__other"));
+        assertThat(mcpReverseExactDeny.permittedRules()).containsExactly("mcp__my_server__other");
+        assertThat(mcpReverseExactDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my_server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        // Bare trailing colon in shell specifiers stays literal as in Core parseRule (only ':*' rewrites to ' *').
+        List<String> bareColonRequested = List.of("Bash(git: push *)", "Bash(git status)");
+        properties.getExtensions().setSkillGrantAllowedRules(bareColonRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git:)"));
+        var bareColonDeny = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", bareColonRequested);
+        assertThat(bareColonDeny.permittedRules()).containsExactly("Bash(git status)");
+        assertThat(bareColonDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash(git: push *)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
     }
 
     @Test

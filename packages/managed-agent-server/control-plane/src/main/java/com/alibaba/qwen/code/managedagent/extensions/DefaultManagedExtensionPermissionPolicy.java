@@ -397,13 +397,7 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     private static String normalizeShellSpecifier(String specifier) {
-        String normalized = specifier.trim().replace(":*", " *").trim().replaceAll("\\s+", " ");
-        int colonIndex = matcherColonIndex(normalized);
-        if (colonIndex >= 0 && normalized.substring(colonIndex + 1).trim().isEmpty()) {
-            String prefix = normalized.substring(0, colonIndex).trim();
-            return prefix.isEmpty() ? "*" : prefix + " *";
-        }
-        return normalized;
+        return specifier.trim().replace(":*", " *").trim().replaceAll("\\s+", " ");
     }
 
     /** Exact non-emptiness of the intersection of two {@code matchesCommandPattern} globs. */
@@ -471,8 +465,8 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
     }
 
     private static boolean mcpPatternsOverlap(String a, String b) {
-        String na = canonicalMcpPattern(a);
-        String nb = canonicalMcpPattern(b);
+        String na = normalizeMcpPattern(a);
+        String nb = normalizeMcpPattern(b);
         boolean aWild = na.endsWith("*");
         boolean bWild = nb.endsWith("*");
         if (!aWild && !bWild) {
@@ -486,29 +480,33 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
         return aWild ? nb.startsWith(pa) : na.startsWith(pb);
     }
 
-    private static String canonicalMcpPattern(String rule) {
-        if (rule.startsWith("mcp__") && !rule.endsWith("*")
-                && rule.length() > "mcp__".length() && rule.indexOf("__", "mcp__".length()) < 0) {
-            return rule + "__*";
+    /**
+     * Expands bare server-level rules ({@code mcp__server} -> {@code mcp__server__*})
+     * and normalizes non-{@code [A-Za-z0-9_-]} characters (e.g. {@code '.'}, {@code ':'})
+     * to {@code '_'}, mirroring Core {@code mcpSegmentSpellings} in {@code rule-parser.ts}.
+     */
+    private static String normalizeMcpPattern(String rule) {
+        boolean wildcard = rule.endsWith("*");
+        String body = wildcard ? rule.substring(0, rule.length() - 1) : rule;
+        if (!wildcard && body.length() > "mcp__".length() && body.indexOf("__", "mcp__".length()) < 0) {
+            body = body + "__";
+            wildcard = true;
         }
-        return rule;
+        String normalized = normalizeMcpCharacters(body);
+        return wildcard ? normalized + "*" : normalized;
     }
 
-    private static boolean isWindowsDrivePrefix(String content) {
-        if (content.length() < 3) {
-            return false;
+    private static String normalizeMcpCharacters(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean safe = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_'
+                    || c == '-';
+            out.append(safe ? c : '_');
         }
-        char drive = content.charAt(0);
-        return ((drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z'))
-                && content.charAt(1) == ':'
-                && (content.charAt(2) == '/' || content.charAt(2) == '\\');
-    }
-
-    private static int matcherColonIndex(String content) {
-        int firstColon = content.indexOf(':');
-        if (firstColon < 0) {
-            return -1;
-        }
-        return isWindowsDrivePrefix(content) ? content.indexOf(':', 2) : firstColon;
+        return out.toString();
     }
 }
