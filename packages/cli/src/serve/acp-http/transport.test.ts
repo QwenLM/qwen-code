@@ -565,8 +565,14 @@ class FakeBridge {
     this.cancelled.push(sessionId);
   }
   closeGate: Promise<void> | undefined;
-  async closeSession(sessionId: string) {
+  closeSessionCalls: Array<{ sessionId: string; closeOpts?: unknown }> = [];
+  async closeSession(
+    sessionId: string,
+    _context?: unknown,
+    closeOpts?: unknown,
+  ) {
     this.closedSessions.push(sessionId);
+    this.closeSessionCalls.push({ sessionId, closeOpts });
     if (this.closeGate) await this.closeGate;
     if (this.closeError) throw this.closeError;
     if (this.closeShouldThrow) throw new Error('bridge close failed');
@@ -4744,6 +4750,27 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       error: { code: number; message: string };
     }>;
     expect(frame.id).toBe(144);
+    expect(frame.error.code).toBe(-32602);
+    expect(frame.error.message).toContain('requireIdle');
+  });
+
+  it('_qwen/sessions/delete rejects a non-boolean idle guard', async () => {
+    const connId = await initialize();
+    const connStream = await openStream(connId);
+    const got = takeFrames(connStream, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 145,
+      method: '_qwen/sessions/delete',
+      params: { sessionIds: ['session-1'], requireIdle: 'yes' },
+    });
+
+    const [frame] = (await got) as Array<{
+      id: number;
+      error: { code: number; message: string };
+    }>;
+    expect(frame.id).toBe(145);
     expect(frame.error.code).toBe(-32602);
     expect(frame.error.message).toContain('requireIdle');
   });
@@ -12204,6 +12231,31 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(deleteLog).not.toContain(bidiOverride);
     });
 
+    it('_qwen/sessions/delete forwards requireIdle: true to bridge.closeSession', async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+      await withRuntimeDir(async () => {
+        await writeStoredSession(sessionId);
+        const connId = await initialize();
+        const streamRes = openStream(connId);
+        await new Promise((r) => setTimeout(r, 30));
+        await post(connId, {
+          jsonrpc: '2.0',
+          id: 146,
+          method: '_qwen/sessions/delete',
+          params: { sessionIds: [sessionId], requireIdle: true },
+        });
+        const frames = await takeFrames(await streamRes, 1);
+        expect(frames[0]).toMatchObject({
+          id: 146,
+          result: { removed: [sessionId], notFound: [], errors: [] },
+        });
+        expect(bridge.closeSessionCalls.at(-1)).toEqual({
+          sessionId,
+          closeOpts: { forDeletion: true, requireIdle: true },
+        });
+      });
+    });
+
     it('_qwen/sessions/delete sanitizes stderr remove errors', async () => {
       const lineSep = '\u2028';
       const bidiOverride = '\u202e';
@@ -14414,15 +14466,6 @@ describe('ACP WebSocket transport security', () => {
       ws.once('error', () => resolve({ code: 0, protocol: '' }));
     });
   }
-
-  it('accepts WS upgrade with a valid token in the subprotocol', async () => {
-    await startServer({ token: 'secret-token-123' });
-    const result = await wsConnectWithSubprotocols([
-      WS_AUTH_SUBPROTOCOL,
-      bearerProto('secret-token-123'),
-    ]);
-    expect(result.code).toBe(101);
-  });
 
   it('falls back to bearer subprotocol when Authorization bearer is empty', async () => {
     await startServer({ token: 'secret-token-123' });

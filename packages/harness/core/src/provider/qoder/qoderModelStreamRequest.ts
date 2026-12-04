@@ -20,6 +20,8 @@ export interface QoderRequestContext {
     readonly taskId?: string;
     readonly policyTaskId?: string;
     readonly omitTaskId?: boolean;
+    /** CLI 内部辅助请求标记；是否省略服务端路由由商业化协议层决定。 */
+    readonly internalAuxiliary?: boolean;
   };
   readonly business?: QoderInferenceBusiness;
 }

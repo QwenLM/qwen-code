@@ -166,6 +166,8 @@ export interface DaemonWorkspaceContextValue {
   client: DaemonClient;
   token?: string;
   baseUrl: string;
+  /** Host REST fetch for requests that can outlive the provider's client. */
+  restFetch?: typeof globalThis.fetch;
   workspaceCwd?: string;
   status: DaemonWorkspaceStatus;
   error?: Error;
@@ -380,6 +382,7 @@ export interface DaemonScheduledTask {
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
   delivery?: DaemonChannelDelivery;
+  deliveries?: DaemonChannelDelivery[];
   createdAt: number;
   lastFiredAt: number | null;
   /** Next scheduled fire (epoch ms), or null for a disabled task. A GET-time
@@ -428,6 +431,8 @@ export interface DaemonCreateScheduledTaskRequest {
    * only on a recurring task. */
   gate?: string;
   delivery?: DaemonChannelDelivery;
+  /** Only to a daemon advertising `scheduled_task_multi_delivery`. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 /** Partial update. `name: null` (or '') clears the name. Omitted fields are
@@ -447,6 +452,8 @@ export interface DaemonUpdateScheduledTaskRequest {
   gate?: string | null;
   /** Null explicitly removes delivery; omission preserves it. */
   delivery?: DaemonChannelDelivery | null;
+  /** An empty array removes every target; omission preserves the targets. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 export interface DaemonAddWorkspaceResult {
@@ -535,6 +542,8 @@ export interface DaemonAutofixPrWatch {
   /** Items the watch left for a person, newest last. */
   needsHuman: Array<{ sha: string; at: string; text: string }>;
   worktreeExists: boolean;
+  /** True when the watch operates directly in the user's checkout (`--in-place`). */
+  inPlace?: boolean;
   /** A background fix's attempt: `fresh` while it has not ended. */
   fix: {
     attempt: string | null;

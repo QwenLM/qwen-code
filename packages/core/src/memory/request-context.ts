@@ -76,13 +76,20 @@ export function appendAutoMemoryContext(
   catalog: string,
 ): Content[] {
   if (!catalog || catalog === EMPTY_AUTO_MEMORY_CATALOG) return contents;
+  return appendRequestOnlyText(contents, catalog);
+}
+
+export function appendRequestOnlyText(
+  contents: Content[],
+  text: string,
+): Content[] {
   const last = contents.at(-1);
-  // The catalog is request-only: stored history never reproduces it. Mark it
+  // Stored history never reproduces this text. Mark it
   // as a trailing volatile part so the provider cache passes anchor their
   // per-turn breakpoint *before* it — a breakpoint on a block no later request
   // contains can never be read back (issue #11627's invariant).
   const part: Part = {
-    text: catalog,
+    text,
     partMetadata: { [REATTACH_BOUNDARY_METADATA]: true },
   };
   return last?.role === 'user'

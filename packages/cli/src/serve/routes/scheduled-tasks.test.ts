@@ -2200,6 +2200,170 @@ describe('scheduled-tasks routes', () => {
     expect(list.body.tasks[0].delivery).toEqual(delivery);
   });
 
+  describe('multiple Channel deliveries', () => {
+    const targets = [
+      { channelName: 'project-room', type: 'chat' as const, id: 'default' },
+      { channelName: 'messaging-bot', type: 'user' as const, id: ' u1 ' },
+    ];
+    const deliveries = targets.map((target) => ({ kind: 'channel', target }));
+
+    it.each(['dedicated', 'existing'])(
+      'persists and authorizes the set for a %s session',
+      async (session) => {
+        if (session === 'existing')
+          addLiveSession(h.bridge, CALLER_SESSION_ID, h.workspace);
+        const created = await create({
+          cron: '0 9 * * *',
+          prompt: 'summary',
+          ...(session === 'existing' ? { sessionId: CALLER_SESSION_ID } : {}),
+          deliveries,
+        });
+        expect(created.status).toBe(201);
+        const { id, sessionId, lastFiredAt } = created.body;
+        expect(created.body.deliveries).toEqual(deliveries);
+        expect(created.body).not.toHaveProperty('delivery');
+        const listed = await request(h.app).get('/scheduled-tasks');
+        expect(listed.body.tasks[0].deliveries).toEqual(deliveries);
+        const [stored] = await readCronTasks(h.workspace);
+        expect(stored?.deliveries).toEqual(deliveries);
+        expect(stored).not.toHaveProperty('delivery');
+
+        const firedAt = lastFiredAt + 60_000;
+        const fire = {
+          taskId: id,
+          firedAt,
+          sessionId,
+          source: 'scheduled' as const,
+          deliveryId: `${id}:${firedAt}`,
+        };
+        expect(
+          h.channelDeliveryAuthorizations.consume(h.workspace, {
+            ...fire,
+            target: targets[0]!,
+          }),
+        ).toBe(false);
+        expect(
+          h.channelDeliveryAuthorizations.consume(h.workspace, {
+            ...fire,
+            targets,
+          }),
+        ).toBe(true);
+      },
+    );
+
+    it('preserves the set on unrelated edits and prevents legacy clients overwriting it', async () => {
+      const created = await create({
+        cron: '0 9 * * *',
+        prompt: 'p',
+        deliveries,
+      });
+      const url = `/scheduled-tasks/${created.body.id}`;
+      for (const legacy of [deliveries[0], null]) {
+        const rejected = await request(h.app)
+          .patch(url)
+          .send({ name: 'lost update', delivery: legacy });
+        expect(rejected.status).toBe(409);
+        expect(rejected.body.code).toBe(
+          'scheduled_task_multi_delivery_required',
+        );
+      }
+      const [persisted] = await readCronTasks(h.workspace);
+      expect(persisted?.deliveries).toEqual(deliveries);
+      expect(persisted?.name).toBeUndefined();
+
+      const edited = await request(h.app).patch(url).send({ name: 'new name' });
+      expect(edited.status).toBe(200);
+      expect(edited.body.deliveries).toEqual(deliveries);
+      const single = await request(h.app)
+        .patch(url)
+        .send({ deliveries: [deliveries[1]] });
+      expect(single.status).toBe(200);
+      expect(single.body.deliveries).toEqual([deliveries[1]]);
+      expect(single.body.delivery).toEqual(deliveries[1]);
+      const [storedSingle] = await readCronTasks(h.workspace);
+      expect(storedSingle?.delivery).toEqual(deliveries[1]);
+      expect(storedSingle).not.toHaveProperty('deliveries');
+
+      const multiple = await request(h.app).patch(url).send({ deliveries });
+      expect(multiple.status).toBe(200);
+      expect(multiple.body).not.toHaveProperty('delivery');
+      const blockedMode = await request(h.app)
+        .patch(url)
+        .send({ sessionMode: 'per_run' });
+      expect(blockedMode.status).toBe(409);
+      expect(blockedMode.body.code).toBe('session_mode_delivery_unsupported');
+      const cleared = await request(h.app)
+        .patch(url)
+        .send({ deliveries: [], sessionMode: 'per_run' });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body.deliveries).toEqual([]);
+      expect(cleared.body).not.toHaveProperty('delivery');
+      const firedAt = created.body.lastFiredAt + 60_000;
+      expect(
+        h.channelDeliveryAuthorizations.consume(h.workspace, {
+          sessionId: created.body.sessionId,
+          taskId: created.body.id,
+          firedAt,
+          deliveryId: `${created.body.id}:${firedAt}`,
+          source: 'scheduled',
+          targets,
+        }),
+      ).toBe(false);
+    });
+
+    it.each([
+      { delivery: deliveries[0], deliveries: [] },
+      { deliveries: null },
+      {
+        deliveries: [
+          deliveries[0],
+          { kind: 'channel', target: { ...targets[0], id: 'another' } },
+        ],
+      },
+      { deliveries: [{ kind: 'channel', target: { ...targets[1], id: '' } }] },
+      {
+        deliveries: Array.from({ length: 17 }, (_, index) => ({
+          kind: 'channel',
+          target: { channelName: `room-${index}`, type: 'chat', id: 'default' },
+        })),
+      },
+    ])(
+      'rejects malformed delivery lists on create and patch',
+      async (fields) => {
+        const badCreate = await create({
+          cron: '0 9 * * *',
+          prompt: 'p',
+          ...fields,
+        });
+        expect(badCreate.status).toBe(400);
+        expect(badCreate.body.code).toBe('channel_delivery_invalid');
+        expect(h.bridge.spawned).toEqual([]);
+        const created = await create({
+          cron: '0 9 * * *',
+          prompt: 'p',
+          delivery: deliveries[0],
+        });
+        const badPatch = await request(h.app)
+          .patch(`/scheduled-tasks/${created.body.id}`)
+          .send(fields);
+        expect(badPatch.status).toBe(400);
+        expect(badPatch.body.code).toBe('channel_delivery_invalid');
+        const [stored] = await readCronTasks(h.workspace);
+        expect(stored?.delivery).toEqual(deliveries[0]);
+      },
+    );
+
+    it('admits a per-run task only with an empty list', async () => {
+      const input = { cron: '0 9 * * *', prompt: 'p', sessionMode: 'per_run' };
+      const nonempty = await create({ ...input, deliveries });
+      expect(nonempty.status).toBe(400);
+      expect(nonempty.body.code).toBe('session_mode_delivery_unsupported');
+      const empty = await create({ ...input, deliveries: [] });
+      expect(empty.status).toBe(201);
+      expect(empty.body.deliveries).toEqual([]);
+    });
+  });
+
   it('rejects malformed delivery before creating a task session', async () => {
     const res = await create({
       cron: '30 12 * * 1-5',

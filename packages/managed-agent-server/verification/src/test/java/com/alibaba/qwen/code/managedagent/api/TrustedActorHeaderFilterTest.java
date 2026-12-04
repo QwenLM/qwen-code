@@ -16,13 +16,25 @@ class TrustedActorHeaderFilterTest {
 
     @Test
     void isDisabledByDefaultAndRunsAfterSignatureAuth() throws Exception {
-        TrustedActorHeaderFilter filter = filter(" ");
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getTrustedActorHeader()).isBlank();
+        TrustedActorHeaderFilter filter = new TrustedActorHeaderFilter(defaults, security(defaults));
         MockHttpServletRequest request = request();
         MockFilterChain chain = new MockFilterChain();
         filter.doFilter(request, new MockHttpServletResponse(), chain);
         assertThat(((HttpServletRequest) chain.getRequest()).getUserPrincipal()).isNull();
         assertThat(filter.getOrder())
                 .isEqualTo(Ordered.HIGHEST_PRECEDENCE + 20);
+    }
+
+    @Test
+    void keepsTheUpstreamPrincipalWhenTheConfiguredHeaderNamesAnotherActor() throws Exception {
+        MockHttpServletRequest request = request();
+        java.security.Principal upstream = () -> "upstream-actor";
+        request.setUserPrincipal(upstream);
+        MockFilterChain chain = new MockFilterChain();
+        filter(HEADER).doFilter(request, new MockHttpServletResponse(), chain);
+        assertThat(((HttpServletRequest) chain.getRequest()).getUserPrincipal()).isSameAs(upstream);
     }
 
     @Test
