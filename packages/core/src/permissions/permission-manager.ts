@@ -1523,7 +1523,9 @@ export class PermissionManager {
       return rule;
     }
     // Deduplicate: skip if a rule with the same raw string already exists
-    const exists = this.persistentRules[type].some((r) => r.raw === rule.raw);
+    const exists = this.persistentRules[type].some((r) =>
+      matchesRuleRaw(r, rule.raw),
+    );
     if (!exists) {
       this.persistentRules[type].push(rule);
     }
@@ -1532,25 +1534,23 @@ export class PermissionManager {
 
   /**
    * Remove a persistent rule matching the given raw string from the
-   * specified type.  Removes the first match only.
+   * specified type. Removes the first match from the active list; for
+   * `allow` rules stashed while in AUTO mode, drains all matching persistent
+   * stashed copies so exiting AUTO mode cannot resurrect a removed rule.
    *
    * @returns true if a rule was removed, false if no matching rule was found.
    */
   removePersistentRule(raw: string, type: RuleType): boolean {
-    const rules = this.persistentRules[type];
-    const idx = rules.findIndex((r) => r.raw === raw);
-    if (idx !== -1) {
-      rules.splice(idx, 1);
+    if (removeFirstByRaw(this.persistentRules[type], raw)) {
       return true;
     }
     if (type === 'allow' && this.strippedAllowRules) {
-      const stashedIdx = this.strippedAllowRules.persistent.findIndex(
-        (r) => r.raw === raw,
-      );
-      if (stashedIdx !== -1) {
-        this.strippedAllowRules.persistent.splice(stashedIdx, 1);
-        return true;
-      }
+      const before = this.strippedAllowRules.persistent.length;
+      this.strippedAllowRules.persistent =
+        this.strippedAllowRules.persistent.filter(
+          (r) => !matchesRuleRaw(r, raw),
+        );
+      return this.strippedAllowRules.persistent.length !== before;
     }
     return false;
   }
@@ -1722,4 +1722,17 @@ export class PermissionManager {
     | undefined {
     return this.strippedAllowRules;
   }
+}
+
+function matchesRuleRaw(rule: PermissionRule, raw: string): boolean {
+  return rule.raw === raw;
+}
+
+function removeFirstByRaw(rules: PermissionRule[], raw: string): boolean {
+  const idx = rules.findIndex((r) => matchesRuleRaw(r, raw));
+  if (idx === -1) {
+    return false;
+  }
+  rules.splice(idx, 1);
+  return true;
 }

@@ -3432,6 +3432,46 @@ describe('PermissionManager.removePersistentRule', () => {
     expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
   });
+
+  it('drains all duplicate stashed persistent copies of the same raw rule on one removal', async () => {
+    // When the same dangerous allow rule appears in both user and workspace
+    // settings, entering AUTO stashes both copies; removing the final scope
+    // entry issues a single `removePersistentRule` call that must clear all
+    // stashed persistent copies so AUTO exit cannot resurrect the rule.
+    const pm = makePm({
+      approvalMode: 'auto',
+      permissionsAllow: ['Bash(python:*)', 'Bash(python:*)', 'Agent(review)'],
+    });
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Bash(python:*)', 'Bash(python:*)', 'Agent(review)']);
+
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Agent(review)']);
+
+    pm.restoreDangerousRules();
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+  });
+
+  it('does not touch strippedAllowRules.session when removing a persistent rule in AUTO mode', async () => {
+    const pm = makePm();
+    pm.addSessionAllowRule('Bash(python:*)');
+    pm.stripDangerousRulesForAutoMode();
+    expect(pm.getStrippedDangerousRules()?.session.map((r) => r.raw)).toEqual([
+      'Bash(python:*)',
+    ]);
+
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+    expect(pm.getStrippedDangerousRules()?.session.map((r) => r.raw)).toEqual([
+      'Bash(python:*)',
+    ]);
+
+    pm.restoreDangerousRules();
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('allow');
+  });
 });
 
 // ─── PermissionManager.findMatchingDenyRule ──────────────────────────────────
