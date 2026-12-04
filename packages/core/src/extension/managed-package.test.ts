@@ -226,6 +226,8 @@ describe('Managed raw package compiler', () => {
     ['non-array', 'allowedTools: Read'],
     ['duplicate rule', 'allowedTools:\n  - Read\n  - Read'],
     ['malformed rule', 'allowedTools:\n  - "Bash(git status"'],
+    ['empty specifier', 'allowedTools:\n  - "Read()"'],
+    ['empty shell specifier', 'allowedTools:\n  - "Bash()"'],
     ['unbalanced close paren', 'allowedTools:\n  - "Bash)"'],
     ['empty rule', 'allowedTools:\n  - ""'],
     ['untrimmed rule', 'allowedTools:\n  - " Read "'],

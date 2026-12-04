@@ -476,6 +476,65 @@ describe('hosted-skill-grants', () => {
     }
   });
 
+  it('prunes inactive-pin entries when committing a new activation', async () => {
+    const sessionId = randomUUID();
+    const skillV2: HostedSkill = {
+      ...EXTENSION_SKILL,
+      package_revision: PIN_V2.packageRevision,
+      package_digest: PIN_V2.packageDigest,
+    };
+    const managed = await openSession(sessionId, true);
+    try {
+      const runtimeV1 = createHostedSkillGrantRuntime({
+        managed,
+        activePins: [PIN_V1],
+        initialActivations: await readHostedSkillActivations(managed),
+        authorization: {
+          policyVersion: 'v1',
+          skills: [
+            {
+              skillName: EXTENSION_SKILL.name,
+              extensionId: PIN_V1.extensionId,
+              packageRevision: PIN_V1.packageRevision,
+              packageDigest: PIN_V1.packageDigest,
+              permittedRules: ['Bash(git status)'],
+              refusedGrants: [],
+            },
+          ],
+        },
+      });
+      await runtimeV1.activate(EXTENSION_SKILL, 'prompt-1', 'call-1');
+
+      const runtimeV2 = createHostedSkillGrantRuntime({
+        managed,
+        activePins: [PIN_V2],
+        initialActivations: await readHostedSkillActivations(managed),
+        authorization: {
+          policyVersion: 'v1',
+          skills: [
+            {
+              skillName: skillV2.name,
+              extensionId: PIN_V2.extensionId,
+              packageRevision: PIN_V2.packageRevision,
+              packageDigest: PIN_V2.packageDigest,
+              permittedRules: ['Bash(git status)'],
+              refusedGrants: [],
+            },
+          ],
+        },
+      });
+      await runtimeV2.activate(skillV2, 'prompt-2', 'call-2');
+
+      const stored = await readHostedSkillActivations(managed);
+      expect(stored.activations).toHaveLength(1);
+      expect(stored.activations[0]?.packageRevision).toBe(
+        PIN_V2.packageRevision,
+      );
+    } finally {
+      await managed.close();
+    }
+  });
+
   it('strips dangerous allow rules in auto mode while preserving safe rules', async () => {
     const auth: ManagedSessionSkillGrantAuthorization = {
       policyVersion: 'v1:all',
