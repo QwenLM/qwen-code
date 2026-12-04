@@ -765,6 +765,19 @@ describe('hasUnmodeledWorkspaceGlob', () => {
     expect(hasUnmodeledWorkspaceGlob(['packages/foo(bar)'])).toBe(false);
   });
 
+  it('treats an unbalanced brace, bracket or extglob as a literal instead of throwing', () => {
+    // minimatch does not throw on these: with nothing to expand they are plain
+    // path text, which is how the walker resolved them before this guard existed.
+    expect(
+      hasUnmodeledWorkspaceGlob([
+        'packages/{a,b',
+        'packages/a}',
+        'packages/[ab',
+        'packages/@(a|b',
+      ]),
+    ).toBe(false);
+  });
+
   it('is true for `**`, an inner `*`, or a `foo-*` prefix the walker cannot model', () => {
     // A diff inside these resolves to an empty affected set, which would read as a
     // confident "nothing to build" — so build-test must fall back instead.
