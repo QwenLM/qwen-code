@@ -1037,14 +1037,17 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        artifact directory and hand control to the command; the host clears any
        stale marker first and removes it afterwards. Exit codes 126/127 from a
        command that really ran are still certified.
-     - Five shapes are refused although they would run. Four need another
-       program's own grammar: an `env` option other than `-S` or
-       `--split-string` before the target; an option between `-S` and the
-       program, such as `-u NAME`; an env -S string whose quotes span words;
-       and two option words after a non-env interpreter. The last has a
-       one-word workaround — write perl -wT rather than perl -w -T. The fifth
-       is a builtin with no external counterpart (umask is one) that bash can
-       run through exec but dash cannot. Name an external program instead.
+     - These shapes need another program's own grammar and are refused: an
+       `env` option other than `-S` or `--split-string`, before the target or
+       after it; an env -S string whose quotes span words; and two option
+       words after a non-env interpreter. The last has a one-word workaround
+       — write perl -wT rather than perl -w -T.
+     - Three refusals are deliberate over-refusals, where the workload would
+       run somewhere: an option between `-S` and the program, such as
+       `-u NAME`; two option words after a non-env interpreter; and a builtin
+       with no external counterpart (umask is one) that bash can run through
+       its exec builtin but dash cannot. Name an external program instead.
+       The other refusals above cannot run at all.
      - Two chain mechanisms are bounded differently. A direct shebang recurses
        inside one execve and the kernel refuses the sixth indirection, so the
        walker refuses it too. Each env -S hop is a fresh process whose

@@ -1368,13 +1368,17 @@ export function buildBwrapLaunchPlan({
     '        -S|--split-string) re_split=1; shift; continue ;;\n' +
     '        -S*) ra=${1#-S}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
     '        --split-string=*) ra=${1#--split-string=}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
-    // Without -S the kernel hands env the whole tail as one argument, so any
-    // other option makes env itself fail: the target is not resolvable.
-    '        -*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
+    // No env option other than -S is modelled, before or after it. Skipping
+    // an unknown one certified `-S -x sh`, which env refuses with 125, and
+    // `-S -u sh`, where env takes sh as the option argument and re-execs the
+    // script forever.
+    '        -*) exit 126 ;;\n' +
     // Only past -S does env split the tail and apply leading assignments.
     // Without it the whole tail is one argument, and skipping the assignment
     // there certified `env FOO=1 sh`, which re-execs the script forever.
-    '        [A-Za-z_]*=*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
+    // coreutils treats any word containing = as an assignment, not just ones
+    // starting with a name character.
+    '        *=*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
     '        *)\n' +
     // Without -S the kernel passes the whole tail as one argument, so the
     // program is that entire string, not its first word.

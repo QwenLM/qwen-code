@@ -2299,6 +2299,47 @@ esac
           false,
           null,
         ],
+        // No env option but -S is modelled. Skipping an unknown one certified
+        // a round env refuses with 125, and `-u sh` makes env take sh as the
+        // option argument and re-exec the script forever.
+        [
+          'env-S-unknown-option',
+          [script('f31a', '#!/usr/bin/env -S -x sh\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-unknown-long-option',
+          [script('f31b', '#!/usr/bin/env -S --bogus sh\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-option-swallows-program',
+          [script('f32', '#!/usr/bin/env -S -u sh\nexit 0\n')],
+          false,
+          null,
+        ],
+        // coreutils treats any word containing = as an assignment, not only
+        // ones that start with a name character.
+        [
+          'env-S-assignment-digit-name',
+          [script('f33a', '#!/usr/bin/env -S 9A=1 sh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-assignment-empty-name',
+          [script('f33b', '#!/usr/bin/env -S =foo sh\nexit 0\n')],
+          true,
+          0,
+        ],
+        [
+          'env-S-assignment-dash-name',
+          [script('f33c', '#!/usr/bin/env -S A-b=1 sh\nexit 0\n')],
+          true,
+          0,
+        ],
         // Without -S the tail is one argument, so an assignment there is not
         // split off: env re-execs the script forever. Measured as a hang.
         [
