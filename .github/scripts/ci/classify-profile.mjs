@@ -90,6 +90,9 @@ function isDocsOnlyFile(file) {
 // profile, so this Markdown keeps it; classify-profile.test.mjs fails when a
 // test names Markdown on the lightweight path that is missing here.
 export const TEST_READ_MARKDOWN = new Set([
+  // Named by scripts/tests/e2e-workflow.test.js when it asserts the e2e push
+  // path filters, so a change to the template keeps the full profile.
+  '.github/pull_request_template.md',
   '.github/workflows/qwen-autofix.md',
   '.qwen/skills/autofix/SKILL.md',
   '.qwen/skills/bugfix/SKILL.md',
