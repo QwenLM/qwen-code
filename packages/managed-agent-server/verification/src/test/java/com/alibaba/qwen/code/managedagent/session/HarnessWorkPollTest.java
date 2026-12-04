@@ -239,6 +239,18 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void replyingToARequestRefreshesAParkedZeroPreparationSlotPoller() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        work.usePackagePreparationLinks(objects);
+        var parked = work.poll("test-token", preparationPoll(0, 20_000));
+        when(requests.reply(eq("t"), eq("prep-1"), eq("boot-b"), any())).thenReturn(true);
+
+        work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+
+        assertThat(parked.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+    }
+
+    @Test
     void requestsDeliveredForAPollThatEndedFirstReturnToTheQueue() throws Exception {
         var request = new Request("t", "held", "request-1", 7, 99, new Exchange("GET", "/x", Map.of(), null));
         var entered = new CountDownLatch(1);

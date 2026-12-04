@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.catalog.ManagedAgentDefinitionService;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.SourceImport;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
@@ -21,6 +22,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -28,18 +31,21 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
 @Component
-public final class ExampleDefinitionPreparation implements ApplicationRunner {
+public final class ExampleDefinitionPreparation implements ApplicationRunner, HealthIndicator {
     static final String TENANT = "example";
     static final String ACTOR = "example-actor";
     static final String WORKSPACE = "example-workspace";
     static final String MCP_SERVER = "example-mcp";
+    private static final Duration HARNESS_READY_TIMEOUT = Duration.ofSeconds(90);
 
     private final ManagedAgentDefinitionService definitions;
     private final ManagedExtensionPackageService packages;
+    private final HarnessConnector harness;
     private final JdbcTemplate jdbc;
     private final WorkspaceStorageGuard storageGuard;
     private final ExternalStorageRegistrationStore externalRegistrations;
@@ -55,6 +61,7 @@ public final class ExampleDefinitionPreparation implements ApplicationRunner {
 
     ExampleDefinitionPreparation(ManagedAgentDefinitionService definitions,
             ManagedExtensionPackageService packages,
+            HarnessConnector harness,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             WorkspaceStorageGuard storageGuard, ExternalStorageRegistrationStore externalRegistrations,
             ExternalWorkspaceMaterializationStore externalWorkspaces,
@@ -67,6 +74,7 @@ public final class ExampleDefinitionPreparation implements ApplicationRunner {
             String boundSessionIsolationClass) {
         this.definitions = definitions;
         this.packages = packages;
+        this.harness = harness;
         this.jdbc = jdbc;
         this.storageGuard = storageGuard;
         this.externalRegistrations = externalRegistrations;
@@ -100,9 +108,30 @@ public final class ExampleDefinitionPreparation implements ApplicationRunner {
                         skills, mcpServers,
                         null, Map.of("approval_mode", approvalMode), null, Map.of()))
                 .definition();
-        extensionPins = extensionsEnabled ? List.of(
-                importSource(ExampleExtensionSource.SKILL),
-                importSource(ExampleExtensionSource.SUITE)) : List.of();
+        if (extensionsEnabled) {
+            awaitPackagePreparation();
+            extensionPins = List.of(
+                    importSource(ExampleExtensionSource.SKILL),
+                    importSource(ExampleExtensionSource.SUITE));
+        } else {
+            extensionPins = List.of();
+        }
+    }
+
+    private void awaitPackagePreparation() {
+        long deadline = System.nanoTime() + HARNESS_READY_TIMEOUT.toNanos();
+        while (!harness.supportsPackagePreparation()) {
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException(
+                        "Timed out waiting for Hosted Harness package preparation capability.");
+            }
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for Hosted Harness", interrupted);
+            }
+        }
     }
 
     private Pin importSource(com.alibaba.qwen.code.managedagent.contracts.extensions
@@ -142,6 +171,11 @@ public final class ExampleDefinitionPreparation implements ApplicationRunner {
                         + " ON DUPLICATE KEY UPDATE role = role",
                 TENANT, WORKSPACE, ACTOR.getBytes(StandardCharsets.UTF_8));
         storageGuard.register(TENANT, WORKSPACE, "00000000-0000-4000-8000-000000000001");
+    }
+
+    @Override
+    public Health health() {
+        return definition != null && extensionPins != null ? Health.up().build() : Health.down().build();
     }
 
     AgentDefinition definition() {

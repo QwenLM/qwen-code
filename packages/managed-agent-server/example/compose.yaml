@@ -9,7 +9,6 @@ x-example-defaults: &example-defaults
     QWEN_MANAGED_AGENT_SERVER_ADDRESS: '0.0.0.0'
     QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND: 'true'
     QWEN_MANAGED_AGENT_DATASOURCE_URL: 'jdbc:mysql://mysql:3306/qwen_managed_example?useSSL=false&allowPublicKeyRetrieval=true'
-    QWEN_MANAGED_AGENT_HARNESS_BASE_URL: 'http://127.0.0.1:4170'
     QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL: 'http://127.0.0.1:4181'
     QWEN_MANAGED_MCP_CONFIG: '/app/source-archives/mcp-definitions.json'
     QWEN_MANAGED_AGENT_NODE_EXECUTABLE: '/usr/local/bin/node'
@@ -75,13 +74,15 @@ services:
     entrypoint: ['/bin/sh', '-c']
     command:
       [
-        'mkdir -p /var/lib/qwen-managed-agent/legacy && exec node /app/dist/cli.js serve --profile hosted-harness --http-bridge --hostname 127.0.0.1 --port 4170 --require-auth --no-web --workspace /var/lib/qwen-managed-agent/legacy --managed-runtime-broker-url ${QWEN_MANAGED_RUNTIME_BROKER_URL:-http://127.0.0.1:4181} --managed-runtime-broker-require-tls=${QWEN_MANAGED_RUNTIME_BROKER_REQUIRE_TLS:-true}',
+        'mkdir -p /var/lib/qwen-managed-agent/legacy && exec node /app/dist/cli.js serve --profile hosted-harness --http-bridge --require-auth --no-web --workspace /var/lib/qwen-managed-agent/legacy --managed-runtime-broker-url ${QWEN_MANAGED_RUNTIME_BROKER_URL:-http://127.0.0.1:4181} --managed-runtime-broker-require-tls=${QWEN_MANAGED_RUNTIME_BROKER_REQUIRE_TLS:-true}',
       ]
     network_mode: 'service:example'
     environment:
       OPENAI_API_KEY: 'example-local-fixture'
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'example-broker-token'
       QWEN_SERVER_TOKEN: 'example-harness-token'
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'example-harness'
+      QWEN_MANAGED_HARNESS_WORK_URL: 'http://127.0.0.1:4181'
       QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       QWEN_HOSTED_LIFECYCLE_V2_PROFILES: 'hosted-workspace-shell/1'
       QWEN_CODE_SYSTEM_SETTINGS_PATH: '/var/lib/qwen-managed-agent/harness-runtime/system-settings.json'

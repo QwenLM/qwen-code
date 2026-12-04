@@ -196,6 +196,31 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+        // A poller that suppressed preparationSlots while an earlier package preparation ran
+        // can be parked in a 20s long poll; release that waiter once after its reply returns so
+        // the next poll advertises freed preparation slots immediately.
+        Waiter waiting = waiters.get(new ProcessKey(reply.instanceId(), reply.bootId()));
+        if (waiting != null && waiting.poll().preparationSlots() == 0
+                && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)) {
+            poller.schedule(() -> refreshZeroPrepWaiter(waiting), TICK_MILLIS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void refreshZeroPrepWaiter(Waiter target) {
+        if (target.reply().isDone() || waiters.get(target.key()) != target) {
+            return;
+        }
+        if (inFlight.putIfAbsent(target.key(), target) != null) {
+            poller.schedule(() -> refreshZeroPrepWaiter(target), TICK_MILLIS, TimeUnit.MILLISECONDS);
+            return;
+        }
+        try {
+            if (waiters.remove(target.key(), target)) {
+                target.reply().complete(Reply.EMPTY);
+            }
+        } finally {
+            inFlight.remove(target.key(), target);
+        }
     }
 
     /**
