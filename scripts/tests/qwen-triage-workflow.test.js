@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -23,6 +24,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
@@ -4657,11 +4659,20 @@ describe('qwen-triage verify hardening', () => {
       verifyJob.indexOf('Run verification agent'),
     );
     const commands = prepare.match(/runuser -u node -- env[\s\S]*?\n/g) ?? [];
-    expect(commands.length).toBe(10);
+    expect(commands.length).toBe(11);
+    // Unwrap shell line continuations before checking so neither single-line
+    // nor multi-line `runuser -u node -- \` invocations can omit `env`.
+    const unwrappedPrepare = prepare.replace(/[ \t]*\\\n\s*/g, ' ');
+    const bareRunuser =
+      unwrappedPrepare.match(/runuser -u node --\s+(?!env\b)/g) ?? [];
+    expect(bareRunuser).toEqual([]);
     expect(step('Run verification agent')).toContain(
       'runuser -u node -- env -i',
     );
     for (const cmd of commands) {
+      if (cmd.includes('runuser -u node -- env -i')) {
+        continue;
+      }
       for (const v of [
         'GITHUB_OUTPUT',
         'GITHUB_STATE',
@@ -13926,12 +13937,22 @@ describe('qwen-triage verify round-3 hardening', () => {
     expect(browser).not.toMatch(/playwright@[\d.]/);
     expect(browser).toContain('PLAYWRIGHT_BROWSERS_PATH');
     // The CLI runs PR-controlled code ($PW_CLI resolves from the PR's
-    // node_modules), so it must drop the same runner-injected cache
-    // credentials the prepare and agent steps unset — a doctored
-    // playwright package could otherwise write to the Actions cache.
-    expect(browser).toContain('-u ACTIONS_RUNTIME_TOKEN');
-    expect(browser).toContain('-u ACTIONS_RUNTIME_URL');
-    expect(browser).toContain('-u ACTIONS_CACHE_URL');
+    // node_modules), so every runuser -u node call must run under an explicit
+    // env -i allowlist (after unsetting Actions cache credentials) — a
+    // doctored playwright package could otherwise read runner tokens or write
+    // to the Actions cache.
+    expect(browser).toContain(
+      'unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL',
+    );
+    expect(browser).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    // Every `runuser -u node --` call in Install evidence browser must use `env -i`.
+    const runuserLines = browser
+      .split('\n')
+      .filter((line) => line.includes('runuser -u node --'));
+    expect(runuserLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of runuserLines) {
+      expect(line).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    }
     // Marker is written ONLY inside the success branch (M6): the if
     // condition must precede the marker write, and the else branch must
     // carry the warning instead. The condition must ALSO require the deps
@@ -14493,9 +14514,9 @@ describe('qwen-triage verify round-3 hardening', () => {
         [
           '#!/usr/bin/env bash',
           'if [ "$1 $2" = "pnpm install" ]; then',
-          '  printf "install\\n" >> "$INSTALL_CALLS"',
-          '  n=$(wc -l < "$INSTALL_CALLS" | tr -d " ")',
-          '  if [ "$n" -le "$INSTALL_FAILURES" ]; then',
+          `  printf "install\\n" >> ${JSON.stringify(calls)}`,
+          `  n=$(wc -l < ${JSON.stringify(calls)} | tr -d " ")`,
+          `  if [ "$n" -le ${failures} ]; then`,
           '    echo "ERR_PNPM_LIFECYCLE ETXTBSY" >&2',
           '    exit 1',
           '  fi',
@@ -14510,10 +14531,6 @@ describe('qwen-triage verify round-3 hardening', () => {
         mode: 0o755,
       });
       return {
-        extraEnv: {
-          INSTALL_CALLS: calls,
-          INSTALL_FAILURES: String(failures),
-        },
         readExtra: () => ({
           attempts: readFileSync(calls, 'utf8').trim()
             ? readFileSync(calls, 'utf8').trim().split('\n').length
@@ -14605,8 +14622,8 @@ describe('qwen-triage verify round-3 hardening', () => {
             [
               '#!/usr/bin/env bash',
               'if [ "$1 $2" = "run build" ]; then',
-              '  printf "build\\n" >> "$BUILD_CALLS"',
-              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              `  printf "build\\n" >> ${JSON.stringify(buildLog)}`,
+              `  if [ ${buildFail ? '1' : '0'} = "1" ]; then exit 1; fi`,
               'fi',
               'exit 0',
             ].join('\n'),
@@ -14619,7 +14636,7 @@ describe('qwen-triage verify round-3 hardening', () => {
             [
               '#!/usr/bin/env bash',
               'if [ "$1 $2" = "pnpm install" ]; then',
-              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              `  printf "install\\n" >> ${JSON.stringify(installLog)}`,
               "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
               '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
               '    npm run build || exit $?',
@@ -14634,11 +14651,6 @@ describe('qwen-triage verify round-3 hardening', () => {
             return t ? t.split('\n').length : 0;
           };
           return {
-            extraEnv: {
-              INSTALL_CALLS: installLog,
-              BUILD_CALLS: buildLog,
-              STUB_BUILD_FAIL: buildFail ? '1' : '0',
-            },
             readExtra: () => ({
               installs: count(installLog),
               builds: count(buildLog),
@@ -14685,6 +14697,240 @@ describe('qwen-triage verify round-3 hardening', () => {
     const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
     expect(bundleIdx).toBeGreaterThan(-1);
     expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
+  });
+
+  it('scrubs leaked runner/bot tokens from verify Install and build PR app via env -i allowlist', () => {
+    const res = runPrepareScaffold('verify', 'verify-results', ({ dir }) => {
+      const installEnvDump = join(dir, 'install.env');
+      const buildEnvDump = join(dir, 'build.env');
+      writeFileSync(
+        join(dir, 'corepack'),
+        [
+          '#!/usr/bin/env bash',
+          `env > ${JSON.stringify(installEnvDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, 'npm'),
+        [
+          '#!/usr/bin/env bash',
+          `env > ${JSON.stringify(buildEnvDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      return {
+        extraEnv: {
+          CI: '',
+          CI_BOT_PAT: 'pat-must-not-leak',
+          ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
+          CUSTOM_SECRET: 'custom-must-not-leak',
+          HTTP_PROXY: 'http://127.0.0.1:8888',
+          COREPACK_HOME: '/tmp/pinned-corepack-home',
+        },
+        readExtra: () => ({
+          installEnv: readFileSync(installEnvDump, 'utf8'),
+          buildEnv: readFileSync(buildEnvDump, 'utf8'),
+        }),
+      };
+    });
+    expect(res.status, res.stderr).toBe(0);
+    for (const dumped of [res.installEnv, res.buildEnv]) {
+      expect(dumped).not.toContain('pat-must-not-leak');
+      expect(dumped).not.toContain('runtime-must-not-leak');
+      expect(dumped).not.toContain('custom-must-not-leak');
+      expect(dumped).not.toContain('GITHUB_OUTPUT=');
+      expect(dumped).not.toContain('GITHUB_ENV=');
+      expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      expect(dumped).toContain('COREPACK_HOME=/tmp/pinned-corepack-home');
+      expect(dumped).toContain('HOME=/home/node');
+      expect(dumped).toContain('USER=node');
+      expect(dumped).toContain('CI=true');
+      expect(dumped).toContain('LANG=');
+      expect(dumped).toContain('PATH=');
+      expect(dumped).toContain('QWEN_SKIP_PREPARE=1');
+    }
+
+    // Step-level QWEN_SKIP_PREPARE knob must control both install and build
+    // (single source of truth in BUILD_ENV rather than duplicated literal prefixes).
+    const skipOverrideRes = runPrepareScaffold(
+      'verify',
+      'verify-results',
+      ({ dir }) => {
+        const installDump = join(dir, 'install-override.env');
+        const buildDump = join(dir, 'build-override.env');
+        writeFileSync(
+          join(dir, 'corepack'),
+          `#!/usr/bin/env bash\nenv > ${JSON.stringify(installDump)}\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(dir, 'npm'),
+          `#!/usr/bin/env bash\nenv > ${JSON.stringify(buildDump)}\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        return {
+          extraEnv: { QWEN_SKIP_PREPARE: '0' },
+          readExtra: () => ({
+            installEnv: readFileSync(installDump, 'utf8'),
+            buildEnv: readFileSync(buildDump, 'utf8'),
+          }),
+        };
+      },
+    );
+    expect(skipOverrideRes.status, skipOverrideRes.stderr).toBe(0);
+    expect(skipOverrideRes.installEnv).toContain('QWEN_SKIP_PREPARE=0');
+    expect(skipOverrideRes.buildEnv).toContain('QWEN_SKIP_PREPARE=0');
+  });
+
+  it('pins MVN_ENV and PW_ENV allowlist contents and secret scrubbing behaviorally (R1-2)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-env-allowlist-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const runnerTemp = join(dir, 'rt');
+      const summary = join(dir, 'summary');
+      const mvnDump = join(dir, 'mvn.env');
+      const pwResolveDump = join(dir, 'pw-resolve.env');
+      const pwInstallDump = join(dir, 'pw-install.env');
+      const fakeCli = join(dir, 'fake-pw-cli.js');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(summary, '');
+      writeFileSync(fakeCli, '');
+      writeFileSync(join(runnerTemp, 'verify-chromium-deps-ok'), 'ok\n');
+
+      // Minimal stubs for external privilege/timeout wrappers so env -i runs for real.
+      writeFileSync(
+        join(binDir, 'runuser'),
+        '#!/usr/bin/env bash\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\nexit 2\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'timeout'),
+        '#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(join(binDir, 'chown'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(binDir, 'mvn'),
+        `#!/usr/bin/env bash\nenv > ${JSON.stringify(mvnDump)}\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(binDir, 'node'),
+        [
+          '#!/usr/bin/env bash',
+          'if [ "${1:-}" = "-p" ]; then',
+          `  env > ${JSON.stringify(pwResolveDump)}`,
+          `  printf '%s\\n' ${JSON.stringify(fakeCli)}`,
+          '  exit 0',
+          'fi',
+          `env > ${JSON.stringify(pwInstallDump)}`,
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const baseEnv = {
+        PATH: `${binDir}:/usr/bin:/bin`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: join(dir, 'gh-out'),
+        GITHUB_ENV: join(dir, 'gh-env'),
+        GITHUB_TOKEN: 'ghs-must-not-leak',
+        CI_BOT_PAT: 'pat-must-not-leak',
+        ACTIONS_RUNTIME_TOKEN: 'runtime-must-not-leak',
+        CUSTOM_SECRET: 'custom-must-not-leak',
+        HTTP_PROXY: 'http://127.0.0.1:8888',
+        CI: '',
+      };
+
+      // 1. Execute the extracted Install Java modules allowlist + run_mvn block.
+      const javaRun = stepIn('verify', 'Install Java modules');
+      const mvnBlockMatch = javaRun.match(
+        /(unset ACTIONS_RUNTIME_TOKEN[\s\S]*?\n *\})/,
+      );
+      expect(mvnBlockMatch).not.toBeNull();
+      const mvnScript = [
+        'set -uo pipefail',
+        `repo=${JSON.stringify(join(runnerTemp, 'verify-maven-repo'))}`,
+        mvnBlockMatch[1],
+        'run_mvn packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install',
+      ].join('\n');
+      const mvnRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', mvnScript],
+        {
+          env: baseEnv,
+          encoding: 'utf8',
+        },
+      );
+      expect(mvnRes.status, mvnRes.stderr).toBe(0);
+      const mvnText = readFileSync(mvnDump, 'utf8');
+      for (const secret of [
+        'ghs-must-not-leak',
+        'pat-must-not-leak',
+        'runtime-must-not-leak',
+        'custom-must-not-leak',
+        'GITHUB_OUTPUT=',
+        'GITHUB_ENV=',
+      ]) {
+        expect(mvnText).not.toContain(secret);
+      }
+      expect(mvnText).toContain('JAVA_HOME=/opt/verify-java/jdk');
+      expect(mvnText).toContain('HOME=/home/node');
+      expect(mvnText).toContain('USER=node');
+      expect(mvnText).toContain('CI=true');
+      expect(mvnText).toContain('LANG=');
+      expect(mvnText).toContain(
+        'PATH=/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:',
+      );
+      expect(mvnText).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+
+      // 2. Execute the verbatim Install evidence browser `run:` body (WEB_SHELL unset -> Chromium resolver + install).
+      const browserRun = parse(workflow).jobs.verify.steps.find(
+        (s) => s.name === 'Install evidence browser',
+      ).run;
+      const pwRes = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-c', browserRun],
+        {
+          env: { ...baseEnv, WEB_SHELL: '' },
+          encoding: 'utf8',
+        },
+      );
+      expect(pwRes.status, pwRes.stderr).toBe(0);
+      expect(pwRes.stderr, pwRes.stderr).toBe('');
+      const pwResolveText = readFileSync(pwResolveDump, 'utf8');
+      const pwInstallText = readFileSync(pwInstallDump, 'utf8');
+      for (const dumped of [pwResolveText, pwInstallText]) {
+        for (const secret of [
+          'ghs-must-not-leak',
+          'pat-must-not-leak',
+          'runtime-must-not-leak',
+          'custom-must-not-leak',
+          'GITHUB_OUTPUT=',
+          'GITHUB_ENV=',
+        ]) {
+          expect(dumped).not.toContain(secret);
+        }
+        expect(dumped).toContain('HOME=/home/node');
+        expect(dumped).toContain('USER=node');
+        expect(dumped).toContain('CI=true');
+        expect(dumped).toContain('LANG=');
+        expect(dumped).toContain(`PATH=${binDir}:/usr/bin:/bin`);
+        expect(dumped).toContain('HTTP_PROXY=http://127.0.0.1:8888');
+      }
+      expect(pwInstallText).toContain(
+        `PLAYWRIGHT_BROWSERS_PATH=${join(runnerTemp, 'pw-browsers')}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // The verify comment's retry clause is rendered for real by the publish
@@ -16066,10 +16312,11 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verify.indexOf("'Install Java modules'")).toBeLessThan(
       verify.indexOf("'Install evidence browser'"),
     );
-    expect(modules).toContain('runuser -u node');
+    expect(modules).toContain('runuser -u node -- env -i "${MVN_ENV[@]}"');
     expect(modules).toContain('timeout -k 30 300');
-    expect(modules).toContain('-u ACTIONS_RUNTIME_TOKEN');
-    expect(modules).toContain('-u GITHUB_TOKEN');
+    expect(modules).toContain(
+      'unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL',
+    );
     expect(modules).toContain('-Dgpg.skip=true');
     expect(modules).not.toContain('runtime-broker/pom.xml');
     expect(modules).toContain('java-prepare.log');
@@ -16356,22 +16603,10 @@ describe('verify lane path-gated WebKit', () => {
     expect(webkitBlock).toContain(
       'if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then',
     );
-    expect(webkitBlock).toContain('runuser -u node -- env');
-    for (const stripped of [
-      '-u GITHUB_OUTPUT',
-      '-u GITHUB_STATE',
-      '-u GITHUB_ENV',
-      '-u GITHUB_PATH',
-      '-u GITHUB_STEP_SUMMARY',
-      '-u ACTIONS_RUNTIME_TOKEN',
-      '-u ACTIONS_RUNTIME_URL',
-      '-u ACTIONS_CACHE_URL',
-      '-u GITHUB_TOKEN',
-      '-u GH_TOKEN',
-    ]) {
-      expect(webkitBlock).toContain(stripped);
-    }
-    expect(webkitBlock).toContain('timeout -k 30 300 runuser -u node');
+    expect(webkitBlock).toContain('runuser -u node -- env -i "${PW_ENV[@]}"');
+    expect(webkitBlock).toContain(
+      'timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}"',
+    );
     expect(webkitBlock).toContain('node "$PW_WEBKIT_CLI" install webkit');
     const depsGate = webkitBlock.indexOf(
       'if [ ! -f /opt/verify-webkit/deps-ok ]; then',
@@ -16894,6 +17129,788 @@ describe('triage agent-state ownership hand-back (#16616)', () => {
   });
 });
 
+describe('triage draft presence guard', () => {
+  // Run 46774186209 (PR #18914): the agent wrote every draft to
+  // /__w/temp/triage-drafts instead of the injected /__w/_temp/triage-drafts.
+  // upload-artifact only warned "No files were found" (if-no-files-found:
+  // warn + continue-on-error), the triage job stayed green, and the red
+  // landed in publish-triage — "succeeded but produced no drafts" — one job
+  // from the cause. The guard reds that shape inside the triage job, before
+  // the lifecycle comment can claim "finished". It delegates the contract to
+  // the publisher's own validateDrafts (a bash re-statement drifted in both
+  // directions), materialised from the reviewed commit so the agent-writable
+  // working tree is never executed.
+  const doc = () => parse(workflow);
+  const guard = () =>
+    doc().jobs['triage'].steps.find((s) => s.name === 'Verify triage drafts');
+  // The guard body lives in a staged script (kept out of the workflow to stay
+  // under the size gate); structural pins read it from there.
+  const guardScript = readFileSync(
+    '.github/scripts/triage-draft-guard.sh',
+    'utf8',
+  );
+
+  it('runs after Sanitize and before Finalize, on success() only', () => {
+    const names = doc().jobs['triage'].steps.map((s) => s.name);
+    const at = names.indexOf('Verify triage drafts');
+    expect(at).toBeGreaterThan(-1);
+    // After Sanitize: the guard validates exactly what upload-artifact carries
+    // (symlinks already stripped), not the pre-transport directory.
+    expect(names[at - 1]).toBe('Sanitize triage drafts');
+    // Before Finalize: a guard failure makes job.status=failure so the
+    // lifecycle comment reads "ended early", not "finished".
+    expect(names[at + 1]).toBe('Finalize triage status comment');
+    expect(names.indexOf('Sanitize triage drafts')).toBeLessThan(at);
+    expect(names.indexOf('Upload triage drafts')).toBeGreaterThan(at);
+    // success() mirrors the publisher's TRIAGE_RESULT=success gate: a
+    // failed or timed-out agent must still reach the always() upload with
+    // whatever it drafted, and the publisher's warning arm handles that.
+    expect(guard().if).toBe('success()');
+  });
+
+  it('stages the validator before the agent runs, outside the workspace', () => {
+    const names = doc().jobs['triage'].steps.map((s) => s.name);
+    const stageAt = names.indexOf('Stage triage validator');
+    expect(stageAt).toBeGreaterThan(-1);
+    // Before the chown that hands the workspace (incl. .git) to the agent.
+    expect(stageAt).toBeLessThan(names.indexOf('Prepare agent context'));
+    expect(stageAt).toBeGreaterThan(names.indexOf('Checkout repo'));
+    const stage = doc().jobs['triage'].steps[stageAt];
+    expect(stage.id).toBe('validator');
+    expect(stage.run).toContain('git show "${GITHUB_SHA}:.github/scripts/$f"');
+    // Pin the exact staging list: the guard body must be git-show'd, not merely
+    // mentioned in the chmod line (which would survive a dropped extraction).
+    expect(stage.run).toContain(
+      'for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do',
+    );
+    // R1-2: the home must be at the CONTAINER ROOT, not under $RUNNER_TEMP.
+    // RUNNER_TEMP is uid-1000-writable on this pool, so a 0700 dir inside it
+    // can be renamed away wholesale and replaced (rename(2) needs write on the
+    // PARENT). / is root:root 755 — outside the agent's reach by construction.
+    expect(stage.run).toContain('VDIR=/triage-validator');
+    expect(stage.run).toContain('install -d -m 0700 -o root -g root "$VDIR"');
+    expect(stage.run).toContain('rm -rf -- "$VDIR"');
+    expect(stage.run).not.toContain('RUNNER_TEMP');
+    // The guard executes the staged body, never the agent-owned object store.
+    expect(guard().env.VALIDATOR_DIR).toBe(
+      '${{ steps.validator.outputs.vdir }}',
+    );
+    expect(guard().run).toBe('bash "$VALIDATOR_DIR/triage-draft-guard.sh"');
+    expect(guardScript).toContain('node "$VALIDATOR_DIR/triage-publish.mjs"');
+    expect(guard().run).not.toContain('git show');
+  });
+
+  it('can fail the job: no continue-on-error, and a verdict output', () => {
+    // Adding continue-on-error would make the guard decorative while every
+    // replay still observed a non-zero script exit; pin it absent.
+    expect(guard()['continue-on-error']).toBeUndefined();
+    expect(guard().id).toBe('drafts');
+    expect(doc().jobs['triage'].outputs.drafts_verdict).toBe(
+      '${{ steps.drafts.outcome }}',
+    );
+  });
+
+  it('asserts the exact file the upload step uploads', () => {
+    const upload = doc().jobs['triage'].steps.find(
+      (s) => s.name === 'Upload triage drafts',
+    );
+    expect(upload.with.path).toBe('${{ runner.temp }}/triage-drafts/');
+    expect(guardScript).toContain('DRAFT_DIR="${RUNNER_TEMP:?}/triage-drafts"');
+    expect(guardScript).toContain('DRAFTS="$DRAFT_DIR/actions.jsonl"');
+    // Delegates to the publisher's validator (staged copy).
+    expect(guardScript).toContain('--validate-only');
+    // R3-1: the workflow_dispatch kind lookup needs a read-only token. Use the
+    // secrets.GITHUB_TOKEN spelling — the token-isolation sweep in the
+    // node --test twin matches the literal 'github.token' substring and
+    // reserves it for the three PAT-fallback write steps.
+    expect(guard().env.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
+    // R3-2: the artifact must carry dot-file bodies the guard accepted.
+    expect(upload.with['include-hidden-files']).toBe(true);
+  });
+
+  it('the skill prints the resolved path inside the setup fence', () => {
+    expect(triageSkillDoc).toContain('never retype the path');
+    expect(triageSkillDoc).toContain('the setup command above prints');
+    // Position-aware: the echo must sit INSIDE the setup fence (the shell
+    // that assigns DRAFT_DIR), not merely anywhere in the file. Moving it
+    // below the closing fence reintroduces the empty-cross-shell-echo bug.
+    const fromMkdir = triageSkillDoc.slice(
+      triageSkillDoc.indexOf('mkdir -p "$DRAFT_DIR/bodies"'),
+    );
+    const fenceBody = fromMkdir.slice(0, fromMkdir.indexOf('```'));
+    expect(fenceBody).toContain('echo "DRAFT_DIR=$DRAFT_DIR"');
+  });
+
+  // Replay the real production sequence: 'Stage triage validator' extracts the
+  // publisher scripts from the pristine commit into a dir BEFORE the agent
+  // runs; 'Sanitize' strips non-regular files; the guard then validates exactly
+  // what upload-artifact carries, executing the staged copy (never the
+  // agent-writable object store). The fixture is a real git repo carrying the
+  // PR's own scripts at GITHUB_SHA. realpathSync mirrors the Linux runner's
+  // real RUNNER_TEMP (macOS /var is a symlink that breaks the node CLI entry's
+  // import.meta.url/argv[1] guard).
+  const stepBody = (name) =>
+    doc().jobs['triage'].steps.find((x) => x.name === name).run;
+  const runBash = (body, env, cwd) => {
+    const p = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', body],
+      { encoding: 'utf8', cwd, env: { ...process.env, ...env } },
+    );
+    return { status: p.status, out: `${p.stdout}${p.stderr}` };
+  };
+  // Overwrite the loose object for a committed blob with forged content. git
+  // show does not verify loose-object hashes, so this is what a steered agent
+  // (which owns .git after the chown) can do.
+  const forgeLooseObject = (repo, relPath, payload) => {
+    const blobSha = spawnSync(
+      'git',
+      ['-C', repo, 'rev-parse', `HEAD:${relPath}`],
+      { encoding: 'utf8' },
+    ).stdout.trim();
+    const header = `blob ${Buffer.byteLength(payload)}\0`;
+    const compressed = zlib.deflateSync(
+      Buffer.concat([Buffer.from(header), Buffer.from(payload)]),
+    );
+    const objDir = join(repo, '.git', 'objects', blobSha.slice(0, 2));
+    mkdirSync(objDir, { recursive: true });
+    const objPath = join(objDir, blobSha.slice(2));
+    // git writes loose objects 0444; the agent owns .git after the chown, so
+    // it can chmod its own object before overwriting it. Mirror that.
+    if (existsSync(objPath)) chmodSync(objPath, 0o644);
+    writeFileSync(objPath, compressed);
+  };
+  const replay = (prepare, opts = {}) => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'triage-drafts-'));
+    try {
+      const repo = join(dir, 'repo');
+      mkdirSync(join(repo, '.github', 'scripts'), { recursive: true });
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
+        cpSync(
+          join('.github', 'scripts', f),
+          join(repo, '.github', 'scripts', f),
+        );
+      }
+      spawnSync('git', ['init', '-q', '-b', 'main', repo]);
+      spawnSync('git', ['-C', repo, 'add', '.']);
+      spawnSync('git', [
+        '-C',
+        repo,
+        '-c',
+        'user.email=t@t',
+        '-c',
+        'user.name=t',
+        'commit',
+        '-qm',
+        'fixture',
+      ]);
+      const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      // Simulate the staged validator. Production stages at the CONTAINER ROOT
+      // (/triage-validator, install -d -o root) which the test cannot do as a
+      // non-root user; the home location/ownership is pinned structurally. The
+      // extraction itself mirrors production: git show from the pristine commit
+      // BEFORE any forge, into a 0700 home outside the agent-writable repo.
+      const vdir = join(dir, 'staged-validator');
+      mkdirSync(vdir, { recursive: true });
+      chmodSync(vdir, 0o700);
+      for (const f of [
+        'triage-publish.mjs',
+        'assign-issue-owner.mjs',
+        'triage-draft-guard.sh',
+      ]) {
+        const shown = spawnSync(
+          'git',
+          ['-C', repo, 'show', `HEAD:.github/scripts/${f}`],
+          { encoding: 'utf8' },
+        );
+        writeFileSync(join(vdir, f), shown.stdout);
+      }
+      if (prepare) prepare(dir);
+      if (opts.afterStage) opts.afterStage(repo, dir, vdir);
+      // Derive Sanitize's strip line from the workflow (not a hand copy) so a
+      // production edit to the predicate feeds these replays; rewrite only the
+      // operand path to the fixture dir. The pkill half is about processes,
+      // orthogonal to what the guard validates, so it is not replayed.
+      const stripLine = stepBody('Sanitize triage drafts')
+        .split('\n')
+        .find(
+          (l) => l.trimStart().startsWith('find ') && l.includes('-delete'),
+        );
+      runBash(
+        stripLine.replace(
+          '"$RUNNER_TEMP/triage-drafts"',
+          `"${join(dir, 'triage-drafts')}"`,
+        ),
+        {},
+        repo,
+      );
+      const g = runBash(
+        guard().run,
+        {
+          RUNNER_TEMP: dir,
+          GITHUB_SHA: sha,
+          VALIDATOR_DIR: vdir,
+          SANITIZE_DROPPED: opts.sanitizeDropped ?? '',
+          GH_TOKEN: opts.ghToken ?? 'test-token',
+          GITHUB_REPOSITORY: 'o/r',
+          TARGET_KIND: opts.kind ?? 'pr',
+          GITHUB_EVENT_NAME: opts.event ?? 'pull_request_target',
+          NUMBER: opts.number ?? '7',
+          PATH: opts.path ?? process.env.PATH,
+        },
+        repo,
+      );
+      return {
+        ...g,
+        vdir,
+        markerExists: existsSync(join(dir, 'payload-marker')),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const draftsWith = (dir, actions, bodies = {}) => {
+    mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+    writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), actions);
+    for (const [name, content] of Object.entries(bodies)) {
+      writeFileSync(join(dir, 'triage-drafts', 'bodies', name), content);
+    }
+  };
+  const STAGE =
+    '{"action":"upsert-comment","marker":"stage=1","body":"bodies/stage-1.md"}\n';
+  const STAGE_BODY = { 'stage-1.md': '<!-- qwen-triage stage=1 -->\nbody\n' };
+
+  it('passes when actions.jsonl and its bodies are present', () => {
+    const r = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY));
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('passes for body-less actions (labels, close-*) without false positives', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '{"action":"labels","add":["type/bug"]}\n'),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  // The publisher resolves references with path.resolve, so these normalize
+  // inside bodies/ and are publishable. A literal-prefix bash guard false-
+  // reds them; delegation must accept them.
+  it('accepts a ./-prefixed body reference that resolves inside bodies/', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"./bodies/stage-1.md"}\n',
+        STAGE_BODY,
+      ),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('accepts a body reference whose .. segments normalize inside bodies/', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/sub/../stage-1.md"}\n',
+        STAGE_BODY,
+      ),
+    );
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  it('rejects a symlinked body path once Sanitize strips the link', () => {
+    // validateDrafts would accept an internal symlink, but Sanitize deletes it
+    // before upload, so the artifact the publisher receives has no such body.
+    // Validating post-Sanitize, the guard reds it here — not one job away.
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/alias/s.md"}\n',
+      );
+      mkdirSync(join(dir, 'triage-drafts', 'bodies', 'realdir'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(dir, 'triage-drafts', 'bodies', 'realdir', 's.md'),
+        '<!-- qwen-triage stage=1 -->\nx\n',
+      );
+      symlinkSync(
+        join(dir, 'triage-drafts', 'bodies', 'realdir'),
+        join(dir, 'triage-drafts', 'bodies', 'alias'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('reds the triage job when the drafts landed elsewhere', () => {
+    // The incident shape: the prepare step created triage-drafts/bodies,
+    // the agent wrote everything into a sibling typo directory, and the
+    // drop zone the upload reads stayed empty.
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      mkdirSync(join(dir, 'temp', 'triage-drafts', 'bodies'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(dir, 'temp', 'triage-drafts', 'actions.jsonl'),
+        '{"action":"defer","body":"bodies/defer.md"}\n',
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+    expect(r.out).toContain('QWEN_TRIAGE_DRAFT_DIR');
+    // The documented no-op exit (Duplicate Guard) is the second cause the
+    // message must name, and it must not prescribe a blind re-run.
+    expect(r.out).toContain('Duplicate Guard');
+    expect(r.out).not.toContain('Re-run triage.');
+  });
+
+  it('rejects an empty actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), '');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a whitespace-only actions.jsonl (0 actions publish silently)', () => {
+    const r = replay((dir) => draftsWith(dir, '\n \n\t\n', STAGE_BODY));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a symlinked actions.jsonl', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts', 'bodies'), { recursive: true });
+      writeFileSync(
+        join(dir, 'elsewhere.jsonl'),
+        '{"action":"labels","add":["type/bug"]}\n',
+      );
+      symlinkSync(
+        join(dir, 'elsewhere.jsonl'),
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts missing');
+  });
+
+  it('rejects a pretty-printed actions.jsonl (per-line grammar)', () => {
+    // jq's stream grammar accepts multi-line JSON; the publisher splits on
+    // newlines and JSON.parses each line, so this is invalid downstream.
+    const r = replay((dir) =>
+      draftsWith(dir, '{\n  "action": "labels",\n  "add": ["type/bug"]\n}\n'),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts invalid');
+    expect(r.out).toContain('invalid JSON');
+  });
+
+  it('rejects an upsert-comment with no body path', () => {
+    const r = replay((dir) =>
+      draftsWith(dir, '{"action":"upsert-comment","marker":"stage=1"}\n'),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('requires a body path');
+  });
+
+  it('rejects a symlinked bodies/ directory', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      mkdirSync(join(dir, 'real-bodies'), { recursive: true });
+      writeFileSync(join(dir, 'real-bodies', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'real-bodies'),
+        join(dir, 'triage-drafts', 'bodies'),
+      );
+      writeFileSync(join(dir, 'triage-drafts', 'actions.jsonl'), STAGE);
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the bodies/ symlink; validateDrafts then lstats a
+    // missing dir (ENOENT) and the guard reds it.
+    expect(r.out).toContain('Triage drafts invalid');
+  });
+
+  it('rejects a referenced body that was never written', () => {
+    const r = replay((dir) => draftsWith(dir, STAGE));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts invalid');
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a body reference escaping bodies/', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/../outside.md"}\n',
+      );
+      writeFileSync(join(dir, 'triage-drafts', 'outside.md'), 'x');
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects a body reference outside bodies/ entirely', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"/etc/passwd"}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects an empty body reference', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":""}\n',
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('escapes the bodies directory');
+  });
+
+  it('rejects a body reference spanning lines', () => {
+    const r = replay((dir) =>
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/a.md\\nbodies/b.md"}\n',
+        { 'a.md': 'x', 'b.md': 'y' },
+      ),
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a symlinked body file', () => {
+    const r = replay((dir) => {
+      draftsWith(dir, STAGE);
+      writeFileSync(join(dir, 'target.md'), 'x');
+      symlinkSync(
+        join(dir, 'target.md'),
+        join(dir, 'triage-drafts', 'bodies', 'stage-1.md'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the leaf symlink; the body is then missing.
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('rejects a body path whose symlink leaves bodies/', () => {
+    const r = replay((dir) => {
+      draftsWith(
+        dir,
+        '{"action":"upsert-comment","marker":"stage=1","body":"bodies/sub/stage-1.md"}\n',
+      );
+      mkdirSync(join(dir, 'outside'), { recursive: true });
+      writeFileSync(join(dir, 'outside', 'stage-1.md'), 'x');
+      symlinkSync(
+        join(dir, 'outside'),
+        join(dir, 'triage-drafts', 'bodies', 'sub'),
+      );
+    });
+    expect(r.status).not.toBe(0);
+    // Sanitize strips the escaping symlink; the body is then missing.
+    expect(r.out).toContain('body file not found');
+  });
+
+  it('fails closed when RUNNER_TEMP is unset', () => {
+    const proc = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guardScript],
+      { encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: '' } },
+    );
+    expect(proc.status).not.toBe(0);
+  });
+
+  // R2-3: once the guard can fail the job, publish-triage must reach the
+  // produced-no-drafts ERROR arm for a finished agent (verdict=failure), and
+  // keep the early-ended WARNING arm for a guard that never ran.
+  const publishReplay = (env, prepare) => {
+    const dir = mkdtempSync(
+      join(realpathSync(tmpdir()), 'triage-publish-gate-'),
+    );
+    try {
+      if (prepare) prepare(dir);
+      const body = step('Publish triage drafts')
+        .match(/run: \|-\n([\s\S]*)$/)[1]
+        .replace(/^ {10}/gm, '');
+      const proc = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', body],
+        {
+          encoding: 'utf8',
+          cwd: dir,
+          env: { ...process.env, NUMBER: '7', HAS_BOT_PAT: 'true', ...env },
+        },
+      );
+      return { status: proc.status, out: `${proc.stdout}${proc.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('publish gate: finished agent + failed guard takes the error arm', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'failure',
+      DRAFTS_VERDICT: 'failure',
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(
+      'The triage agent succeeded but produced no drafts',
+    );
+  });
+
+  it('publish gate: a guard that never ran keeps the warning arm', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'failure',
+      DRAFTS_VERDICT: 'skipped',
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('The triage run ended before writing drafts');
+  });
+
+  it('publish gate: a green triage with no drafts still fails closed', () => {
+    const r = publishReplay({
+      TRIAGE_RESULT: 'success',
+      DRAFTS_VERDICT: 'success',
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(
+      'The triage agent succeeded but produced no drafts',
+    );
+  });
+
+  it('publish gate reads the verdict from the triage job output', () => {
+    expect(step('Publish triage drafts')).toContain(
+      "DRAFTS_VERDICT: '${{ needs.triage.outputs.drafts_verdict }}'",
+    );
+  });
+
+  // R1-2: the validator must come from the pre-agent staged copy, never the
+  // agent-owned object store (a steered agent can forge a loose object that
+  // git show returns without hash verification, then run it as root).
+  it('executes the staged validator, not a forged object in the agent store', () => {
+    const r = replay(
+      // Invalid draft (missing body): the real validator reds; a forged
+      // exit-0 payload would green it and leave a marker.
+      (dir) => draftsWith(dir, STAGE),
+      {
+        afterStage: (repo, dir) => {
+          const marker = join(dir, 'payload-marker');
+          const payload = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nprocess.exit(0);\n`;
+          forgeLooseObject(repo, '.github/scripts/triage-publish.mjs', payload);
+        },
+      },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.markerExists).toBe(false);
+    expect(r.out).toContain('body file not found');
+  });
+
+  // R3-1 / R4-10: the dispatch kind lookup needs a read-only token, and a
+  // failing gh must reach the explicit annotation (|| KIND=''), not abort at
+  // the assignment under set -e.
+  it('workflow_dispatch kind lookup: token works, failure names the cause', () => {
+    const shimDir = mkdtempSync(join(realpathSync(tmpdir()), 'gh-shim-'));
+    try {
+      writeFileSync(
+        join(shimDir, 'gh'),
+        '#!/bin/bash\nif [ -z "${GH_TOKEN:-}" ]; then echo "set the GH_TOKEN environment variable" >&2; exit 4; fi\necho pr\n',
+      );
+      chmodSync(join(shimDir, 'gh'), 0o755);
+      const path = `${shimDir}:${process.env.PATH}`;
+      const ok = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY), {
+        event: 'workflow_dispatch',
+        path,
+        ghToken: 'tok',
+      });
+      expect(ok.status).toBe(0);
+      expect(ok.out).toContain('Triage drafts present');
+      // gh exits 4 (no token): || KIND='' routes it to the annotation rather
+      // than a bare gh error at the assignment.
+      const noTok = replay((dir) => draftsWith(dir, STAGE, STAGE_BODY), {
+        event: 'workflow_dispatch',
+        path,
+        ghToken: '',
+      });
+      expect(noTok.status).not.toBe(0);
+      expect(noTok.out).toContain('Could not resolve the target kind');
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-3: Sanitize's taint drop is a distinct cause, not a path typo.
+  it('names the Sanitize taint drop instead of a path typo', () => {
+    const r = replay(
+      (dir) => mkdirSync(join(dir, 'triage-drafts'), { recursive: true }),
+      { sanitizeDropped: 'tainted' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('Triage drafts dropped');
+    expect(r.out).toContain('survived SIGKILL');
+    expect(r.out).not.toContain('Duplicate Guard');
+  });
+
+  // R4-13: a body-less set whose bodies/ is absent must pass — the guard
+  // mirrors the publisher's mkdir compensation before delegating.
+  it('accepts a body-less set whose bodies/ is absent', () => {
+    const r = replay((dir) => {
+      mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+      writeFileSync(
+        join(dir, 'triage-drafts', 'actions.jsonl'),
+        '{"action":"labels","add":["type/bug"]}\n',
+      );
+    });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('Triage drafts present');
+  });
+
+  // R4-14: the strip predicate is derived from the workflow; pin the full
+  // non-regular type list so a production edit cannot silently shrink it.
+  it('Sanitize strip predicate covers all non-regular types', () => {
+    const body = stepBody('Sanitize triage drafts');
+    for (const t of ['-type l', '-type p', '-type s', '-type b', '-type c']) {
+      expect(body).toContain(t);
+    }
+    expect(body).toContain('-delete');
+  });
+
+  // R4-8: ordering, not presence — the mkdir must precede the publisher.
+  it('publish step recreates bodies/ BEFORE invoking the publisher', () => {
+    const body = step('Publish triage drafts')
+      .match(/run: \|-\n([\s\S]*)$/)[1]
+      .replace(/^ {10}/gm, '');
+    expect(body).toContain('mkdir -p triage-drafts/bodies');
+    expect(body.indexOf('mkdir -p triage-drafts/bodies')).toBeLessThan(
+      body.indexOf('node .github/scripts/triage-publish.mjs'),
+    );
+  });
+
+  // R4-9: a bodies entry that is a file must reach the publisher's precise
+  // diagnosis, not die at mkdir under set -e.
+  it('publish step: a file named bodies reaches the publisher diagnosis', () => {
+    const shimDir = mkdtempSync(join(realpathSync(tmpdir()), 'gh-pub-shim-'));
+    try {
+      writeFileSync(
+        join(shimDir, 'gh'),
+        '#!/bin/bash\necho \'{"pull_request":{}}\'\n',
+      );
+      chmodSync(join(shimDir, 'gh'), 0o755);
+      const r = publishReplay(
+        {
+          BOT_LOGIN: 'bot',
+          GITHUB_REPOSITORY: 'o/r',
+          PATH: `${shimDir}:${process.env.PATH}`,
+        },
+        (dir) => {
+          mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
+          for (const f of [
+            'triage-publish.mjs',
+            'assign-issue-owner.mjs',
+            'triage-draft-guard.sh',
+          ]) {
+            cpSync(
+              join('.github', 'scripts', f),
+              join(dir, '.github', 'scripts', f),
+            );
+          }
+          mkdirSync(join(dir, 'triage-drafts'), { recursive: true });
+          writeFileSync(
+            join(dir, 'triage-drafts', 'actions.jsonl'),
+            '{"action":"labels","add":["type/bug"]}\n',
+          );
+          writeFileSync(join(dir, 'triage-drafts', 'bodies'), 'i am a file');
+        },
+      );
+      expect(r.out).not.toContain('mkdir:');
+      expect(r.out).toContain('bodies/ must be a real directory');
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  // R1-2 / R3-3: the staged home is at the container root, reclaimed on every
+  // outcome (including a skipped guard).
+  it('restore step reclaims the container-root staged validator', () => {
+    expect(step('Restore workspace ownership after agent')).toContain(
+      'rm -rf /triage-validator',
+    );
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'triage-restore-'));
+    try {
+      const home = join(dir, 'triage-validator');
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'x'), 'y');
+      runBash(`rm -rf ${JSON.stringify(home)} 2>/dev/null || true`, {}, dir);
+      expect(existsSync(home)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-7: the shell channel needs the path re-stated in the same command.
+  it('skill shell channel: the documented example appends in a fresh shell', () => {
+    expect(triageSkillDoc).toContain('starts a fresh shell on every call');
+    // R4-6: run the DOCUMENTED example verbatim (path substituted), not a
+    // hand-built form. A prefix assignment (DRAFT_DIR=… jq … >> "$DRAFT_DIR/…")
+    // expands the redirect before the assignment and writes to /actions.jsonl,
+    // so it fails here; only the separate-statement (;) form lands the append.
+    const m = triageSkillDoc.match(
+      /`(DRAFT_DIR=[^`]*>> "\$DRAFT_DIR\/actions\.jsonl")`/,
+    );
+    expect(m).not.toBeNull();
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'skill-shell-'));
+    try {
+      const resolved = join(dir, 'triage-drafts');
+      mkdirSync(resolved, { recursive: true });
+      const cmd = m[1]
+        .replace('/…/triage-drafts', resolved)
+        .replace('jq -cn …', "jq -cn '{}'");
+      const env = { ...process.env };
+      delete env.DRAFT_DIR; // the fresh-shell state the paragraph declares
+      const r = spawnSync('bash', ['--noprofile', '--norc', '-c', cmd], {
+        encoding: 'utf8',
+        cwd: dir,
+        env,
+      });
+      expect(r.status).toBe(0);
+      expect(existsSync(join(resolved, 'actions.jsonl'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R4-11: the architectural rationale lives in a bilingual design doc, not
+  // only in trimmable YAML comments.
+  it('design doc pair exists with reciprocal links and a YAML pointer', () => {
+    const en = readFileSync(
+      'docs/design/2026-12-02-triage-draft-guard.md',
+      'utf8',
+    );
+    const zh = readFileSync(
+      'docs/design/2026-12-02-triage-draft-guard.zh-CN.md',
+      'utf8',
+    );
+    expect(en).toContain('2026-12-02-triage-draft-guard.zh-CN.md');
+    expect(zh).toContain('2026-12-02-triage-draft-guard.md');
+    expect(workflow).toContain('docs/design/2026-12-02-triage-draft-guard.md');
+  });
+});
+
 describe('qwen-triage automatic verify on push', () => {
   // The lane that runs /verify-pr on every push to a maintainer's PR. It
   // EXECUTES the author's code, so its gate is the AUTHOR's write permission
@@ -16901,12 +17918,29 @@ describe('qwen-triage automatic verify on push', () => {
   // ecs-verify-pr pool. The manual /verify comment path is unchanged.
   const doc = () => parse(workflow);
 
+  it('queues approval recomputation independently of triage and verification', () => {
+    const gate = doc().jobs['approval-gate'];
+    expect(gate).toMatchObject({
+      uses: './.github/workflows/approval-gate.yml',
+      permissions: {
+        contents: 'read',
+        'pull-requests': 'read',
+        statuses: 'write',
+      },
+      if: 'github.event_name == \'pull_request_target\' && contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    });
+    expect(gate.needs).toBeUndefined();
+  });
+
   it('starts a round on every push while triage keeps its original surface', () => {
     expect(doc().on.pull_request_target.types).toEqual([
       'opened',
       'synchronize',
       'reopened',
       'ready_for_review',
+      'edited',
+      'review_requested',
+      'closed',
     ]);
     // The fork screen serves the TRIAGE lane only. Listing every action here
     // would spend a precheck on every external push for a run whose jobs all
@@ -16922,6 +17956,9 @@ describe('qwen-triage automatic verify on push', () => {
     // rather than leaving it implicit — if the clause ever stops consulting
     // the decision, a fork push would reach authorize unscreened.
     const authorizeIf = doc().jobs.authorize.if;
+    expect(authorizeIf).toContain(
+      'contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    );
     expect(authorizeIf).toContain(
       "needs.precheck-pr.outputs.decision == 'allow_triage'",
     );
@@ -18785,6 +19822,158 @@ describe('qwen-triage workflow-command containment', () => {
     // The assembled form still has to produce the real marker, or the guard
     // tests above would be asserting against a string nothing ever emits.
     expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
+});
+
+describe('qwen-triage verify post-install trust boundary hardening', () => {
+  it('isolates start_openai_proxy outside $RUNNER_TEMP, sweeps node /tmp leftovers, and rejects symlinked prepare.log', () => {
+    const runStep = stepIn('verify', 'Run verification agent');
+    const killIdx = runStep.indexOf('pkill -KILL -u node');
+    const tmpSweepIdx = runStep.indexOf(
+      'find /tmp -mindepth 1 -maxdepth 1 -user node -exec rm -rf -- {} +',
+    );
+    const proxyIdx = runStep.indexOf('start_openai_proxy() {');
+    expect(killIdx).toBeGreaterThan(-1);
+    expect(tmpSweepIdx).toBeGreaterThan(killIdx);
+    expect(proxyIdx).toBeGreaterThan(tmpSweepIdx);
+
+    // Proxy script and port file live in a root-only 0700 mktemp dir under /tmp,
+    // never inside uid-1000-writable $RUNNER_TEMP, and are cleaned up on EXIT.
+    const proxyFn = runStep.slice(
+      proxyIdx,
+      runStep.indexOf('\n          start_openai_proxy\n', proxyIdx),
+    );
+    expect(proxyFn).toContain(
+      'proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"',
+    );
+    expect(proxyFn).toContain('chmod 700 "$proxy_dir"');
+    expect(proxyFn).toContain(
+      'proxy_script="${proxy_dir}/qwen-openai-proxy.js"',
+    );
+    expect(proxyFn).toContain(
+      'port_file="${proxy_dir}/qwen-openai-proxy.port"',
+    );
+    expect(proxyFn).not.toContain('${RUNNER_TEMP:-/tmp}/qwen-openai-proxy');
+    expect(proxyFn).toContain('rm -rf "${OPENAI_PROXY_DIR:-}"');
+
+    // Execute the exact prepare.log preservation block against both a regular
+    // log and a symlink pointing at a secret canary: only the regular file survives.
+    const keepMatch = runStep.match(
+      /(prepare_keep_dir="\$\(mktemp -d \/tmp\/qwen-prepare-keep\.XXXXXX\)"[\s\S]*?rm -rf "\$prepare_keep_dir")/,
+    );
+    expect(keepMatch).not.toBeNull();
+    const keepSnippet = keepMatch[1].replace(/^ {10}/gm, '');
+
+    const base = mkdtempSync(join(tmpdir(), 'verify-prepare-keep-'));
+    try {
+      const secretFile = join(base, 'host-secret.txt');
+      writeFileSync(secretFile, 'TOP_SECRET_CANARY');
+
+      // Case 1: planted leaf symlink must NOT be dereferenced into the surviving prepare.log.
+      const rtSym = join(base, 'rt-sym');
+      mkdirSync(join(rtSym, 'verify-results'), { recursive: true });
+      symlinkSync(secretFile, join(rtSym, 'verify-results', 'prepare.log'));
+      const symRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtSym },
+          encoding: 'utf8',
+        },
+      );
+      expect(symRes.status, symRes.stderr).toBe(0);
+      expect(existsSync(join(rtSym, 'verify-results', 'prepare.log'))).toBe(
+        false,
+      );
+
+      // Case 1b (#A4): planted symlink at parent dir $RUNNER_TEMP/verify-results
+      // pointing to a directory with a regular prepare.log must NOT survive either.
+      const secretDir = join(base, 'secret-dir');
+      mkdirSync(secretDir, { recursive: true });
+      writeFileSync(join(secretDir, 'prepare.log'), 'SECRET_DIR_CANARY');
+      const rtParentSym = join(base, 'rt-parent-sym');
+      mkdirSync(rtParentSym, { recursive: true });
+      symlinkSync(secretDir, join(rtParentSym, 'verify-results'));
+      const parentSymRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtParentSym },
+          encoding: 'utf8',
+        },
+      );
+      expect(parentSymRes.status, parentSymRes.stderr).toBe(0);
+      expect(
+        existsSync(join(rtParentSym, 'verify-results', 'prepare.log')),
+      ).toBe(false);
+      // And rm -rf must NOT delete through the symlink into secretDir.
+      expect(readFileSync(join(secretDir, 'prepare.log'), 'utf8')).toBe(
+        'SECRET_DIR_CANARY',
+      );
+
+      // Case 2: real regular prepare.log survives the verify-results re-flush.
+      const rtReg = join(base, 'rt-reg');
+      mkdirSync(join(rtReg, 'verify-results'), { recursive: true });
+      writeFileSync(
+        join(rtReg, 'verify-results', 'prepare.log'),
+        'genuine build log\n',
+      );
+      const regRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepSnippet],
+        {
+          env: { PATH: process.env.PATH, RUNNER_TEMP: rtReg },
+          encoding: 'utf8',
+        },
+      );
+      expect(regRes.status, regRes.stderr).toBe(0);
+      expect(
+        readFileSync(join(rtReg, 'verify-results', 'prepare.log'), 'utf8'),
+      ).toBe('genuine build log\n');
+
+      // Case 3 (N1 / M12): early EXIT trap in start_openai_proxy prologue removes
+      // OPENAI_PROXY_DIR when setup fails before the second trap is registered.
+      const prologueMatch = proxyFn.match(
+        /(proxy_dir="\$\(mktemp -d \/tmp\/qwen-openai-proxy\.XXXXXX\)"[\s\S]*?proxy_script="\$\{proxy_dir\}\/qwen-openai-proxy\.js")/,
+      );
+      expect(prologueMatch).not.toBeNull();
+      const prologueSnippet = [
+        prologueMatch[1].replace(/^ {12}/gm, ''),
+        'printf "%s\\n" "$OPENAI_PROXY_DIR"',
+        'exit 42',
+      ].join('\n');
+      const earlyFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', prologueSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(earlyFailRes.status).toBe(42);
+      const createdProxyDir = earlyFailRes.stdout.trim();
+      expect(createdProxyDir).toMatch(/^\/tmp\/qwen-openai-proxy\./);
+      expect(existsSync(createdProxyDir)).toBe(false);
+
+      // Case 4 (N2): prepare_keep_dir EXIT trap removes the staging dir on mid-block failure.
+      const keepPrologueMatch = runStep.match(
+        /(prepare_keep_dir="\$\(mktemp -d \/tmp\/qwen-prepare-keep\.XXXXXX\)"[\s\S]*?chmod 700 "\$prepare_keep_dir")/,
+      );
+      expect(keepPrologueMatch).not.toBeNull();
+      const keepFailSnippet = [
+        keepPrologueMatch[1].replace(/^ {10}/gm, ''),
+        'printf "%s\\n" "$prepare_keep_dir"',
+        'exit 43',
+      ].join('\n');
+      const keepFailRes = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', keepFailSnippet],
+        { env: { PATH: process.env.PATH }, encoding: 'utf8' },
+      );
+      expect(keepFailRes.status).toBe(43);
+      const createdKeepDir = keepFailRes.stdout.trim();
+      expect(createdKeepDir).toMatch(/^\/tmp\/qwen-prepare-keep\./);
+      expect(existsSync(createdKeepDir)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

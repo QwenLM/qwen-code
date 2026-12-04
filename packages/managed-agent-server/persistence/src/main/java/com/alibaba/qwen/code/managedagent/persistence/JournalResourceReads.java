@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -60,7 +61,7 @@ final class JournalResourceReads {
         storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
         fencing.requireReadGrant(head, writerToken);
         try (var lease = outputRetention.read(tenantId, sessionId)) {
-            JournalStoreRows.ResourceRow resource = storeRows.findResource(tenantId, sessionId, resourceId, updateVerification);
+            JournalStoreRows.ResourceRow resource = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.NONE);
             if (resource == null) {
                 throw new ManagedAgentException(404,
                         ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,

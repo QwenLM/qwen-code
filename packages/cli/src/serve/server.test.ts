@@ -914,6 +914,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_close',
   'session_archive',
   'session_archive_idle_guard',
+  'session_delete_idle_guard',
   'session_storage_conflict_repair',
   'session_metadata',
   'session_organization',
@@ -25349,8 +25350,8 @@ describe('createServeApp', () => {
             worktree: expect.objectContaining({ slug: 'catalog-worktree' }),
           }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
-        // Metadata stays cached; each later view revalidates the sidecar.
+        // A pending filesystem notification can invalidate the catalog before
+        // the next view. The worktree sidecar must be revalidated either way.
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
         listSessionsSpy.mockRestore();
@@ -26090,20 +26091,10 @@ describe('createServeApp', () => {
           displayName: 'before concurrent write',
           worktree: { slug: 'before-sidecar-write' },
         });
-        expect(
-          (
-            await listWorkspaceSessionsForResponse(
-              fakeBridge(),
-              WS_BOUND,
-              options,
-              readOptions,
-            )
-          ).sessions[0],
-        ).toMatchObject({
-          displayName: 'before concurrent write',
-          worktree: { slug: 'before-sidecar-write' },
-        });
 
+        // Watched directory invalidation may reflect the external transcript
+        // overwrite immediately; when directory watching is silent, the short
+        // revalidation window guarantees refresh by 2,050ms.
         await new Promise((resolve) => setTimeout(resolve, 2_050));
         expect(
           (
@@ -39581,6 +39572,41 @@ describe('createServeApp', () => {
         requireAgentClose: true,
         requireIdle: true,
       });
+    });
+
+    it('validates and forwards the idle-only delete guard', async () => {
+      const sid = '11111111-bbbb-cccc-dddd-eeeeeeeeeeec';
+      await writeSession(sid);
+      const bridge = fakeBridge({
+        closeImpl: async (sessionId) => {
+          throw new SessionNotFoundError(sessionId);
+        },
+      });
+      const app = createArchiveApp(bridge);
+
+      const invalid = await request(app)
+        .post('/sessions/delete')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ sessionIds: [sid], requireIdle: 'yes' });
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.code).toBe('invalid_request');
+      await expect(fsp.access(sessionFilePath(sid))).resolves.toBeUndefined();
+
+      const deleted = await request(app)
+        .post('/sessions/delete')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ sessionIds: [sid], requireIdle: true });
+      expect(deleted.status).toBe(200);
+      expect(deleted.body).toEqual({
+        removed: [sid],
+        notFound: [],
+        errors: [],
+      });
+      expect(bridge.closeCalls[0]?.closeOpts).toEqual({
+        forDeletion: true,
+        requireIdle: true,
+      });
+      await expect(fsp.access(sessionFilePath(sid))).rejects.toThrow();
     });
 
     it('requires an explicit boolean to repair active/archive conflicts', async () => {

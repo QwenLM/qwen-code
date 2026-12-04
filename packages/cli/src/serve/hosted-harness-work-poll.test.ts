@@ -840,6 +840,199 @@ describe('Hosted Harness work poll', () => {
     );
   });
 
+  it('stops writer renewal when a claim load finishes after polls have stalled', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim] } }
+        : { status: 503, body: { code: 'unavailable' } },
+    );
+    let finishLoad!: () => void;
+    const loadGate = new Promise<void>((resolve) => {
+      finishLoad = resolve;
+    });
+    let loadStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/load', async (_req, res) => {
+      loadStarted = true;
+      await loadGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    const states: Array<string | undefined> = [];
+    const health = {
+      record: (state?: string) => {
+        states.push(state);
+      },
+      remove: () => {},
+    } as Parameters<typeof startHostedHarnessWorkPoll>[0]['health'];
+    stops.add(
+      startHostedHarnessWorkPoll({
+        workUrl: java.url,
+        dispatch: localDispatch(app),
+        token: 'harness-secret',
+        contract,
+        freeSlots: () => 1,
+        owns: () => true,
+        stopWriterRenewal: stopped,
+        health,
+        pauseMs: 20,
+        retryCapMs: 40,
+        stallMs: 120,
+      }),
+    );
+
+    try {
+      await vi.waitFor(() => expect(loadStarted).toBe(true));
+      await vi.waitFor(() => expect(states).toContain('stalled'));
+      expect(stopped).not.toHaveBeenCalled();
+
+      finishLoad();
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(SESSION_ID));
+    } finally {
+      finishLoad();
+    }
+  });
+
+  it('stops writer renewal when an in-flight request finishes after polls have stalled', async () => {
+    const createRequest = {
+      requestId: 'create-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 1,
+      method: 'POST',
+      path: '/session',
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [createRequest] } }
+        : { status: 503, body: { code: 'unavailable' } },
+    );
+    let finishCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    let createStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session', async (_req, res) => {
+      createStarted = true;
+      await createGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    start(
+      java.url,
+      localDispatch(app),
+      () => 1,
+      { retryCapMs: 40, stallMs: 120 },
+      stopped,
+    );
+
+    try {
+      await vi.waitFor(() => expect(createStarted).toBe(true));
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+
+      finishCreate();
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(2));
+      expect(stopped).toHaveBeenLastCalledWith(SESSION_ID);
+    } finally {
+      finishCreate();
+    }
+  });
+
+  it('keeps tracking a Session whose in-flight request finishes after polls recover', async () => {
+    const createRequest = {
+      requestId: 'create-recover',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 1,
+      method: 'POST',
+      path: '/session',
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    let phase: 'first' | 'stall1' | 'recover' | 'hold' | 'stall2' = 'first';
+    let heldPoll: express.Response | undefined;
+    const replies: string[] = [];
+    const javaApp = express();
+    javaApp.use(express.json());
+    javaApp.post(
+      '/internal/managed-harness-work/v1/requests/:target',
+      (req, res) => {
+        replies.push(req.params.target);
+        res.status(204).end();
+      },
+    );
+    javaApp.post('/internal/managed-harness-work/v1/poll', (_req, res) => {
+      if (phase === 'first') {
+        phase = 'stall1';
+        res.status(200).json({ claims: [], requests: [createRequest] });
+        return;
+      }
+      if (phase === 'recover') {
+        phase = 'hold';
+        res.status(200).json({ claims: [], requests: [] });
+        return;
+      }
+      if (phase === 'hold') {
+        heldPoll = res;
+        return;
+      }
+      res.status(503).json({ code: 'unavailable' });
+    });
+    const javaUrl = new URL(await listen(javaApp));
+    let finishCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    let createStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session', async (_req, res) => {
+      createStarted = true;
+      await createGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    start(
+      javaUrl,
+      localDispatch(app),
+      () => 1,
+      { pauseMs: 10, retryCapMs: 30, stallMs: 400 },
+      stopped,
+    );
+
+    try {
+      await vi.waitFor(() => expect(createStarted).toBe(true));
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+
+      phase = 'recover';
+      await vi.waitFor(() => expect(heldPoll).toBeDefined());
+      finishCreate();
+      await vi.waitFor(() => expect(replies).toEqual(['create-recover:reply']));
+      expect(stopped).toHaveBeenCalledTimes(1);
+
+      phase = 'stall2';
+      heldPoll!.status(503).json({ code: 'unavailable' });
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(2));
+      expect(stopped).toHaveBeenLastCalledWith(SESSION_ID);
+    } finally {
+      finishCreate();
+    }
+  });
+
   it('backs off longer after a refusal than after a failure, logging each change once', async () => {
     const java = await controlPlane((poll) =>
       poll === 1
