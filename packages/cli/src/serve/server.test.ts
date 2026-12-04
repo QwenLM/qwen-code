@@ -25351,8 +25351,8 @@ describe('createServeApp', () => {
             worktree: expect.objectContaining({ slug: 'catalog-worktree' }),
           }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
-        // Metadata stays cached; each later view revalidates the sidecar.
+        // A pending filesystem notification can invalidate the catalog before
+        // the next view. The worktree sidecar must be revalidated either way.
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
         listSessionsSpy.mockRestore();
