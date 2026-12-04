@@ -31283,16 +31283,6 @@ export function App({
                 onDismiss={dismissEnvironmentPanel}
               />
             )}
-            {canOpenRemoteAgentSession &&
-              remoteAgentRun &&
-              remoteAgentRun.sessionId === connection.sessionId && (
-                <RemoteAgentSession
-                  key={JSON.stringify([remoteAgentRun.runId, remoteAgentRun.remoteSession])}
-                  run={remoteAgentRun}
-                  origins={remoteAgentRunOrigins}
-                  onClose={() => setRemoteAgentRun(undefined)}
-                />
-              )}
             {!managedMode && artifactPanelOpen && useFloatingArtifactPanel && (
               <Drawer
                 open
@@ -31390,6 +31380,16 @@ export function App({
             )}
               </div>
             </div>
+            {canOpenRemoteAgentSession &&
+              remoteAgentRun &&
+              remoteAgentRun.sessionId === connection.sessionId && (
+                <RemoteAgentSession
+                  key={JSON.stringify([remoteAgentRun.runId, remoteAgentRun.remoteSession])}
+                  run={remoteAgentRun}
+                  origins={remoteAgentRunOrigins}
+                  onClose={() => setRemoteAgentRun(undefined)}
+                />
+              )}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}

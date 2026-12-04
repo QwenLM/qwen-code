@@ -16,14 +16,6 @@ import {
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
-import {
-  Drawer,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerHeader,
-  DrawerTitle,
-} from '../ui/drawer';
 
 export type RemoteAgentRun = SessionAgentRunFrame & {
   remoteSession: NonNullable<SessionAgentRunFrame['remoteSession']>;
@@ -116,67 +108,60 @@ export function RemoteAgentSession({
       ? result
       : undefined;
   return (
-    <Drawer
-      open
-      direction="right"
-      modal={false}
-      autoFocus={false}
-      onOpenChange={(open) => !open && onClose()}
+    <aside
+      aria-label={run.author.name}
+      className="fixed inset-y-0 end-0 z-[var(--web-shell-dialog-backdrop-z-index,50)] flex w-full min-h-0 flex-col border-s bg-popover text-popover-foreground lg:relative lg:z-auto lg:w-[min(32rem,32vw)] lg:shrink-0"
     >
-      <DrawerContent className="sm:max-w-lg">
-        <DrawerHeader>
-          <DrawerTitle>{run.author.name}</DrawerTitle>
-          <DrawerDescription>
-            {t('collab.remote.recentMessages')}
-          </DrawerDescription>
-          <div className="flex gap-2">
-            {origin && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setRefresh((value) => value + 1)}
-              >
-                {t('common.refresh')}
-              </Button>
-            )}
-            <DrawerClose asChild>
-              <Button size="sm" variant="outline">
-                {t('common.close')}
-              </Button>
-            </DrawerClose>
-          </div>
-        </DrawerHeader>
-        <div className="min-h-0 overflow-auto px-4 pb-4" aria-live="polite">
-          {!origin &&
-            (origins.length === 0 || choice) &&
-            t('collab.remote.unavailable')}
-          {origins.length > 1 && (
-            <div className="flex flex-wrap gap-2">
-              {origins.map((candidate) => (
-                <Button
-                  key={candidate}
-                  variant="outline"
-                  aria-pressed={origin === candidate}
-                  onClick={() => setChoice(candidate)}
-                >
-                  {new URL(candidate).host}
-                </Button>
-              ))}
-            </div>
-          )}
-          {origin && !current && t('common.loading')}
-          {current && !current.messages && t('collab.remote.unavailable')}
-          {current?.messages?.length === 0 && t('collab.remote.empty')}
-          {current?.messages?.map((message) => (
-            <p
-              key={message.id}
-              className={`my-3 whitespace-pre-wrap break-words rounded-md p-2${message.kind === 'user' ? ' bg-muted' : ''}`}
+      <header className="space-y-2 p-4">
+        <h2 className="text-base font-medium">{run.author.name}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t('collab.remote.recentMessages')}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {origin && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setRefresh((value) => value + 1)}
             >
-              {message.text}
-            </p>
-          ))}
+              {t('common.refresh')}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={onClose}>
+            {t('dialog.close')}
+          </Button>
         </div>
-      </DrawerContent>
-    </Drawer>
+      </header>
+      <div className="min-h-0 overflow-auto px-4 pb-4" aria-live="polite">
+        {!origin &&
+          (origins.length === 0 || choice) &&
+          t('collab.remote.unavailable')}
+        {origins.length > 1 && (
+          <div className="flex flex-wrap gap-2">
+            {origins.map((candidate) => (
+              <Button
+                key={candidate}
+                variant="outline"
+                aria-pressed={origin === candidate}
+                onClick={() => setChoice(candidate)}
+              >
+                {new URL(candidate).host}
+              </Button>
+            ))}
+          </div>
+        )}
+        {origin && !current && t('common.loading')}
+        {current && !current.messages && t('collab.remote.unavailable')}
+        {current?.messages?.length === 0 && t('collab.remote.empty')}
+        {current?.messages?.map((message) => (
+          <p
+            key={message.id}
+            className={`my-3 whitespace-pre-wrap break-words rounded-md p-2${message.kind === 'user' ? ' bg-muted' : ''}`}
+          >
+            {message.text}
+          </p>
+        ))}
+      </div>
+    </aside>
   );
 }
