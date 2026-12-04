@@ -46,7 +46,7 @@ describe('bundled SKILL.md files', () => {
     expect(skillNames.length).toBeGreaterThan(0);
   });
 
-  it.each(['browser-use', 'computer-use'])(
+  it.each(['browser-use', 'computer-use', 'new-app'])(
     'keeps retired %s documentation out of the bundled skill catalog',
     async (name) => {
       expect(skillNames).not.toContain(name);
