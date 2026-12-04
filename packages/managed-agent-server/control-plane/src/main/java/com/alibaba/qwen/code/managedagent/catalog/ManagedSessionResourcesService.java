@@ -100,6 +100,7 @@ public class ManagedSessionResourcesService {
         private final Map<String, JsonNode> selected = new LinkedHashMap<>();
         private final Map<String, JsonNode> basePins = new LinkedHashMap<>();
         private final Map<String, String> extensions = new LinkedHashMap<>();
+        private final Map<String, String> descriptions = new LinkedHashMap<>();
         private long remaining = MAX_READ_BYTES;
 
         Query(String tenant, String sessionId) {
@@ -172,6 +173,10 @@ public class ManagedSessionResourcesService {
                         .put("selectionState", pin.path("state").asText("enabled")).put("liveState", "unknown")
                         .putNull("catalogRevision").putNull("catalogServerRevision").putNull("attemptRevision").putNull("attemptServerRevision")
                         .putNull("lastAttemptState").putNull("lastExecutionState").putNull("releaseState").put("historical", false);
+                String description = descriptions.get(entry.getKey());
+                if (description != null) {
+                    server.put("description", description);
+                }
                 ObjectNode discovery = server.putObject("discovery");
                 for (String kind : CAPABILITIES) {
                     server.putArray(kind);
@@ -286,7 +291,14 @@ public class ManagedSessionResourcesService {
                         return;
                     }
                     require(contributions.path("mcpServers").isObject(), "Invalid package MCP servers");
-                    contributions.path("mcpServers").fieldNames().forEachRemaining(name -> extensions.put(extension + ":" + name, extension));
+                    contributions.path("mcpServers").properties().forEach(entry -> {
+                        String serverId = extension + ":" + entry.getKey();
+                        extensions.put(serverId, extension);
+                        String desc = entry.getValue().path("description").textValue();
+                        if (desc != null && !desc.isBlank()) {
+                            descriptions.put(serverId, desc);
+                        }
+                    });
                 });
             }
             if (skillsOnly) {
@@ -346,6 +358,10 @@ public class ManagedSessionResourcesService {
             server.put("historical", historical);
             server.set("catalogRevision", published.get("catalogRevision"));
             server.set("catalogServerRevision", published.get("serverRevision"));
+            if (!server.has("description") && catalog.path("description").isTextual()
+                    && !catalog.path("description").asText().isBlank()) {
+                server.put("description", catalog.path("description").asText());
+            }
             for (String kind : CAPABILITIES) {
                 require(catalog.path(kind).isArray(), "Invalid MCP catalog capabilities");
                 ArrayNode values = (ArrayNode) server.get(kind);
