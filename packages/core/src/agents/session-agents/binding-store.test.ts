@@ -14,6 +14,7 @@ import {
   MAX_TERMINAL_SESSION_AGENT_RUNS,
   findSessionAgentBinding,
   getSessionAgentsFilePath,
+  hasStoredQwenHostSessionOwnership,
   isValidSessionAgentsSessionId,
   listSessionAgentsSessionIds,
   readSessionAgents,
@@ -216,6 +217,46 @@ describe('session agents binding store', () => {
     expect(
       await findSessionAgentBinding(projectRoot, NATIVE, 'ag_1'),
     ).toBeUndefined();
+  });
+});
+
+describe('hasStoredQwenHostSessionOwnership', () => {
+  it('authorizes only a Host binding with remotePersona and a Qwen program', async () => {
+    await updateSessionAgents(projectRoot, SESSION, (file) => {
+      file.bindings['owned'] = {
+        agentId: 'owned',
+        nativeSessionId: NATIVE,
+        program: 'qwen',
+        remotePersona: { name: 'Host agent' },
+      };
+    });
+    expect(
+      await hasStoredQwenHostSessionOwnership(projectRoot, NATIVE),
+    ).toBe(true);
+    expect(
+      await hasStoredQwenHostSessionOwnership(projectRoot, 'missing-session'),
+    ).toBe(false);
+  });
+
+  it('rejects a binding without remotePersona and a non-Qwen program binding', async () => {
+    await updateSessionAgents(projectRoot, SESSION, (file) => {
+      file.bindings['no-persona'] = {
+        agentId: 'no-persona',
+        nativeSessionId: NATIVE,
+        program: 'qwen',
+      };
+    });
+    await updateSessionAgents(projectRoot, OTHER, (file) => {
+      file.bindings['claude'] = {
+        agentId: 'claude',
+        nativeSessionId: NATIVE,
+        program: 'claude',
+        remotePersona: { name: 'Host agent' },
+      };
+    });
+    expect(
+      await hasStoredQwenHostSessionOwnership(projectRoot, NATIVE),
+    ).toBe(false);
   });
 });
 

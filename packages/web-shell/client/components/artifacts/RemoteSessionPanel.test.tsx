@@ -487,3 +487,123 @@ it('keeps the live stream when loading older messages fails', async () => {
     await act(async () => root.unmount());
   }
 });
+
+it('re-enables the load-older button after a paging failure', async () => {
+  const target: RemoteSessionTarget = {
+    version: 1,
+    kind: 'qwen-agent-session',
+    workspaceId: 'host',
+    workspaceGeneration: 'generation',
+    program: 'qwen',
+    nativeSessionId: 'hidden-session',
+  };
+  const origin = 'https://host.example';
+  mocks.resolve.mockResolvedValue({
+    status: 'ready',
+    origin,
+    resolution: {
+      target,
+      workspaceCwd: '/host',
+      live: true,
+      accessMode: 'read-only',
+    },
+  });
+  mocks.subscribe.mockReset();
+  mocks.subscribe.mockReturnValue(() => undefined);
+  mocks.transcript
+    .mockReset()
+    .mockResolvedValueOnce({
+      live: true,
+      accessMode: 'read-only',
+      hasMore: true,
+      nextCursor: 'c1',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'First page' },
+          },
+        },
+      ],
+    })
+    .mockRejectedValueOnce(new DaemonHttpError(500, undefined, 'boom'));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <RemoteSessionPanel target={target} />
+        </I18nProvider>,
+      ),
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="remote-session-load-older"]',
+    );
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="remote-session-load-older"]',
+      )?.disabled,
+    ).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('marks the view stale with the daemon reason when the initial transcript load is rejected', async () => {
+  const target: RemoteSessionTarget = {
+    version: 1,
+    kind: 'qwen-agent-session',
+    workspaceId: 'host',
+    workspaceGeneration: 'generation',
+    program: 'qwen',
+    nativeSessionId: 'hidden-session',
+  };
+  const origin = 'https://host.example';
+  mocks.resolve.mockResolvedValue({
+    status: 'ready',
+    origin,
+    resolution: {
+      target,
+      workspaceCwd: '/host',
+      live: true,
+      accessMode: 'read-only',
+    },
+  });
+  mocks.transcript
+    .mockReset()
+    .mockRejectedValueOnce(
+      new DaemonHttpError(
+        409,
+        { error: 'Session is stale', code: 'session_stale' },
+        'Session is stale',
+      ),
+    );
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <RemoteSessionPanel target={target} />
+        </I18nProvider>,
+      ),
+    );
+    const badge = Array.from(container.querySelectorAll('span')).find((el) =>
+      ['Live', 'Persisted', 'Stale'].includes(el.textContent ?? ''),
+    );
+    expect(badge?.textContent).toBe('Stale');
+    expect(
+      container.querySelector('[role="status"]')?.textContent,
+    ).toContain('Session is stale');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
