@@ -1025,7 +1025,7 @@ function MarkdownLink({
 // whose same-origin consumers (e.g. /images/logo.png) must keep passing, so
 // local-path detection lives here and onError covers whatever it misses.
 const LOCAL_FILE_PATH =
-  /^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?:Users|home|tmp|var|opt|private|Volumes|mnt|media|srv)\/)/;
+  /^(?:[A-Za-z]:[\\/]|\\\\|~\w*[\\/]|\/(?:Users|home|tmp|var|opt|private|Volumes|mnt|media|srv|usr|etc|root|data|dev|proc|sys|boot|bin|sbin|lib64|lib|run)\/)/;
 
 export function isLocalFilePath(src: string | undefined): boolean {
   return !!src && LOCAL_FILE_PATH.test(src.trim());
