@@ -57,6 +57,11 @@ describe('managed host build lane', () => {
     // "skipped" on the change that breaks it. An exact set also means an entry
     // cannot be dropped from the workflow with this suite still green.
     const expectedPaths = [
+      '!**/*.md',
+      '!**/*.spec.*',
+      '!**/*.test.*',
+      '!**/__snapshots__/**',
+      '!**/__tests__/**',
       '.github/workflows/web-shell-managed-host.yml',
       'packages/acp-bridge/package.json',
       'packages/acp-bridge/src/**',

@@ -870,32 +870,28 @@ Harness `401` means a launcher restarted without restarting Spring —
 re-source the new `spring.env` and restart Spring.
 
 To wire the pieces by hand instead, keep the ordinary daemon on 4170 (the
-vite proxy's default) and start the private Hosted Harness on a distinct
-port. The profile refuses to start without credentials, so the launch
-reuses the same credential pair the Prerequisites section exports for
-Spring — CLI-side the token travels as `QWEN_SERVER_TOKEN` and the
-capability digest as `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus
-`--no-web`, which the profile requires and no environment variable supplies:
+vite proxy's default) and start the listener-less pull-mode Hosted Harness. The
+profile refuses to start without credentials, so the launch reuses the same
+credential pair the Prerequisites section exports for Spring — CLI-side the
+token travels as `QWEN_SERVER_TOKEN` and the capability digest as
+`QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` — plus `--no-web`, which the profile
+requires and no environment variable supplies:
 
 ```bash
 QWEN_SERVER_TOKEN="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \
 QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \
 QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \
 QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \
-qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web
+qwen serve --profile hosted-harness --no-web
 ```
 
-The Harness polls Spring's internal work route on `http://127.0.0.1:8080`, so
-Spring needs no Harness base URL. The Hosted Harness rejects every attach
-without a store descriptor; the HTTP Session Store follows the Harness,
-defaults to this server's loopback listener, uses the binding key, and is
-scoped by the workspace ID exported in Prerequisites.
-
-The ordinary daemon treats `--port` as a request and moves to the next free
-port on a collision, and 4171 is exactly where a daemon displaced from 4170
-lands. The Hosted Harness profile never moves: it fails to start when its
-port is taken, naming the port. Start the Harness first, or confirm the
-daemon's bound port in its startup line.
+The Harness polls Spring's internal work route on `http://127.0.0.1:8080`
+without binding any local HTTP port (`--port` and `--hostname` are rejected when
+`QWEN_MANAGED_HARNESS_WORK_URL` is set), so Spring needs no Harness base URL
+and the Harness cannot collide with the ordinary daemon's port. The Hosted
+Harness rejects every attach without a store descriptor; the HTTP Session Store
+follows the Harness, defaults to this server's loopback listener, uses the
+binding key, and is scoped by the workspace ID exported in Prerequisites.
 
 With both up, run from the repository root:
 
@@ -1525,8 +1521,10 @@ The lookup deduplicates owning Sessions by both raw value and binary identity
 before checking their records on the sweep connection.
 Publication references keep the original execution and its parents,
 including already collected publications; unreferenced siblings may be removed.
-Nonterminal children, live operation/dispatch leases and managed bindings without
-stop evidence remain retained. Binding slots and generation counters, placement
+Nonterminal children and live operation or dispatch leases prevent cleanup.
+For a managed binding in `RELEASED`, a valid drain receipt is sufficient proof
+of a physical stop. Without a drain receipt, cleanup requires both loss evidence
+and stopped-writer evidence. Binding slots and generation counters, placement
 guards, harness drains and storage fences remain durable. Successful ticks log
 scanned, skipped and deleted counts and duration; failures retry on the next tick.
 
@@ -2275,10 +2273,13 @@ The real-model check extracts only the selected model provider, its referenced
 environment credential, the selected model, and the authentication policy
 from the supplied settings file into a private temporary Qwen home. It does
 not copy hooks, MCP servers, extensions, tools, permissions, or other provider
-credentials. The runner removes that file, the MySQL data directory,
-workspaces, and child processes on exit. Override the source with
-`--settings /path/to/settings.json`; credentials are never printed by the
-runner.
+credentials. The runner never prints credentials. Override the source with
+`--settings /path/to/settings.json`.
+The runner stops its child processes and removes its temporary directory by
+default. Set `QWEN_MANAGED_E2E_KEEP_TMP=1` to keep the directory on setup
+failure, run failure, or interruption. The runner removes the Harness settings
+copy before printing the retained path to stderr. Successful runs always remove
+the directory.
 
 ### W1c offline Workspace migration
 

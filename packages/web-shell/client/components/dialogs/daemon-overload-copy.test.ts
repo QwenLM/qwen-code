@@ -1,0 +1,243 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { WEB_SHELL_LANGUAGES } from '../../i18n';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
+import {
+  formatOverloadDiagnosticsText,
+  getDaemonOverloadCopy,
+  resolveOverloadReasonCopy,
+} from './daemon-overload-copy';
+import type { DaemonStatusReport } from '../../daemon-react-sdk';
+
+describe('daemon-overload-copy', () => {
+  it.each(WEB_SHELL_LANGUAGES)(
+    'provides complete localized copy for %s (every string field and reason)',
+    (language) => {
+      const enCopy = getDaemonOverloadCopy('en');
+      const copy = getDaemonOverloadCopy(language);
+
+      // R2-10: sweep EVERY top-level string field rather than a hand-picked subset.
+      const stringEntries = Object.entries(copy).filter(
+        ([, val]) => typeof val === 'string',
+      ) as Array<[string, string]>;
+      expect(stringEntries.length).toBeGreaterThanOrEqual(20);
+      for (const [key, value] of stringEntries) {
+        expect(value.trim().length, `${language}.${key}`).toBeGreaterThan(0);
+        if (language !== 'en') {
+          expect(value, `${language}.${key} should be localized`).not.toBe(
+            (enCopy as unknown as Record<string, string>)[key],
+          );
+        }
+      }
+
+      // Function formatters must produce non-empty localized strings.
+      const trig = copy.triggerRecover('>= 2.0', '< 1.0');
+      const sust = copy.sustainSuffix(3, 6);
+      expect(trig.length).toBeGreaterThan(0);
+      expect(sust.length).toBeGreaterThan(0);
+      if (language !== 'en') {
+        expect(trig).not.toBe(enCopy.triggerRecover('>= 2.0', '< 1.0'));
+        expect(sust).not.toBe(enCopy.sustainSuffix(3, 6));
+      }
+
+      // Sweep every reason block (title, explanation, tip).
+      for (const reasonKey of Object.keys(copy.reasons) as Array<
+        keyof typeof copy.reasons
+      >) {
+        const block = copy.reasons[reasonKey];
+        const enBlock = enCopy.reasons[reasonKey];
+        for (const field of ['title', 'explanation', 'tip'] as const) {
+          expect(
+            block[field].trim().length,
+            `${language}.reasons.${reasonKey}.${field}`,
+          ).toBeGreaterThan(0);
+          if (language !== 'en') {
+            expect(
+              block[field],
+              `${language}.reasons.${reasonKey}.${field} should be localized`,
+            ).not.toBe(enBlock[field]);
+          }
+        }
+      }
+
+      // R2-14: verify the Avg column header explicitly qualifies "all requests".
+      expect(copy.slowRoutesColAvg).toMatch(/all|总|總|все|الكل/i);
+
+      // Resolve helpers distinguish refusal cooldown vs poll-hint pause.
+      expect(
+        resolveOverloadReasonCopy(copy, null, {
+          liveOverloaded: false,
+          hintSource: 'refusal',
+        }).title,
+      ).toBe(copy.reasons.recovering.title);
+      expect(
+        resolveOverloadReasonCopy(copy, null, {
+          liveOverloaded: false,
+          hintSource: 'poll',
+        }).title,
+      ).toBe(copy.reasons.unknown.title);
+    },
+  );
+
+  it('uses no simplified-only glyphs in zh-TW copy', () => {
+    const zhTw = getDaemonOverloadCopy('zh-TW');
+    const serialized = JSON.stringify({
+      ...zhTw,
+      triggerRecover: zhTw.triggerRecover('A', 'B'),
+      sustainSuffix: zhTw.sustainSuffix(3, 6),
+    });
+    expect(serialized).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+  });
+
+  it('formats a structured plain-text diagnostics summary with enabled, thresholds, Detail, top-N cap, and lastSeen', () => {
+    const baseReport = {
+      v: 1,
+      detail: 'summary',
+      generatedAt: '2026-12-01T09:12:35.000Z',
+      status: 'warning',
+      issues: [],
+      daemon: {
+        pid: 1980252,
+        uptimeMs: 60_000,
+        mode: 'http-bridge',
+        workspaceCwd: '/work/demo',
+        qwenCodeVersion: '0.29.1',
+      },
+      security: {
+        tokenConfigured: true,
+        requireAuth: true,
+        loopbackBind: false,
+        allowOriginConfigured: false,
+        allowOriginMode: 'default',
+        sessionShellCommandEnabled: false,
+      },
+      limits: {
+        maxSessions: 64,
+        maxPendingPromptsPerSession: 5,
+        listenerMaxConnections: null,
+        eventRingSize: 2000,
+        eventRingMaxBytes: 2097152,
+        promptDeadlineMs: 120000,
+        writerIdleTimeoutMs: null,
+        channelIdleTimeoutMs: 60000,
+        sessionIdleTimeoutMs: 300000,
+        acpConnectionCap: null,
+      },
+      capabilities: { protocolVersions: { serve: 1 }, features: [] },
+      runtime: {
+        sessions: { active: 4 },
+        permissions: { pending: 0, policy: 'vote' },
+        channel: { live: true },
+        channelWorker: { enabled: false, state: 'disabled', channels: [] },
+        transport: {
+          restSseActive: 1,
+          acp: {
+            enabled: true,
+            connections: 1,
+            connectionStreams: 1,
+            sessionStreams: 1,
+            sseStreams: 1,
+            wsStreams: 0,
+            pendingClientRequests: 0,
+          },
+        },
+        rateLimit: { enabled: true, rejectedSinceStart: {} },
+        process: { rss: 1, heapTotal: 1, heapUsed: 1 },
+      },
+    } as DaemonStatusReport;
+
+    const fullText = formatOverloadDiagnosticsText({
+      report: {
+        ...baseReport,
+        runtime: {
+          ...baseReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.39,
+            eventLoopLagP99Ms: 1102,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+            thresholds: {
+              loadRatioEnter: 3.5,
+              loadRatioExit: 1.5,
+              loadCorroborationEnterMs: 300,
+              loadCorroborationExitMs: 120,
+              eventLoopLagEnterMs: 1500,
+              eventLoopLagExitMs: 300,
+              sustainSamples: 4,
+              sampleIntervalMs: 2000,
+            },
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/autofix-pr/watches',
+                count: 14,
+                maxMs: 2271,
+                avgMs: 825,
+                slowCount: 14,
+                lastSeenAtMs: Date.parse('2026-12-01T09:12:34.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      overloadHint: 'System overloaded (event_loop_lag)',
+    });
+    expect(fullText).toContain('pid=1980252');
+    expect(fullText).toContain(
+      'enabled=true, overloaded=true, reason=event_loop_lag',
+    );
+    expect(fullText).toContain('cpu>=3.5');
+    expect(fullText).toContain('lag>=1500ms');
+    expect(fullText).toContain('Detail: System overloaded (event_loop_lag)');
+    expect(fullText).toContain('Recent slow routes (~60s, top 1 by peak):');
+    expect(fullText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
+    expect(fullText).toContain('max=2271ms, avgAll=825ms');
+    expect(fullText).toContain('lastSeen=2026-12-01T09:12:34.000Z');
+
+    // When daemon omits thresholds and slowRoutes, copied text does not fabricate defaults.
+    const noThresholdsText = formatOverloadDiagnosticsText({
+      report: {
+        ...baseReport,
+        runtime: {
+          ...baseReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.4,
+            eventLoopLagP99Ms: 300,
+            sampledAtMs: 0,
+          },
+        },
+      },
+    });
+    expect(noThresholdsText).toContain('Thresholds: not reported by daemon');
+    expect(noThresholdsText).toContain('Recent slow routes: unavailable');
+
+    // Older daemon omitting loadAdmission entirely marks it unreported rather than dropping it.
+    expect(formatOverloadDiagnosticsText({ report: baseReport })).toContain(
+      'LoadAdmission: not reported by daemon',
+    );
+
+    expect(
+      formatOverloadDiagnosticsText({
+        report: {
+          ...baseReport,
+          runtime: {
+            ...baseReport.runtime,
+            metrics: { series: [], slowRoutes: [] },
+          },
+        },
+      }),
+    ).toContain('Recent slow routes (~60s): none >= 250ms');
+  });
+});

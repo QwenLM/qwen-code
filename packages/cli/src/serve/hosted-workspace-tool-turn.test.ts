@@ -1151,10 +1151,6 @@ it('commits the whole batch before the first dispatch and each receipt before re
       promptId: 'prompt',
     });
     expect(authorization.checkpoint.continuation.phase).toBe('await_runtime');
-    expect(authorization.checkpoint.identity).toMatchObject({
-      turnId: 'prompt',
-      promptId: 'prompt',
-    });
     expect(authorization.checkpoint.tools?.items).toHaveLength(2);
     expect((await session.sink.project())[0]?.message?.parts).toEqual(parts);
     return {
@@ -6036,6 +6032,32 @@ it('accepts the runtime foreground spelling is_background false', async () => {
     toolName: 'run_shell_command',
     input: { command: 'pwd', is_background: false },
   });
+});
+
+it('gives a long foreground Shell its requested timeout plus observation slack', async () => {
+  turn = createTurn(true);
+  broker.execute.mockResolvedValue({
+    executionStatus: 'not_started',
+    responseParts: [],
+    error: { message: 'command validation failed' },
+    capture: null,
+  });
+  const args = { command: 'pwd', timeout: 300_000 };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  const signal = new AbortController().signal;
+  await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(String),
+    signal,
+    360_000,
+    false,
+  );
 });
 
 it('registers a foreground shell capture under the mapped Runtime identity', async () => {

@@ -469,7 +469,7 @@ async function execute(message: ExecuteMessage): Promise<void> {
           throw new Error('Unknown or unavailable code mode tool: ' + property);
         },
       }));
-      const ALL_TOOLS = Object.freeze(${JSON.stringify(message.tools)}.map(Object.freeze));
+      const ALL_TOOLS = Object.freeze(JSON.parse(${JSON.stringify(JSON.stringify(message.tools))}).map(Object.freeze));
       const text = (value) => hostText(value);
       const image = (value) => hostImage(value);
       const audio = (value) => hostAudio(value);
