@@ -271,7 +271,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this.payloadAdmission = new RuntimeDispatchPayloadAdmission(publicationVerifier,
                 executionRepository, clock);
         this.executionState = new RuntimeExecutionState(bindingRepository, sessionRepository, executionRepository,
-                this.brokerOwnerId, this.dispatchLeaseDuration, clock);
+                transport, this.brokerOwnerId, this.dispatchLeaseDuration, clock);
         this.executionDispatcher = new RuntimeExecutionDispatcher(bindingRegistry, executionState,
                 bindingRepository, sessionRepository, executionRepository, provisioner, transport,
                 publicationVerifier, this.brokerOwnerId, this.dispatchLeaseDuration, this.v3ResultWindow,
@@ -770,8 +770,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             BindingContext live = bindingRegistry.requireLiveBinding(record);
             var context = CompletableFuture.completedFuture(new SessionContext(saved.getSession(), record, live.lease()));
             var existing = bindingRegistry.registerSession(runtimeSessionId, context);
-            SessionContext selected = context.join();
-            if (existing != null) {
+            SessionContext selected;
+            if (existing == null) {
+                selected = context.join();
+            } else {
                 if (!existing.isDone() || existing.isCompletedExceptionally()) {
                     throw conflict("workspace_close_identity_unverified", "Original Hook Session is not attested in this Broker");
                 }
@@ -782,7 +784,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
             }
             selected.mountClaim(mountClaimId);
-            return reclaimMount(selected, saved, authority);
+            return reclaimSavedRecoveryMount(selected, saved, authority);
         });
     }
 
@@ -793,14 +795,26 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     // rival took answers the retryable busy refusal.
     private CompletionStage<RuntimeSessionRecord> reclaimMount(SessionContext context,
             RuntimeSessionRecord record, RuntimeLifecycleAuthority authority) {
+        return safeStage(() -> transport.reclaimMount(context.lease(), mountSession(context, authority)))
+                .thenApply(ignored -> record);
+    }
+
+    // A saved Session recovered from the repository re-claims through its own
+    // transport hook: the Runtime may hold the recorded mount under a
+    // different identity than ordinary admission would derive.
+    private CompletionStage<RuntimeSessionRecord> reclaimSavedRecoveryMount(SessionContext context,
+            RuntimeSessionRecord record, RuntimeLifecycleAuthority authority) {
+        return safeStage(() -> transport.reclaimRecoveryMount(context.lease(), mountSession(context, authority)))
+                .thenApply(ignored -> record);
+    }
+
+    private RuntimeSession mountSession(SessionContext context, RuntimeLifecycleAuthority authority) {
         // Always derive lifecycle authority from the caller's admitted request (clearing any
         // cached context authority when authority is null) so ordinary work never enters recovery.
-        RuntimeSession session = authority == null && context.session().getScope().getLifecycleAuthority() == null
+        return authority == null && context.session().getScope().getLifecycleAuthority() == null
                 ? context.session()
                 : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
                         context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority));
-        return safeStage(() -> transport.reclaimMount(context.lease(), session))
-                .thenApply(ignored -> record);
     }
 
     public CompletionStage<RuntimeScope> authorizeLifecycle(String harnessSessionId, RuntimeLifecycleAuthority authority) {
@@ -839,6 +853,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 ? observationCoordinator.requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
                 : observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId))
                 .thenCompose(context -> {
+                    if (WorkspaceExecutionProfile.isConfined(context.session().getScope().getCapabilityDigest())) {
+                        throw WorkspaceExecutionProfile.confinementDenied();
+                    }
                     if (ManagedMcpProtocol.isOperation(immutable)) {
                         ManagedMcpProtocol.validateSession(context.session(), immutable);
                     }
@@ -1058,6 +1075,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     try {
                         bindingRegistry.requireReadySessionRecord(context);
                         ToolExecutionRecord record = executionState.requireExecution(context, executionId);
+                        transport.requireExecutionAdmission(context.lease(), context.session());
                         if (RuntimeToolMeasurements.selected(record.getReference())) {
                             RuntimeToolMeasurements.requireProfile(context.session());
                         }
@@ -1081,6 +1099,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         Map<String, Object> payload = admitted.payload();
                         String toolName = (String) payload.get("toolName");
                         VerifiedDispatchPayload verifiedPayload = admitted.verified();
+                        executionState.requireConfinedShellForDispatch(
+                                context.session().getScope(), record, toolName, payload.get("input"));
                         if (v3) {
                             if (!"run_shell_command".equals(payload.get("toolName"))
                                     && !"monitor".equals(payload.get("toolName"))) {
@@ -1641,6 +1661,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             bindingRegistry.requireReadySessionRecord(context);
             Map<String, Object> safeReference = immutableMap(reference,
                     "reference");
+            RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
             String referenceSessionId = referenceString(safeReference,
                     "sessionId");
             if (!context.session().getRuntimeSessionId().equals(
@@ -1667,17 +1688,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 throw invalid("runtime_reference_invalid",
                         "reference must be well-formed text");
             }
-            try {
-                record = bindingRepository.admitExecution(sessionRepository,
-                        executionRepository, candidate);
-            } catch (IllegalArgumentException exception) {
-                throw conflict("runtime_execution_conflict",
-                        "execution identity is already in use", exception);
-            }
-            if (!record.sameRequest(candidate)) {
-                throw conflict("runtime_idempotency_conflict",
-                        "idempotency key belongs to another request");
-            }
+            record = executionState.admitExecution(context, candidate, dispatch);
         } finally {
             context.unlock();
         }

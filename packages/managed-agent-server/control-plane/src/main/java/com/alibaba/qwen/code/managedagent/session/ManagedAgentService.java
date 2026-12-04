@@ -2575,7 +2575,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
                             session.toolProfile(), session.approvalMode());
         }
-        if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
+        if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()

@@ -13,6 +13,7 @@ import {
   HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
@@ -516,38 +517,41 @@ it('refuses the resident capability with Session isolation', async () => {
   await expect(broker.acquire()).rejects.toThrow('scope');
 });
 
-it('admits the external Shell capability with Session isolation and refuses Workspace isolation', async () => {
-  let isolationClass: 'session' | 'workspace' = 'session';
-  const broker = await fixture(() => ({
-    body: {
-      ...identity,
-      acquired: true,
-      scope: {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        isolationClass,
-        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+it.each([EXTERNAL_SHELL_CAPABILITY_DIGEST, PRIVATE_ROOT_CAPABILITY_DIGEST])(
+  'admits %s with Session isolation and refuses Workspace isolation',
+  async (capabilityDigest) => {
+    let isolationClass: 'session' | 'workspace' = 'session';
+    const broker = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
       },
-    },
-  }));
-  await broker.acquire();
-  expect(broker.capabilityDigest).toBe(EXTERNAL_SHELL_CAPABILITY_DIGEST);
+    }));
+    await broker.acquire();
+    expect(broker.capabilityDigest).toBe(capabilityDigest);
 
-  isolationClass = 'workspace';
-  const workspaceIsolated = await fixture(() => ({
-    body: {
-      ...identity,
-      acquired: true,
-      scope: {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        isolationClass,
-        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+    isolationClass = 'workspace';
+    const workspaceIsolated = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
       },
-    },
-  }));
-  await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
-});
+    }));
+    await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
+  },
+);
 
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {
   const requests: Array<Record<string, unknown>> = [];
