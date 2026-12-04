@@ -183,16 +183,37 @@ class ManagedSessionModelConfigTest {
                 "{\"protocol\":\"openai\",\"model\":\"session-model\","
                         + "\"base_url\":\"https://models.example/v1\",\"api_key\":\"key\","
                         + "\"generation_config\":{\"top_k\":1e0,\"max_tokens\":1.0,"
+                        + "\"max_completion_tokens\":1.0,\"max_new_tokens\":1e0,"
                         + "\"seed\":1,\"temperature\":1}}"));
         @SuppressWarnings("unchecked")
         Map<String, Object> generation = (Map<String, Object>) config.wireValue()
                 .get("generation_config");
-        for (String field : List.of("top_k", "max_tokens", "seed")) {
+        for (String field : List.of("top_k", "max_tokens", "max_completion_tokens", "max_new_tokens", "seed")) {
             assertThat(generation.get(field)).isInstanceOf(Integer.class).isEqualTo(1);
         }
         assertThat(generation.get("temperature")).isInstanceOf(Double.class).isEqualTo(1.0);
         assertThat(config.digest()).isEqualTo(SessionModelConfig.parse(
                 json.valueToTree(config.wireValue())).digest());
+    }
+
+    @Test
+    void keepsTheOutputBudgetUnderTheKeyTheCallerChose() throws Exception {
+        // A GPT-5 / o-series connection needs `max_completion_tokens` on the wire;
+        // the server must neither reject it nor fold it into `max_tokens`.
+        Map<String, SessionModelConfig> byKey = new java.util.LinkedHashMap<>();
+        for (String key : List.of("max_tokens", "max_completion_tokens", "max_new_tokens")) {
+            byKey.put(key, SessionModelConfig.parse(json.valueToTree(Map.of("protocol", "openai",
+                    "model", "gpt-5.5", "base_url", "https://models.example/v1", "api_key", "key",
+                    "generation_config", Map.of(key, 4096)))));
+        }
+        byKey.forEach((key, config) -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> generation = (Map<String, Object>) config.wireValue().get("generation_config");
+            assertThat(generation).containsOnly(Map.entry(key, 4096));
+        });
+        assertThat(byKey.values().stream().map(SessionModelConfig::digest).distinct()).hasSize(3);
+        assertThat(json.writeValueAsString(byKey.get("max_completion_tokens").wireValue()))
+                .contains("\"generation_config\":{\"max_completion_tokens\":4096}");
     }
 
     @Test
@@ -364,6 +385,9 @@ class ManagedSessionModelConfigTest {
         for (var override : List.of(Map.of("protocol", "qwen-oauth"), Map.of("base_url", "file:///tmp/model"),
                 Map.of("base_url", "https://user:password@models.example/v1"), Map.of("api_key", "bad\nkey"),
                 Map.of("generation_config", Map.of("temperature", 3)), Map.of("generation_config", Map.of("max_tokens", 0.5)),
+                Map.of("generation_config", Map.of("max_completion_tokens", 0)),
+                Map.of("generation_config", Map.of("max_new_tokens", 2.5)),
+                Map.of("generation_config", Map.of("max_output_tokens", 1024)),
                 Map.of("unknown", "private-secret"))) {
             var value = json.valueToTree(config("private-secret").wireValue()).deepCopy();
             ((com.fasterxml.jackson.databind.node.ObjectNode) value).setAll((com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(override));

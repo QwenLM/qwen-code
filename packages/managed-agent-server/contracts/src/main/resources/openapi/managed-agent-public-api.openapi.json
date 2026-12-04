@@ -11110,6 +11110,18 @@
                 "minimum": 1,
                 "maximum": 2147483647
               },
+              "max_completion_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "Output budget under the key OpenAI's GPT-5 and o-series Chat Completions endpoints require instead of max_tokens. Stored and forwarded with this spelling."
+              },
+              "max_new_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647,
+                "description": "Output budget under the key some self-hosted Chat Completions servers read. Stored and forwarded with this spelling."
+              },
               "presence_penalty": {
                 "type": "number",
                 "minimum": -2,

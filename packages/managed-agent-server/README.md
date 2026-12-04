@@ -1123,10 +1123,14 @@ Store and `session-model-config/1` Harness capability are required. The standard
 server also needs the Runtime Broker's `SecretProtector` and credential key ring.
 Protocols are `openai`, `openai-responses`, `anthropic` and `gemini`; accepted
 generation fields are `temperature`, `top_p`, `top_k`, `max_tokens`,
-`presence_penalty`, `frequency_penalty` and `seed`. The Anthropic adapter forwards
-only `temperature`, `top_p`, `top_k` and `max_tokens`; it ignores `seed` and both
-penalty fields. Other provider support varies, and providers may reject parameters
-they do not support. URL userinfo, query strings, fragments, OAuth and arbitrary
+`max_completion_tokens`, `max_new_tokens`, `presence_penalty`, `frequency_penalty`
+and `seed`. The output budget is kept under the key the caller chose:
+`max_completion_tokens` is what OpenAI's GPT-5 and o-series Chat Completions
+endpoints require instead of `max_tokens`, and `max_new_tokens` is what some
+self-hosted servers read. The Anthropic adapter forwards only `temperature`,
+`top_p`, `top_k` and the output budget; it ignores `seed` and both penalty
+fields. Other provider support varies, and providers may reject parameters they
+do not support. URL userinfo, query strings, fragments, OAuth and arbitrary
 headers are not supported. Credentials are literal values, without environment
 substitution.
 
