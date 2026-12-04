@@ -75,6 +75,7 @@ import {
 } from '../utils/no-follow-open.js';
 import {
   clearRuntimeStatus,
+  classifyRuntimeStatus,
   readRuntimeStatus,
 } from '../utils/runtimeStatus.js';
 import {
@@ -199,6 +200,126 @@ export {
 } from './session-resume-token-counts.js';
 
 const debugLogger = createDebugLogger('SESSION');
+
+const SESSION_RELINK_SCAN_MAX_PROJECTS = 5000;
+const SESSION_RELINK_ARTIFACT_SUFFIXES = [
+  '.jsonl',
+  '.runtime.json',
+  '.worktree.json',
+  '.pr.json',
+  '.ledger.jsonl',
+  '.title.json',
+  '.prompt-time.json',
+  '.branch.json',
+  '.artifacts.json',
+  '.goal.json',
+] as const;
+
+export type SessionRelinkBlockedReason =
+  | 'active_writer'
+  | 'unsupported_artifacts'
+  | 'writer_status_unknown'
+  | 'invalid_transcript'
+  | 'managed_session'
+  | 'source_directory_exists'
+  | 'source_unavailable'
+  | 'target_conflict'
+  | 'scan_incomplete';
+
+interface SessionRelinkFileIdentity {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+interface SessionRelinkArtifact {
+  sourcePath: string;
+  targetPath: string;
+  sourceData: Buffer;
+  data: Buffer;
+  mode: number;
+  identity: SessionRelinkFileIdentity;
+}
+
+export interface SessionRelinkCandidate {
+  sessionId: string;
+  recordedCwd: string;
+  sourceTranscriptPath: string;
+  sourceChatsDir: string;
+  identity: SessionRelinkFileIdentity;
+}
+
+export type SessionRelinkLookupResult =
+  | { status: 'not_found' }
+  | { status: 'candidate'; candidate: SessionRelinkCandidate }
+  | {
+      status: 'ambiguous';
+      matches: Array<{ recordedCwd?: string; transcriptPath: string }>;
+    }
+  | {
+      status: 'blocked';
+      reason: SessionRelinkBlockedReason;
+      recordedCwd?: string;
+      detail?: string;
+    };
+
+export type SessionRelinkMutationResult =
+  | { status: 'relinked' }
+  | {
+      status: 'blocked';
+      result: Extract<
+        SessionRelinkLookupResult,
+        { status: 'blocked' | 'ambiguous' }
+      >;
+    };
+
+type RelinkTranscriptReadResult =
+  | { status: 'valid'; recordedCwd: string }
+  | { status: 'invalid' }
+  | { status: 'unavailable'; detail: string };
+
+function relinkFileIdentity(stats: fs.Stats): SessionRelinkFileIdentity {
+  return {
+    dev: stats.dev,
+    ino: stats.ino,
+    size: stats.size,
+    mtimeMs: stats.mtimeMs,
+    ctimeMs: stats.ctimeMs,
+  };
+}
+
+function sameRelinkFileIdentity(
+  left: SessionRelinkFileIdentity,
+  right: SessionRelinkFileIdentity,
+): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
+  );
+}
+
+function remapRelinkPath(
+  value: unknown,
+  oldRoot: string,
+  newRoot: string,
+): unknown {
+  if (typeof value !== 'string') return value;
+  const relative = path.relative(oldRoot, value);
+  if (relative === '') return newRoot;
+  if (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return value;
+  }
+  return path.join(newRoot, relative);
+}
 
 function isManagedFirstRecord(record: ChatRecord): boolean {
   // New Managed logs write the execution-engine marker before the header.
@@ -400,8 +521,7 @@ export class SessionIdCaseConflictError extends Error {
     readonly sessionId: string,
     readonly candidateSessionId?: string,
     readonly reason:
-      | 'case_conflict'
-      | 'unreadable_transcript' = 'case_conflict',
+      'case_conflict' | 'unreadable_transcript' = 'case_conflict',
   ) {
     super(
       reason === 'unreadable_transcript'
@@ -585,8 +705,7 @@ export interface ConversationRecord {
  * Data structure for resuming an existing session.
  */
 export interface ResumedSessionData
-  extends SessionSourcesRestoreState,
-    TelemetryDeletionIds {
+  extends SessionSourcesRestoreState, TelemetryDeletionIds {
   conversation: ConversationRecord;
   filePath: string;
   /** The archive fence observed by the active transcript read. */
@@ -679,7 +798,7 @@ function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
   }
   let folded = '';
   const indexMap: number[] = [];
-  for (let i = 0; i < text.length; ) {
+  for (let i = 0; i < text.length;) {
     const char = String.fromCodePoint(text.codePointAt(i)!);
     const foldedChar = normalizeSigma(char.toLowerCase());
     folded += foldedChar;
@@ -1411,6 +1530,686 @@ export class SessionService {
    */
   getSessionTranscriptPath(sessionId: string): string {
     return this.getSessionFilePath(sessionId, 'active');
+  }
+
+  /**
+   * Finds an active session with the exact UUID under another project storage
+   * directory. This is intentionally used only by the explicit `--resume
+   * <uuid>` flow: normal listing remains scoped to the current project.
+   */
+  async findRelinkCandidate(
+    sessionId: string,
+  ): Promise<SessionRelinkLookupResult> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      return { status: 'not_found' };
+    }
+
+    const localTranscriptPath = this.getSessionFilePath(sessionId, 'active');
+    const localChatsDir = this.getChatsDir();
+    let localTranscriptStats: fs.Stats | undefined;
+    try {
+      localTranscriptStats = await fs.promises.lstat(localTranscriptPath);
+      if (
+        !localTranscriptStats.isFile() ||
+        localTranscriptStats.isSymbolicLink() ||
+        localTranscriptStats.nlink !== 1
+      ) {
+        return { status: 'blocked', reason: 'target_conflict' };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return {
+          status: 'blocked',
+          reason: 'source_unavailable',
+          detail: String(error),
+        };
+      }
+    }
+    try {
+      await fs.promises.lstat(this.getSessionFilePath(sessionId, 'archived'));
+      return { status: 'blocked', reason: 'target_conflict' };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return {
+          status: 'blocked',
+          reason: 'source_unavailable',
+          detail: String(error),
+        };
+      }
+    }
+
+    const projectsDir = path.dirname(this.storage.getProjectDir());
+    let projectEntries: fs.Dirent[];
+    try {
+      projectEntries = await fs.promises.readdir(projectsDir, {
+        withFileTypes: true,
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { status: 'not_found' };
+      }
+      return {
+        status: 'blocked',
+        reason: 'scan_incomplete',
+        detail: String(error),
+      };
+    }
+
+    const projectDirectories = projectEntries.filter((entry) =>
+      entry.isDirectory(),
+    );
+    if (projectDirectories.length > SESSION_RELINK_SCAN_MAX_PROJECTS) {
+      return {
+        status: 'blocked',
+        reason: 'scan_incomplete',
+        detail: `Found more than ${SESSION_RELINK_SCAN_MAX_PROJECTS} project storage directories.`,
+      };
+    }
+
+    const currentProjectDir = this.storage.getProjectDir();
+    const matches: Array<{
+      transcriptPath: string;
+      chatsDir: string;
+      stats: fs.Stats;
+    }> = localTranscriptStats
+      ? [
+          {
+            transcriptPath: localTranscriptPath,
+            chatsDir: localChatsDir,
+            stats: localTranscriptStats,
+          },
+        ]
+      : [];
+    let scanIncompleteDetail: string | undefined;
+    for (const entry of projectDirectories) {
+      const projectDir = path.join(projectsDir, entry.name);
+      if (projectDir === currentProjectDir) continue;
+      const chatsDir = path.join(projectDir, 'chats');
+      const transcriptPath = path.join(chatsDir, `${sessionId}.jsonl`);
+      try {
+        const stats = await fs.promises.lstat(transcriptPath);
+        if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
+          scanIncompleteDetail ??=
+            'A matching transcript is not a regular single-link file.';
+          continue;
+        }
+        matches.push({ transcriptPath, chatsDir, stats });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          scanIncompleteDetail ??= String(error);
+        }
+      }
+    }
+
+    if (scanIncompleteDetail !== undefined) {
+      return {
+        status: 'blocked',
+        reason: 'scan_incomplete',
+        detail: scanIncompleteDetail,
+      };
+    }
+    if (matches.length === 0) return { status: 'not_found' };
+    if (matches.length > 1) {
+      const ambiguousMatches = await Promise.all(
+        matches.map(async ({ transcriptPath }) => ({
+          transcriptPath,
+          recordedCwd: await this.readRelinkRecordedCwd(transcriptPath),
+        })),
+      );
+      return { status: 'ambiguous', matches: ambiguousMatches };
+    }
+
+    const match = matches[0];
+    if (match.chatsDir !== localChatsDir) {
+      for (const suffix of SESSION_RELINK_ARTIFACT_SUFFIXES) {
+        try {
+          await fs.promises.lstat(
+            path.join(localChatsDir, `${sessionId}${suffix}`),
+          );
+          return { status: 'blocked', reason: 'target_conflict' };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            return {
+              status: 'blocked',
+              reason: 'source_unavailable',
+              detail: String(error),
+            };
+          }
+        }
+      }
+    }
+    if (isManagedSessionTranscriptSync(match.transcriptPath)) {
+      return { status: 'blocked', reason: 'managed_session' };
+    }
+    const transcript = await this.readRelinkTranscript(
+      match.transcriptPath,
+      sessionId,
+    );
+    if (transcript.status === 'unavailable') {
+      return {
+        status: 'blocked',
+        reason: 'source_unavailable',
+        detail: transcript.detail,
+      };
+    }
+    if (transcript.status === 'invalid') {
+      return { status: 'blocked', reason: 'invalid_transcript' };
+    }
+    let currentStats: fs.Stats;
+    try {
+      currentStats = await fs.promises.lstat(match.transcriptPath);
+    } catch (error) {
+      return {
+        status: 'blocked',
+        reason: 'source_unavailable',
+        detail: String(error),
+      };
+    }
+    const identity = relinkFileIdentity(currentStats);
+    if (
+      !currentStats.isFile() ||
+      currentStats.isSymbolicLink() ||
+      currentStats.nlink !== 1 ||
+      !sameRelinkFileIdentity(relinkFileIdentity(match.stats), identity)
+    ) {
+      return { status: 'blocked', reason: 'source_unavailable' };
+    }
+
+    const expectedSourceProjectDir = new Storage(
+      transcript.recordedCwd,
+      this.storage.getRuntimeBaseDir(),
+    ).getProjectDir();
+    if (path.dirname(match.chatsDir) !== expectedSourceProjectDir) {
+      return { status: 'blocked', reason: 'invalid_transcript' };
+    }
+
+    try {
+      await fs.promises.stat(transcript.recordedCwd);
+      return {
+        status: 'blocked',
+        reason: 'source_directory_exists',
+        recordedCwd: transcript.recordedCwd,
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return {
+          status: 'blocked',
+          reason: 'source_unavailable',
+          recordedCwd: transcript.recordedCwd,
+          detail: String(error),
+        };
+      }
+    }
+
+    const lockPath = getSessionWriterLockPath(
+      this.storage.getRuntimeBaseDir(),
+      sessionId,
+    );
+    const unsupportedPaths = [
+      path.join(match.chatsDir, sessionId + '.worktree.json'),
+      path.join(path.dirname(match.chatsDir), 'subagents', sessionId),
+      path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+    ];
+    for (const artifact of [lockPath, ...unsupportedPaths]) {
+      try {
+        await fs.promises.lstat(artifact);
+        return {
+          status: 'blocked',
+          reason:
+            artifact === lockPath ? 'active_writer' : 'unsupported_artifacts',
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return {
+            status: 'blocked',
+            reason: 'source_unavailable',
+            detail: String(error),
+          };
+        }
+      }
+    }
+
+    const statusPath = path.join(match.chatsDir, `${sessionId}.runtime.json`);
+    const runtimeStatus = await readRuntimeStatus(statusPath);
+    const runtimeStatusState = await classifyRuntimeStatus(
+      statusPath,
+      sessionId,
+      runtimeStatus,
+    );
+    if (runtimeStatusState === 'unknown') {
+      const details = [statusPath];
+      if (runtimeStatus) details.push(`host: ${runtimeStatus.hostname}`);
+      if (runtimeStatus?.pidNs != null)
+        details.push(`PID namespace: ${runtimeStatus.pidNs}`);
+      return {
+        status: 'blocked',
+        reason: 'writer_status_unknown',
+        detail: details.join(', '),
+      };
+    }
+    if (runtimeStatusState === 'active') {
+      return {
+        status: 'blocked',
+        reason: 'active_writer',
+        recordedCwd: transcript.recordedCwd,
+      };
+    }
+
+    return {
+      status: 'candidate',
+      candidate: {
+        sessionId,
+        recordedCwd: transcript.recordedCwd,
+        sourceTranscriptPath: match.transcriptPath,
+        sourceChatsDir: match.chatsDir,
+        identity,
+      },
+    };
+  }
+
+  /** Move a previously confirmed session into this service's project. */
+  async relinkSession(
+    candidate: SessionRelinkCandidate,
+  ): Promise<SessionRelinkMutationResult> {
+    const refreshed = await this.findRelinkCandidate(candidate.sessionId);
+    if (refreshed.status !== 'candidate') {
+      return {
+        status: 'blocked',
+        result:
+          refreshed.status === 'not_found'
+            ? { status: 'blocked', reason: 'source_unavailable' }
+            : refreshed,
+      };
+    }
+    if (
+      refreshed.candidate.sourceTranscriptPath !==
+        candidate.sourceTranscriptPath ||
+      !sameRelinkFileIdentity(refreshed.candidate.identity, candidate.identity)
+    ) {
+      return {
+        status: 'blocked',
+        result: { status: 'blocked', reason: 'source_unavailable' },
+      };
+    }
+
+    let lease: SessionWriterLease;
+    try {
+      // A maintenance lease fences the UUID without requiring a clean append
+      // boundary in the source JSONL. The move independently checks file identity.
+      lease = await this.acquireSessionMaintenanceLease(candidate.sessionId, {
+        processKind: 'interactive',
+        reclaimPolicy: 'never',
+      });
+    } catch (error) {
+      return {
+        status: 'blocked',
+        result: {
+          status: 'blocked',
+          reason:
+            error instanceof SessionWriterError &&
+            error.errorKind === 'session_writer_conflict'
+              ? 'active_writer'
+              : 'source_unavailable',
+          detail: String(error),
+        },
+      };
+    }
+    try {
+      await lease.assertOwnedAndUnchanged();
+      return this.moveRelinkArtifacts(candidate);
+    } finally {
+      await lease.release();
+    }
+  }
+
+  private moveRelinkArtifacts(
+    candidate: SessionRelinkCandidate,
+  ): SessionRelinkMutationResult {
+    const targetChatsDir = this.getChatsDir();
+    const inPlace = candidate.sourceChatsDir === targetChatsDir;
+    fs.mkdirSync(targetChatsDir, { recursive: true });
+    const artifacts: SessionRelinkArtifact[] = [];
+
+    if (!inPlace) {
+      for (const suffix of SESSION_RELINK_ARTIFACT_SUFFIXES) {
+        const targetPath = path.join(
+          targetChatsDir,
+          `${candidate.sessionId}${suffix}`,
+        );
+        if (fs.existsSync(targetPath)) {
+          return {
+            status: 'blocked',
+            result: { status: 'blocked', reason: 'target_conflict' },
+          };
+        }
+      }
+    }
+
+    for (const suffix of SESSION_RELINK_ARTIFACT_SUFFIXES) {
+      const sourcePath = path.join(
+        candidate.sourceChatsDir,
+        `${candidate.sessionId}${suffix}`,
+      );
+      const targetPath = path.join(
+        targetChatsDir,
+        `${candidate.sessionId}${suffix}`,
+      );
+      let stats: fs.Stats;
+      try {
+        stats = fs.lstatSync(sourcePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          if (suffix === '.jsonl') throw new SessionTranscriptChangedError();
+          continue;
+        }
+        throw error;
+      }
+      if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
+        throw new Error(
+          `Session artifact is not a regular file: ${sourcePath}`,
+        );
+      }
+      if (suffix === '.worktree.json') {
+        return {
+          status: 'blocked',
+          result: { status: 'blocked', reason: 'unsupported_artifacts' },
+        };
+      }
+      if (
+        suffix === '.jsonl' &&
+        !sameRelinkFileIdentity(candidate.identity, relinkFileIdentity(stats))
+      ) {
+        throw new SessionTranscriptChangedError();
+      }
+      const sourceData = fs.readFileSync(sourcePath);
+      let data = sourceData;
+      if (suffix === '.jsonl') {
+        data = Buffer.from(
+          this.rewriteRelinkTranscript(
+            data.toString('utf8'),
+            candidate.sessionId,
+            candidate.recordedCwd,
+          ),
+        );
+      } else if (suffix === '.runtime.json') {
+        data = this.rewriteRelinkJsonSidecar(data, candidate.recordedCwd);
+      }
+      artifacts.push({
+        sourcePath,
+        targetPath,
+        sourceData,
+        data,
+        mode: stats.mode & 0o7777,
+        identity: relinkFileIdentity(stats),
+      });
+    }
+
+    if (inPlace) {
+      const rewritten: SessionRelinkArtifact[] = [];
+      try {
+        for (const artifact of artifacts) {
+          const current = fs.lstatSync(artifact.sourcePath);
+          if (
+            !current.isFile() ||
+            current.isSymbolicLink() ||
+            current.nlink !== 1 ||
+            !sameRelinkFileIdentity(
+              artifact.identity,
+              relinkFileIdentity(current),
+            )
+          ) {
+            throw new SessionTranscriptChangedError();
+          }
+        }
+        for (const artifact of artifacts) {
+          atomicWriteFileSync(artifact.targetPath, artifact.data, {
+            noFollow: true,
+            forceMode: true,
+            mode: artifact.mode,
+          });
+          rewritten.push(artifact);
+        }
+      } catch (error) {
+        for (const artifact of rewritten.reverse()) {
+          try {
+            atomicWriteFileSync(artifact.sourcePath, artifact.sourceData, {
+              noFollow: true,
+              forceMode: true,
+              mode: artifact.mode,
+            });
+          } catch {
+            this.warn(
+              `Failed to restore session artifact ${artifact.sourcePath}`,
+            );
+          }
+        }
+        throw error;
+      }
+      return { status: 'relinked' };
+    }
+
+    const createdTargets: SessionRelinkArtifact[] = [];
+    const removedSources: SessionRelinkArtifact[] = [];
+    const stagedTargets: Array<{
+      artifact: SessionRelinkArtifact;
+      stagingPath: string;
+    }> = [];
+    try {
+      for (const artifact of artifacts) {
+        const stagingPath = `${artifact.targetPath}.relink-${randomUUID()}.tmp`;
+        fs.writeFileSync(stagingPath, artifact.data, {
+          flag: 'wx',
+          mode: artifact.mode,
+          flush: true,
+        });
+        stagedTargets.push({ artifact, stagingPath });
+      }
+      for (const artifact of artifacts) {
+        const current = fs.lstatSync(artifact.sourcePath);
+        if (
+          !current.isFile() ||
+          current.isSymbolicLink() ||
+          current.nlink !== 1 ||
+          !sameRelinkFileIdentity(
+            artifact.identity,
+            relinkFileIdentity(current),
+          )
+        ) {
+          throw new SessionTranscriptChangedError();
+        }
+      }
+      for (const staged of stagedTargets) {
+        // Publishing a hard link is atomic and refuses an existing target.
+        // The staging file lives beside the target, so both names are always
+        // on the same filesystem even when the source project is elsewhere.
+        fs.linkSync(staged.stagingPath, staged.artifact.targetPath);
+        createdTargets.push(staged.artifact);
+        fs.unlinkSync(staged.stagingPath);
+      }
+      for (const artifact of artifacts) {
+        if (
+          !sameRelinkFileIdentity(
+            artifact.identity,
+            relinkFileIdentity(fs.lstatSync(artifact.sourcePath)),
+          )
+        ) {
+          throw new SessionTranscriptChangedError();
+        }
+        fs.unlinkSync(artifact.sourcePath);
+        removedSources.push(artifact);
+      }
+    } catch (error) {
+      for (const { stagingPath } of stagedTargets) {
+        try {
+          fs.unlinkSync(stagingPath);
+        } catch (cleanupError) {
+          if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            this.warn(`Failed to remove staging artifact ${stagingPath}`);
+          }
+        }
+      }
+      const targetsToKeep = new Set<string>();
+      for (const artifact of removedSources.reverse()) {
+        try {
+          fs.writeFileSync(artifact.sourcePath, artifact.sourceData, {
+            flag: 'wx',
+            mode: artifact.mode,
+            flush: true,
+          });
+        } catch {
+          targetsToKeep.add(artifact.targetPath);
+          this.warn(
+            `Failed to restore session artifact ${artifact.sourcePath}`,
+          );
+        }
+      }
+      for (const artifact of createdTargets.reverse()) {
+        if (targetsToKeep.has(artifact.targetPath)) continue;
+        try {
+          fs.unlinkSync(artifact.targetPath);
+        } catch {
+          this.warn(`Failed to remove session artifact ${artifact.targetPath}`);
+        }
+      }
+      throw error;
+    }
+    return { status: 'relinked' };
+  }
+
+  private async readRelinkRecordedCwd(
+    transcriptPath: string,
+  ): Promise<string | undefined> {
+    try {
+      const handle = await fs.promises.open(transcriptPath, 'r');
+      try {
+        const buffer = Buffer.alloc(64 * 1024);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        const firstLine = buffer
+          .subarray(0, bytesRead)
+          .toString('utf8')
+          .split('\n')[0];
+        const record: unknown = JSON.parse(firstLine);
+        if (record && typeof record === 'object' && !Array.isArray(record)) {
+          const cwd = (record as Record<string, unknown>)['cwd'];
+          return typeof cwd === 'string' ? cwd : undefined;
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      // Best effort only; ambiguity is already sufficient to block migration.
+    }
+    return undefined;
+  }
+
+  private async readRelinkTranscript(
+    transcriptPath: string,
+    sessionId: string,
+  ): Promise<RelinkTranscriptReadResult> {
+    try {
+      const contents = await fs.promises.readFile(transcriptPath, 'utf8');
+      const parsed = this.parseRelinkTranscript(
+        contents,
+        sessionId,
+        transcriptPath,
+      );
+      return parsed === undefined
+        ? { status: 'invalid' }
+        : { status: 'valid', recordedCwd: parsed.recordedCwd };
+    } catch (error) {
+      return { status: 'unavailable', detail: String(error) };
+    }
+  }
+
+  private parseRelinkTranscript(
+    contents: string,
+    sessionId: string,
+    transcriptPath: string,
+  ):
+    | { recordedCwd: string; records: Array<Record<string, unknown>> }
+    | undefined {
+    const records: Array<Record<string, unknown>> = [];
+    const lines = contents.split('\n');
+    for (const [index, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      const parsed = jsonl.parseLineTolerantWithIntegrity<
+        Record<string, unknown>
+      >(line, transcriptPath);
+      if (!parsed.complete && index !== lines.length - 1) return undefined;
+      for (const record of parsed.records) {
+        if (!record || typeof record !== 'object' || Array.isArray(record)) {
+          return undefined;
+        }
+        if (
+          typeof record['sessionId'] === 'string' &&
+          record['sessionId'] !== sessionId
+        ) {
+          return undefined;
+        }
+        records.push(record);
+      }
+    }
+    const first = records[0];
+    if (
+      first?.['sessionId'] !== sessionId ||
+      typeof first['cwd'] !== 'string' ||
+      first['cwd'].length === 0
+    ) {
+      return undefined;
+    }
+    if (
+      !this.reconstructHistory(
+        records as unknown as ChatRecord[],
+      ).messages.some((record) => record.type !== 'system')
+    )
+      return undefined;
+    return { recordedCwd: first['cwd'], records };
+  }
+
+  private rewriteRelinkTranscript(
+    contents: string,
+    sessionId: string,
+    oldRoot: string,
+  ): string {
+    const parsed = this.parseRelinkTranscript(
+      contents,
+      sessionId,
+      '<session-relink>',
+    );
+    if (parsed === undefined) {
+      throw new Error('Invalid session transcript record.');
+    }
+    const rewritten = parsed.records.map((object) => {
+      if ('cwd' in object) {
+        object['cwd'] = remapRelinkPath(
+          object['cwd'],
+          oldRoot,
+          this.projectRoot,
+        );
+      }
+      return JSON.stringify(object);
+    });
+    return `${rewritten.join('\n')}\n`;
+  }
+
+  private rewriteRelinkJsonSidecar(data: Buffer, oldRoot: string): Buffer {
+    try {
+      const parsed: unknown = JSON.parse(data.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return data;
+      }
+      const object = parsed as Record<string, unknown>;
+      if ('work_dir' in object) {
+        object['work_dir'] = remapRelinkPath(
+          object['work_dir'],
+          oldRoot,
+          this.projectRoot,
+        );
+      }
+      return Buffer.from(`${JSON.stringify(object, null, 2)}\n`);
+    } catch {
+      return data;
+    }
   }
 
   assertLegacySessionExecution(sessionId: string): void {
@@ -2634,8 +3433,7 @@ export class SessionService {
     for (const record of records) {
       if (record.type === 'system' && record.subtype === 'parent_session') {
         const payload = record.systemPayload as
-          | { parentSessionId?: unknown }
-          | undefined;
+          { parentSessionId?: unknown } | undefined;
         if (
           parentSessionId === undefined &&
           typeof payload?.parentSessionId === 'string'
@@ -2645,8 +3443,7 @@ export class SessionService {
       }
       if (record.type === 'system' && record.subtype === 'session_source') {
         const payload = record.systemPayload as
-          | { sourceType?: unknown; sourceId?: unknown }
-          | undefined;
+          { sourceType?: unknown; sourceId?: unknown } | undefined;
         if (
           sourceType === undefined &&
           typeof payload?.sourceType === 'string'
@@ -2760,8 +3557,7 @@ export class SessionService {
         continue;
       }
       const payload = record.systemPayload as
-        | { sourceType?: unknown; sourceId?: unknown }
-        | undefined;
+        { sourceType?: unknown; sourceId?: unknown } | undefined;
       if (typeof payload?.sourceType !== 'string') continue;
       return {
         sourceType: payload.sourceType,
@@ -2896,8 +3692,7 @@ export class SessionService {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
       const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
+        UserPromptRecordPayload | undefined;
       if (payload?.displayText !== undefined) {
         const displayText = payload.displayText;
         if (displayText) {
@@ -5328,8 +6123,7 @@ export class SessionService {
             }
             if (record.subtype === 'custom_title') {
               const title = record.systemPayload as
-                | CustomTitleRecordPayload
-                | undefined;
+                CustomTitleRecordPayload | undefined;
               return title?.titleSource !== 'auto';
             }
             return (
@@ -5547,8 +6341,7 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-        | undefined;
+        Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
@@ -5841,8 +6634,7 @@ export class SessionService {
     const lock = await this.acquireArchiveWriteLock(sourcePath);
     if (!lock) throw new SessionMoveError(sessionId, 'not_found');
     let targetLock:
-      | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-      | undefined;
+      Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
     let targetWriter: SessionWriterLease | undefined;
     const assertCleanupOwned = () => {
       options.assertCleanupOwned?.();
@@ -6026,8 +6818,7 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-        | undefined;
+        Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>> | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
@@ -7234,8 +8025,7 @@ function remapSystemPayloadForFork(
   if (record.type !== 'system') return record.systemPayload;
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
-      | { promptIds?: Array<string | null> }
-      | undefined;
+      { promptIds?: Array<string | null> } | undefined;
     if (!Array.isArray(payload?.promptIds)) return record.systemPayload;
     return {
       ...(payload ?? {}),
@@ -7292,8 +8082,7 @@ function remapSystemPayloadForFork(
     const remapEventPrompt =
       typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
     const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
-      | { promptId?: unknown }
-      | undefined;
+      { promptId?: unknown } | undefined;
     if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
@@ -7485,8 +8274,7 @@ export function replayUiTelemetryFromConversation(
       continue;
     }
     const payload = record.systemPayload as
-      | UiTelemetryRecordPayload
-      | undefined;
+      UiTelemetryRecordPayload | undefined;
     const uiEvent = payload?.uiEvent;
     if (uiEvent && !isLifecycleUiTelemetryEvent(uiEvent)) {
       uiTelemetryService.addReplayedEvent(uiEvent as UiEvent, sessionId);
@@ -7535,8 +8323,7 @@ export function normalizeDerivedBranchTitle(
 export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
 
 let artifactLibraryRetainedRecordsHookForTest:
-  | ((records: readonly ChatRecord[]) => void)
-  | undefined;
+  ((records: readonly ChatRecord[]) => void) | undefined;
 let artifactLibraryMaxRetainedEstimateBytesForTest: number | undefined;
 
 export function setArtifactLibraryRetainedRecordsHookForTest(
@@ -7572,7 +8359,7 @@ async function copyTranscriptWithCwd(
     try {
       const buffer = Buffer.allocUnsafe(64 * 1024);
       const copyRange = async (from: number, to: number) => {
-        for (let position = from; position < to; ) {
+        for (let position = from; position < to;) {
           const length = Math.min(to - position, buffer.length);
           const { bytesRead } = await source.read(buffer, 0, length, position);
           if (bytesRead === 0) throw new SessionTranscriptChangedError();
@@ -7649,7 +8436,7 @@ async function findFirstMaintainableRecord(
     };
   };
 
-  for (let position = 0; ; ) {
+  for (let position = 0; ;) {
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
     if (bytesRead === 0) return parseLine(Buffer.concat(chunks, lineLength));
     const chunk = buffer.subarray(0, bytesRead);
