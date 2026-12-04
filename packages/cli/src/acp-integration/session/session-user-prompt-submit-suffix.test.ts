@@ -58,6 +58,7 @@ describe('Session UserPromptSubmit context deduplication', () => {
     recordCompletedToolCall: ReturnType<typeof vi.fn>;
   };
   let mockConfig: Config;
+  let messageBus: { request: ReturnType<typeof vi.fn> };
   let mockClient: AgentSideConnection;
   let mockSettings: LoadedSettings;
 
@@ -98,7 +99,7 @@ describe('Session UserPromptSubmit context deduplication', () => {
       recordCompletedToolCall: vi.fn(),
     };
 
-    const messageBus = {
+    messageBus = {
       request: vi.fn().mockResolvedValue({
         success: true,
         output: {
@@ -261,6 +262,7 @@ describe('Session UserPromptSubmit context deduplication', () => {
         prompt: [{ type: 'text', text: 'hello' }],
       });
 
+      expect(messageBus.request).toHaveBeenCalledOnce();
       expect(sentTextParts(mockChat)).toEqual(['hello']);
     },
   );
