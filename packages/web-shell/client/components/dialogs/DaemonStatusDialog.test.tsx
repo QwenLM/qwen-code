@@ -3653,5 +3653,49 @@ describe('DaemonStatusDialog', () => {
     renderDialog(2);
     expect(container.textContent).not.toContain('GET /stale');
     expect(container.textContent).not.toContain('GET /fresh');
+
+    // Third arm: the summary poll is the fresher source — the runtime steady
+    // state, since the summary polls every 5s while the full refreshes only on
+    // open/manual. `rollupReport` still points at the cached full here, so this
+    // arm goes red if the table reads it (or `fullReport ?? report`) instead of
+    // `overloadReport`. Keep fullState.report defined: without it the arm
+    // collapses into the no-full path where `report` is the summary either way.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:50:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /poll-fresh', 400)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: {
+            series: [],
+            slowRoutes: [route('GET /cached-stale', 2400)],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(3);
+    expect(container.textContent).toContain('GET /poll-fresh');
+    expect(container.textContent).not.toContain('GET /cached-stale');
   });
 });

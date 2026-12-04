@@ -38,20 +38,34 @@ describe('daemon-overload-copy', () => {
 
       // Function formatters must produce non-empty localized strings AND keep
       // the interpolated arguments: length plus "differs from English" alone
-      // passes a translation that drops both thresholds (#19110 C1).
-      const trig = copy.triggerRecover('>= 2.0', '< 1.0');
-      const sust = copy.sustainSuffix(3, 6);
+      // passes a translation that drops both thresholds (#19110 C1). Feed the
+      // shapes the dialog's two call sites actually send — a ≥-prefixed trigger
+      // carrying the p99 corroboration clause, and a recover side assembled
+      // with the locale's own `or` word — and require whole-argument retention,
+      // so a translation that drops or reorders the p99 clause goes red.
+      const loadTrigger = '≥ 3.5 (p99 ≥ 300 ms)';
+      const loadRecover = `< 1.5 ${copy.orWord} p99 < 120 ms`;
+      const lagTrigger = '≥ 1500 ms';
+      const lagRecover = '< 300 ms';
+      const trig = copy.triggerRecover(loadTrigger, loadRecover);
+      const lagTrig = copy.triggerRecover(lagTrigger, lagRecover);
+      const sust = copy.sustainSuffix(4, 8);
       expect(trig.length).toBeGreaterThan(0);
       expect(sust.length).toBeGreaterThan(0);
-      for (const arg of ['>= 2.0', '< 1.0']) {
+      for (const arg of [loadTrigger, loadRecover]) {
         expect(trig, `${language}.triggerRecover keeps ${arg}`).toContain(arg);
       }
-      for (const arg of ['3', '6']) {
+      for (const arg of [lagTrigger, lagRecover]) {
+        expect(lagTrig, `${language}.triggerRecover keeps ${arg}`).toContain(
+          arg,
+        );
+      }
+      for (const arg of ['4', '8']) {
         expect(sust, `${language}.sustainSuffix keeps ${arg}`).toContain(arg);
       }
       if (language !== 'en') {
-        expect(trig).not.toBe(enCopy.triggerRecover('>= 2.0', '< 1.0'));
-        expect(sust).not.toBe(enCopy.sustainSuffix(3, 6));
+        expect(trig).not.toBe(enCopy.triggerRecover(loadTrigger, loadRecover));
+        expect(sust).not.toBe(enCopy.sustainSuffix(4, 8));
       }
 
       // #19110 B1/B2: in RTL copy an unisolated '>=' / '<' visually inverts.
@@ -62,10 +76,16 @@ describe('daemon-overload-copy', () => {
       if (isRtlLanguage(language)) {
         const LRI = '\u2066';
         const PDI = '\u2069';
-        for (const arg of ['>= 2.0', '< 1.0']) {
+        for (const arg of [loadTrigger, loadRecover]) {
           expect(trig, `${language}.triggerRecover isolates ${arg}`).toContain(
             `${LRI}${arg}${PDI}`,
           );
+        }
+        for (const arg of [lagTrigger, lagRecover]) {
+          expect(
+            lagTrig,
+            `${language}.triggerRecover isolates ${arg}`,
+          ).toContain(`${LRI}${arg}${PDI}`);
         }
         const cutoff = />=\s*\d+/.exec(enCopy.slowRoutesEmpty)?.[0];
         expect(cutoff, 'English slowRoutesEmpty states a cutoff').toBeTruthy();
