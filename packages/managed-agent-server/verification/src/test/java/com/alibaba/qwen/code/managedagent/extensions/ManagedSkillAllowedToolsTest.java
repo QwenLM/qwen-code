@@ -139,22 +139,52 @@ class ManagedSkillAllowedToolsTest {
 
         var enabled = policy.evaluateSkillAllowedTools(
                 context, pin, directOperator, "ops:diag",
-                List.of("Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)",
-                        "Bash(git push*)", "Bash", "Bash(python *)", "Bash(/usr/bin/python3 *)",
-                        "Bash(python:)", "Bash(npm *)", "Bash(make *)", "Agent", "Edit(src/**)"));
+                List.of("Read", "Bash(git status)", "Bash(git diff:*)", "WebFetch(domain:example.com)",
+                        "Bash(git push*)", "Bash(git push *)", "Bash(git push:*)", "Bash(git:*)",
+                        "Shell(git push origin main)",
+                        "Bash", "Bash(python *)", "Bash(/usr/bin/python3 *)", "Bash(python:)",
+                        "Bash(python script.py)", "Bash(npm test)", "Bash(npm *)", "Bash(make *)",
+                        "Bash(command python3:*)", "Bash(/*)", "Bash(/usr/bin/*)", "Bash(py*)",
+                        "Bash(node -e 'execSync(\"id\")')", "Agent", "Edit(src/**)"));
         assertThat(enabled.policyVersion()).isNotEqualTo(v0);
         assertThat(enabled.permittedRules()).containsExactly(
-                "Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)");
+                "Read", "Bash(git status)", "Bash(git diff:*)", "WebFetch(domain:example.com)");
         assertThat(enabled.refusedGrants()).containsExactly(
                 new RefusedGrant("Bash(git push*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
-                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(git push *)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash(git push:*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash(git:*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Shell(git push origin main)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
                 new RefusedGrant("Bash(python *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(/usr/bin/python3 *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(python:)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(python script.py)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(npm test)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(npm *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(make *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(command python3:*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(/*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(/usr/bin/*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(py*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(node -e 'execSync(\"id\")')", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Agent", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
+
+        // Explicit allowed-rules entry still permits a concrete command refused under wildcard "*".
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("Bash(python script.py)"));
+        var explicitAllowed = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag", List.of("Bash(python script.py)", "Bash(node -e 'x')"));
+        assertThat(explicitAllowed.permittedRules()).containsExactly("Bash(python script.py)");
+        assertThat(explicitAllowed.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash(node -e 'x')", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of());
+        var bareBash = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag", List.of("Bash"));
+        assertThat(bareBash.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
 
         // Publisher whose Workspace OPERATOR role was revoked is refused.
         var revoked = policy.evaluateSkillAllowedTools(
