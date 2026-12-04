@@ -107,12 +107,13 @@ function projectTranscriptEvents(
         messages.push({ id: `t-${i}`, role: 'thought', text });
       }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const title =
-        typeof payload['title'] === 'string'
-          ? payload['title']
-          : typeof payload['toolCallId'] === 'string'
-            ? payload['toolCallId']
-            : 'Tool call';
+      const hasTitle =
+        typeof payload['title'] === 'string' && payload['title'].length > 0;
+      const title = hasTitle
+        ? payload['title']
+        : typeof payload['toolCallId'] === 'string'
+          ? payload['toolCallId']
+          : 'Tool call';
       const status =
         typeof payload['status'] === 'string' ? payload['status'] : undefined;
       const toolId =
@@ -121,7 +122,9 @@ function projectTranscriptEvents(
           : `tool-${i}`;
       const existing = messages.find((m) => m.id === toolId);
       if (existing) {
-        existing.toolTitle = title;
+        // `tool_call_update` frames carry no title; keep the initial title
+        // instead of degrading every executed tool card to its raw call id.
+        if (hasTitle) existing.toolTitle = title;
         if (status) existing.toolStatus = status;
       } else {
         messages.push({
@@ -206,6 +209,9 @@ function ReadOnlyRemoteSessionView({
           setStaleReason(reason);
         },
         onError: () => {
+          setLive(false);
+        },
+        onClose: () => {
           setLive(false);
         },
       },
@@ -413,7 +419,9 @@ export function RemoteSessionPanel({ target }: RemoteSessionPanelProps) {
         <div className="flex flex-col gap-2">
           {state.origins.map((origin) => {
             const url = new URL(window.location.href);
-            url.searchParams.set('daemon', origin);
+            if (!url.searchParams.getAll('fanout').includes(origin)) {
+              url.searchParams.append('fanout', origin);
+            }
             return (
               <a
                 key={origin}

@@ -400,4 +400,52 @@ describe('registerRemoteSessionRoutes', () => {
     }
     await vi.waitFor(() => expect(getSseOccupancy().total).toBe(0));
   });
+
+  it('returns a JSON internal error when event ownership verification throws', async () => {
+    const nativeSessionId = '77777777-7777-4777-8777-777777777777';
+    const entry = registry.getEntryByWorkspaceId('ws-secondary')!.current!;
+    const bridge = entry.runtime.bridge as unknown as {
+      getSessionSummary: (id: string) => unknown;
+    };
+    const original = bridge.getSessionSummary;
+    bridge.getSessionSummary = (id: string) => {
+      if (id === nativeSessionId) throw new Error('storage unavailable');
+      return original(id);
+    };
+
+    const res = await fetch(
+      `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/events?workspaceGeneration=${encodeURIComponent(entry.workspaceGeneration!)}&kind=qwen-agent-session`,
+    );
+    expect(res.status).toBe(500);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe('internal_error');
+  });
+
+  it('maps an invalid transcript cursor to a 400 JSON response', async () => {
+    const nativeSessionId = '88888888-8888-4888-8888-888888888888';
+    const entry = registry.getEntryByWorkspaceId('ws-secondary')!;
+    const gen = entry.current!.workspaceGeneration!;
+
+    await runWithWorkspaceRuntimeStorage(entry.current!.runtime, () =>
+      updateSessionAgents(
+        secondaryCwd,
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+        (file) => {
+          file.bindings['agent-1'] = {
+            agentId: 'agent-1',
+            nativeSessionId,
+            program: 'qwen',
+          };
+        },
+      ),
+    );
+
+    const res = await fetch(
+      `${baseUrl}/workspaces/ws-secondary/remote-sessions/${nativeSessionId}/transcript?workspaceGeneration=${encodeURIComponent(gen)}&kind=qwen-agent-session&program=qwen&cursor=garbage`,
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe('invalid_transcript_cursor');
+  });
 });

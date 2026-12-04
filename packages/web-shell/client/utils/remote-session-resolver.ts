@@ -330,6 +330,7 @@ export interface RemoteSessionStreamHandlers {
   onEvent: (event: Record<string, unknown>) => void;
   onStale: (reason: string) => void;
   onError: (error: Error) => void;
+  onClose?: () => void;
 }
 
 export function subscribeRemoteSessionEvents(
@@ -410,9 +411,13 @@ export function subscribeRemoteSessionEvents(
         }
       };
 
+      let reachedEnd = false;
       while (!controller.signal.aborted) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          reachedEnd = true;
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         let newlineIdx = buffer.indexOf('\n');
         while (newlineIdx !== -1) {
@@ -429,6 +434,9 @@ export function subscribeRemoteSessionEvents(
         }
       }
       flushFrame();
+      if (reachedEnd && !controller.signal.aborted) {
+        handlers.onClose?.();
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       handlers.onError(

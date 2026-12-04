@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
   encodeSessionTranscriptCursor,
+  InvalidSessionTranscriptCursorError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptReader,
@@ -463,6 +464,13 @@ export function registerRemoteSessionRoutes(
             live: ownership.live,
           });
       } catch (error) {
+        if (error instanceof InvalidSessionTranscriptCursorError) {
+          res.status(400).json({
+            error: error.message,
+            code: 'invalid_transcript_cursor',
+          });
+          return;
+        }
         res.status(500).json({
           error:
             error instanceof Error
@@ -501,12 +509,24 @@ export function registerRemoteSessionRoutes(
       );
       if (!binding) return;
 
-      const ownership = await verifySessionOwnership(
-        binding.runtime,
-        kindRaw,
-        program,
-        sessionId,
-      );
+      let ownership: SessionOwnershipCheck | SessionOwnershipError;
+      try {
+        ownership = await verifySessionOwnership(
+          binding.runtime,
+          kindRaw,
+          program,
+          sessionId,
+        );
+      } catch (error) {
+        res.status(500).json({
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Failed to verify remote session ownership.',
+          code: 'internal_error',
+        });
+        return;
+      }
       if (!ownership.ok) {
         res.status(ownership.status).json({
           error: ownership.error,
@@ -578,7 +598,6 @@ export function registerRemoteSessionRoutes(
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
-      res.flushHeaders?.();
 
       let closed = false;
       const closeStream = (staleReason?: string) => {
@@ -586,14 +605,18 @@ export function registerRemoteSessionRoutes(
         closed = true;
         clearInterval(generationTimer);
         releaseSseCount();
-        if (staleReason && !res.writableEnded) {
-          res.write(
-            `event: remote_session_stale\ndata: ${JSON.stringify({ reason: staleReason })}\n\n`,
-          );
-        }
         abort.abort();
-        if (!res.writableEnded) {
+        if (res.destroyed || res.writableEnded) return;
+        try {
+          if (staleReason) {
+            res.write(
+              `event: remote_session_stale\ndata: ${JSON.stringify({ reason: staleReason })}\n\n`,
+            );
+          }
           res.end();
+        } catch {
+          // Socket torn down mid-flush; the abort above already released the
+          // bridge subscription.
         }
       };
 
@@ -627,8 +650,10 @@ export function registerRemoteSessionRoutes(
       res.once('close', () => {
         closeStream();
       });
+      if (res.destroyed) closeStream();
 
       try {
+        res.flushHeaders?.();
         while (!closed) {
           const next = await iter.next();
           if (next.done || closed) break;

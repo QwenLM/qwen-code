@@ -44,6 +44,7 @@ vi.mock('../config/daemon', () => ({
 import {
   fetchRemoteSessionTranscript,
   resolveRemoteSessionTarget,
+  subscribeRemoteSessionEvents,
 } from './remote-session-resolver';
 
 const TARGET: RemoteSessionTarget = {
@@ -221,5 +222,62 @@ describe('fetchRemoteSessionTranscript', () => {
     expect(err.status).toBe(409);
     expect(err.message).toBe('Session is not currently live.');
     expect((err.body as { code?: string }).code).toBe('session_not_live');
+  });
+});
+
+describe('subscribeRemoteSessionEvents', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('invokes onClose when the stream ends without a stale frame', async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ done: true, value: undefined });
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      body: { getReader: () => ({ read }) },
+    })) as unknown as typeof fetch;
+
+    const onClose = vi.fn();
+    const onStale = vi.fn();
+    const onError = vi.fn();
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent: vi.fn(), onStale, onError, onClose },
+    );
+
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onStale).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('does not invoke onClose when the stream is aborted by the caller', async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ done: false, value: new Uint8Array() });
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      body: { getReader: () => ({ read }) },
+    })) as unknown as typeof fetch;
+
+    const onClose = vi.fn();
+    const onStale = vi.fn();
+    const onError = vi.fn();
+    const unsubscribe = subscribeRemoteSessionEvents(
+      'https://host.example',
+      TARGET,
+      { onEvent: vi.fn(), onStale, onError, onClose },
+    );
+
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    unsubscribe();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onStale).not.toHaveBeenCalled();
   });
 });

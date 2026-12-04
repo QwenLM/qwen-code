@@ -1029,7 +1029,7 @@ export function ArtifactPanel({
                   }
                 >
                   {/* Another session's tab is named by its title alone. */}
-                  {tab.kind !== 'session' && (
+                  {tab.kind !== 'session' && tab.kind !== 'remote-session' && (
                     <span
                       className={`${styles.tabIcon} ${getArtifactPanelTabKind(tab) === 'artifact' ? styles.tabArtifactIcon : ''}`}
                       aria-hidden="true"
