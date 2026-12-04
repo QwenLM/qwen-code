@@ -296,7 +296,41 @@ describe('session-transcript-prefix-hash', () => {
       prefixSha256: '',
       prefixSha256Promise: promise,
     };
-    expect(await resolveIncrementalPrefixSha256(holder)).toBe(expected);
+    const resolvePromise = resolveIncrementalPrefixSha256(holder);
+    // Actively awaiting via resolveIncrementalPrefixSha256 re-refs the worker's MessagePort.
+    const portsWhileAwaiting = process
+      .getActiveResourcesInfo()
+      .filter((r) => r === 'MessagePort').length;
+    expect(portsWhileAwaiting).toBeGreaterThan(portsBefore);
+    expect(await resolvePromise).toBe(expected);
+    const portsAfterSettle = process
+      .getActiveResourcesInfo()
+      .filter((r) => r === 'MessagePort').length;
+    expect(portsAfterSettle).toBe(portsBefore);
+  });
+
+  it('aborts hashDeltaPrefixSha256 mid-stream when cancelSignal fires', async () => {
+    const file = path.join(tempDir, 'abort-delta.jsonl');
+    const payload = Buffer.from('{"uuid":"u1"}\n'.repeat(60_000)); // ~840 KiB (>3 chunks)
+    fs.writeFileSync(file, payload);
+    const controller = new AbortController();
+    let chunksSeen = 0;
+    const hex = await hashDeltaPrefixSha256(
+      file,
+      0,
+      payload.length,
+      crypto.createHash('sha256'),
+      async () => true,
+      async () => {
+        chunksSeen += 1;
+        if (chunksSeen === 1) {
+          controller.abort();
+        }
+      },
+      controller.signal,
+    );
+    expect(hex).toBe('');
+    expect(chunksSeen).toBe(1);
   });
 
   it('allows a benign append before and during incremental delta hashing (R1-4)', async () => {
@@ -341,8 +375,8 @@ describe('session-transcript-prefix-hash', () => {
   it('cancels an active >=512 KiB background worker mid-flight when cancelSignal aborts', async () => {
     const file = path.join(tempDir, 'cancel-worker.jsonl');
     const payload = Buffer.from(
-      '{"uuid":"u1","text":"hello"}\n'.repeat(30_000),
-    );
+      '{"uuid":"u1","text":"hello"}\n'.repeat(160_000),
+    ); // ~2.2 MiB so worker is genuinely in flight on next macrotask
     expect(payload.length).toBeGreaterThanOrEqual(512 * 1024);
     fs.writeFileSync(file, payload);
     const st = fs.statSync(file);
@@ -357,6 +391,8 @@ describe('session-transcript-prefix-hash', () => {
       undefined,
       controller.signal,
     );
+    // Abort on a later macrotask so worker.terminate() executes asynchronously.
+    await new Promise((r) => setTimeout(r, 5));
     controller.abort();
     expect(await promise).toBe('');
   });

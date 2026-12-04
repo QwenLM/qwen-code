@@ -40,30 +40,32 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('exercises the Rust track on a sub-2MiB --file CJK transcript and reports accurate UTF-8 pruned bytes', () => {
+  it('exercises the Rust track on a sub-2MiB --file CJK transcript with >64 KiB first record, >200 turns, and asserts shrink ratio + UTF-8 bytes', () => {
     // Store in an archived-style directory to prove --file does not require an active chats path.
     const archiveDir = path.join(tempDir, 'archived');
     fs.mkdirSync(archiveDir, { recursive: true });
     const sid = '12345678-1234-4123-8123-123456789abc';
     const file = path.join(archiveDir, `${sid}.jsonl`);
     const ws = path.join(tempDir, 'ws');
-    const cjk = '中文多字节内容测试'.repeat(60); // 1,440 UTF-8 bytes vs 480 UTF-16 code units
+    const cjk = '中文多字节内容测试'.repeat(20); // 480 UTF-8 bytes vs 160 UTF-16 code units
     const lines = [];
     let prev = null;
-    for (let i = 0; i < 160; i += 1) {
-      const uuid = `cjk-${i}`;
+    // 220 user turns (>200 single-page limit to exercise R2-1 forward pagination)
+    // and first record >80 KiB (>64 KiB to exercise R2-4 streaming readFirstRecordCwd).
+    for (let i = 0; i < 220; i += 1) {
+      const uuid = `cjk-u-${i}`;
       lines.push(
         JSON.stringify({
           uuid,
           parentUuid: prev,
           sessionId: sid,
-          timestamp: '2026-12-04T00:00:00.000Z',
-          type: i % 2 === 0 ? 'user' : 'assistant',
-          ...(i % 2 === 0 ? { provenance: 'real_user' } : {}),
+          timestamp: `2026-12-04T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+          type: 'user',
+          provenance: 'real_user',
           cwd: ws,
-          toolCallResult: { big: 'X'.repeat(2000) },
+          toolCallResult: { big: 'X'.repeat(i === 0 ? 85_000 : 3_000) },
           message: {
-            role: i % 2 === 0 ? 'user' : 'model',
+            role: 'user',
             parts: [{ text: cjk }],
           },
         }),
@@ -75,7 +77,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     const fileBytes = Buffer.byteLength(content, 'utf8');
     // Strictly below the 2 MiB default threshold to verify R1-2 guard!
     expect(fileBytes).toBeLessThan(2 * 1024 * 1024);
-    expect(fileBytes).toBeGreaterThan(256 * 1024);
+    expect(fileBytes).toBeGreaterThan(512 * 1024);
 
     const res = spawnSync(
       process.execPath,
@@ -84,8 +86,6 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.status, res.stderr).toBe(0);
 
-    // Parse printed Pruned MB from the Markdown table row and verify it reflects
-    // UTF-8 bytes (~0.24+ MB), not UTF-16 code units (~0.09 MB).
     const dataLine = res.stdout
       .trim()
       .split('\n')
@@ -97,8 +97,47 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       /\|\s*([\d.]+)\s*MB\s*\|\s*([\d.]+)\s*MB\s*\(([\d.]+)x\)/.exec(dataLine);
     expect(match).not.toBeNull();
     const printedPrunedMb = Number(match[2]);
-    // 160 lines * ~1,440 UTF-8 bytes of CJK alone > 230 KiB (~0.22 MiB);
-    // counting UTF-16 code units would under-report to ~0.09 MiB.
-    expect(printedPrunedMb).toBeGreaterThan(0.2);
+    const printedShrinkRatio = Number(match[3]);
+    // Must reflect actual pruning (ratio > 1.5x, pruned < 0.35 MB) AND UTF-8 bytes (> 0.12 MB).
+    expect(printedPrunedMb).toBeGreaterThan(0.12);
+    expect(printedPrunedMb).toBeLessThan(0.35);
+    expect(printedShrinkRatio).toBeGreaterThan(1.5);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'fails loudly when QWEN_SESSION_SCAN_BIN exits non-zero instead of reporting 100% parity on JS fallback (R2-3)',
+    () => {
+      const stub = path.join(tempDir, 'failing-helper.sh');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const file = path.join(
+        tempDir,
+        '11111111-1111-4111-8111-111111111111.jsonl',
+      );
+      fs.writeFileSync(
+        file,
+        `${JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: '11111111-1111-4111-8111-111111111111',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: tempDir,
+          message: { role: 'user', parts: [{ text: 'hi' }] },
+        })}\n`,
+        'utf8',
+      );
+
+      const res = spawnSync(
+        process.execPath,
+        [scriptPath, '--file', file, '--rounds', '2'],
+        {
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: { ...process.env, QWEN_SESSION_SCAN_BIN: stub },
+        },
+      );
+      expect(res.status).not.toBe(0);
+    },
+  );
 });

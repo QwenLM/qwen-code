@@ -773,6 +773,9 @@ export async function forEachPrunedTranscriptLine(
           }),
         ]);
         if (graceTimer !== undefined) clearTimeout(graceTimer);
+        if (!childClosed && typeof child.unref === 'function') {
+          child.unref();
+        }
       }
     } else {
       await closePromise;

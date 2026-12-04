@@ -40,6 +40,8 @@ const scannerUrl = pathToFileURL(
 const readerMod = await import(readerUrl);
 const scannerMod = await import(scannerUrl);
 
+const FIRST_RECORD_MAX_BYTES = 4 * 1024 * 1024;
+
 function parseArgs(argv) {
   let sizeMb = 32;
   let file;
@@ -66,12 +68,23 @@ function parseArgs(argv) {
 function readFirstRecordCwd(filePath) {
   const fd = fs.openSync(filePath, 'r');
   try {
+    const chunks = [];
     const buf = Buffer.allocUnsafe(64 * 1024);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    if (n <= 0) return undefined;
-    const text = buf.subarray(0, n).toString('utf8');
-    const nl = text.indexOf('\n');
-    const line = (nl >= 0 ? text.slice(0, nl) : text).trim();
+    let offset = 0;
+    while (offset < FIRST_RECORD_MAX_BYTES) {
+      const toRead = Math.min(buf.length, FIRST_RECORD_MAX_BYTES - offset);
+      const n = fs.readSync(fd, buf, 0, toRead, offset);
+      if (n <= 0) break;
+      const slice = buf.subarray(0, n);
+      const nl = slice.indexOf(0x0a);
+      if (nl >= 0) {
+        chunks.push(Buffer.from(slice.subarray(0, nl)));
+        break;
+      }
+      chunks.push(Buffer.from(slice));
+      offset += n;
+    }
+    const line = Buffer.concat(chunks).toString('utf8').trim();
     if (!line) return undefined;
     const parsed = JSON.parse(line);
     return typeof parsed?.cwd === 'string' && parsed.cwd.length > 0
@@ -203,23 +216,68 @@ function generateSyntheticTranscript(filePath, sessionId, cwd, targetMiB) {
 }
 
 async function readAllTurns(reader, sessionId) {
-  const first = await reader.readTurnIndexPage(sessionId, { limit: 200 });
-  const all = [...first.turns];
-  let cursor = first.turns.length;
-  while (cursor < first.totalTurns) {
-    const next = await reader.readTurnIndexPage(sessionId, {
+  // Without `start`, readTurnIndexPage returns the tail page and a snapshot token.
+  // When totalTurns exceeds one page, page forward from start: 0 against that
+  // snapshot so every turn (0..totalTurns-1) is read exactly once.
+  const tail = await reader.readTurnIndexPage(sessionId, { limit: 200 });
+  if (tail.totalTurns === 0 || tail.start === 0) {
+    assert.equal(tail.turns.length, tail.totalTurns);
+    return { totalTurns: tail.totalTurns, turns: tail.turns };
+  }
+  const all = [];
+  let cursor = 0;
+  while (cursor < tail.totalTurns) {
+    const page = await reader.readTurnIndexPage(sessionId, {
       start: cursor,
-      snapshot: first.snapshot,
+      snapshot: tail.snapshot,
       limit: 200,
     });
-    if (next.turns.length === 0) break;
-    all.push(...next.turns);
-    cursor += next.turns.length;
+    if (page.turns.length === 0) break;
+    all.push(...page.turns);
+    cursor += page.turns.length;
   }
-  return { totalTurns: first.totalTurns, turns: all };
+  assert.equal(
+    all.length,
+    tail.totalTurns,
+    `readAllTurns expected ${tail.totalTurns} turns, got ${all.length}`,
+  );
+  const uniqueTurnIds = new Set(all.map((t) => t.turnId));
+  assert.equal(
+    uniqueTurnIds.size,
+    tail.totalTurns,
+    `readAllTurns detected duplicate or missing turnIds (${uniqueTurnIds.size}/${tail.totalTurns})`,
+  );
+  return { totalTurns: tail.totalTurns, turns: all };
 }
 
-async function runArm(reader, sessionId, disableRust, fullParity) {
+function installHelperExitCounter() {
+  let spawns = 0;
+  let cleanExits = 0;
+  scannerMod.setSessionScannerSpawnForTesting((command, args, opts) => {
+    const child = realSpawn(command, args, opts);
+    if (Array.isArray(args) && args[0] === 'prune-transcript') {
+      spawns += 1;
+      child.once('exit', (code, signal) => {
+        if (code === 0 && signal === null) {
+          cleanExits += 1;
+        }
+      });
+    }
+    return child;
+  });
+  return {
+    getCounts: () => ({ spawns, cleanExits }),
+    uninstall: () => scannerMod.setSessionScannerSpawnForTesting(undefined),
+  };
+}
+
+async function runArm(
+  reader,
+  sessionId,
+  workspaceCwd,
+  disableRust,
+  fullParity,
+) {
   readerMod.resetSessionTranscriptIndexCacheForTest();
   if (disableRust) {
     process.env.QWEN_DISABLE_RUST_TRANSCRIPT_INDEX = '1';
@@ -229,14 +287,7 @@ async function runArm(reader, sessionId, disableRust, fullParity) {
     process.env.QWEN_TRANSCRIPT_INDEX_MIN_BYTES = '0';
   }
 
-  let helperSpawns = 0;
-  scannerMod.setSessionScannerSpawnForTesting((command, args, opts) => {
-    if (Array.isArray(args) && args[0] === 'prune-transcript') {
-      helperSpawns += 1;
-    }
-    return realSpawn(command, args, opts);
-  });
-
+  const counter = installHelperExitCounter();
   try {
     const lag = monitorEventLoopDelay({ resolution: 10 });
     lag.enable();
@@ -245,12 +296,13 @@ async function runArm(reader, sessionId, disableRust, fullParity) {
     const wallMs = performance.now() - t0;
     lag.disable();
 
+    const { spawns, cleanExits } = counter.getCounts();
     if (disableRust) {
-      assert.equal(helperSpawns, 0, 'JS arm must not spawn Rust helper');
+      assert.equal(spawns, 0, 'JS arm must not spawn Rust helper');
     } else {
       assert.ok(
-        helperSpawns >= 1,
-        'Rust arm must actually execute the Rust prune-transcript track',
+        cleanExits >= 1,
+        `Rust arm must complete a clean prune-transcript run (spawns=${spawns}, cleanExits=${cleanExits})`,
       );
     }
 
@@ -264,14 +316,28 @@ async function runArm(reader, sessionId, disableRust, fullParity) {
     }
 
     const allTurns = await readAllTurns(reader, sessionId);
-    const tailPage = await reader.readPage(sessionId, { limit: 20 });
+    const tailPage = await reader.readPage(sessionId, {
+      direction: 'backward',
+      limit: 20,
+    });
     const earlierPage =
-      tailPage.hasMore && tailPage.nextCursor
+      tailPage.hasMore && tailPage.nextCursorState
         ? await reader.readPage(sessionId, {
             limit: 20,
-            cursor: tailPage.nextCursor,
+            cursor: readerMod.encodeSessionTranscriptCursor(
+              tailPage.nextCursorState,
+              workspaceCwd,
+            ),
           })
         : tailPage;
+    assert.ok(
+      !tailPage.hasMore || earlierPage !== tailPage,
+      'earlier page must be a distinct page from tailPage',
+    );
+    const headPage = await reader.readPage(sessionId, {
+      direction: 'forward',
+      limit: 20,
+    });
     const restore = await reader.readRestoreProjection(sessionId, {
       replay: { kind: 'none' },
     });
@@ -283,23 +349,31 @@ async function runArm(reader, sessionId, disableRust, fullParity) {
     const lastPrompt = await reader.getLastUserPromptAt(sessionId, 'active', {
       allowSidecarWrite: true,
     });
-    const sidecar = fs.existsSync(sidecarPath)
-      ? JSON.parse(fs.readFileSync(sidecarPath, 'utf8'))
-      : undefined;
+    assert.ok(
+      fs.existsSync(sidecarPath),
+      `prompt-time sidecar must be written at ${sidecarPath}`,
+    );
+    const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+    assert.equal(
+      sidecar.prefixSha256?.length,
+      64,
+      'prompt-time sidecar must carry a 64-hex prefixSha256',
+    );
 
     return {
       wallMs,
       maxLagMs: lag.max / 1e6,
       allTurns,
       tailRecords: tailPage.records,
-      headRecords: earlierPage.records,
+      earlierRecords: earlierPage.records,
+      headRecords: headPage.records,
       restoreRuntime: restore?.runtime,
       lastPrompt,
-      sidecarPrefixSha256: sidecar?.prefixSha256,
-      sidecarBloom: sidecar?.prefixUuidBloom,
+      sidecarPrefixSha256: sidecar.prefixSha256,
+      sidecarBloom: sidecar.prefixUuidBloom,
     };
   } finally {
-    scannerMod.setSessionScannerSpawnForTesting(undefined);
+    counter.uninstall();
   }
 }
 
@@ -360,12 +434,13 @@ try {
       : (sorted[mid - 1] + sorted[mid]) / 2;
   };
 
-  // Full-corpus warm-up + deep parity verification (all turns, head/tail pages,
-  // restore runtime, prompt time, and .prompt-time.json prefixSha256 + bloom).
-  const warmJs = await runArm(reader, sessionId, true, true);
-  const warmRust = await runArm(reader, sessionId, false, true);
+  // Full-corpus warm-up + deep parity verification (all turns, backward tail +
+  // earlier page, restore runtime, prompt time, and .prompt-time.json digest).
+  const warmJs = await runArm(reader, sessionId, workspaceCwd, true, true);
+  const warmRust = await runArm(reader, sessionId, workspaceCwd, false, true);
   assert.deepStrictEqual(warmRust.allTurns, warmJs.allTurns);
   assert.deepStrictEqual(warmRust.tailRecords, warmJs.tailRecords);
+  assert.deepStrictEqual(warmRust.earlierRecords, warmJs.earlierRecords);
   assert.deepStrictEqual(warmRust.headRecords, warmJs.headRecords);
   assert.deepStrictEqual(warmRust.restoreRuntime, warmJs.restoreRuntime);
   assert.equal(warmRust.lastPrompt, warmJs.lastPrompt);
@@ -379,8 +454,20 @@ try {
   const rustLags = [];
   for (let round = 0; round < opts.rounds; round += 1) {
     const rustFirst = round % 2 === 1;
-    const first = await runArm(reader, sessionId, !rustFirst, false);
-    const second = await runArm(reader, sessionId, rustFirst, false);
+    const first = await runArm(
+      reader,
+      sessionId,
+      workspaceCwd,
+      !rustFirst,
+      false,
+    );
+    const second = await runArm(
+      reader,
+      sessionId,
+      workspaceCwd,
+      rustFirst,
+      false,
+    );
     const jsArm = rustFirst ? second : first;
     const rustArm = rustFirst ? first : second;
     assert.deepStrictEqual(rustArm.turns, jsArm.turns);
@@ -390,18 +477,20 @@ try {
     rustLags.push(rustArm.maxLagMs);
   }
 
-  // Incremental-extend parity on a separate copy (exercises hashDeltaPrefixSha256).
-  const incrSid = sessionId;
+  // Incremental-extend parity on a separate copy with clean-exit verification.
   const incrAppend =
     JSON.stringify({
       uuid: 'bench-incr-append-u1',
       parentUuid: null,
-      sessionId: incrSid,
+      sessionId,
       timestamp: '2026-12-04T23:59:59.000Z',
       type: 'user',
       provenance: 'real_user',
       cwd: workspaceCwd,
-      message: { role: 'user', parts: [{ text: 'incremental parity append' }] },
+      message: {
+        role: 'user',
+        parts: [{ text: 'incremental parity append' }],
+      },
     }) + '\n';
   const origSnapshot = fs.readFileSync(filePath);
   const incrResults = {};
@@ -415,9 +504,24 @@ try {
       delete process.env.QWEN_DISABLE_RUST_TRANSCRIPT_INDEX;
       process.env.QWEN_TRANSCRIPT_INDEX_MIN_BYTES = '0';
     }
-    await reader.readTurnIndexPage(incrSid);
-    fs.appendFileSync(filePath, incrAppend);
-    incrResults[arm] = await readAllTurns(reader, incrSid);
+    const counter = installHelperExitCounter();
+    try {
+      await reader.readTurnIndexPage(sessionId);
+      const afterBase = counter.getCounts();
+      fs.appendFileSync(filePath, incrAppend);
+      incrResults[arm] = await readAllTurns(reader, sessionId);
+      const afterIncr = counter.getCounts();
+      if (arm === 'rust') {
+        assert.ok(
+          afterIncr.cleanExits > afterBase.cleanExits,
+          'incremental Rust extend must complete a clean prune-transcript run',
+        );
+      } else {
+        assert.equal(afterIncr.spawns, 0, 'JS incremental arm must not spawn');
+      }
+    } finally {
+      counter.uninstall();
+    }
   }
   assert.deepStrictEqual(incrResults.rust, incrResults.js);
 

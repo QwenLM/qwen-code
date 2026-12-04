@@ -171,10 +171,14 @@ jobs:
               assert.equal(rec1.message.parts[1].inlineData.mimeType, "image/png");
               assert.equal(rec1.message.parts[1].inlineData.data, "");
 
-              const [, , body2] = ptLines[2].split("\t");
+              const [o2, len2, body2] = ptLines[2].split("\t");
+              assert.equal(Number(o2), Buffer.byteLength(l1 + "\r\n"));
+              assert.equal(Number(len2), Buffer.byteLength(l2));
               assert.equal(JSON.parse(body2).systemPayload.uiEvent.extra, "keep");
 
-              const [, , body3] = ptLines[3].split("\t");
+              const [o3, len3, body3] = ptLines[3].split("\t");
+              assert.equal(Number(o3), Buffer.byteLength(l1 + "\r\n" + l2 + "\n"));
+              assert.equal(Number(len3), Buffer.byteLength(l3));
               assert.equal(body3, l3, "malformed JSON inside dropped key must be emitted verbatim");
 
               const sliceStart = Buffer.byteLength(l1 + "\r\n");

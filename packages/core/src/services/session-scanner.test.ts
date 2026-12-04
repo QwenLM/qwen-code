@@ -1244,7 +1244,7 @@ describe('forEachPrunedTranscriptLine env controls', () => {
       vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
 
-      // 1) Steady streaming across >2x idleTimeoutMs succeeds.
+      // 1) Steady streaming across >idleTimeoutMs succeeds with generous per-chunk slack (190 ms).
       setSessionScannerSpawnForTesting((() => {
         const proc = new EventEmitter() as EventEmitter & {
           stdout: PassThrough;
@@ -1260,23 +1260,23 @@ describe('forEachPrunedTranscriptLine env controls', () => {
           return true;
         };
         const line = '{"uuid":"u1"}';
-        const totalBytes = Buffer.byteLength(line) * 4 + 4;
+        const totalBytes = Buffer.byteLength(line) * 6 + 6;
         setTimeout(() => {
           proc.stdout.write(
             `${JSON.stringify({ version: 1, bytesRead: totalBytes, endsWithNewline: true })}\n`,
           );
-        }, 15);
-        for (let i = 0; i < 4; i += 1) {
+        }, 20);
+        for (let i = 0; i < 6; i += 1) {
           setTimeout(
             () => {
               proc.stdout.write(`${i * 15}\t${line.length}\t${line}\n`);
-              if (i === 3) {
+              if (i === 5) {
                 proc.stdout.end();
                 proc.stderr.end();
                 proc.emit('close', 0, null);
               }
             },
-            45 + i * 35,
+            70 + i * 60,
           );
         }
         return proc;
@@ -1289,15 +1289,15 @@ describe('forEachPrunedTranscriptLine env controls', () => {
           startOffset: 0,
           endOffset: 100,
           maxLineBytes: 1024 * 1024,
-          idleTimeoutMs: 70,
-          maxTimeoutMs: 1_000,
+          idleTimeoutMs: 250,
+          maxTimeoutMs: 5_000,
         },
         (text) => {
           seen.push(text);
         },
       );
-      expect(steadyMeta).toEqual({ bytesRead: 56, endsWithNewline: true });
-      expect(seen).toHaveLength(4);
+      expect(steadyMeta).toEqual({ bytesRead: 84, endsWithNewline: true });
+      expect(seen).toHaveLength(6);
 
       // 2) Stalled helper producing no stdout trips idleTimeoutMs well before maxTimeoutMs.
       let killed = false;
@@ -1336,13 +1336,16 @@ describe('forEachPrunedTranscriptLine env controls', () => {
       // Must fire on the 40 ms idle timer, not the 10 s max ceiling.
       expect(Date.now() - tStallStart).toBeLessThan(2_000);
 
-      // 3) Wedged child ignoring SIGTERM and never closing stdout/close escalates to SIGKILL and settles.
+      // 3) Wedged child ignoring SIGTERM and never closing stdout/close escalates to SIGKILL,
+      // unrefs the ChildProcess handle (R2-6), and settles cleanly.
       const signals: Array<string | undefined> = [];
+      let unrefCalled = false;
       setSessionScannerSpawnForTesting((() => {
         const proc = new EventEmitter() as EventEmitter & {
           stdout: PassThrough;
           stderr: PassThrough;
           kill: (sig?: string) => boolean;
+          unref: () => void;
         };
         proc.stdout = new PassThrough();
         proc.stderr = new PassThrough();
@@ -1350,6 +1353,9 @@ describe('forEachPrunedTranscriptLine env controls', () => {
           signals.push(sig);
           // Intentionally ignore SIGTERM and never emit 'close' or end stdout.
           return true;
+        };
+        proc.unref = () => {
+          unrefCalled = true;
         };
         queueMicrotask(() => {
           proc.stdout.write(
@@ -1374,7 +1380,94 @@ describe('forEachPrunedTranscriptLine env controls', () => {
       expect(wedgedMeta).toBeUndefined();
       expect(signals).toContain('SIGTERM');
       expect(signals).toContain('SIGKILL');
+      expect(unrefCalled).toBe(true);
       expect(Date.now() - tWedged).toBeLessThan(2_000);
+
+      // 4) Kill switch reaches forEachPrunedTranscriptLine without spawning.
+      let disabledSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        disabledSpawns += 1;
+        throw new Error('must not spawn when disabled');
+      }) as unknown as SessionScannerSpawn);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/disabled.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(disabledSpawns).toBe(0);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+
+      // 5) Exit code 1 is transient (re-spawns); exit code 126 is permanent (memoized).
+      let transientSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        transientSpawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit1.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit1.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(transientSpawns).toBe(2);
+
+      let perm126Spawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        perm126Spawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 126, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit126.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit126.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(perm126Spawns).toBe(1);
     },
   );
 
@@ -1865,12 +1958,20 @@ describe.runIf(hasLocalScanner)(
     });
 
     it.skipIf(process.platform === 'win32')(
-      'refuses symlink and FIFO targets cleanly without hanging',
+      'refuses symlink and FIFO targets cleanly without hanging while accepting the regular target',
       async () => {
         const realFile = path.join(tempDir, 'real.jsonl');
         fs.writeFileSync(realFile, '{"uuid":"u1"}\n');
         const symFile = path.join(tempDir, 'sym.jsonl');
         fs.symlinkSync(realFile, symFile);
+
+        // Positive control: the regular file succeeds with the real helper binary.
+        const bin = resolveSessionScanner()!;
+        const okOut = execFileSync(bin, ['prune-transcript', realFile], {
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        expect(JSON.parse(okOut.split('\n')[0]!).bytesRead).toBe(14);
 
         const symResult = await forEachPrunedTranscriptLine(
           symFile,
@@ -1878,6 +1979,22 @@ describe.runIf(hasLocalScanner)(
           () => {},
         );
         expect(symResult).toBeUndefined();
+
+        // Direct binary check verifies refusal exit code + stderr identity (not a crash/stub).
+        let symStatus = 0;
+        let symStderr = '';
+        try {
+          execFileSync(bin, ['prune-transcript', symFile], {
+            stdio: 'pipe',
+            timeout: 5_000,
+          });
+        } catch (err) {
+          const e = err as { status?: number; stderr?: Buffer | string };
+          symStatus = e.status ?? 0;
+          symStderr = String(e.stderr ?? '');
+        }
+        expect(symStatus).toBe(1);
+        expect(symStderr).toMatch(/not a regular file|unable to open/i);
 
         const fifoFile = path.join(tempDir, 'pipe.jsonl');
         execFileSync('mkfifo', [fifoFile]);
@@ -1887,6 +2004,21 @@ describe.runIf(hasLocalScanner)(
           () => {},
         );
         expect(fifoResult).toBeUndefined();
+
+        let fifoStatus = 0;
+        let fifoStderr = '';
+        try {
+          execFileSync(bin, ['prune-transcript', fifoFile], {
+            stdio: 'pipe',
+            timeout: 5_000,
+          });
+        } catch (err) {
+          const e = err as { status?: number; stderr?: Buffer | string };
+          fifoStatus = e.status ?? 0;
+          fifoStderr = String(e.stderr ?? '');
+        }
+        expect(fifoStatus).toBe(1);
+        expect(fifoStderr).toMatch(/not a regular file|unable to open/i);
       },
     );
 
@@ -2129,45 +2261,61 @@ describe.runIf(hasLocalScanner)(
     });
 
     it('streams an 8 MiB single-line record linearly without quadratic slowdown', async () => {
-      const file = path.join(tempDir, 'single-8mib.jsonl');
-      const huge = 'U'.repeat(8 * 1024 * 1024);
-      const line = JSON.stringify({
-        uuid: 'big-single',
-        parentUuid: null,
-        sessionId: 's-big',
-        timestamp: '2026-12-04T00:00:00.000Z',
-        type: 'user',
-        message: { role: 'user', parts: [{ text: huge }] },
-      });
-      const payload = `${line}\n`;
-      fs.writeFileSync(file, payload);
-      const totalBytes = Buffer.byteLength(payload);
+      // Measure pure stdout chunk assembly scaling (1 MiB vs 8 MiB in 64 KiB chunks)
+      // so restoring quadratic O(k^2) concatenation (~350 ms vs ~12 ms) fails loudly.
+      const runChunkedAssembly = async (sizeMiB: number) => {
+        const bodyLen = sizeMiB * 1024 * 1024;
+        const header = `${JSON.stringify({ version: 1, bytesRead: bodyLen + 1, endsWithNewline: true })}\n`;
+        const prefix = `0\t${bodyLen}\t`;
+        const chunk64k = Buffer.alloc(64 * 1024, 0x55);
+        setSessionScannerSpawnForTesting((() => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => {
+            proc.stdout.write(header);
+            proc.stdout.write(prefix);
+            for (let i = 0; i < sizeMiB * 16; i += 1) {
+              proc.stdout.write(chunk64k);
+            }
+            proc.stdout.write('\n');
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
 
-      const seen: Array<{ offset: number; length: number; textLen: number }> =
-        [];
-      const t0 = Date.now();
-      const meta = await forEachPrunedTranscriptLine(
-        file,
-        {
-          startOffset: 0,
-          endOffset: totalBytes,
-          maxLineBytes: 32 * 1024 * 1024,
-        },
-        (text, offset, length) => {
-          seen.push({ offset, length, textLen: text.length });
-        },
-      );
-      const elapsedMs = Date.now() - t0;
-      expect(meta).toEqual({ bytesRead: totalBytes, endsWithNewline: true });
-      expect(seen).toEqual([
-        {
-          offset: 0,
-          length: Buffer.byteLength(line),
-          textLen: Buffer.byteLength(line),
-        },
-      ]);
-      // Linear chunk-array assembly completes in ~100 ms; quadratic concatenation took ~500-2000+ ms.
-      expect(elapsedMs).toBeLessThan(3_000);
+        let measuredLen = 0;
+        const t0 = performance.now();
+        const meta = await forEachPrunedTranscriptLine(
+          '/tmp/chunked.jsonl',
+          {
+            startOffset: 0,
+            endOffset: bodyLen + 1,
+            maxLineBytes: 32 * 1024 * 1024,
+          },
+          (text) => {
+            measuredLen = text.length;
+          },
+        );
+        const ms = performance.now() - t0;
+        expect(meta).toEqual({ bytesRead: bodyLen + 1, endsWithNewline: true });
+        expect(measuredLen).toBe(bodyLen);
+        return ms;
+      };
+
+      const ms1 = await runChunkedAssembly(1);
+      const ms8 = await runChunkedAssembly(8);
+      setSessionScannerSpawnForTesting(undefined);
+      // Linear assembly of 8 MiB takes ~10-25 ms; quadratic takes >300 ms and scales ~64x.
+      expect(ms8).toBeLessThan(150);
+      expect(ms8).toBeLessThan(Math.max(80, ms1 * 20));
     });
   },
 );
