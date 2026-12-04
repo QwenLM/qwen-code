@@ -155,10 +155,10 @@ notebook_edit(
 
 - **Tool name:** `grep_search`
 - **Display name:** Grep
-- **File:** `grep.ts` (with `ripGrep.ts` as fallback)
+- **File:** `ripGrep.ts` (with `grep.ts` as fallback)
 - **Parameters:**
   - `pattern` (string, required): The regular expression pattern to search for in file contents (e.g., `"function\\s+myFunction"`, `"log.*Error"`).
-  - `path` (string, optional): Specify a file or directory to limit the search to it. Omit to search all workspace roots, including directories added via context.includeDirectories.
+  - `path` (string, optional): Specify a directory to limit the search to it. The ripgrep implementation also accepts a single file. Omit `path` to search all workspace roots, including directories added via `context.includeDirectories`.
   - `glob` (string, optional): Glob pattern to filter files (e.g. `"*.js"`, `"src/**/*.{ts,tsx}"`).
   - `limit` (integer, optional): Limit output to first N matching lines. Must be a positive integer. Optional - shows all matches if not specified.
 - **Behavior:**
