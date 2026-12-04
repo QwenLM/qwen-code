@@ -37,8 +37,10 @@ import {
   type BackgroundWindDownPolicy,
   type Config,
   type SDKMessage,
+  type SDKResultMessage,
   type SessionResumeData,
 } from '@qwen-code/core';
+import { PrintBackgroundStopError } from '../thread-manager/thread-session/turn/backgroundWindDown.js';
 import type { CliArgs } from '../config/config.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { WorktreeStartupRequest } from '../utils/worktreeStartupRequest.js';
@@ -72,7 +74,7 @@ import type {
   ThreadReverseRequestOptions,
 } from '../thread-manager/thread-session/contract/hostContext.js';
 import type { ThreadUserMessage } from '../thread-manager/thread-session/contract/threadSessionTypes.js';
-import { SessionPhaseLog } from '../thread-manager/thread-session/phase-log/sessionPhaseLog.js';
+import { SessionPhaseLog } from '../thread-manager/thread-session/telemetry/sessionPhaseLog.js';
 import type { ThreadManager } from '../thread-manager/threadManager.js';
 import {
   applyUpdatedPermissions,
@@ -144,6 +146,8 @@ export class HeadlessSession {
   private openedSessionId: string | undefined;
   private host: ThreadHost | undefined;
   private turnWaiter: TurnWaiter | undefined;
+  // Keep the first error, or the latest success for single-object JSON output.
+  private finalResult?: SDKResultMessage;
   private stdinText: string | undefined;
   private stdoutErrorHandler: ((error: Error) => void) | undefined;
   private finished = false;
@@ -175,6 +179,8 @@ export class HeadlessSession {
                 this.decorateInitMessage(message, version),
               includeHookEvents: params.cliArgs.includeHookEvents === true,
               replayUserMessages: params.cliArgs.replayUserMessages === true,
+              emitReferenceContent:
+                params.cliArgs.emitReferenceContent === true,
             },
           )
         : undefined;
@@ -203,7 +209,9 @@ export class HeadlessSession {
       }
     } catch (error) {
       if (error instanceof HeadlessStartupAbort) {
-        this.renderStartupFailure(error.failure);
+        this.renderFailureResult(error.failure);
+      } else if (error instanceof PrintBackgroundStopError) {
+        this.renderFailureResult(error);
       } else if (
         this.streamJsonOutput &&
         this.openedSessionId &&
@@ -625,7 +633,7 @@ export class HeadlessSession {
           const failure = buildTurnFailureResult(
             this.sessionId,
             event.error,
-          ) as unknown as SDKMessage;
+          ) as unknown as SDKResultMessage;
           this.streamJsonOutput?.writeMessage(failure);
           this.resolveTurn(failure);
         }
@@ -712,7 +720,10 @@ export class HeadlessSession {
       return;
     }
     const result = await this.submitTurn(prompt);
-    this.renderResult(result);
+    await this.manager.requireSession(this.sessionId).waitForPrintTasks();
+    if (this.outputFormat === OutputFormat.JSON) {
+      this.renderResult(this.finalResult ?? result);
+    }
   }
 
   private emitPlanRejection(): void {
@@ -720,11 +731,7 @@ export class HeadlessSession {
       errors: [PLAN_MODE_UNAVAILABLE_MESSAGE],
       errorCode: 500,
     }) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 
@@ -762,6 +769,9 @@ export class HeadlessSession {
         }
         await this.submitTurn(prompt);
       }
+      if (initialized) {
+        await this.manager.requireSession(this.sessionId).waitForPrintTasks();
+      }
     } finally {
       reader.close();
     }
@@ -794,11 +804,7 @@ export class HeadlessSession {
       error,
       errors: [formatResultErrorMessage(error)],
     }) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 
@@ -840,8 +846,14 @@ export class HeadlessSession {
     return waiter;
   }
 
-  private resolveTurn(message: SDKMessage): void {
+  private resolveTurn(message: SDKResultMessage): void {
     this.toolFailureLog.clearTurn();
+    if (!this.finished) {
+      if (!this.finalResult?.is_error && (message.is_error || this.outputFormat === OutputFormat.JSON)) {
+        this.finalResult = message;
+      }
+      if (this.outputFormat !== OutputFormat.JSON) this.renderResult(message);
+    }
     const waiter = this.turnWaiter;
     this.turnWaiter = undefined;
     waiter?.resolve(message);
@@ -878,37 +890,30 @@ export class HeadlessSession {
   }
 
   private renderResult(result: SDKMessage): void {
-    if (this.streamJsonOutput) {
-      setStreamJsonResultExitCode(result);
-      return;
-    }
+    setStreamJsonResultExitCode(this.finalResult?.is_error ? this.finalResult : result);
+    if (this.streamJsonOutput) return;
     const output = createWorkingStdio().stdout;
     if (this.resultMode === 'json') {
       output.write(ndjsonSafeStringify(result) + '\n');
-      setStreamJsonResultExitCode(result);
       return;
     }
     writeHeadlessTextResult(
-      result as Extract<SDKMessage, { type: 'result' }>,
+      result as SDKResultMessage,
       output,
     );
   }
 
   /**
-   * 启动失败（如非法 -m）的终态结果：三种输出格式都要让消费者拿到 result 帧与
+   * 启动或后台收尾失败的终态结果：三种输出格式都要让消费者拿到 result 帧与
    * rc=1，不能只留 stderr / 空 stdout。stream-json 的帧出口不经 renderResult，
    * 这里显式写一帧。
    */
-  private renderStartupFailure(error: unknown): void {
+  private renderFailureResult(error: unknown): void {
     const failure = buildTurnFailureResult(
       this.sessionId,
       error,
     ) as unknown as SDKMessage;
-    if (this.streamJsonOutput) {
-      this.streamJsonOutput.writeMessage(failure);
-      setStreamJsonResultExitCode(failure);
-      return;
-    }
+    this.streamJsonOutput?.writeMessage(failure);
     this.renderResult(failure);
   }
 

@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
+
 import { useSettingsStore, type SettingsState } from './SettingsContext.js';
 
 export type VimMode = 'NORMAL' | 'INSERT';
@@ -63,6 +64,7 @@ export const VimModeProvider = ({
       setVimMode('INSERT');
     }
     setSessionOverride(newValue);
+
     return newValue;
   }, [vimEnabled]);
 

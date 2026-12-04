@@ -296,6 +296,7 @@ describe('ShellSnapshot process options', () => {
     expect(mocks.killProcessGroup).toHaveBeenCalledExactlyOnceWith({
       pid: 43210,
       signal: 'SIGKILL',
+      isLeaderExited: expect.any(Function),
     });
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(
@@ -380,6 +381,7 @@ describe('ShellSnapshot process options', () => {
       expect(mocks.killProcessGroup).toHaveBeenCalledExactlyOnceWith({
         pid: 54321,
         signal: 'SIGTERM',
+        isLeaderExited: expect.any(Function),
       });
     });
     await expect(snapshotPromise).resolves.toBeUndefined();

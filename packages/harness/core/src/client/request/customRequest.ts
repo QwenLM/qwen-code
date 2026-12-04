@@ -5,7 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { INFERENCE, type EndpointType } from '../endpoint/endpoint.js';
+import {
+  INFERENCE,
+  type Endpoint,
+  type EndpointType,
+} from '../endpoint/endpoint.js';
 import type { ResolvedIp } from '../ip/ipResolver.js';
 import { joinOriginPath } from '../utils/urlUtils.js';
 
@@ -37,7 +41,7 @@ export interface CreateCustomRequestOptions {
    */
   maxResponseBytes?: number;
   /**
-   * Trusted, static path template used by every logging surface in
+   * Trusted, static path template used by every logging/telemetry surface in
    * place of the concrete path, for requests whose URL embeds sensitive
    * resource names. Mirrors `sensitivePathTemplate` on the core server request.
    */
@@ -169,7 +173,7 @@ export class CustomRequest {
     return this._method;
   }
 
-  /** 含鉴权凭证，日志与诊断不得原样记录。 */
+  /** 含鉴权凭证，日志与遥测不得原样记录。 */
   get headers(): Readonly<Record<string, string>> {
     return this._headers;
   }
@@ -305,6 +309,18 @@ export class CustomRequest {
     }
   }
 
+  setEndpoint(endpoint: Endpoint | undefined): void {
+    if (endpoint === undefined) return;
+    this.setOrigin(endpoint.origin);
+    if (endpoint.headers) this.addHeaders(endpoint.headers);
+  }
+
+  removeEndpoint(endpoint: Endpoint | undefined): void {
+    if (endpoint === undefined) return;
+    this.setOrigin(undefined);
+    if (endpoint.headers) this.removeHeaders(endpoint.headers);
+  }
+
   get operation(): string {
     return this._operation;
   }
@@ -314,7 +330,7 @@ export class CustomRequest {
     return this._sensitivePathTemplate;
   }
 
-  /** The path safe to write into logs. */
+  /** The path safe to write into logs and telemetry. */
   get logPath(): string {
     return this._sensitivePathTemplate ?? this.path;
   }
@@ -413,7 +429,27 @@ export class CustomRequest {
 
   /** Merge headers onto the request, overwriting same-name keys. */
   mergeHeaders(headers: Readonly<Record<string, string>>): void {
-    Object.assign(this._headers, headers);
+    this.addHeaders(headers);
+  }
+
+  addHeaders(headers: Readonly<Record<string, string>>): void {
+    for (const [name, value] of Object.entries(headers)) {
+      this.setHeader(name, value);
+    }
+  }
+
+  removeHeaders(
+    source: readonly string[] | Readonly<Record<string, string>>,
+  ): void {
+    const names: readonly string[] = Array.isArray(source)
+      ? source
+      : Object.keys(source);
+    const normalizedNames = new Set(names.map((name) => name.toLowerCase()));
+    for (const existingName of Object.keys(this._headers)) {
+      if (normalizedNames.has(existingName.toLowerCase())) {
+        delete this._headers[existingName];
+      }
+    }
   }
 
   /**

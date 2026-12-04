@@ -16,7 +16,10 @@ import { promisify } from 'node:util';
 import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
-import type { SessionPrState } from '../services/session-pr-service.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrState,
+} from '../services/session-pr-service.js';
 
 const execFileAsync = promisify(execFile);
 const debugLogger = createDebugLogger('GITHUB_PRS');
@@ -485,7 +488,7 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,state,statusCheckRollup';
+  'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
@@ -504,6 +507,8 @@ export interface GitHubPullRequestView {
   state: SessionPrState;
   /** Absent for `UNKNOWN` (GitHub still computing) or any unrecognised value. */
   mergeable?: GitHubPullRequestMergeable;
+  /** Absent when GitHub reports no decision or an unrecognised value. */
+  reviewDecision?: GitHubPullRequestReviewDecision;
   checks: GitHubPullRequestChecks;
   /**
    * Names of the failing rollup entries — `<workflow> / <job>` for a check
@@ -516,6 +521,8 @@ export interface GitHubPullRequestView {
    * as untrusted text.
    */
   failingChecks: string[];
+  /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
+  failingChecksTotal?: number;
 }
 
 /**
@@ -552,6 +559,7 @@ interface GhPrViewEntry {
   title?: unknown;
   headRefOid?: unknown;
   mergeable?: unknown;
+  reviewDecision?: unknown;
   state?: unknown;
   statusCheckRollup?: unknown;
 }
@@ -618,12 +626,20 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
       )
     : undefined;
   const failingChecks: string[] = [];
+  const seenFailing = new Set<string>();
+  let failingChecksTotal = 0;
   for (const item of rollup ?? []) {
-    if (failingChecks.length >= GITHUB_PR_VIEW_FAILING_CHECKS_MAX) break;
     if (!isFailingRollupEntry(item)) continue;
     const name = rollupEntryLabel(item);
-    if (name !== undefined && !failingChecks.includes(name)) {
-      failingChecks.push(name);
+    if (name !== undefined) {
+      if (seenFailing.has(name)) continue;
+      seenFailing.add(name);
+      failingChecksTotal += 1;
+      if (failingChecks.length < GITHUB_PR_VIEW_FAILING_CHECKS_MAX) {
+        failingChecks.push(name);
+      }
+    } else {
+      failingChecksTotal += 1;
     }
   }
   const view: GitHubPullRequestView = {
@@ -633,6 +649,9 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     state,
     checks: aggregateChecks(rollup),
     failingChecks,
+    ...(failingChecksTotal > failingChecks.length
+      ? { failingChecksTotal }
+      : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -640,6 +659,8 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
+  const reviewDecision = mapReviewDecision(entry.reviewDecision);
+  if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
 }
 
@@ -975,6 +996,206 @@ export async function fetchGitHubPullRequestFiles(
       kind: 'failed',
       message: ghErrorMessage(error, 'gh pr view'),
       gitRoot,
+    };
+  }
+}
+
+// ── Latest PR comment activity ─────────────────────────────
+
+// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
+// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
+// checked for emptiness in memory only and is never returned or persisted.
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(last: 1) {
+        nodes { id createdAt author { login } }
+      }
+      reviews(last: 20) {
+        nodes {
+          id body state createdAt submittedAt author { login }
+          comments(last: 10) {
+            nodes { id createdAt author { login } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export interface GitHubPullRequestCommentActivity {
+  latestComment?: SessionPrCommentActivity;
+}
+
+export type FetchGitHubPullRequestCommentActivityResult =
+  | ({ kind: 'ok' } & GitHubPullRequestCommentActivity)
+  | { kind: 'cli_unavailable'; binary?: string }
+  | { kind: 'failed'; message: string; binary?: string };
+
+function hasControlChar(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
+function commentCandidate(
+  value: unknown,
+  createdAtField: 'createdAt' | 'submittedAt' = 'createdAt',
+): SessionPrCommentActivity | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const node = value as Record<string, unknown>;
+  const id = node['id'];
+  const createdAt = node[createdAtField] ?? node['createdAt'];
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    id.length > 256 ||
+    hasControlChar(id) ||
+    typeof createdAt !== 'string' ||
+    createdAt.length > 64 ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
+    return undefined;
+  }
+  const authorNode = node['author'];
+  const author =
+    authorNode !== null && typeof authorNode === 'object'
+      ? (authorNode as Record<string, unknown>)['login']
+      : undefined;
+  const safeAuthor =
+    typeof author === 'string' && author.length > 0 && !hasControlChar(author)
+      ? author.slice(0, 100)
+      : undefined;
+  return {
+    id,
+    createdAt,
+    ...(safeAuthor ? { author: safeAuthor } : {}),
+  };
+}
+
+function commentNodes(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object') return [];
+  const nodes = (value as Record<string, unknown>)['nodes'];
+  return Array.isArray(nodes) ? nodes : [];
+}
+
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const record = pr as Record<string, unknown>;
+  const candidates: SessionPrCommentActivity[] = [];
+  for (const node of commentNodes(record['comments'])) {
+    const candidate = commentCandidate(node);
+    if (candidate) candidates.push(candidate);
+  }
+  for (const review of commentNodes(record['reviews'])) {
+    if (review === null || typeof review !== 'object') continue;
+    const reviewRecord = review as Record<string, unknown>;
+    if (reviewRecord['state'] === 'PENDING') continue;
+    if (
+      typeof reviewRecord['body'] === 'string' &&
+      reviewRecord['body'].trim().length > 0
+    ) {
+      const candidate = commentCandidate(review, 'submittedAt');
+      if (candidate) candidates.push(candidate);
+    }
+    for (const node of commentNodes(reviewRecord['comments'])) {
+      const candidate = commentCandidate(node);
+      if (candidate) candidates.push(candidate);
+    }
+  }
+  candidates.sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+      left.id.localeCompare(right.id),
+  );
+  const latestComment = candidates.at(-1);
+  return latestComment ? { latestComment } : {};
+}
+
+/**
+ * Reads the latest visible PR comment metadata (conversation comment, non-empty
+ * submitted review, or inline review comment). Review `body` is checked for
+ * emptiness in memory only and never returned or persisted.
+ */
+export async function fetchGitHubPullRequestCommentActivity(
+  url: string,
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<FetchGitHubPullRequestCommentActivityResult> {
+  const canonical = pullRequestViewUrl(url);
+  if (!canonical) {
+    return { kind: 'failed', message: 'Invalid GitHub pull request URL' };
+  }
+  // Like fetchGitHubPullRequestView, this runs from the daemon's private
+  // watch directory (not a git checkout), so only verify cwd is enterable.
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return { kind: 'failed', message: cwdProblem.message };
+  }
+  const parsed = new URL(canonical);
+  const match = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`. Use `GH_HOST` for port-bearing URLs and `--hostname`
+  // for bare hostnames.
+  const hasPort = parsed.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsed.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsed.host }
+    : env;
+  try {
+    const stdout = await runGh(
+      [
+        'api',
+        'graphql',
+        ...hostArgs,
+        '-f',
+        `query=${GH_PR_COMMENT_ACTIVITY_QUERY}`,
+        '-f',
+        `owner=${match[1]}`,
+        '-f',
+        `repo=${match[2]}`,
+        '-F',
+        `number=${Number(match[3])}`,
+      ],
+      cwd,
+      childEnv,
+    );
+    return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh api graphql'),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
 }
