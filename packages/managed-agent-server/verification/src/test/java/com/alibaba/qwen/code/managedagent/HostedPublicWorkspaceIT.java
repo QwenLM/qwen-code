@@ -4138,6 +4138,10 @@ class HostedPublicWorkspaceIT {
                 relayExecutor = Executors.newVirtualThreadPerTaskExecutor();
                 storeRelay.setExecutor(relayExecutor);
                 storeRelay.createContext("/internal/managed-session-store/", this::relayStore);
+                if (shellLifecycleV2) {
+                    // The Harness publication owner uses the same origin as the Session Store.
+                    storeRelay.createContext("/internal/managed-tool-publications/v1/sessions/", this::relayStore);
+                }
                 if (pullQuestion) {
                     storeRelay.createContext(WORK_POLL, this::relayWorkPoll);
                     // A holder answers the requests its poll delivered on the same work URL.
