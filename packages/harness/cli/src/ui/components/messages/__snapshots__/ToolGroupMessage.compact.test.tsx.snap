@@ -39,6 +39,7 @@ exports[`ToolGroupMessage Compact Rendering > shows both Grep results and the sc
       ▪ Grep('export' within /repo/1.ts)
         └ Found 2 matches (Ctrl+O to expand)
 
+     Output
      script done
 "
 `;

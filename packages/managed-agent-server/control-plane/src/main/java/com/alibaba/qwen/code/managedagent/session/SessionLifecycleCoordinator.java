@@ -817,7 +817,7 @@ public class SessionLifecycleCoordinator {
                 String profile = session.toolProfile();
                 try {
                     harness.prepareLifecycleResources(operation);
-                    if (WorkspaceToolProfiles.isPublicShell(profile)) {
+                    if (WorkspaceToolProfiles.hasForegroundShell(profile)) {
                         var authority = WorkspaceLifecycleStore.authority(operation);
                         if (store.hasMcpServers(session)) {
                             runtimeWarmer.prepareWorkspaceResources(operation.tenantId(), operation.sessionId(), authority)
@@ -884,8 +884,12 @@ public class SessionLifecycleCoordinator {
                 // The Harness was asked and answered: even when another
                 // server's Harness replied (confirming nothing about the
                 // Session), the close was delivered — a later failure of
-                // this attempt is not "the settle never happened".
-                harnessSettled.set(true);
+                // this attempt is not "the settle never happened". In
+                // pull-only mode a Session without a live holder asks no
+                // Harness, so nothing answered and nothing was delivered.
+                if (answered != null) {
+                    harnessSettled.set(true);
+                }
                 harnessConfirmed = holder != null && holder.equals(answered);
             } else if (holder != null && !bound) {
                 throw new IllegalStateException(

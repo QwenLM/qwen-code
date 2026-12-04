@@ -240,6 +240,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         RuntimeTransport transport = workspaces == null ? http
                 : new WorkspaceRuntimeTransport(http, workspaces, workspaceExecutionStore,
                         bindingRepository, sessionRepository, workspaceVerifier::verifyAcquisition);
+        if (transport instanceof WorkspaceRuntimeTransport workspaceTransport
+                && primaryProvisioner instanceof com.alibaba.qwen.code.runtimebroker.spi.ConfinedWorkspaceHandbackVerifier local) {
+            workspaceTransport.configureConfinedHandback(local::verifyConfinedHandback);
+        }
         RuntimeProvisioner provisioner = workspaces == null ? baseProvisioner
                 : new WorkspaceRuntimeProvisioner(
                         baseProvisioner, workspaces, workspaceExecutionStore, bindingRepository);
@@ -355,7 +359,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     @Override
     public boolean supportsWorkspaceClose(String profile) {
-        return WorkspaceToolProfiles.isExternal(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
+                || RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
+                        && WorkspaceToolProfiles.isPublicShell(profile))
                 ? RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
                         && externalRegistrations != null
                         && service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)

@@ -1164,6 +1164,10 @@ function useThrottledValue(
   return throttled;
 }
 
+// The HTML export always renders basic tables. Its final bundle can drop
+// enhanced tables even though the public transcript entry also supports them.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 // `code`/`pre`/`a`/`img` are stable references; only `table` is created per
 // call (it closes over tableMode/tableResetKey). Recreating the components
 // object for a table reset therefore never changes the `code` element type, so
@@ -1180,7 +1184,10 @@ function createComponents(
     sup: FootnoteSup,
     section: FootnoteSection,
     table({ children }: { children?: ReactNode }) {
-      if (tableMode === 'advanced') {
+      if (
+        typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        tableMode === 'advanced'
+      ) {
         const fallback = <PlainMarkdownTable>{children}</PlainMarkdownTable>;
         return (
           <ErrorBoundary

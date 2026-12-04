@@ -100,7 +100,7 @@ final class AgentSessionCommands {
             return replayCommand(tenantId, operation, idempotencyKey,
                     requestDigest);
         }
-        if (WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
+        if (WorkspaceToolProfiles.hasForegroundShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
@@ -296,7 +296,7 @@ final class AgentSessionCommands {
         // read that misses gap-locks the tenant-shared receipt index, and concurrent admissions
         // of different keys would deadlock inserting into that gap. A racing Session reusing the
         // tenant-scoped key loses on the receipt's unique key instead (see insertCommand below).
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
+        SessionRecord session = storeRows.requireSessionWithStreamForUpdate(tenantId, sessionId);
         if (session.workspace() != null && !boundRenameAllowed(kind)) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }

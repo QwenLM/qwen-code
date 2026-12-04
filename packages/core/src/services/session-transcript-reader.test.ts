@@ -653,6 +653,50 @@ describe('SessionTranscriptReader', () => {
       service.readRestoreProjection(sessionId, NONE),
     ]);
 
+  it('restores deleted telemetry identities from outside the active branch', async () => {
+    const deletedPromptId = `${sessionId}########3`;
+    const legacyLaunchId = JSON.stringify(['legacy', T1, 'call-1']);
+    const filePath = await writeRecords([
+      ...chain('retained', 'answer'),
+      {
+        ...record('deletion', 'a1', ''),
+        type: 'system',
+        message: undefined,
+        promptId: deletedPromptId,
+        deletedTelemetryPromptIds: [deletedPromptId, 'daemon-deleted'],
+        deletedTelemetryAgentLaunchIds: [legacyLaunchId],
+      },
+    ]);
+    const service = svc();
+    expect(
+      (await service.readRestoreProjection(sessionId, NONE))?.runtime.recording
+        .deletedTelemetryPromptIds,
+    ).toEqual([deletedPromptId, 'daemon-deleted']);
+
+    await appendRecords(
+      filePath,
+      sys('rewind', 'a1', 'rewind', { truncatedCount: 0 }),
+    );
+    const [loaded, projection] = await loadAndRestore(service);
+    expect(
+      loaded?.conversation.messages.some(
+        (record) => record.uuid === 'deletion',
+      ),
+    ).toBe(false);
+    expect(loaded?.deletedTelemetryPromptIds).toEqual([
+      deletedPromptId,
+      'daemon-deleted',
+    ]);
+    expect(projection?.runtime.recording.deletedTelemetryPromptIds).toEqual(
+      loaded?.deletedTelemetryPromptIds,
+    );
+    expect(loaded?.deletedTelemetryAgentLaunchIds).toEqual([legacyLaunchId]);
+    expect(
+      projection?.runtime.recording.deletedTelemetryAgentLaunchIds,
+    ).toEqual(loaded?.deletedTelemetryAgentLaunchIds);
+    expect(projection?.runtime.initialTurn).toBe(3);
+  });
+
   /** The cold runtime state and the live projection, read in that order. */
   async function restoredAndLive(service: SessionService) {
     const restored = await service.readRestoreProjection(sessionId, NONE);

@@ -15,7 +15,15 @@ import { registerWorkspaceModelsRoutes } from './workspace-models.js';
 import { updateModelContextWindow } from '../model-configuration.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
-import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import {
+  WorkspaceGenerationClosedError,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+  type WorkspaceRegistry,
+} from '../workspace-registry.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { getQwenOAuthConfig } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import * as jsoncEditor from '../../utils/jsonc-editor.js';
 
 // The DELETE route resolves the User-scope selection env from the real home
@@ -72,6 +80,7 @@ function makeApp(
     afterPersist?: () => void;
     beforePersist?: () => Promise<void>;
     trusted?: boolean;
+    workspaceRegistry?: WorkspaceRegistry;
     syncModelProvidersRuntime?: () => Promise<{
       status: 'applied' | 'deferred' | 'failed';
     }>;
@@ -110,7 +119,8 @@ function makeApp(
   );
   registerWorkspaceModelsRoutes(app, {
     boundWorkspace: workspace,
-    env: overrides.env,
+    workspaceRegistry: overrides.workspaceRegistry,
+    env: overrides.env ?? { QWEN_HOME: home },
     baseEnv: overrides.baseEnv ?? overrides.env,
     isWorkspaceTrusted: () => overrides.trusted ?? true,
     mutate,
@@ -1837,6 +1847,19 @@ describe('model configuration routes', () => {
   );
 
   it.each([
+    {
+      voiceModel: 'openai:qwen3-asr-flash\0https://voice.example/v1',
+      expected: '',
+    },
+    { voiceModel: 'openai:qwen3-asr-flash', expected: '' },
+    {
+      voiceModel: 'qwen-subscription:qwen3-asr-flash',
+      expected: 'qwen-subscription:qwen3-asr-flash',
+    },
+    {
+      voiceModel: 'openai:qwen3-asr-flash\0https://other.example/v1',
+      expected: 'openai:qwen3-asr-flash\0https://other.example/v1',
+    },
     { voiceModel: ' qwen3-asr-flash ', expected: '' },
     { voiceModel: 'qwen3-asr-flash\n', expected: '' },
     { voiceModel: 5, expected: 5 },
@@ -2077,5 +2100,212 @@ describe('model configuration routes', () => {
           .send({ key: 'a'.repeat(64), contextWindowSize: 1 })
       ).status,
     ).toBe(503);
+  });
+});
+
+describe('image model catalog', () => {
+  function saveCatalog(ids: string[]) {
+    fs.writeFileSync(
+      path.join(home, 'subscription_credentials.json'),
+      JSON.stringify({
+        ...getQwenOAuthConfig(),
+        revision: 'account',
+        tokens: {
+          access_token: 'test',
+          refresh_token: 'refresh',
+          token_type: 'Bearer',
+          scope: 'model:invoke',
+          expires_in: 3600,
+          expiresAt: Date.now() + 3600000,
+        },
+        scenes: { image: ids.map((id) => ({ id })) },
+      }),
+    );
+  }
+  afterEach(() => vi.restoreAllMocks());
+  it('refreshes only on the image picker route and preserves API-key candidates', async () => {
+    saveCatalog([]);
+    writeUserSettings({
+      modelProviders: {
+        openai: [
+          {
+            id: 'image-api',
+            imageOnly: true,
+            baseUrl: 'https://image.example/v1',
+            envKey: 'IMAGE_KEY',
+          },
+        ],
+      },
+    });
+    const refresh = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+      .mockImplementation(async () => {
+        saveCatalog(['qwen-image-3.0']);
+        return { scenes: { image: [{ id: 'qwen-image-3.0' }] }, cached: false };
+      });
+    const { app } = makeApp();
+    await request(app).get('/workspace/models').expect(200);
+    expect(refresh).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) {
+      const response = await request(app)
+        .get('/workspace/image-models')
+        .expect(200);
+      expect(
+        response.body.models.map(
+          (model: { imageModel: string }) => model.imageModel,
+        ),
+      ).toEqual([
+        'qwen-subscription:qwen-image-3.0',
+        'openai:image-api\0https://image.example/v1',
+      ]);
+    }
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(readUserSettings()['modelProviders']).not.toHaveProperty(
+      'qwen-subscription',
+    );
+  });
+  it('does not refresh logged-out accounts', async () => {
+    const refresh = vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes');
+    const { app } = makeApp();
+    await request(app).get('/workspace/image-models').expect(200);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+  it('retains cached candidates with the existing warning after a transient failure', async () => {
+    saveCatalog(['cached-image']);
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockRejectedValue(
+      new Error('network'),
+    );
+    const { app } = makeApp();
+    const response = await request(app)
+      .get('/workspace/image-models')
+      .expect(200);
+    expect(response.body.modelCatalogWarning).toBeTruthy();
+    expect(response.body.models[0].imageModel).toBe(
+      'qwen-subscription:cached-image',
+    );
+  });
+  it.each([401, 403])(
+    'reports auth failure %s while preserving API-key candidates',
+    async (status) => {
+      saveCatalog(['cached-image']);
+      writeUserSettings({
+        modelProviders: {
+          openai: [
+            {
+              id: 'image-api',
+              imageOnly: true,
+              baseUrl: 'https://image.example/v1',
+              envKey: 'IMAGE_KEY',
+            },
+          ],
+        },
+      });
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getScenes',
+      ).mockRejectedValue(
+        new SubscriptionOAuthError('session_changed', status),
+      );
+      const { app } = makeApp();
+      const response = await request(app)
+        .get('/workspace/image-models')
+        .expect(200);
+      expect(response.body.modelCatalogWarning).toBeTruthy();
+      expect(
+        response.body.models.map(
+          (model: { imageModel: string }) => model.imageModel,
+        ),
+      ).toEqual(['openai:image-api\0https://image.example/v1']);
+    },
+  );
+  it('rejects a result when the workspace closes during refresh', async () => {
+    saveCatalog([]);
+    let closed = false;
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockImplementation(
+      async () => {
+        closed = true;
+        return { scenes: {}, cached: false };
+      },
+    );
+    const { app } = makeApp({
+      captureGenerationAssertion: () => () => {
+        if (closed) throw new WorkspaceGenerationClosedError();
+      },
+    });
+    await request(app).get('/workspace/image-models').expect(503);
+  });
+  it('rejects a result after account identity changes', async () => {
+    saveCatalog([]);
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockImplementation(
+      async () => {
+        fs.unlinkSync(path.join(home, 'subscription_credentials.json'));
+        return { scenes: {}, cached: false };
+      },
+    );
+    const { app } = makeApp();
+    const response = await request(app)
+      .get('/workspace/image-models')
+      .expect(200);
+    expect(response.body.models).toEqual([]);
+    expect(response.body.modelCatalogWarning).toBeTruthy();
+  });
+  it('uses the selected workspace and rejects unknown or untrusted targets', async () => {
+    const secondaryCwd = path.join(home, 'secondary');
+    fs.mkdirSync(path.join(secondaryCwd, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(secondaryCwd, '.qwen/settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [
+            {
+              id: 'secondary-image',
+              imageOnly: true,
+              envKey: 'IMAGE_KEY',
+              baseUrl: '${IMAGE_BASE_URL}',
+            },
+          ],
+        },
+      }),
+    );
+    const runtime = (
+      workspaceId: string,
+      workspaceCwd: string,
+      trusted: boolean,
+      primary = false,
+    ) =>
+      ({
+        workspaceId,
+        workspaceCwd,
+        trusted,
+        primary,
+        env: {
+          mode: 'runtime-overlay',
+          effectiveEnv: {
+            ...process.env,
+            IMAGE_BASE_URL: 'https://secondary.example/v1',
+          },
+          overlayKeys: [],
+        },
+      }) as unknown as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([
+      runtime('primary', workspace, true, true),
+      runtime('secondary', secondaryCwd, true),
+      runtime('untrusted', path.join(home, 'untrusted'), false),
+    ]);
+    const { app } = makeApp({
+      workspaceRegistry: registry,
+      env: { ...process.env, IMAGE_BASE_URL: 'https://primary.example/v1' },
+    });
+    const response = await request(app)
+      .get('/workspaces/secondary/image-models')
+      .expect(200);
+    expect(
+      response.body.models.map((m: { modelId: string }) => m.modelId),
+    ).toEqual(['secondary-image']);
+    expect(response.body.models[0].imageModel).toBe(
+      'openai:secondary-image\0https://secondary.example/v1',
+    );
+    await request(app).get('/workspaces/missing/image-models').expect(400);
+    await request(app).get('/workspaces/untrusted/image-models').expect(403);
   });
 });

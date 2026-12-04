@@ -38,16 +38,20 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
  * The SDK transport for one pull holder process: each exchange becomes a request item in SQL, which the holder
  * receives in its own work poll and answers on the reply route. An exchange is queued on the Session its path
- * names; capability negotiation, which names none, is queued on the Session of the call that needs the client.
+ * names; one whose path names none, such as capability negotiation or a create, is queued on the Session of the
+ * call that makes it.
  */
 final class HarnessRequestChannel extends HttpClient {
-    private static final long RECHECK_MILLIS = 100;
+    // A negotiation also ends when a poll records the holder's document, which no tick reads.
+    private static final long NEGOTIATION_RECHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
     private static final String CAPABILITIES = "/capabilities";
@@ -59,6 +63,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final String bootId;
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
+    private final HolderWaits waits;
     private final Runnable queued;
     private final Supplier<byte[]> capabilities;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
@@ -69,11 +74,12 @@ final class HarnessRequestChannel extends HttpClient {
     private final ThreadLocal<String> session = new ThreadLocal<>();
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
-            HarnessRequestStore requests, Runnable queued, Supplier<byte[]> capabilities) {
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
         this.requests = requests;
+        this.waits = waits;
         this.queued = queued;
         this.capabilities = capabilities;
     }
@@ -128,8 +134,8 @@ final class HarnessRequestChannel extends HttpClient {
         if (request.headers().allValues("Accept").stream().anyMatch(value -> value.contains("text/event-stream"))) {
             throw new IOException("The holder channel carries no streaming exchange");
         }
-        byte[] polled = "GET".equals(request.method()) && CAPABILITIES.equals(request.uri().getPath())
-                ? capabilities.get() : null;
+        boolean negotiation = "GET".equals(request.method()) && CAPABILITIES.equals(request.uri().getPath());
+        byte[] polled = negotiation ? capabilities.get() : null;
         if (polled != null) {
             // The holder sent this document in a recent poll; no request item has to reach it first.
             return response(request, new HarnessRequestStore.Reply(200,
@@ -152,12 +158,16 @@ final class HarnessRequestChannel extends HttpClient {
         });
         String query = request.uri().getRawQuery();
         var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
-                headers, HolderRequestCredentials.strip(body(request)));
+                headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
         Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
         queued.run();
-        Wait wait = await(placement.tenantId(), requestId, timeout);
+        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation);
+        if (wait.document() != null) {
+            return response(request, new HarnessRequestStore.Reply(200,
+                    Map.of("content-type", "application/json"), wait.document()), handler);
+        }
         if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
             return response(request, wait.outcome().reply(), handler);
         }
@@ -168,30 +178,40 @@ final class HarnessRequestChannel extends HttpClient {
         throw new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
     }
 
-    private record Wait(Outcome outcome, boolean timedOut) {
+    /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */
+    private record Wait(Outcome outcome, boolean timedOut, byte[] document) {
     }
 
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
 
     /** Waits for the answer; on timeout the item is closed, so no later poll delivers it. */
-    private Wait await(String tenant, String requestId, Duration timeout) throws InterruptedException {
+    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation)
+            throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
-        try {
+        try (var signal = waits.item(tenant, requestId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
                 if (outcome == null) {
                     // Session retirement removed the item, so whether the holder ran it is unknown.
-                    return new Wait(GONE, false);
+                    return new Wait(GONE, false, null);
                 }
                 if (outcome.state() == HarnessRequestStore.State.ANSWERED
                         || outcome.state() == HarnessRequestStore.State.EXPIRED) {
-                    return new Wait(outcome, false);
+                    return new Wait(outcome, false, null);
                 }
-                if (System.nanoTime() >= deadline) {
+                byte[] document = negotiation ? capabilities.get() : null;
+                if (document != null) {
+                    // The holder's poll reached this instance after the item was queued. Its poll cannot deliver
+                    // the item while building a claim needs this negotiation, so the document answers instead.
+                    requests.close(tenant, requestId);
+                    return new Wait(null, false, document);
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
                     Outcome closed = requests.close(tenant, requestId);
-                    return new Wait(closed == null ? GONE : closed, true);
+                    return new Wait(closed == null ? GONE : closed, true, null);
                 }
-                Thread.sleep(RECHECK_MILLIS);
+                signal.await(negotiation ? Math.min(remaining, NEGOTIATION_RECHECK_NANOS) : remaining);
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);
@@ -207,14 +227,13 @@ final class HarnessRequestChannel extends HttpClient {
         HttpResponse.BodySubscriber<T> subscriber = handler.apply(info);
         byte[] body = reply.body() == null ? new byte[0] : reply.body();
         subscriber.onSubscribe(new Flow.Subscription() {
-            private boolean done;
+            private final AtomicBoolean done = new AtomicBoolean();
 
             @Override
-            public synchronized void request(long n) {
-                if (done || n <= 0) {
+            public void request(long n) {
+                if (n <= 0 || !done.compareAndSet(false, true)) {
                     return;
                 }
-                done = true;
                 if (body.length > 0) {
                     subscriber.onNext(List.of(ByteBuffer.wrap(body)));
                 }
@@ -222,8 +241,8 @@ final class HarnessRequestChannel extends HttpClient {
             }
 
             @Override
-            public synchronized void cancel() {
-                done = true;
+            public void cancel() {
+                done.set(true);
             }
         });
         try {

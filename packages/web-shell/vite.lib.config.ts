@@ -385,6 +385,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/managed/managed-mcp-messages.transcript-stub.ts',
     ],
     [
+      './client/i18n/ar-interactive.ts',
+      './client/i18n/ar-interactive.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-artifact-library-messages.ts',
       './client/components/managed/managed-artifact-library-messages.transcript-stub.ts',
     ],
@@ -395,6 +399,10 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/sidebar/pr-attention-messages.ts',
+      './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

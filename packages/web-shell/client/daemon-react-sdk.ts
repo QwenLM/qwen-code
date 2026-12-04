@@ -374,6 +374,8 @@ export type {
   DaemonStatusReportSession,
   /** One time-bucketed sample in the Daemon Status metrics series (charts). */
   DaemonMetricsSeriesBucket,
+  /** One recent slow normalized HTTP route summary for overload diagnostics. */
+  DaemonSlowRouteSummary,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -62,13 +64,45 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     private final ExternalStorageRegistry registry;
     private final ExternalRuntimeClient client;
     private final String provider;
+    private final String extensionCacheDirectory;
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout) {
-        super(client, providerId, startupTimeout);
+        this(client, registry, providerId, startupTimeout, null, null);
+    }
+
+    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
+            String providerId, Duration startupTimeout, String extensionCacheDirectory) {
+        this(client, registry, providerId, startupTimeout, extensionCacheDirectory, null);
+    }
+
+    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
+            String providerId, Duration startupTimeout, String extensionCacheDirectory,
+            RuntimeBindingRepository bindings) {
+        super(client, providerId, startupTimeout, bindings);
         this.registry = Objects.requireNonNull(registry, "registry");
         this.client = client;
         this.provider = providerId;
+        this.extensionCacheDirectory = extensionCacheDirectory;
+        if (extensionCacheDirectory != null) {
+            this.transport.withManagedExtensionCacheDirectory(extensionCacheDirectory, null);
+        }
+    }
+
+    private static boolean executable(RuntimeProvisionRequest request) {
+        return ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(request.getScope().getCapabilityDigest());
+    }
+
+    private Map<String, Object> extensionConfiguration(RuntimeProvisionRequest request) {
+        return executable(request) ? ManagedExtensionExecutionProfile.configuration(
+                request.getScope().getCapabilityDigest(), extensionCacheDirectory, null) : null;
+    }
+
+    @Override
+    protected Map<String, Object> handleConfiguration(RuntimeProvisionRequest request) {
+        return executable(request)
+                ? Map.of("managedExtensions", extensionConfiguration(request)) : Map.of();
     }
 
     @Override
@@ -192,7 +226,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         try {
             validatedSavedBoot(binding);
-            return !binding(binding.getRequest()).ephemeral();
+            return !binding(binding.getRequest()).ephemeral() || executable(binding.getRequest());
         } catch (RuntimeBrokerException failure) {
             if (failure.isRetryable()) {
                 throw failure;
@@ -209,7 +243,8 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             if (binding == null || !binding.isDrainRequested()) {
                 throw refuse("workspace_close_identity_unverified", "External Workspace drain is not authorized.");
             }
-            if (binding(binding.getRequest()).ephemeral()) {
+            boolean extensions = executable(binding.getRequest());
+            if (binding(binding.getRequest()).ephemeral() && !extensions) {
                 throw refuse("ephemeral_workspace_recovery_required",
                         "Ephemeral Workspace cannot be remounted.");
             }
@@ -218,9 +253,16 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             long revision = ((Number) storage.get("registrationRevision")).longValue();
             var stop = transport.stopExternalWorkspaceDrained(binding.getLease(), binding.getRequest(),
                     binding.getProvisionSeed(), revision).toCompletableFuture();
-            var receipt = stop.thenApply(ignored -> new RuntimeDrainReceipt(binding.getBindingId(),
-                    binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
-                    binding.getResourceHandle(), Instant.now()));
+            // The attested Worker confirms drained only after retiring its extension lifecycle.
+            String mode = extensions
+                    ? ManagedExtensionExecutionProfile.mode(binding.getRequest().getScope().getCapabilityDigest()) : null;
+            var receipt = stop.thenApply(ignored -> {
+                RuntimeDrainReceipt value = new RuntimeDrainReceipt(binding.getBindingId(),
+                        binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null);
+                forgetPlacement(binding.getRequest(), binding.getProvisionSeed());
+                return value;
+            });
             receipt.whenComplete((ignored, error) -> {
                 if (receipt.isCancelled()) {
                     stop.cancel(true);
@@ -253,6 +295,9 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
 
     @Override
     protected void validateProfile(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        if (executable(request) && extensionCacheDirectory == null) {
+            throw refuse("external_extension_execution_unavailable", "External extension execution is not configured.");
+        }
         if (!request.isManagedContext()) {
             throw refuse("external_workspace_storage_required",
                     "External Workspace provisioning requires a registered storage binding.");
@@ -267,7 +312,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     protected Map<String, Object> bootDocument(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         ExternalStorageRegistry.RegisteredExternalStorage storage = binding(request);
-        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed).toWire());
+        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed, extensionConfiguration(request)).toWire());
         boot.put("storage", storage.bootStorage(seed));
         return Map.copyOf(boot);
     }

@@ -42,6 +42,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import static com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest;
+
 public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     private final WorkspacePhysicalTransport delegate;
     private final WorkspaceRuntimeResolver resolver;
@@ -50,6 +52,23 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     private final RuntimeBindingRepository bindings;
     private final RuntimeSessionRepository sessions;
     private final Function<RuntimeBindingRecord, CompletionStage<Void>> verifyExternalAcquisition;
+    private Function<RuntimeBindingRecord, CompletionStage<Void>> verifyConfinedHandback =
+            ignored -> CompletableFuture.failedFuture(WorkspaceExecutionProfile.confinementUnavailable());
+
+    public void configureConfinedHandback(Function<RuntimeBindingRecord, CompletionStage<Void>> verifier) {
+        verifyConfinedHandback = Objects.requireNonNull(verifier);
+    }
+
+    @Override
+    public void requireExecutionAdmission(RuntimeLease lease, RuntimeSession session) {
+        if (managed(session) && (confined(session) || resolver != null && resolver.privateRootEnabled())) {
+            context(lease, session, true);
+        }
+    }
+
+    private static boolean confined(RuntimeSession session) {
+        return WorkspaceExecutionProfile.isConfined(session.getScope().getCapabilityDigest());
+    }
     // READY Sessions whose mount went back early (#13800): the worker still
     // holds their installation, so their full release must reach it even
     // though the holder is already gone. In memory only — a Broker restart
@@ -111,8 +130,12 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 || !RuntimeProviderKinds.LOCAL_PROCESS.equals(current.getRequest().getProvisionerKind())
                 && !(RuntimeProviderKinds.SSH_PROCESS.equals(current.getRequest().getProvisionerKind())
                         && ManagedExtensionExecutionProfile.admits(current.getRequest().getScope().getCapabilityDigest()))
+                && !isExternalWorkspaceExecutionRequest(current.getRequest())
                 || !WorkspaceExecutionProfile.admitsCapabilityDigest(current.getRequest().getScope().getCapabilityDigest())) {
             throw WorkspaceExecutionStore.unavailable();
+        }
+        if (WorkspaceExecutionProfile.isConfined(current.getRequest().getScope().getCapabilityDigest())) {
+            throw WorkspaceExecutionProfile.confinementDenied();
         }
         return delegate.mcpDefinitions(current);
     }
@@ -121,8 +144,11 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Map<String, Object>> extensionControl(RuntimeBindingRecord runtime,
             String harnessSessionId, Map<String, Object> operation) {
         RuntimeBindingRecord current = bindings.findById(runtime.getBindingId());
+        if (current != null && WorkspaceExecutionProfile.isConfined(current.getRequest().getScope().getCapabilityDigest())) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
         if (current != null && RuntimeProviderKinds.EXTERNAL_WORKSPACE
-                .equals(current.getRequest().getProvisionerKind())) {
+                .equals(current.getRequest().getProvisionerKind()) && !isExternalWorkspaceExecutionRequest(current.getRequest())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         ContextBinding saved = savedBindings.apply(harnessSessionId);
@@ -138,7 +164,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 || !saved.getWorkspaceId().equals(current.getRequest().getScope().getWorkspaceId())
                 || !Long.toString(saved.getWorkspaceGeneration()).equals(current.getRequest().getScope().getWorkspaceGeneration())
                 || !saved.getStorageId().equals(current.getRequest().getStorageId())
-                || !harnessSessionId.equals(current.getRequest().getIsolationKey())) {
+                || !(isExternalWorkspaceExecutionRequest(current.getRequest())
+                        && com.alibaba.qwen.code.runtimebroker.HarnessOwnership.sharesRuntimeSessions(current.getRequest()))
+                        && !harnessSessionId.equals(current.getRequest().getIsolationKey())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         return delegate.extensionControl(current, harnessSessionId, saved, operation);
@@ -219,13 +247,17 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             try {
                 Context context = context(lease, session, true);
                 requireExternalFile(context, reference);
+                if (confined(session) && !WorkspaceExecutionProfile.allowsConfinedShell(
+                        reference.get("toolName"), reference.get("input"))) {
+                    throw WorkspaceExecutionProfile.confinementDenied();
+                }
                 ownership.requireExternalExecution(context.binding());
                 if (external(context) && context.session().getState() != RuntimeSessionRecord.State.READY) {
                     throw WorkspaceExecutionStore.unavailable();
                 }
                 assertHeld(context);
                 if (v3(reference)) {
-                    captureContext = requireLocalCapture(context);
+                    captureContext = requireWorkerCapture(context);
                 }
             } catch (RuntimeException error) {
                 // These checks precede HTTP dispatch, so no tool could have started.
@@ -265,9 +297,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Void> installPublication(RuntimeLease lease,
             RuntimeSession session, RuntimePublicationGrant grant) {
         Context context = requireOwnedContext(lease, session);
-        // The external worker holds no control-plane credential; the Broker is
-        // that publication's producer, so a grant is never installed there.
-        if (external(context)) {
+        // Legacy external publication is Broker-owned. The full execution
+        // lane uses the ordinary Session-scoped worker publication grant.
+        if (external(context) && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         assertHeld(context);
@@ -330,7 +362,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         requireOwnedWorkspace(lease, session);
         if (capture == null && v3(reference)) {
             Context original = context(lease, session, true);
-            Context held = requireLocalCapture(original);
+            Context held = requireWorkerCapture(original);
             capture =
                     Map.of(
                             "tenantId",
@@ -390,12 +422,20 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private Context requireOwnedContext(RuntimeLease lease, RuntimeSession session) {
+        if (confined(session)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
         if (!managed(session)) {
             throw WorkspaceExecutionStore.unavailable();
         }
         Context context = context(lease, session, true);
         if (external(context)
-                && !WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())) {
+                && !WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
+                && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (isExternalWorkspaceExecutionRequest(context.runtime().getRequest())
+                && context.session().getState() != RuntimeSessionRecord.State.READY) {
             throw WorkspaceExecutionStore.unavailable();
         }
         return context;
@@ -411,10 +451,13 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     @Override
     public CompletionStage<Map<String, Object>> installPublisher(RuntimeLease lease, RuntimeSession session,
             Map<String, Object> publisher, Long writerGeneration) {
+        if (confined(session)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
         if (!managed(session)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        Context context = requireLocalCapture(context(lease, session, true));
+        Context context = requireWorkerCapture(context(lease, session, true));
         assertHeld(context);
         return delegate.installPublisherV3(lease, session, publisher, writerGeneration);
     }
@@ -422,10 +465,13 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     @Override
     public CompletionStage<Void> detachPublisher(
             RuntimeLease lease, RuntimeSession session, Long writerGeneration) {
+        if (confined(session)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
         if (!managed(session)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        requireLocalCapture(context(lease, session, false));
+        requireWorkerCapture(context(lease, session, false));
         return delegate.detachPublisherV3(lease, session, writerGeneration);
     }
 
@@ -451,7 +497,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             // requirement belongs to the other lane.
             assertHeld(context);
         } else {
-            requireLocalCapture(context);
+            requireWorkerCapture(context);
         }
         return delegate.acknowledgeV3(lease, session, wireReference(reference), receipt)
                 .thenApply(WorkspaceRuntimeTransport::projectStatus);
@@ -464,7 +510,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             if (!managed(session)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
-            requireLocalCapture(context(lease, session, false));
+            requireWorkerCapture(context(lease, session, false));
             return delegate.statusV3(lease, session, wireReference(reference), afterSequence)
                     .thenApply(WorkspaceRuntimeTransport::projectStatus);
         }
@@ -478,7 +524,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             if (!managed(session)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
-            requireLocalCapture(context(lease, session, false));
+            requireWorkerCapture(context(lease, session, false));
             return delegate.cancelV3(lease, session, wireReference(reference))
                     .thenApply(WorkspaceRuntimeTransport::projectStatus);
         }
@@ -489,9 +535,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         return Integer.valueOf(3).equals(reference.get("runtimeProtocol"));
     }
 
-    private static Context requireLocalCapture(Context context) {
+    private static Context requireWorkerCapture(Context context) {
         if (!Set.of(RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.SSH_PROCESS)
-                .contains(context.runtime().getRequest().getProvisionerKind())) {
+                .contains(context.runtime().getRequest().getProvisionerKind())
+                && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         return context;
@@ -526,7 +573,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         }
         if (managed(session)) {
             Context selected = context(lease, session, false);
-            if (external(selected)) {
+            if (external(selected) && !isExternalWorkspaceExecutionRequest(selected.runtime().getRequest())) {
                 requireExternalControl(operation, session);
                 // Snapshot settles capture debt on the original holder even after public admission is disabled.
                 Context original = "snapshot".equals(operation.get("action")) ? selected : context(lease, session, true);
@@ -619,6 +666,14 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 && !isHeld(context)) {
             return CompletableFuture.completedFuture(true);
         }
+        if (confined(session)) {
+            return delegate.activateWorkspace(context.runtime(), context.session(), context.binding(), false)
+                    .thenCompose(ignored -> verifyConfinedHandback.apply(context.runtime()))
+                    .thenApply(ignored -> {
+                        ownership.releaseConfined(context.binding(), context.session(), context.runtime());
+                        return true;
+                    });
+        }
         return delegate.release(lease, session).thenCompose(released -> {
             if (!Boolean.TRUE.equals(released)) {
                 throw WorkspaceExecutionStore.unavailable();
@@ -656,19 +711,28 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             detachOwed.remove(detachKey(context));
             return CompletableFuture.completedFuture(true);
         }
-        if (binding != null && binding.getState() == RuntimeBindingRecord.State.LOST) {
-            // The LOST family owns this holder; its evidence gate is stricter.
-            return CompletableFuture.completedFuture(true);
-        }
-        boolean proven = binding != null
+        boolean cgroup = RuntimeProviderKinds.isLocalProcessCgroup(context.runtime().getResourceHandle());
+        boolean receiptMatches = binding != null
                 && binding.getGeneration() == context.runtime().getGeneration()
-                && binding.getState() == RuntimeBindingRecord.State.DRAINING
                 && binding.getDrainReceipt() != null
                 && binding.getDrainReceipt().matches(binding);
-        if (!proven) {
+        if (cgroup && (context.session().isActive() || !receiptMatches
+                || !Objects.equals(context.runtime().getResourceHandle(), binding.getResourceHandle()))) {
+            return CompletableFuture.completedFuture(false);
+        }
+        if (binding != null && binding.getState() == RuntimeBindingRecord.State.LOST) {
+            // LOST cgroup ownership is cleared by the stopped-writer recovery path.
+            if (cgroup && ownership.hasHolder(binding)) {
+                return CompletableFuture.completedFuture(false);
+            }
+            if (cgroup) {
+                detachOwed.remove(detachKey(context));
+            }
+            return CompletableFuture.completedFuture(true);
+        }
+        if (!receiptMatches || binding.getState() != RuntimeBindingRecord.State.DRAINING) {
             // Held without proof is a refusal; nothing held is already settled.
-            return CompletableFuture.completedFuture(
-                    !isHeld(context));
+            return CompletableFuture.completedFuture(!cgroup && !isHeld(context));
         }
         releaseMember(context);
         detachOwed.remove(detachKey(context));
@@ -679,6 +743,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Boolean> releaseMount(RuntimeLease lease, RuntimeSession session) {
         if (!managed(session)) {
             return RuntimeTransport.super.releaseMount(lease, session);
+        }
+        if (confined(session)) {
+            throw new RuntimeBrokerException(409, "workspace_writer_unproven",
+                    "Confined Workspace handback needs original Runtime stop evidence.", false);
         }
         // Only the execution mount: the Session row stays READY so the
         // recovery fleet can still adopt this identity. The worker keeps the
@@ -704,6 +772,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
 
     @Override
     public CompletionStage<Void> reclaimMount(RuntimeLease lease, RuntimeSession session) {
+        requireExecutionAdmission(lease, session);
         if (!managed(session)) {
             return CompletableFuture.completedFuture(null);
         }
@@ -716,6 +785,24 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 assertHeld(context);
             });
         }
+        return reclaimLocalMount(context);
+    }
+
+    @Override
+    public CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+        if (!managed(session) || confined(session) || resolver == null || !resolver.privateRootEnabled()) {
+            return reclaimMount(lease, session);
+        }
+        Context context = context(lease, session, false);
+        if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(context.runtime().getRequest().getProvisionerKind())) {
+            return reclaimMount(lease, session);
+        }
+        // Recovery keeps the saved placement even when execution admission would select a different profile.
+        resolver.requireMountCurrent(session.getScope(), context.binding().getStorageId());
+        return reclaimLocalMount(context);
+    }
+
+    private CompletionStage<Void> reclaimLocalMount(Context context) {
         if (!isHeld(context)) {
             ownership.claim(context.binding(), context.session());
         }
@@ -750,6 +837,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     private static void requireExternalFile(Context context, Map<String, Object> reference) {
         if (external(context)
                 && !WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
+                && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())
                 && (reference.containsKey("runtimeProtocol")
                 || !Set.of("read_file", "write_file", "edit", "glob").contains(reference.get("toolName")))) {
             throw WorkspaceExecutionStore.unavailable();
