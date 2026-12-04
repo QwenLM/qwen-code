@@ -159,3 +159,43 @@ export function buildPermissionSettings(
     isTrusted: settings.isTrusted,
   };
 }
+
+/**
+ * Reads persistent allow/deny rules still granted outside `settings.permissions.*`
+ * (legacy `settings.tools.allowed` / `settings.tools.exclude` when neither bare
+ * nor safe mode is active, plus launch-time `argv.allowedTools` /
+ * `argv.excludeTools`), matching `loadCliConfig` (`config.ts:2056-2075`).
+ */
+export function readNonPermissionRuleProviders(
+  settings: unknown,
+  options?: {
+    bareOrSafeMode?: boolean;
+    argvAllowedTools?: readonly string[];
+    argvExcludeTools?: readonly string[];
+  },
+): Partial<Record<PermissionRuleType, ReadonlySet<string>>> {
+  const tools =
+    !options?.bareOrSafeMode && settings && typeof settings === 'object'
+      ? (
+          settings as {
+            tools?: { allowed?: unknown; exclude?: unknown };
+          }
+        ).tools
+      : undefined;
+  const toStrings = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        )
+      : [];
+  return {
+    allow: new Set([
+      ...toStrings(tools?.allowed),
+      ...toStrings(options?.argvAllowedTools),
+    ]),
+    deny: new Set([
+      ...toStrings(tools?.exclude),
+      ...toStrings(options?.argvExcludeTools),
+    ]),
+  };
+}

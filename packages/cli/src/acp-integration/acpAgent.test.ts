@@ -25573,6 +25573,95 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('qwen/permissions/setRules preserves stashed AUTO allow rules still granted by tools.allowed or argv.allowedTools', async () => {
+    const settings = makeCoreSettings();
+    (settings.merged as Record<string, unknown>)['tools'] = {
+      allowed: ['Bash(python:*)'],
+    };
+    settings.setValue(SettingScope.User, 'permissions.allow', [
+      'Bash(python:*)',
+      'Bash(node:*)',
+      'Agent(review)',
+    ]);
+    vi.mocked(settings.setValue).mockClear();
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const realPm = new PermissionManager({
+      getPermissionsAllow: () => [
+        'Bash(python:*)',
+        'Bash(node:*)',
+        'Agent(review)',
+        'Bash(python:*)',
+      ],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getCoreTools: () => undefined,
+      getProjectRoot: () => '/tmp',
+      getCwd: () => '/tmp',
+      getApprovalMode: () => 'auto',
+    } as unknown as ConstructorParameters<
+      (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+    >[0]);
+    realPm.initialize();
+
+    const innerConfig = await setupSessionMocks('test-session-id');
+    (
+      innerConfig as ReturnType<typeof makeInnerConfig> & {
+        getPermissionManager: () => InstanceType<typeof PermissionManager>;
+      }
+    ).getPermissionManager = vi.fn(() => realPm);
+    vi.mocked(loadSettings).mockReturnValue(settings);
+
+    const agentPromise = runAcpAgent(mockConfig, settings, {
+      ...mockArgv,
+      allowedTools: ['Bash(node:*)'],
+    });
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+      await agent.extMethod('qwen/permissions/setRules', {
+        scope: 'user',
+        ruleType: 'allow',
+        rules: [],
+      });
+
+      expect(
+        realPm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+      ).toEqual(['Bash(python:*)', 'Bash(node:*)', 'Bash(python:*)']);
+
+      realPm.restoreDangerousRules();
+      expect(
+        await realPm.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('allow');
+      expect(
+        await realPm.evaluate({
+          toolName: 'run_shell_command',
+          command: 'node foo.js',
+        }),
+      ).toBe('allow');
+      expect(
+        await realPm.evaluate({
+          toolName: 'agent',
+          subagentType: 'review',
+        }),
+      ).toBe('default');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   const VALID_SESSION_ID = '12345678-1234-1234-1234-1234567890ab';
 
   function mockSessionServiceLoad(result: unknown, onRead?: () => void) {

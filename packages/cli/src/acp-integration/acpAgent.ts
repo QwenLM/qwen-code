@@ -318,6 +318,7 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   PERMISSION_RULE_TYPES,
+  readNonPermissionRuleProviders,
   readPermissionRuleSet,
   type PermissionRuleSet,
 } from '../config/permission-settings.js';
@@ -8344,6 +8345,7 @@ class QwenAgent implements Agent {
     settingScope: SettingScope,
     settingsCwd: string,
     strict = false,
+    mergedSettings: unknown = this.settings.merged,
   ): void {
     for (const ruleType of PERMISSION_RULE_TYPES) {
       const oldRules = new Set(before[ruleType]);
@@ -8354,15 +8356,10 @@ class QwenAgent implements Agent {
       if (removed.length === 0 && added.length === 0) continue;
 
       for (const session of this.sessions.values()) {
+        const sessionConfig = session.getConfig();
         if (settingScope === SettingScope.Workspace) {
-          // A workspace-scoped write only applies to sessions bound to the
-          // workspace it landed in. `settingsCwd` is the requesting session's
-          // stable workspace root; skip sessions in other workspaces so a
-          // worktree's grant/deny doesn't fan out to every live session with
-          // no record in their own settings files.
-          const sessionWorkspace = this.sessionWorkspaceRoot(
-            session.getConfig(),
-          );
+          // Workspace writes apply only to sessions bound to `settingsCwd`.
+          const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
           if (
             this.canonicalWorkspacePath(sessionWorkspace) !==
             this.canonicalWorkspacePath(settingsCwd)
@@ -8370,13 +8367,19 @@ class QwenAgent implements Agent {
             continue;
           }
         }
-        const pm = session.getConfig().getPermissionManager?.();
+        const pm = sessionConfig.getPermissionManager?.();
         if (!pm) continue;
-        // Isolate per-session failures: a stale/broken permission manager for
-        // one session must not abort syncing the rest (settings are already
-        // persisted, so the in-memory sync is best-effort).
+        const retained = readNonPermissionRuleProviders(mergedSettings, {
+          bareOrSafeMode: Boolean(
+            sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
+          ),
+          argvAllowedTools: this.argv.allowedTools,
+          argvExcludeTools: this.argv.excludeTools,
+        })[ruleType];
+        // Isolate per-session failures so a broken manager does not abort sync.
         try {
           for (const rule of removed) {
+            if (retained?.has(rule)) continue;
             pm.removePersistentRule(rule, ruleType);
           }
           for (const rule of added) {
@@ -16667,6 +16670,8 @@ class QwenAgent implements Agent {
           after,
           settingScope,
           settingsCwd,
+          false,
+          settings.merged,
         );
         return buildPermissionSettings(settings) as unknown as Record<
           string,
