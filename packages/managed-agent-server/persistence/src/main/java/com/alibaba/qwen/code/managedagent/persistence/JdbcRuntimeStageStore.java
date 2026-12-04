@@ -164,20 +164,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     ownerBytes, candidate.claim().leaseUntil().toEpochMilli(),
                     candidate.claim().pullerGeneration(), bindingId, runtimeGeneration,
                     candidate.currentGen(), ownerBytes, nowMs);
-            if (updated == 1) {
-                return candidate.claim();
-            }
-            if (candidate.claim().pullerGeneration() == candidate.currentGen()
-                    && !jdbc.queryForList(
-                            "SELECT 1 FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ?"
-                                    + " AND binding_state = 'READY' AND observation_owner = ?"
-                                    + " AND observation_generation = ? AND observation_lease_until = ?"
-                                    + com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.share(jdbc),
-                            Integer.class, bindingId, runtimeGeneration, ownerBytes,
-                            candidate.currentGen(), leaseUntilMs).isEmpty()) {
-                return candidate.claim();
-            }
-            return null;
+            return updated == 1 ? candidate.claim() : null;
         });
     }
 
@@ -190,20 +177,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     "UPDATE ma_runtime_binding SET observation_lease_until = ?"
                             + " WHERE binding_id = ? AND runtime_generation = ? AND binding_state = 'READY'"
                             + " AND observation_owner = ? AND observation_generation = ?",
-                    leaseUntilMs,
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    bytes(claim.ownerId()),
-                    claim.pullerGeneration());
+                    leaseUntilMs, claim.bindingId(), claim.runtimeGeneration(),
+                    bytes(claim.ownerId()), claim.pullerGeneration());
             if (updated == 0) {
                 return null;
             }
-            return new PullerClaim(
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    claim.ownerId(),
-                    claim.pullerGeneration(),
-                    Instant.ofEpochMilli(leaseUntilMs));
+            return new PullerClaim(claim.bindingId(), claim.runtimeGeneration(),
+                    claim.ownerId(), claim.pullerGeneration(), Instant.ofEpochMilli(leaseUntilMs));
         });
     }
 
