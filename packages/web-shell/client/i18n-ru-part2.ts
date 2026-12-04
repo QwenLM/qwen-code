@@ -457,6 +457,7 @@ export const RU_PART2: Record<
   'chat.promptNotConfirmed': 'Запрос не подтверждён',
   'chat.promptNotAdmitted': 'Запрос не принят',
   'chat.failedToSend': 'Не удалось отправить сообщение',
+  'chat.followupSuggestions': 'Вы также можете спросить',
   'chat.approvalNotAccepted': 'Одобрение не принято',
   'chat.acknowledgeUnknown': 'Я проверил сессию',
   'chat.stopNotConfirmed': 'Запрос на остановку не подтверждён',

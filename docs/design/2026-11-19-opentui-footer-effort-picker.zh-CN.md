@@ -34,7 +34,7 @@ OpenTUI footer 已经会在模型名称旁显示当前 reasoning tier（`<model>
 
 `useStatusLineState` 只在 status line preset 包含 `model-with-reasoning`、显示中的 reasoning 有 tier，且该 tier 属于模型提供的档位列表时返回 `reasoningSegment`。Footer 在已换行的 status line 中定位该精确 segment，仅把 tier 子字符串包进可点击 box。
 
-含有 ANSI escape 的行，或换行把 model segment 拆开的行，保持不可点。这避免切断 escape sequence 或猜测列位置。
+Footer 在可见文字上定位该 exact segment，并把 styled chunks 切成 before／effort／after，保留主题 ANSI 颜色且不切断 escape sequence。若换行把 model segment 拆开，该行保持不可点；footer 不猜测列位置。
 
 ### 点击与拖拽
 

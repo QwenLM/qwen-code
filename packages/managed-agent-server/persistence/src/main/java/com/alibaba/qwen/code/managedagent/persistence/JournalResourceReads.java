@@ -60,7 +60,7 @@ final class JournalResourceReads {
         storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
         fencing.requireReadGrant(head, writerToken);
         try (var lease = outputRetention.read(tenantId, sessionId)) {
-            JournalStoreRows.ResourceRow resource = storeRows.findResource(tenantId, sessionId, resourceId, updateVerification);
+            JournalStoreRows.ResourceRow resource = storeRows.findResource(tenantId, sessionId, resourceId, false);
             if (resource == null) {
                 throw new ManagedAgentException(404,
                         ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,

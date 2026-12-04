@@ -127,6 +127,12 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        run(() -> delegate.cancelSideQuery(tenantId, sessionId, queryId, instanceId, bootId, claim));
+    }
+
+    @Override
     public boolean supportsEventIngest() {
         return call(delegate::supportsEventIngest);
     }
@@ -154,6 +160,17 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
+    }
+
+    @Override
+    public boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return call(() -> delegate.servesClaim(placement, lifecycle));
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsPackagePreparation(instanceId, bootId));
     }
 
     @Override

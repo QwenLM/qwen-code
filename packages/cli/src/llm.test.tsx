@@ -113,6 +113,11 @@ const sessionRegistryConfigStub = {
 // point it at a scratch directory for this whole file.
 const savedHome = process.env['HOME'];
 const llmTestHome = mkdtempSync(join(tmpdir(), 'qwen-llm-test-home-'));
+const userSettings = {
+  path: join(llmTestHome, '.qwen', 'settings.json'),
+  settings: {},
+  originalSettings: {},
+};
 process.env['HOME'] = llmTestHome;
 
 afterAll(() => {
@@ -503,6 +508,7 @@ describe('llm.tsx main function', () => {
           delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
         }
         return {
+          user: userSettings,
           errors: [],
           merged: {
             advanced: {},
@@ -548,6 +554,10 @@ describe('llm.tsx main function', () => {
           // outside the container.
           expect(vi.mocked(loadCliConfig).mock.calls[0]?.[9]?.lspDisabled).toBe(
             true,
+          );
+        } else {
+          expect(vi.mocked(loadCliConfig).mock.calls[0]?.[12]).toBe(
+            userSettings.path,
           );
         }
         if (capability === undefined) {
@@ -635,6 +645,7 @@ describe('llm.tsx main function', () => {
       } as unknown as Config;
     });
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -748,6 +759,7 @@ describe('llm.tsx main function', () => {
       } as unknown as Config;
     });
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -840,6 +852,7 @@ describe('llm.tsx main function', () => {
         }) as unknown as Config,
     );
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -958,6 +971,7 @@ describe('llm.tsx main function', () => {
         }) as unknown as Config,
     );
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -1011,6 +1025,7 @@ describe('llm.tsx main function', () => {
       // only defense on this branch.
       process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'] = '1';
       return {
+        user: userSettings,
         errors: [],
         merged: {
           advanced: { autoConfigureMemory: true },
@@ -1101,6 +1116,7 @@ describe('llm.tsx main function', () => {
     delete process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'];
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: { advanced: {}, security: { auth: {} }, ui: {} },
       setValue: vi.fn(),
@@ -1178,6 +1194,7 @@ describe('llm.tsx main function', () => {
     vi.stubEnv('QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME', '1');
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: { advanced: {}, security: { auth: {} }, ui: {} },
       setValue: vi.fn(),
@@ -1255,6 +1272,7 @@ describe('llm.tsx main function', () => {
       delete process.env[MODEL_CATALOG_REFRESH_ENV];
 
       vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
         errors: [],
         merged: {
           advanced: {},
@@ -1345,6 +1363,7 @@ describe('llm.tsx main function', () => {
       listExtensions: true,
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1478,6 +1497,7 @@ describe('llm.tsx main function', () => {
       const { loadSettings } = await import('./config/settings.js');
       vi.mocked(parseArguments).mockResolvedValue(argv);
       vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
         errors: [],
         merged: {
           advanced: {},
@@ -1533,6 +1553,7 @@ describe('llm.tsx main function', () => {
       vi.mocked(loadSettings).mockImplementation(() => {
         process.env['QWEN_CODE_MEMORY_BASE_DIR'] = join(llmTestHome, 'foreign');
         return {
+          user: userSettings,
           errors: [],
           merged: { advanced: {}, security: { auth: {} }, ui: {} },
           setValue: vi.fn(),
@@ -1578,6 +1599,7 @@ describe('llm.tsx main function', () => {
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1719,6 +1741,7 @@ describe('llm.tsx main function', () => {
         vi.mocked(parseArguments).mockResolvedValue(argv as CliArgs);
         vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
         vi.mocked(loadSettings).mockReturnValue({
+          user: userSettings,
           errors: [],
           merged: {
             advanced: {},
@@ -1810,6 +1833,7 @@ describe('llm.tsx main function', () => {
       } as CliArgs);
       vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
       vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
         errors: [],
         merged: { advanced: {}, security: { auth: {} }, ui: {} },
         setValue: vi.fn(),
@@ -1858,6 +1882,7 @@ describe('llm.tsx main function', () => {
     const { loadSettings } = await import('./config/settings.js');
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1930,6 +1955,7 @@ describe('llm.tsx main function', () => {
       });
 
     const minimalSettings = {
+      user: { ...userSettings, path: '' },
       errors: [],
       merged: {},
       setValue: vi.fn(),
@@ -2004,6 +2030,7 @@ describe('llm.tsx main function', () => {
       expect.any(Function),
       // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
+      minimalSettings.user.path,
     );
   });
 
@@ -2274,6 +2301,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2395,7 +2423,7 @@ describe('llm.tsx main function', () => {
         getSystemHooks: () => undefined,
         getUserHooks: () => undefined,
         getProjectHooks: () => hooks,
-        user: { originalSettings: {} },
+        user: userSettings,
         workspace: {
           path: join(root, '.qwen', 'settings.json'),
           originalSettings: { hooks },
@@ -2685,6 +2713,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2758,6 +2787,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3017,6 +3047,7 @@ describe('llm.tsx main function', () => {
       .mockResolvedValue(undefined);
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3313,6 +3344,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3677,6 +3709,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3810,6 +3843,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => false,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3942,6 +3976,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -4070,6 +4105,7 @@ describe('llm.tsx main function kitty protocol', () => {
       getSessionId: () => 'test-session-id',
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -4233,6 +4269,7 @@ describe('llm.tsx main function kitty protocol', () => {
     vi.mocked(
       loadSettings as (typeof import('./config/settings.js'))['loadSettings'],
     ).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -4548,6 +4585,7 @@ describe('llm.tsx main function kitty protocol', () => {
       shutdown: vi.fn(),
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},

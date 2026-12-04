@@ -37,9 +37,14 @@ const mocks = vi.hoisted(() => {
       key?: React.Key,
     ) => {
       const config = key === undefined ? props : { ...props, key };
-      const children = (config?.content ??
-        config?.children ??
-        null) as React.ReactNode;
+      const rawContent = config?.content;
+      const children = (
+        rawContent && typeof rawContent === 'object' && 'chunks' in rawContent
+          ? (rawContent as { chunks: Array<{ text: string }> }).chunks
+              .map((chunk) => chunk.text)
+              .join('')
+          : (rawContent ?? config?.children ?? null)
+      ) as React.ReactNode;
       if (type === 'box' || type === 'text') {
         // jsdom drops unknown props, so the colour-bearing opentui attributes
         // are surfaced as data-* for assertions to pin.
@@ -69,11 +74,31 @@ const mocks = vi.hoisted(() => {
     };
     return { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
   }
+  const makeStyledText = (value: string) => ({
+    chunks: [{ text: value }],
+  });
   return {
     state,
     buildJsxRuntime,
-    styleText: vi.fn(
-      (value: string, _style: { color?: string; dim: boolean }) => value,
+    styleText: vi.fn((value: string) =>
+      makeStyledText(
+        // eslint-disable-next-line no-control-regex -- SGR fixture
+        value.replace(/\u001b\[[0-9;]*m/g, ''),
+      ),
+    ),
+    splitStyledText: vi.fn(
+      (
+        styled: { chunks: Array<{ text: string }> },
+        start: number,
+        end: number,
+      ) => {
+        const text = styled.chunks.map((chunk) => chunk.text).join('');
+        return [
+          makeStyledText(text.slice(0, start)),
+          makeStyledText(text.slice(start, end)),
+          makeStyledText(text.slice(end)),
+        ];
+      },
     ),
   };
 });
@@ -92,6 +117,7 @@ vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
 vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
+  splitStyledText: mocks.splitStyledText,
 }));
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
@@ -108,9 +134,9 @@ import {
 } from './opentui-footer.js';
 import {
   buildStatusLinePresetLines,
+  buildStatusLinePresetData,
   DEFAULT_STATUS_LINE_PRESET_CONFIG,
 } from '../statusLinePresets.js';
-import { getPreviewData } from '../status-line-model.js';
 import { StreamingState } from '../types.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { C } from './theme.js';
@@ -152,9 +178,20 @@ function Footer(
   const statusLine = props.statusLine ?? {
     lines: buildStatusLinePresetLines(
       DEFAULT_STATUS_LINE_PRESET_CONFIG,
-      getPreviewData(props.config, {
-        sessionStats,
-        branchName: mocks.state.gitBranch,
+      buildStatusLinePresetData({
+        sessionId: sessionStats.sessionId,
+        version: props.config.getCliVersion(),
+        modelDisplayName: props.config.getModelDisplayName(),
+        reasoning: props.config.getContentGeneratorConfig()?.reasoning,
+        currentDir: props.config.getTargetDir(),
+        branch: mocks.state.gitBranch,
+        contextWindowSize:
+          props.config.getContentGeneratorConfig()?.contextWindowSize ?? 0,
+        currentUsage: sessionStats.lastPromptTokenCount,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalLinesAdded: sessionStats.metrics.files.totalLinesAdded,
+        totalLinesRemoved: sessionStats.metrics.files.totalLinesRemoved,
         streamingState: props.streaming
           ? StreamingState.Responding
           : StreamingState.Idle,
@@ -544,7 +581,7 @@ describe('OpenTuiFooter', () => {
     expect(screen.getByText(/qwen3-coder-plus high/)).not.toBeNull();
   });
 
-  it('leaves an ANSI-bearing status line inert', () => {
+  it('opens the effort picker from an ANSI-bearing theme status line', () => {
     const onOpenEffort = vi.fn();
     render(
       <Footer
@@ -564,13 +601,10 @@ describe('OpenTuiFooter', () => {
       />,
     );
 
-    // findEffortSpan skips a line carrying ANSI, so no separate tier run is
-    // rendered and there is nothing to click.
-    expect(screen.queryByText('high')).toBeNull();
-    fireEvent.mouseUp(screen.getByText(/qwen3-coder-plus high/), {
-      button: 0,
-    });
-    expect(onOpenEffort).not.toHaveBeenCalled();
+    // The visible tier is split out of the styled line, so the theme's SGR
+    // codes do not hide the click target.
+    fireEvent.mouseUp(screen.getByText('high'), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
   });
 
   it('treats a missing renderer selection as a tap', () => {
@@ -669,16 +703,25 @@ describe('OpenTuiFooter', () => {
     expect(container.textContent).toContain('YOLO mode');
   });
 
-  it('paints the status row with the accent colour ink’s Footer uses', () => {
-    const { container } = render(
-      <Footer config={fakeConfig()} streaming={false} />,
-    );
-    expect(container.textContent).toContain('qwen3-coder-plus');
-    expect(mocks.styleText).toHaveBeenCalledWith(
-      expect.stringContaining('qwen3-coder-plus'),
-      { color: C.accent, dim: false },
-    );
-  });
+  it.each(['\x1b[38;2;12;34;56mModel\x1b[39m', 'NoColor Model'])(
+    'leaves semantic and NoColor styling to the shared preset output: %s',
+    (line) => {
+      const { container } = render(
+        <Footer
+          config={fakeConfig()}
+          streaming={false}
+          statusLine={{
+            lines: [line],
+            useThemeColors: true,
+            respectUserColors: false,
+            hideContextIndicator: true,
+          }}
+        />,
+      );
+      expect(container.textContent).toContain('Model');
+      expect(mocks.styleText).toHaveBeenCalledWith(line, { dim: false });
+    },
+  );
 
   it.each([
     [ApprovalMode.PLAN, 'plan mode', C.green],

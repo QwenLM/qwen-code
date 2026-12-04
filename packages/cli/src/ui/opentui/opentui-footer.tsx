@@ -47,7 +47,7 @@ import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { formatExecutionSandbox } from '../utils/execution-sandbox-display.js';
 import { C } from './theme.js';
-import { statusLineStyledText } from './status-line-text.js';
+import { statusLineStyledText, splitStyledText } from './status-line-text.js';
 import { stripAnsi } from './a11y-plain-text.js';
 
 /** One coloured run of the footer's bottom hint row. */
@@ -64,9 +64,8 @@ interface EffortClickSpan {
 
 /**
  * Locate the tier run inside the wrapped status line so only that substring is
- * clickable. A line carrying ANSI is skipped: slicing it at a visible column
- * would cut an escape sequence. The preset path normally has none, and a
- * command status line never supplies a segment in the first place.
+ * clickable. The line may carry ANSI; locate the segment on its visible text
+ * and let the renderer split the styled chunks, so no escape sequence is cut.
  */
 function findEffortSpan(
   lines: readonly string[],
@@ -77,9 +76,8 @@ function findEffortSpan(
     return undefined;
   }
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    const line = lines[lineIndex];
-    if (stripAnsi(line) !== line) continue;
-    const at = line.indexOf(segment);
+    const visible = stripAnsi(lines[lineIndex]!);
+    const at = visible.indexOf(segment);
     if (at === -1) continue;
     return {
       lineIndex,
@@ -355,10 +353,6 @@ export function OpenTuiFooter({
     statusLine.reasoningSegment?.effort,
   );
   const statusTextStyle = {
-    color:
-      !statusLine.respectUserColors && statusLine.useThemeColors
-        ? C.accent
-        : undefined,
     dim: !statusLine.respectUserColors && !statusLine.useThemeColors,
   };
   // One truncated line in ink; cut part by part against the remaining budget so
@@ -469,15 +463,15 @@ export function OpenTuiFooter({
                   />
                 );
               }
-              const before = line.slice(0, effortSpan.start);
-              const effort = line.slice(effortSpan.start, effortSpan.end);
-              const after = line.slice(effortSpan.end);
+              const [beforeText, effortText, afterText] = splitStyledText(
+                statusLineStyledText(line, statusTextStyle),
+                effortSpan.start,
+                effortSpan.end,
+              );
               return (
                 <box key={index} flexDirection="row">
-                  {before && (
-                    <text
-                      content={statusLineStyledText(before, statusTextStyle)}
-                    />
+                  {beforeText.chunks.length > 0 && (
+                    <text content={beforeText} />
                   )}
                   <box
                     onMouseUp={(event) => {
@@ -490,15 +484,9 @@ export function OpenTuiFooter({
                       onOpenEffort?.();
                     }}
                   >
-                    <text
-                      content={statusLineStyledText(effort, statusTextStyle)}
-                    />
+                    <text content={effortText} />
                   </box>
-                  {after && (
-                    <text
-                      content={statusLineStyledText(after, statusTextStyle)}
-                    />
-                  )}
+                  {afterText.chunks.length > 0 && <text content={afterText} />}
                 </box>
               );
             })}

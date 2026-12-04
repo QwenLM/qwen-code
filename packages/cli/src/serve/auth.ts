@@ -338,6 +338,7 @@ function toMatcher(
  */
 export function allowOriginCors(
   patterns: ParsedAllowOriginPatterns | OriginMatcher,
+  options?: { includeAcpHeaders?: boolean },
 ): RequestHandler {
   const matcher = toMatcher(patterns);
   const allowedMethods = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
@@ -388,16 +389,19 @@ export function allowOriginCors(
           ? `${allowedMethods}, PUT`
           : allowedMethods,
       );
+      const exposeAcpHeaders =
+        listener.kind === 'remote-access' ||
+        options?.includeAcpHeaders === true;
       res.setHeader(
         'Access-Control-Allow-Headers',
-        listener.kind === 'remote-access'
+        exposeAcpHeaders
           ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
           : allowedHeaders,
       );
       res.setHeader('Access-Control-Max-Age', maxAgeSeconds);
       res.setHeader(
         'Access-Control-Expose-Headers',
-        listener.kind === 'remote-access'
+        exposeAcpHeaders
           ? `${exposedHeaders}, Acp-Connection-Id`
           : exposedHeaders,
       );

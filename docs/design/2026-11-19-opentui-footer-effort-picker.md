@@ -58,9 +58,10 @@ that displayed tier is one the picker can offer (it belongs to the model's
 effort ladder). The footer locates that exact segment in the already-wrapped
 status line and wraps only the tier substring in a clickable box.
 
-A line containing ANSI escapes, or a line where wrapping split the model
-segment, is left inert. This avoids cutting an escape sequence or guessing a
-column.
+The footer locates that exact segment on the visible text and splits the styled
+chunks before/effort/after, so theme ANSI colors are preserved and no escape
+sequence is cut. A line where wrapping split the model segment is left inert;
+the footer does not guess a column.
 
 ### Click vs drag
 

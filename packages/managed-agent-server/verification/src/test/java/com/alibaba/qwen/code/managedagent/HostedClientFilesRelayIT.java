@@ -59,7 +59,6 @@ class HostedClientFilesRelayIT {
     private Path temporary;
     private Path workspace;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private String bootId;
     private ServletWebServerApplicationContext spring;
@@ -381,7 +380,6 @@ class HostedClientFilesRelayIT {
                 + json.writeValueAsString(cli.toString()) + "; await import("
                 + json.writeValueAsString(cli.toUri().toString()) + ");\n");
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = com.sun.net.httpserver.HttpServer.create(
                 new InetSocketAddress("127.0.0.1", 0), 0);
@@ -458,9 +456,9 @@ class HostedClientFilesRelayIT {
                 "modelProviders", Map.of("openai", List.of(Map.of(
                         "id", "cf-fixture", "envKey", "OPENAI_API_KEY",
                         "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime").resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port", Integer.toString(harnessPort),
                 "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
@@ -473,6 +471,7 @@ class HostedClientFilesRelayIT {
         env.put("PATH", System.getenv("PATH"));
         env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fixture-only", "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
@@ -485,23 +484,10 @@ class HostedClientFilesRelayIT {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        await().atMost(Duration.ofSeconds(120))
-                .ignoreException(java.net.ConnectException.class)
-                .untilAsserted(() -> {
-                    assertThat(harness.isAlive())
-                            .as("Harness log: %s", Files.readString(
-                                    temporary.resolve("harness.log")))
-                            .isTrue();
-                    JsonNode capabilities = json.readTree(http.send(
-                            HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                    + harnessPort + "/capabilities"))
-                                    .timeout(Duration.ofSeconds(2))
-                                    .header("Authorization", "Bearer " + TOKEN)
-                                    .build(),
-                            HttpResponse.BodyHandlers.ofString()).body());
-                    bootId = capabilities.at("/hostedHarness/bootId").asText();
-                    assertThat(bootId).isNotBlank();
-                });
+        JsonNode health = HostedGateTestSupport.awaitHarnessHealth(
+                harness, healthFile, temporary.resolve("harness.log"));
+        bootId = health.path("bootId").asText();
+        assertThat(bootId).isNotBlank();
     }
 
     private String createSession(String approvalMode) throws Exception {
