@@ -7,7 +7,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
-import { glob as globAsync } from 'glob';
+import {
+  glob as globAsync,
+  type IgnoreLike,
+  type Path as GlobPath,
+} from 'glob';
 // `StandardFileSystemService` is constructed and `loadIgnoreRules` is
 // invoked at runtime — they MUST stay as value imports. The eslint
 // auto-fix in commit 7b0db4c3a hoisted the whole block to `import type`
@@ -68,6 +72,61 @@ import {
   type IgnoreVerdict,
 } from './policy.js';
 import { PathMutexRegistry } from './path-mutex-registry.js';
+
+const GLOB_RESOLVE_CONCURRENCY = 32;
+
+function buildGlobWalkIgnore(
+  searchRoot: { cwd: string; workspace: WorkspaceRoot },
+  includeIgnored: boolean,
+): IgnoreLike {
+  const dirFilter = includeIgnored
+    ? undefined
+    : searchRoot.workspace.ignore.getDirectoryFilter();
+  const fileFilter = includeIgnored
+    ? undefined
+    : searchRoot.workspace.ignore.getFileFilter();
+
+  const toPosixWorkspaceRel = (full: string): string | undefined => {
+    const rel = path.relative(searchRoot.workspace.path, full);
+    if (rel === '' || rel.startsWith('..')) return undefined;
+    return path.sep === '/' ? rel : rel.split(path.sep).join('/');
+  };
+
+  return {
+    ignored(p: GlobPath): boolean {
+      const full = p.fullpath();
+      if (full === searchRoot.cwd) return false;
+      if (p.name === 'node_modules' || p.name === '.git') return true;
+      if (includeIgnored) return false;
+      // Leave symlinks and unknown dirent kinds (e.g. DT_UNKNOWN on XFS/NFS)
+      // for the authoritative post-walk realpath + lstat + ignore check so
+      // cross-workspace symlinks and symlink_escape audit events are preserved.
+      if (p.isSymbolicLink() || !(p.isFile() || p.isDirectory())) return false;
+      return shouldIgnore(
+        full as ResolvedPath,
+        searchRoot.workspace.path,
+        searchRoot.workspace.ignore,
+        p.isDirectory() ? 'directory' : 'file',
+      ).ignored;
+    },
+    childrenIgnored(p: GlobPath): boolean {
+      const full = p.fullpath();
+      if (full === searchRoot.cwd) return false;
+      if (p.name === 'node_modules' || p.name === '.git') return true;
+      if (includeIgnored || !dirFilter || !fileFilter) return false;
+      if (p.isSymbolicLink() || !p.isDirectory()) return false;
+      const posixRel = toPosixWorkspaceRel(full);
+      if (!posixRel) return false;
+      // Probe BOTH directory and file filters with a trailing slash (`dir/`).
+      // Checking `fileFilter` without a trailing slash would falsely prune a
+      // directory under negated rules like `*\n!src/\n!src/foo.ts` or
+      // `*\n!*/\n!*.ts`, whereas trailing-slash matching honors gitignore
+      // directory negation semantics identically to `ignore`'s parent checks.
+      const withSlash = posixRel.endsWith('/') ? posixRel : `${posixRel}/`;
+      return dirFilter(withSlash) || fileFilter(withSlash);
+    },
+  };
+}
 
 /**
  * Stat snapshot returned by `WorkspaceFileSystem.stat`. We
@@ -1061,16 +1120,15 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         }
         searchRoots.push({ cwd: cwdReal, workspace });
       }
-      // Pass an `ignore` option so the glob library prunes
-      // common-and-huge directories at traversal time. Without
-      // this, `glob('**/*')` in a typical workspace walks every
-      // file under `node_modules/` and `.git/` (often hundreds
-      // of thousands of paths) before our per-hit `realpath` +
-      // `lstat` filter drops them. The post-filter via
-      // `shouldIgnore` is still authoritative — this is purely a
-      // walk-time optimization that aligns with the
-      // `loadIgnoreRules` defaults (which already include `.git`
-      // as a default ignore dir).
+      // Prune ignored directories and physical ignored entries during the
+      // glob walk itself via `IgnoreLike` (`childrenIgnored` + `ignored`)
+      // whenever `includeIgnored` is false, while always pruning
+      // `node_modules` and `.git`. Without workspace ignore pruning, repos
+      // with ignored subtrees (e.g. `.qwen/worktrees/`, `dist/`, `coverage/`)
+      // walk hundreds of thousands of ignored files before our per-hit
+      // `realpath` + `lstat` filter drops them. Symlinks and unknown dirent
+      // kinds are never pruned at walk time, and the post-walk `realpath` +
+      // `lstat` + `ignoreVerdict` filter remains authoritative.
       const out: ResolvedPath[] = [];
       const seenCanonicals = new Set<string>();
       const max = opts.maxResults ?? Number.POSITIVE_INFINITY;
@@ -1098,7 +1156,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             nodir: false,
             absolute: true,
             dot: true,
-            ignore: ['**/node_modules/**', '**/.git/**'],
+            ignore: buildGlobWalkIgnore(
+              searchRoot,
+              opts.includeIgnored === true,
+            ),
           });
         } catch (err) {
           globErrors.push(err);
@@ -1112,60 +1173,88 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           continue;
         }
         successfulGlobRoots += 1;
-        for (const hit of matches) {
+        // Resolve candidates in ordered bounded-concurrency batches capped at
+        // `max - out.length` so we never speculatively resolve past `max`
+        // (preserving exact result ordering, dedup, and audit error counts).
+        let matchIdx = 0;
+        while (matchIdx < matches.length && out.length < max) {
           this.deps.generationGuard?.assertOpen();
-          if (out.length >= max) break;
-          const absolute = path.resolve(hit);
-          // Per-hit boundary check defends against a glob that
-          // matches a symlink whose target escapes the workspace.
-          // The literal path is in-workspace (the symlink itself
-          // sits there), but the realpath isn't — so we resolve
-          // each hit's symlink chain and compare the canonical to
-          // the canonical workspace root.
-          let canonical: string;
-          try {
-            canonical = await fsp.realpath(absolute);
-          } catch (err) {
-            const code = errorCode(err);
-            if (code === 'ENOENT' || code === 'ELOOP') {
-              escapedCount += 1;
-            } else if (code === 'EACCES' || code === 'EPERM') {
-              permissionErrorCount += 1;
-            } else {
-              transientErrorCount += 1;
-            }
-            continue;
-          }
-          const inAnyWorkspace = this.deps.workspaces.some((workspace) =>
-            isWithinRoot(canonical, workspace.path),
+          const remaining = max - out.length;
+          const batchSize = Math.min(
+            GLOB_RESOLVE_CONCURRENCY,
+            remaining,
+            matches.length - matchIdx,
           );
-          if (!inAnyWorkspace) {
-            escapedCount += 1;
-            continue;
+          const batch = matches.slice(matchIdx, matchIdx + batchSize);
+          matchIdx += batchSize;
+          const resolvedBatch = await Promise.all(
+            batch.map(async (hit) => {
+              const absolute = path.resolve(hit);
+              // Per-hit boundary check defends against a glob that
+              // matches a symlink whose target escapes the workspace.
+              // The literal path is in-workspace (the symlink itself
+              // sits there), but the realpath isn't — so we resolve
+              // each hit's symlink chain and compare the canonical to
+              // the canonical workspace root.
+              let canonical: string;
+              try {
+                canonical = await fsp.realpath(absolute);
+              } catch (err) {
+                return { status: 'error' as const, code: errorCode(err) };
+              }
+              const inAnyWorkspace = this.deps.workspaces.some((workspace) =>
+                isWithinRoot(canonical, workspace.path),
+              );
+              if (!inAnyWorkspace) {
+                return { status: 'escaped' as const };
+              }
+              // Check the dirent kind so directory ignore rules (`dist/`,
+              // `.git/`, `node_modules/`) actually match — `shouldIgnore`
+              // probes `<rel>/` for the directory filter, which the
+              // underlying `ignore` library requires for trailing-slash
+              // patterns. Probing every hit as a `file` (the prior
+              // behavior) silently leaks ignored directories from
+              // `glob('**/*')` even when `includeIgnored` is false. On
+              // `lstat` failure (raced unlink) we conservatively treat the
+              // hit as a file so the file-pattern check still runs.
+              let dirent: { isDirectory(): boolean } | null = null;
+              try {
+                dirent = await fsp.lstat(canonical);
+              } catch {
+                dirent = null;
+              }
+              const kind: 'directory' | 'file' = dirent?.isDirectory()
+                ? 'directory'
+                : 'file';
+              return { status: 'ok' as const, canonical, kind };
+            }),
+          );
+          this.deps.generationGuard?.assertOpen();
+          for (const entry of resolvedBatch) {
+            if (out.length >= max) break;
+            if (entry.status === 'error') {
+              if (entry.code === 'ENOENT' || entry.code === 'ELOOP') {
+                escapedCount += 1;
+              } else if (entry.code === 'EACCES' || entry.code === 'EPERM') {
+                permissionErrorCount += 1;
+              } else {
+                transientErrorCount += 1;
+              }
+              continue;
+            }
+            if (entry.status === 'escaped') {
+              escapedCount += 1;
+              continue;
+            }
+            if (seenCanonicals.has(entry.canonical)) continue;
+            const verdict = this.ignoreVerdict(
+              entry.canonical as ResolvedPath,
+              entry.kind,
+            );
+            if (verdict.ignored && !opts.includeIgnored) continue;
+            seenCanonicals.add(entry.canonical);
+            out.push(entry.canonical as ResolvedPath);
           }
-          if (seenCanonicals.has(canonical)) continue;
-          // Check the dirent kind so directory ignore rules (`dist/`,
-          // `.git/`, `node_modules/`) actually match — `shouldIgnore`
-          // probes `<rel>/` for the directory filter, which the
-          // underlying `ignore` library requires for trailing-slash
-          // patterns. Probing every hit as a `file` (the prior
-          // behavior) silently leaks ignored directories from
-          // `glob('**/*')` even when `includeIgnored` is false. We
-          // already realpath'd the hit, so an extra `lstat` here is
-          // cheap; on `lstat` failure (raced unlink) we conservatively
-          // treat the hit as a file so the file-pattern check still
-          // runs.
-          let dirent: { isDirectory(): boolean } | null = null;
-          try {
-            dirent = await fsp.lstat(canonical);
-          } catch {
-            dirent = null;
-          }
-          const kind = dirent?.isDirectory() ? 'directory' : 'file';
-          const verdict = this.ignoreVerdict(canonical as ResolvedPath, kind);
-          if (verdict.ignored && !opts.includeIgnored) continue;
-          seenCanonicals.add(canonical);
-          out.push(canonical as ResolvedPath);
         }
       }
       if (globErrors.length > 0 && successfulGlobRoots === 0) {
