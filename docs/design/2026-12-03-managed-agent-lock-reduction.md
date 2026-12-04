@@ -4,7 +4,7 @@
 
 ## Status and scope
 
-- **Status**: Proposed and implemented across three reviewable, independently revertable PRs against `main` (`c7d73149246`), tracked in [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075).
+- **Status**: Implemented — Batches 1–3 landed in `#19102` (`d775674d632`), `#19103` (`b630844e150`), and `#19104` (`0e76d723e1f`), tracked in [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075), with P2/P3 review hardening in a follow-up PR.
 - **Date**: 2026-12-03.
 - **Scope**: `packages/managed-agent-server` (`contracts`, `persistence`, `control-plane`, `runtime-broker`, `runtime-local`, `runtime-ssh`, `adapters`, `server`, `verification`), covering MySQL/H2 SQL row/gap/tenant-guard locks and Java synchronization/lock objects.
 - **Related work**: [lock inventory](2026-11-12-managed-agent-lock-inventory.md), [lock scope](2026-11-04-managed-lock-scope.md), [remaining lock optimization](2026-11-05-managed-remaining-lock-optimization.md), [binding control tenant guards](2026-11-06-managed-binding-control-tenant-guards.md), [publication tenant guards](2026-11-04-managed-publication-tenant-guards.md), `#19063` (listenerless pull-mode Hosted Harness), and `#19074` (`READ_COMMITTED` Session writes and deadlock victim retry).
@@ -107,7 +107,7 @@ Before turning #19075 into PRs, every candidate from the initial codebase scan w
 
 ## Risks and rollback plan
 
-- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` / `useAffectedRows` behavior**: `H2` has no `FOR SHARE` syntax and runs unit tests in PostgreSQL/H2-compatible mode (`FOR UPDATE` fallback). Real MySQL 8.4 concurrency, `SKIP LOCKED`, index plans (`EXPLAIN`), and `useAffectedRows` edge cases must pass on CI (`mysql-integration`).
+- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` / `useAffectedRows` behavior**: `H2` has no `FOR SHARE` syntax and runs unit tests in PostgreSQL/H2-compatible mode (`FOR UPDATE` fallback). Real MySQL 8.4 concurrency, `SKIP LOCKED`, and index plans (`EXPLAIN`) run on CI (`mysql-integration`); note that CI JDBC URLs use Connector/J's default `found-rows` semantics rather than `useAffectedRows=true`, while both `claimBindingPuller` and `renewBindingPuller` keep `FOR SHARE` 0-row confirmation fallbacks covered by unit tests.
 - **PR independence / revertability**:
   - PR 1 (`Batch 1 + design doc`) has zero schema or lock-contract changes.
   - PR 2 (`Batch 2`) isolates schema indexes (`V1__managed_schema.sql`), OSS I/O extraction, and collector/publication narrowing.
