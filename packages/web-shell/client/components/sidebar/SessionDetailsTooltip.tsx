@@ -44,7 +44,7 @@ import {
   subscribePrAttentionAck,
 } from '../../utils/prAttention';
 import {
-  PrAttentionSignals,
+  PrAttentionDetailList,
   describePrAttention,
   openableSessionPrs,
 } from '../SessionPrBadge';
@@ -213,7 +213,6 @@ export function SessionDetailsContent({
         const stateLabel = sessionPrStateLabel(t, pr.state);
         const attention = derivePrAttention(session.sessionId, pr);
         const described = describePrAttention(attention, t);
-        const detailTitle = [pr.url, ...described.detailLines].join('\n');
         const srSuffix = [stateLabel, ...described.ariaLabels]
           .filter(Boolean)
           .join(' · ');
@@ -223,49 +222,56 @@ export function SessionDetailsContent({
           // duplicate key would reconcile rows against each other. The
           // list is a stable per-snapshot order, so index keys are safe.
           <div
-            className={styles.sessionDetailsRow}
+            className={styles.sessionDetailsPrGroup}
             key={`${index}-${pr.number}`}
+            data-web-shell-session-pr-group={pr.number}
           >
-            <SessionPrStateIcon state={pr.state} />
-            <a
-              className="inline-flex items-center gap-1"
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-              title={detailTitle}
-              onClick={(event) => {
-                event.stopPropagation();
-                // Same rule as the badge: acknowledge only once the PR really
-                // opened, so a failed desktop open keeps the signal.
-                const openedByShell = openExternalLink(event, pr.url, {
-                  onOpened: () => acknowledgePrAttention(session.sessionId, pr),
-                });
-                if (!openedByShell)
+            <div className={styles.sessionDetailsRow}>
+              <SessionPrStateIcon state={pr.state} />
+              <a
+                className="inline-flex items-center gap-1"
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+                title={pr.url}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  // Same rule as the badge: acknowledge only once the PR really
+                  // opened, so a failed desktop open keeps the signal.
+                  const openedByShell = openExternalLink(event, pr.url, {
+                    onOpened: () =>
+                      acknowledgePrAttention(session.sessionId, pr),
+                  });
+                  if (!openedByShell)
+                    acknowledgePrAttention(session.sessionId, pr);
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.stopPropagation();
                   acknowledgePrAttention(session.sessionId, pr);
-              }}
-              onAuxClick={(event) => {
-                if (event.button !== 1) return;
-                event.stopPropagation();
-                acknowledgePrAttention(session.sessionId, pr);
-              }}
-            >
-              {t('sidebar.sessionPr', { number: pr.number })}
-              {srSuffix ? (
-                <span className="sr-only">{` · ${srSuffix}`}</span>
-              ) : null}
-              <PrAttentionSignals attention={attention} />
-            </a>
-            {!readOnly && (
-              <AutofixPrActionButton
-                prNumber={pr.number}
-                prUrl={pr.url}
-                prState={pr.state}
-                workspaceCwd={session.workspaceCwd}
-                compact
-                tabIndex={actionTabIndex}
-                onTriggered={onActionTriggered}
-              />
-            )}
+                }}
+              >
+                {t('sidebar.sessionPr', { number: pr.number })}
+                {srSuffix ? (
+                  <span className="sr-only">{` · ${srSuffix}`}</span>
+                ) : null}
+              </a>
+              {!readOnly && (
+                <AutofixPrActionButton
+                  prNumber={pr.number}
+                  prUrl={pr.url}
+                  prState={pr.state}
+                  workspaceCwd={session.workspaceCwd}
+                  compact
+                  tabIndex={actionTabIndex}
+                  onTriggered={onActionTriggered}
+                />
+              )}
+            </div>
+            <PrAttentionDetailList
+              described={described}
+              className={styles.sessionDetailsPrAttention}
+            />
           </div>
         );
       })}
@@ -442,7 +448,9 @@ export function SessionDetailsTooltip({
   useEffect(() => {
     return () => {
       window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = undefined;
       window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
     };
   }, []);
 
@@ -469,19 +477,22 @@ export function SessionDetailsTooltip({
   useEffect(() => {
     if (!open) {
       window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = undefined;
       window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
     }
   }, [session.sessionId, open]);
 
-  const cancelClose = useCallback(
-    () => window.clearTimeout(closeTimerRef.current),
-    [],
-  );
+  const cancelClose = useCallback(() => {
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = undefined;
+  }, []);
   const openAfterDelay = () => {
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
     window.clearTimeout(openTimerRef.current);
     openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
       const anchor = anchorRef.current;
       let activeElement = anchor?.ownerDocument.activeElement;
@@ -501,12 +512,14 @@ export function SessionDetailsTooltip({
   };
   const close = useCallback(() => {
     window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
     cancelClose();
     restoreFocusRef.current = true;
     setOpen(false);
   }, [cancelClose, setOpen]);
   const dismissForNavigation = useCallback(() => {
     window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
     cancelClose();
     restoreFocusRef.current = false;
     setOpen(false);
@@ -515,6 +528,7 @@ export function SessionDetailsTooltip({
   useEffect(() => {
     if (hoverSuppressionActive) {
       window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = undefined;
     }
     if (!hoverSuppressionActive || openOnClick || !open) return;
     close();
@@ -522,9 +536,13 @@ export function SessionDetailsTooltip({
 
   const closeAfterDelay = () => {
     window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
     cancelClose();
     closeTimerRef.current = window.setTimeout(close, 100);
   };
+  const isInsidePrBadge = (target: EventTarget | null) =>
+    target instanceof Element &&
+    Boolean(target.closest('[data-web-shell-pr-badge]'));
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       restoreFocusRef.current = false;
@@ -551,7 +569,28 @@ export function SessionDetailsTooltip({
           asChild
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
+            if (isInsidePrBadge(event.target)) return;
             if (event.currentTarget.contains(event.target as Node)) {
+              openAfterDelay();
+            }
+          }}
+          onPointerOver={(event) => {
+            if (event.pointerType === 'touch') return;
+            if (isInsidePrBadge(event.target)) {
+              window.clearTimeout(openTimerRef.current);
+              openTimerRef.current = undefined;
+              if (open) dismissForNavigation();
+              return;
+            }
+            // Only re-arm hover when sliding off the PR badge back onto the row,
+            // never when moving between ordinary children after a click closed it.
+            if (
+              isInsidePrBadge(event.relatedTarget) &&
+              !open &&
+              openTimerRef.current === undefined &&
+              !hoverSuppressedRef.current &&
+              event.currentTarget.contains(event.target as Node)
+            ) {
               openAfterDelay();
             }
           }}

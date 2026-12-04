@@ -63,7 +63,17 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge).toBeVisible();
   await expect(badge).toContainText('#17417');
   await expect(badge.locator('[data-web-shell-pr-attention]')).toHaveCount(0);
-  await expect(badge).toHaveAttribute('title', /Review required/);
+  await expect(badge).not.toHaveAttribute('title');
+  await badge.hover();
+  const badgeTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(badgeTooltip).toContainText('Review required');
+  await expect(badgeTooltip).toContainText('Synced ');
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(0);
 
   // Publish new observation: conflict, failing CI, changes_requested, comment, and remote head change.
   scenario.sessions[0]!.prs = [
@@ -97,12 +107,43 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   ).toBeVisible();
   await expect(badge.locator('[data-pr-signal="comment"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="remote"]')).toBeVisible();
-  await expect(badge).toHaveAttribute('title', /CI \/ unit, CI \/ lint/);
-  await expect(badge).toHaveAttribute(
-    'title',
+
+  // Hovering the badge opens the rich legend tooltip without also opening the
+  // outer session-details popover.
+  await badge.hover();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(badgeTooltip).toContainText('Merge conflict');
+  await expect(badgeTooltip).toContainText('CI failing (2)');
+  await expect(badgeTooltip).toContainText('CI / unit, CI / lint');
+  await expect(badgeTooltip).toContainText('Changes requested');
+  await expect(badgeTooltip).toContainText(
     /New comment by @octocat · \d+ min ago/,
   );
-  await expect(badge).toHaveAttribute('title', /Synced /);
+  await expect(badgeTooltip).toContainText('Remote head bbbbbbb');
+  await expect(badgeTooltip).toContainText('Synced ');
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(0);
+
+  // Hovering the session title opens the session details popover with the
+  // signals expanded inline into readable text rows.
+  await page.getByText('PR attention fixture', { exact: true }).first().hover();
+  const detailsDialog = page
+    .locator('[data-web-shell-session-details-content]')
+    .first();
+  await expect(detailsDialog).toBeVisible();
+  const detailsList = detailsDialog.locator(
+    '[data-web-shell-pr-attention-details]',
+  );
+  await expect(detailsList).toBeVisible();
+  await expect(detailsList).toContainText('Merge conflict');
+  await expect(detailsList).toContainText('CI failing (2)');
+  await expect(detailsList).toContainText('CI / unit, CI / lint');
+  await expect(detailsList).toContainText('Changes requested');
+  await expect(detailsList).toContainText(
+    /New comment by @octocat · \d+ min ago/,
+  );
+  await expect(detailsList).toContainText('Remote head bbbbbbb');
 
   // Clicking the badge acknowledges the displayed head and comment (block popup navigation).
   await page.evaluate(() => {

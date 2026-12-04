@@ -397,18 +397,27 @@ describe('SessionDetailsTooltip', () => {
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]')!;
       expect(
-        details.querySelector('[data-pr-signal="conflict"]'),
-      ).not.toBeNull();
-      expect(details.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
-        '6',
-      );
+        details.querySelector('[data-pr-signal="conflict"]')?.textContent,
+      ).toContain('Merge conflict');
       expect(
-        details.querySelector('[data-pr-signal="changes_requested"]'),
-      ).not.toBeNull();
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI failing (6)');
+      expect(
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI / unit (+5 more)');
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]')
+          ?.textContent,
+      ).toContain('Changes requested');
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Synced 2 min ago',
+      );
       const link = details.querySelector(
         'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
       );
-      expect(link?.getAttribute('title')).toContain('Synced 2 min ago');
+      expect(link?.getAttribute('title')).toBe(
+        'https://github.com/QwenLM/qwen-code/pull/17417',
+      );
 
       // Re-render with newer headSha and latestComment, then click the details anchor to acknowledge (R2-8).
       act(() =>
@@ -451,9 +460,11 @@ describe('SessionDetailsTooltip', () => {
         ),
       );
       expect(
-        details.querySelector('[data-pr-signal="comment"]'),
-      ).not.toBeNull();
-      expect(details.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+        details.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @octocat');
+      expect(
+        details.querySelector('[data-pr-signal="remote"]')?.textContent,
+      ).toContain('Remote head bbbbbbb');
 
       act(() => {
         link?.dispatchEvent(
@@ -643,13 +654,124 @@ describe('SessionDetailsTooltip', () => {
       );
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]')!;
-      const prALink = details.querySelector(
-        'a[href="https://github.com/QwenLM/qwen-code/pull/101"]',
+      const prAGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="101"]',
       );
-      expect(prALink).not.toBeNull();
+      const prBGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="102"]',
+      );
+      expect(prAGroup).not.toBeNull();
       expect(
-        prALink!.querySelector('[data-pr-signal="comment"]'),
-      ).not.toBeNull();
+        prAGroup!.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @reviewer');
+      expect(prBGroup?.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers to the PR badge tooltip when hovering over a PR badge inside the row', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-badge-avoid-overlap',
+                workspaceCwd: '/workspace',
+                prs: [sessionPr],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <div data-test-row="">
+                <span data-test-title="">Session title</span>
+                <SessionPrBadge
+                  sessionId="pr-badge-avoid-overlap"
+                  prs={[sessionPr]}
+                  compact
+                />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const title = container.querySelector('[data-test-title]')!;
+      const badge = container.querySelector('a[data-web-shell-pr-badge]')!;
+
+      // Hovering directly over the PR badge must not open the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Sliding off the PR badge back onto the session title opens the outer details popover.
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: badge,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+      // Sliding back onto the PR badge immediately closes the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: title,
+          }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Moving between ordinary row children after dismissal must not re-open the popover.
+      const row = container.querySelector('[data-test-row]')!;
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: row,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
