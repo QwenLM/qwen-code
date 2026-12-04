@@ -3177,7 +3177,7 @@ describe('qwen-autofix workflow', () => {
 
   it('posts a human-handoff marker when review addressing reaches a terminal handoff', () => {
     expect(reviewAddressReportStep).toContain(
-      "GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'",
+      "GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT || secrets.CI_BOT_PAT }}'",
     );
     expect(reviewAddressReportStep).toContain(
       "NEWEST: '${{ steps.prepare.outputs.newest }}'",
