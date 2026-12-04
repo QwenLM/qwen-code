@@ -411,6 +411,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_source_metadata',
       'session_side_task',
       'session_sub_session_send',
+      'remote_session_access',
       'session_prompt',
       'session_references',
       'session_turn_status',
