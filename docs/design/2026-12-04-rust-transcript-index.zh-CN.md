@@ -73,7 +73,7 @@ qwen-session-scan prune-transcript <file_path> \
    - `stdout` 首行输出 JSON 头 `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`，随后每个非空物理行输出 `<offset>\t<length>\t<pruned_or_verbatim_json>\n`。
 4. **多线程并行 `pread` 分片（Unix）：**
    - 当待扫区间 ≥ `1 MiB` 且 `threads > 1` 时，按 `min(available_parallelism, 8)` 均分区间，用小步长 `read_at` 将切分点对齐到下一个 `\n`。
-   - 各线程按全局 `start_offset + k * 64 KiB` 网格对齐做 `64 KiB` `read_at`（与 JS `READ_CHUNK_SIZE` 完全对齐，确保任意分区内跨块超长行的 `pageBytes` 计量与 JS 逐字节一致），每累计 `128 KiB` 经每分区有界 `sync_channel`（容量 `4`，8 线程总待写缓冲上界约 `4 MiB`）流式交付主线程；主线程按分片原始顺序直写 `stdout`，在保证记录顺序与 `sequence` 100% 确定性的同时严格封顶峰值 RSS。
+   - 各线程按全局 `start_offset + k * 64 KiB` 网格对齐做 `64 KiB` `read_at`（与 JS `READ_CHUNK_SIZE` 完全对齐，确保任意分区内跨块超长行的 `pageBytes` 计量与 JS 逐字节一致），每累计 `128 KiB` 经每分区有界 `sync_channel`（容量 `4`）流式交付主线程；主线程按分片原始顺序直写 `stdout`，在保证记录顺序与 `sequence` 100% 确定性的同时，峰值 RSS 与文件总大小解耦，按 `O(workers × max(4 × 128 KiB, line_size))` 有界（48 MiB 混合语料实测约 9.8 MiB；当单条用户消息本身超过 128 KiB 刷写批次时随最长单行放大）。注：在几乎无可裁剪字段的纯长用户文本场景下，进程通信与二次解析开销会使 Rust 轨比纯 JS 慢约 1.5×（可用 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` 关闭），而在含工具输出与遥测的真实混合生产会话上稳定提速 1.8×–2.9×。
 
 ### 3.2 无损字段裁剪契约
 

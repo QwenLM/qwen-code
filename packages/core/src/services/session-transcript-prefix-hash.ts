@@ -23,29 +23,49 @@ const backgroundWorkerByPromise = new WeakMap<
   { worker: Worker; waiters: number }
 >();
 
+export function matchesSnapshotStats(
+  st: {
+    isFile(): boolean;
+    dev: number;
+    ino: number;
+    size: number;
+    mtimeMs: number;
+  },
+  dev: number,
+  ino: number,
+  snapshotSize: number,
+  lastUpdated: string,
+  allowAppend: boolean,
+): boolean {
+  if (!st.isFile() || st.dev !== dev || st.ino !== ino) return false;
+  if (allowAppend && st.size > snapshotSize) return true;
+  return (
+    st.size === snapshotSize &&
+    new Date(st.mtimeMs).toISOString() === lastUpdated
+  );
+}
+
 function hashSnapshotRangeSync(
   filePath: string,
   fileIdentity: TranscriptFileIdentity,
   snapshotSize: number,
   lastUpdated: string,
 ): string {
-  const matchesPreRead = (st: fs.Stats): boolean =>
-    st.isFile() &&
-    st.dev === fileIdentity.dev &&
-    st.ino === fileIdentity.ino &&
-    st.size === snapshotSize &&
-    new Date(st.mtimeMs).toISOString() === lastUpdated;
-  const matchesPostRead = (st: fs.Stats): boolean =>
-    st.isFile() &&
-    st.dev === fileIdentity.dev &&
-    st.ino === fileIdentity.ino &&
-    (st.size > snapshotSize ||
-      (st.size === snapshotSize &&
-        new Date(st.mtimeMs).toISOString() === lastUpdated));
   let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, 'r');
-    if (!matchesPreRead(fs.fstatSync(fd))) return '';
+    if (
+      !matchesSnapshotStats(
+        fs.fstatSync(fd),
+        fileIdentity.dev,
+        fileIdentity.ino,
+        snapshotSize,
+        lastUpdated,
+        false,
+      )
+    ) {
+      return '';
+    }
     const hash = crypto.createHash('sha256');
     const buf = Buffer.allocUnsafe(
       Math.min(PREFIX_HASH_CHUNK_BYTES, snapshotSize),
@@ -65,7 +85,16 @@ function hashSnapshotRangeSync(
       offset += n;
       remaining -= n;
     }
-    return matchesPostRead(fs.fstatSync(fd)) ? hash.digest('hex') : '';
+    return matchesSnapshotStats(
+      fs.fstatSync(fd),
+      fileIdentity.dev,
+      fileIdentity.ino,
+      snapshotSize,
+      lastUpdated,
+      true,
+    )
+      ? hash.digest('hex')
+      : '';
   } catch {
     return '';
   } finally {
@@ -105,23 +134,12 @@ const BACKGROUND_SHA256_WORKER_SOURCE = `'use strict';
   const { parentPort, workerData } = require('node:worker_threads');
 
   const { filePath, dev, ino, snapshotSize, lastUpdated, chunkBytes } = workerData;
-  const matchesPreRead = (st) =>
-    st.isFile() &&
-    st.dev === dev &&
-    st.ino === ino &&
-    st.size === snapshotSize &&
-    new Date(st.mtimeMs).toISOString() === lastUpdated;
-  const matchesPostRead = (st) =>
-    st.isFile() &&
-    st.dev === dev &&
-    st.ino === ino &&
-    (st.size > snapshotSize ||
-      (st.size === snapshotSize && new Date(st.mtimeMs).toISOString() === lastUpdated));
+  const matchesSnapshot = ${matchesSnapshotStats.toString()};
 
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
-    if (!matchesPreRead(fs.fstatSync(fd))) {
+    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated, false)) {
       parentPort.postMessage('');
       return;
     }
@@ -140,7 +158,7 @@ const BACKGROUND_SHA256_WORKER_SOURCE = `'use strict';
       offset += n;
       remaining -= n;
     }
-    if (!matchesPostRead(fs.fstatSync(fd))) {
+    if (!matchesSnapshot(fs.fstatSync(fd), dev, ino, snapshotSize, lastUpdated, true)) {
       parentPort.postMessage('');
       return;
     }
@@ -182,19 +200,13 @@ export function startBackgroundPrefixSha256(
         chunkBytes: PREFIX_HASH_CHUNK_BYTES,
       },
     });
-    let trackedPromise: Promise<string> | undefined;
     const promise = new Promise<string>((resolve) => {
       let settled = false;
-      const cleanup = () => {
-        cancelSignal?.removeEventListener('abort', onCancel);
-        if (trackedPromise) {
-          backgroundWorkerByPromise.delete(trackedPromise);
-        }
-      };
       const done = (hex: string) => {
         if (settled) return;
         settled = true;
-        cleanup();
+        cancelSignal?.removeEventListener('abort', onCancel);
+        backgroundWorkerByPromise.delete(promise);
         const valid = hex.length === PREFIX_SHA256_HEX_LENGTH ? hex : '';
         if (valid.length === 0) {
           void worker.terminate();
@@ -214,7 +226,6 @@ export function startBackgroundPrefixSha256(
       // the underlying MessagePort when a `message` listener is attached.
       worker.unref();
     });
-    trackedPromise = promise;
     backgroundWorkerByPromise.set(promise, { worker, waiters: 0 });
     return promise;
   } catch {

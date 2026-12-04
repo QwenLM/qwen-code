@@ -256,26 +256,59 @@ try {
   const probeMs = performance.now() - tProbe;
   assert.ok(meta && meta.bytesRead === size, 'Rust helper must be active');
 
-  const jsArm = await runArm(reader, sessionId, true);
-  const rustArm = await runArm(reader, sessionId, false);
+  const median = (values) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1
+      ? sorted[mid]
+      : (sorted[mid - 1] + sorted[mid]) / 2;
+  };
 
-  assert.deepStrictEqual(rustArm.turnIndex, jsArm.turnIndex);
-  assert.deepStrictEqual(rustArm.page, jsArm.page);
-  assert.equal(rustArm.lastPrompt, jsArm.lastPrompt);
+  // Warm up both arms once before timed measurements, then alternate arm order
+  // across 3 interleaved rounds to eliminate warm-up order bias.
+  const warmJs = await runArm(reader, sessionId, true);
+  const warmRust = await runArm(reader, sessionId, false);
+  assert.deepStrictEqual(warmRust.turnIndex, warmJs.turnIndex);
+  assert.deepStrictEqual(warmRust.page, warmJs.page);
+  assert.equal(warmRust.lastPrompt, warmJs.lastPrompt);
+
+  const jsWalls = [];
+  const rustWalls = [];
+  const jsLags = [];
+  const rustLags = [];
+  for (let round = 0; round < 3; round += 1) {
+    const rustFirst = round % 2 === 1;
+    const first = await runArm(reader, sessionId, !rustFirst);
+    const second = await runArm(reader, sessionId, rustFirst);
+    const jsArm = rustFirst ? second : first;
+    const rustArm = rustFirst ? first : second;
+    assert.deepStrictEqual(rustArm.turnIndex, jsArm.turnIndex);
+    assert.deepStrictEqual(rustArm.page, jsArm.page);
+    assert.equal(rustArm.lastPrompt, jsArm.lastPrompt);
+    jsWalls.push(jsArm.wallMs);
+    rustWalls.push(rustArm.wallMs);
+    jsLags.push(jsArm.maxLagMs);
+    rustLags.push(rustArm.maxLagMs);
+  }
+
+  const jsMedMs = median(jsWalls);
+  const rustMedMs = median(rustWalls);
+  const jsMedLag = median(jsLags);
+  const rustMedLag = median(rustLags);
 
   const sizeMB = (size / 1024 / 1024).toFixed(2);
   const prunedMB = (prunedBytes / 1024 / 1024).toFixed(2);
   const shrink = (size / Math.max(1, prunedBytes)).toFixed(1);
-  const speedup = (jsArm.wallMs / rustArm.wallMs).toFixed(2);
+  const speedup = (jsMedMs / rustMedMs).toFixed(2);
 
   console.log(
-    '| Size | Pruned (Ratio) | Lines | Rust Stream | JS Cold Build | Rust Cold Build | Speedup | JS Max Lag | Rust Max Lag | Parity |',
+    '| Size | Pruned (Ratio) | Lines | Rust Stream | JS Median (3x interleaved) | Rust Median (3x interleaved) | Speedup | JS Max Lag | Rust Max Lag | Parity |',
   );
   console.log(
     '| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
   );
   console.log(
-    `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsArm.wallMs.toFixed(0)} ms | ${rustArm.wallMs.toFixed(0)} ms | ${speedup}x | ${jsArm.maxLagMs.toFixed(0)} ms | ${rustArm.maxLagMs.toFixed(0)} ms | 100% |`,
+    `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | 100% |`,
   );
 } finally {
   if (tmpDir) {

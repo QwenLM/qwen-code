@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   hashDeltaPrefixSha256,
+  matchesSnapshotStats,
   resolveIncrementalPrefixSha256,
   startBackgroundPrefixSha256,
   type PrefixSha256Holder,
@@ -332,5 +333,47 @@ describe('session-transcript-prefix-hash', () => {
     expect(seenAllowAppend).toEqual([false, true]);
     expect(fs.statSync(file).size).toBe(snapshotSize + trailingAppend.length);
     expect(hex).toBe(expected);
+  });
+
+  it('matchesSnapshotStats enforces strict pre-read and allowAppend post-read semantics', () => {
+    const mtimeMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const lastUpdated = new Date(mtimeMs).toISOString();
+    const base = {
+      isFile: () => true,
+      dev: 1,
+      ino: 2,
+      size: 1000,
+      mtimeMs,
+    };
+
+    expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated, false)).toBe(
+      true,
+    );
+    expect(matchesSnapshotStats(base, 1, 2, 1000, lastUpdated, true)).toBe(
+      true,
+    );
+
+    // File grew (benign append): rejected pre-read, accepted post-read
+    const grown = { ...base, size: 1500, mtimeMs: mtimeMs + 5000 };
+    expect(matchesSnapshotStats(grown, 1, 2, 1000, lastUpdated, false)).toBe(
+      false,
+    );
+    expect(matchesSnapshotStats(grown, 1, 2, 1000, lastUpdated, true)).toBe(
+      true,
+    );
+
+    // Equal-size mtime change, truncation, or inode change: rejected both pre- and post-read
+    const equalRewrite = { ...base, mtimeMs: mtimeMs + 1000 };
+    expect(
+      matchesSnapshotStats(equalRewrite, 1, 2, 1000, lastUpdated, true),
+    ).toBe(false);
+    const truncated = { ...base, size: 900 };
+    expect(matchesSnapshotStats(truncated, 1, 2, 1000, lastUpdated, true)).toBe(
+      false,
+    );
+    const replacedInode = { ...base, size: 1500, ino: 3 };
+    expect(
+      matchesSnapshotStats(replacedInode, 1, 2, 1000, lastUpdated, true),
+    ).toBe(false);
   });
 });
