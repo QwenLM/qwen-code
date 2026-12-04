@@ -189,6 +189,19 @@ public final class HostedHarnessClient implements AutoCloseable {
         this.attachmentRetirementListener = listener;
     }
 
+    /**
+     * Locally retires a cached attachment reference without issuing a network request, cancelling its
+     * scheduled heartbeat if this client still tracks that exact client id.
+     */
+    public void retireAttachment(HarnessSessionRef session) {
+        if (session == null
+                || session.getHarnessSessionId() == null
+                || session.getHarnessClientId() == null) {
+            return;
+        }
+        removeAttachment(session);
+    }
+
     public Map<String, Object> prepareManagedPackage(Map<String, Object> metadata, InputStream source) {
         Map<String, Object> result = managedPackageRequest("prepare", metadata, source);
         requireUuid(JsonSupport.requiredString(result, "preparationId", "Package preparation"), "preparationId");
@@ -1705,6 +1718,22 @@ public final class HostedHarnessClient implements AutoCloseable {
     public void pushEvents(HarnessSessionRef session, String turnId, String promptId, String eventEpoch,
             long afterSequence) {
         HarnessSessionRef ref = requireSessionRef(session);
+        doPushEvents(ref.getHarnessSessionId(), ref.getHarnessClientId(), turnId, promptId, eventEpoch, afterSequence);
+    }
+
+    /**
+     * Unattached variant of {@link #pushEvents} for a control-plane replica whose local attachment cache is cold:
+     * omits {@code X-Qwen-Client-Id} so a pull holder can restart event ingest without loading or taking over.
+     */
+    public void pushUnattachedEvents(String harnessSessionId, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        ensureOpen();
+        doPushEvents(requireUuid(harnessSessionId, "harnessSessionId"), null, turnId, promptId, eventEpoch,
+                afterSequence);
+    }
+
+    private void doPushEvents(String sessionId, String clientId, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
         if (turnId == null || turnId.isEmpty() || turnId.length() > 64 || afterSequence < 0) {
             throw new IllegalArgumentException("Invalid Hosted event push");
         }
@@ -1714,8 +1743,8 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new DaemonException("Hosted event push is unavailable");
         }
         String operation = "POST /session/:id/events/push";
-        HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/events/push",
-                body, ref.getHarnessSessionId(), ref.getHarnessClientId(), operation);
+        HttpSupport.Response response = sendMutation(sessionPath(sessionId) + "/events/push",
+                body, sessionId, clientId, operation);
         requireMutationStatus(response, 202, operation);
     }
 

@@ -187,7 +187,7 @@ class ManagedStoreDecompositionTest {
                 readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false
                 publishAgentSkills/4::REQUIRED:READ_COMMITTED:false publishInheritedExtensionResource/4::REQUIRED:READ_COMMITTED:false publishToolResult/4::REQUIRED:READ_COMMITTED:false
                 publishToolResult/5::REQUIRED:READ_COMMITTED:false toolResultLimit/1:-
-                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7::REQUIRED:DEFAULT:false
+                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7::REQUIRED:DEFAULT:true
                 commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:-
                 """);
     }

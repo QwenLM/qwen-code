@@ -878,7 +878,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     // run, so the watch's own turn finishing during an
                     // auto-stop answers held, never busy (#13896).
                     boolean fenced = watch == null;
-                    context.lock();
+                    if (fenced) {
+                        context.lock();
+                    }
                     try {
                         bindingRegistry.requireReadySessionRecord(context);
                         if (ManagedExtensionCommandProtocol.isOperation(immutable)) {
@@ -892,7 +894,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             context.beginControl();
                         }
                     } finally {
-                        context.unlock();
+                        if (fenced) {
+                            context.unlock();
+                        }
                     }
                     CompletionStage<Object> result;
                     try {
@@ -1161,21 +1165,16 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(
                 harnessSessionId, runtimeSessionId)
                 .thenApply(context -> {
-                    context.lock();
-                    try {
-                        bindingRegistry.requireReadySessionRecord(context);
-                        ToolExecutionRecord record = executionState.requireExecution(context, executionId);
-                        if (!ProviderRuntimeProtocol.isReference(record.getReference())) {
-                            throw invalid("runtime_payload_invalid", "Deferred execution requires payloadJson");
-                        }
-                        ProviderRuntimeProtocol.reference(record.getReference(), runtimeSessionId);
-                        if (shouldDriveDispatch(record)) {
-                            executionDispatcher.beginDispatch(context, record);
-                        }
-                        return executionState.requireExecution(context, executionId);
-                    } finally {
-                        context.unlock();
+                    bindingRegistry.requireReadySessionRecord(context);
+                    ToolExecutionRecord record = executionState.requireExecution(context, executionId);
+                    if (!ProviderRuntimeProtocol.isReference(record.getReference())) {
+                        throw invalid("runtime_payload_invalid", "Deferred execution requires payloadJson");
                     }
+                    ProviderRuntimeProtocol.reference(record.getReference(), runtimeSessionId);
+                    if (shouldDriveDispatch(record)) {
+                        executionDispatcher.beginDispatch(context, record);
+                    }
+                    return executionState.requireExecution(context, executionId);
                 });
         return mapStoreFailure(executionState.unknownWhenAdmissionClosed(started,
                 harnessSessionId, runtimeSessionId, executionId));
@@ -1570,17 +1569,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "Runtime Session belongs to another Harness Session");
             }
             requireLifecycleRelease(context.binding().getRequest(), context.session(), authority);
-            // The check and the clear share the lock every acquire records
-            // its claim under, so a re-drive that claimed this identity
-            // after the block can never lose its mount to the old handback.
-            context.lock();
-            try {
-                if (!claimId.equals(context.mountClaim())) {
-                    throw conflict("runtime_session_conflict",
-                            "Mount claim was superseded by a later acquire");
-                }
-            } finally {
-                context.unlock();
+            // Fast pre-check before the sweep; releaseMountAfterSweep re-checks
+            // mountClaim under context.lock() alongside the mount handback.
+            if (!claimId.equals(context.mountClaim())) {
+                throw conflict("runtime_session_conflict",
+                        "Mount claim was superseded by a later acquire");
             }
             // R17-2 / R18-1: observe the unproven background rows (stop nothing —
             // observe-and-hold, #13800), then hand back under the claim/busy/

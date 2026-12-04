@@ -101,14 +101,11 @@ class HostedWorkflowFaultGatesIT {
         String node = System.getProperty("node.executable");
         Files.createDirectory(temporary.resolve("runtime"));
         // The publication service base-url must name the public connector
-        // before boot — and so must the two loopback peers the driver
-        // owns: the store proxy (the server-side session-store.base-url,
-        // so the relay-created child Session's store traffic crosses it)
-        // and the packaged Harness (harness.base-url). All three ports are
-        // pinned before Spring boots.
+        // before boot — and so must the store proxy the driver owns (the
+        // server-side session-store.base-url, so the relay-created child
+        // Session's store traffic crosses it).
         int port = reservePort();
         int storeProxyPort = reservePort();
-        int harnessPort = reservePort();
 
         var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1",
                 "--server.port=" + port,
@@ -227,7 +224,6 @@ class HostedWorkflowFaultGatesIT {
             driverConfig.put("statusGateUrl", "http://127.0.0.1:"
                     + gateServer.getAddress().getPort());
             driverConfig.put("storeProxyPort", storeProxyPort);
-            driverConfig.put("harnessPort", harnessPort);
             driverConfig.put("cases", sessions);
             driverConfig.put("resultFile", resultFile.toString());
             json.writeValue(config.toFile(), driverConfig);

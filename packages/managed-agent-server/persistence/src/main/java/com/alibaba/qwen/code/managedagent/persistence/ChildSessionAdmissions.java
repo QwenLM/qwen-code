@@ -95,7 +95,7 @@ final class ChildSessionAdmissions {
         List<WorkspaceCommand> existing = findWorkspaceCommand(tenantId,
                 childActorOf(parentSessionId), idempotencyKey);
         if (existing.isEmpty()) {
-            WorkspaceMigrationAdmission.requireSessionOpen(jdbc, tenantId, parentSessionId);
+            WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, parentSessionId);
         }
         SessionRecord parent = storeRows.requireSessionForUpdate(tenantId,
                 parentSessionId);

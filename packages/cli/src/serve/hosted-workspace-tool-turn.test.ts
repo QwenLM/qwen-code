@@ -6036,6 +6036,32 @@ it('accepts the runtime foreground spelling is_background false', async () => {
   });
 });
 
+it('gives a long foreground Shell its requested timeout plus observation slack', async () => {
+  turn = createTurn(true);
+  broker.execute.mockResolvedValue({
+    executionStatus: 'not_started',
+    responseParts: [],
+    error: { message: 'command validation failed' },
+    capture: null,
+  });
+  const args = { command: 'pwd', timeout: 300_000 };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  const signal = new AbortController().signal;
+  await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(String),
+    signal,
+    360_000,
+    false,
+  );
+});
+
 it('registers a foreground shell capture under the mapped Runtime identity', async () => {
   // The wake-turn shape: the logical prompt id carries a colon, and the
   // Broker reports a different Runtime identity (this double reports

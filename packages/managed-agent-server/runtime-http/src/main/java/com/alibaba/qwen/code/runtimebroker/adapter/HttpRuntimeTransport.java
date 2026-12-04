@@ -1558,6 +1558,14 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .PUT(body).build();
         var exchange = client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
         var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
+            if (response.statusCode() == 413) {
+                throw error(413, "managed_extension_upload_too_large",
+                        "Managed Runtime refused the extension package archive as too large.", false);
+            }
+            if (response.statusCode() >= 500) {
+                throw error(response.statusCode(), "managed_runtime_unavailable",
+                        "Managed Runtime extension package upload is unavailable.", true);
+            }
             if (response.statusCode() != 200 || response.body().overflow()
                     || !"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
                     || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))

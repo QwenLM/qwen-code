@@ -209,11 +209,14 @@ test('renders separated server and pull-only Harness Deployments over internal H
     harnessEnv.QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP,
     undefined,
   );
-  assert.equal(
-    harness.args[harness.args.indexOf('--hostname') + 1],
-    '127.0.0.1',
-  );
-  assert.equal(harness.args[harness.args.indexOf('--port') + 1], '4170');
+  assert.deepEqual(harness.args, [
+    'serve',
+    '--profile',
+    'hosted-harness',
+    '--no-web',
+  ]);
+  assert.equal(harness.args.includes('--hostname'), false);
+  assert.equal(harness.args.includes('--port'), false);
   assert.deepEqual(
     serverEnv.QWEN_MANAGED_AGENT_HARNESS_TOKEN.valueFrom,
     harnessEnv.QWEN_SERVER_TOKEN.valueFrom,
@@ -230,11 +233,15 @@ test('renders separated server and pull-only Harness Deployments over internal H
   ]) {
     assert.equal(harnessEnv[serverOnlyKey], undefined, serverOnlyKey);
   }
-  const probe = harness.readinessProbe.exec;
-  assert(probe.command[2].includes('http://127.0.0.1:4170/health'));
-  assert.match(probe.command[2], /Bearer.*QWEN_SERVER_TOKEN/);
-  assert.deepEqual(harness.startupProbe.exec, probe);
-  assert.deepEqual(harness.livenessProbe.exec, probe);
+  const aliveProbe = harness.livenessProbe.exec;
+  assert(aliveProbe.command[2].includes('hosted-harness-health.json'));
+  assert(aliveProbe.command[2].includes('qwen-hosted-harness-health/1'));
+  assert(!aliveProbe.command[2].includes('127.0.0.1:4170'));
+  assert.deepEqual(harness.startupProbe.exec, aliveProbe);
+  const readyProbe = harness.readinessProbe.exec;
+  assert(readyProbe.command[2].includes('hosted-harness-health.json'));
+  assert(readyProbe.command[2].includes("d.state!=='ACCEPTING'"));
+  assert(readyProbe.command[2].includes("d.pollStatus!=='ok'"));
   for (const [name, mountPath] of [
     ['harness-home', harnessEnv.QWEN_HOME.value],
     ['harness-tmp', '/tmp'],

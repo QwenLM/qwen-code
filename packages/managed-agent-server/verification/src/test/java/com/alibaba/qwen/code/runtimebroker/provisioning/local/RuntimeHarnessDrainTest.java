@@ -701,15 +701,19 @@ public class RuntimeHarnessDrainTest {
             var close = service.drainHarnessSession("tenant", "harness").toCompletableFuture();
             assertEquals("LOST".equals(state) ? RuntimeBindingRecord.State.LOST : RuntimeBindingRecord.State.DRAINING,
                     registry.findById(binding.getBindingId()).getState());
-            assertEquals("runtime_placement_recovery_required",
-                    assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+            RuntimeBrokerException duringDrain = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rival));
+            assertEquals("runtime_placement_recovery_required", duringDrain.getCode());
+            assertEquals("RECOVERY_BLOCKED".equals(state), duringDrain.isRetryable());
             registry.findOrCreate(new RuntimeProvisionRequest(rivalScope, "unrelated", "local-process", "other-storage"));
             stop.completeExceptionally(LocalRuntimeStore.blocked());
             var failure = assertThrows(ExecutionException.class, close::get);
             assertEquals("runtime_broker_recovery_blocked", ((RuntimeBrokerException) failure.getCause()).getCode());
             assertNull(registry.findById(binding.getBindingId()).getDrainReceipt());
-            assertEquals("runtime_placement_recovery_required",
-                    assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+            RuntimeBrokerException afterFailure = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rival));
+            assertEquals("runtime_placement_recovery_required", afterFailure.getCode());
+            assertEquals("RECOVERY_BLOCKED".equals(state), afterFailure.isRetryable());
             provisioner.stop = null;
             service.drainHarnessSession("tenant", "harness").toCompletableFuture().get();
             assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(binding.getBindingId()).getState());

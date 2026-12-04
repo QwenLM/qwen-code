@@ -176,7 +176,7 @@ final class JournalWriterLifecycle {
         JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
                 tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         fencing.lockSessionFirst(tenantId, sessionId);
-        WorkspaceMigrationAdmission.requireSessionOpen(jdbc, tenantId, sessionId, request.workspaceId());
+        WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, sessionId, request.workspaceId());
         storeRows.ensureSessionRoot(tenantId, sessionId);
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), true);
         bindControlSessionStorage(tenantId, request.workspaceId(), sessionId);
@@ -542,7 +542,7 @@ final class JournalWriterLifecycle {
                 + " AND domain = ? AND record_id = ? AND record_kind = 'DOMAIN'",
                 (row, index) -> row.getString(1), tenantId, sessionId, JdbcHarnessPlacementStore.RELEASE_DOMAIN, recordId);
         if (!saved.isEmpty()) {
-            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst());
+            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst(), false);
             if (resource == null) {
                 throw JdbcHarnessPlacementStore.blocked("harness_release_receipt_missing");
             }
@@ -671,9 +671,9 @@ final class JournalWriterLifecycle {
         fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
         JournalStoreRows.validateStableId(writerId, "writerId", 128);
         JournalStoreRows.validateCounter(writerGeneration, "writerGeneration", 1);
-        fencing.requirePlacement(tenantId, workspaceId, sessionId, writerToken, writerId, false);
-        fencing.lockSessionFirst(tenantId, sessionId);
-        JournalStoreRows.HeadRow head = fencing.requireHeadAfterRootLock(tenantId, sessionId);
+        fencing.requirePlacementReadOnly(tenantId, workspaceId, sessionId, writerToken, writerId, false);
+        ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
         if (sealed && "SEALED".equals(head.state())) {
             // The clean-sealed release arm's proof: the sealed incarnation
@@ -701,8 +701,7 @@ final class JournalWriterLifecycle {
         List<Timestamp> leases =
                 jdbc.query(
                         "SELECT writer_lease_until FROM ma_session_head WHERE tenant_id = ? AND"
-                            + " harness_session_id = ? AND state ="
-                            + " 'ACTIVE' FOR UPDATE",
+                            + " harness_session_id = ? AND state = 'ACTIVE' FOR UPDATE",
                         (result, row) -> ManagedSchemaTime.timestamp(result, "writer_lease_until"),
                         tenantId,
                         sessionId);

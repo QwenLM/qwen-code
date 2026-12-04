@@ -17,6 +17,7 @@ import {
 import {
   maybeOpenWebShellBrowser,
   serveCommand,
+  validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
@@ -184,6 +185,31 @@ describe('serve command args', () => {
     expect(() =>
       validateManagedLocalFlags(['--managed', '--port=0', '--no-open']),
     ).not.toThrow();
+    expect(() =>
+      validateHostedHarnessPullFlags([
+        '--profile',
+        'hosted-harness',
+        '--no-web',
+      ]),
+    ).not.toThrow();
+    for (const flag of [
+      '--port',
+      '--port=4170',
+      '-p',
+      '--hostname',
+      '--hostname=127.0.0.1',
+      '--tls-cert',
+      '--tls-key',
+    ]) {
+      expect(() =>
+        validateHostedHarnessPullFlags([
+          '--profile',
+          'hosted-harness',
+          '--no-web',
+          flag,
+        ]),
+      ).toThrow(/QWEN_MANAGED_HARNESS_WORK_URL/);
+    }
     for (const flag of [
       '--workspace',
       '--max-sessions=2',

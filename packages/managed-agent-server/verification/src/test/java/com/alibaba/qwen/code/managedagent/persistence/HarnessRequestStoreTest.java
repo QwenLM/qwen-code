@@ -37,10 +37,10 @@ public class HarnessRequestStoreTest {
     private static final String TENANT = "tenant";
     private static final String SESSION = "session";
     private static final String PREPARE = "/internal/hosted-harness/v1/managed-packages/linked/prepare";
-    private JdbcTemplate jdbc;
-    private TransactionTemplate tx;
+    JdbcTemplate jdbc;
+    TransactionTemplate tx;
     private JdbcHarnessPlacementStore placements;
-    private JdbcHarnessRequestStore requests;
+    JdbcHarnessRequestStore requests;
     private JdbcHarnessRequestStore otherReplica;
     private DataSource source;
 
@@ -439,12 +439,12 @@ public class HarnessRequestStoreTest {
                 .containsExactly("kept-0", "kept-1", "kept-2");
     }
 
-    private void session(String session) {
+    void session(String session) {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, session);
     }
 
-    private Placement assign(String session, String instance, String boot) {
+    Placement assign(String session, String instance, String boot) {
         placements.recordDemand(TENANT, session);
         Placement placement = tx.execute(status -> placements.claim(TENANT, session,
                 new Placement(TENANT, session, null, null, null, 0, "ACTIVE"), instance, boot).placement());
@@ -481,7 +481,7 @@ public class HarnessRequestStoreTest {
         return Boolean.TRUE.equals(tx.execute(status -> store.reply(TENANT, requestId, boot, reply)));
     }
 
-    private static Exchange exchange(String path) {
+    static Exchange exchange(String path) {
         return new Exchange("POST", path, Map.of("Content-Type", "application/json"),
                 bytes("{\"decision\":\"approve\"}"));
     }

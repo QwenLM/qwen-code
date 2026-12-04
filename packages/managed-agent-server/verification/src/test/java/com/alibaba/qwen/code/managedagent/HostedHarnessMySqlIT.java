@@ -749,10 +749,14 @@ class HostedHarnessMySqlIT {
                 "model", Map.of("name", MODEL), "telemetry", Map.of("enabled", false),
                 "modelProviders", Map.of("openai", List.of(Map.of("id", MODEL,
                         "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
-        ProcessBuilder builder = new ProcessBuilder(System.getProperty("qwen.node", "node"),
-                cli.toString(), "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", "0", "--hostname", "127.0.0.1", "--require-auth", "--no-web",
-                "--workspace", workspace.toString()).directory(workspace.toFile())
+        List<String> args = new ArrayList<>(List.of(System.getProperty("qwen.node", "node"),
+                cli.toString(), "serve", "--profile", "hosted-harness", "--http-bridge"));
+        if (workUrl == null) {
+            args.addAll(List.of("--port", "0", "--hostname", "127.0.0.1"));
+        }
+        args.addAll(List.of("--require-auth", "--no-web", "--workspace", workspace.toString()));
+        Path healthFile = temporary.resolve("runtime").resolve("hosted-harness-health.json");
+        ProcessBuilder builder = new ProcessBuilder(args).directory(workspace.toFile())
                 .redirectErrorStream(true);
         Map<String, String> environment = builder.environment();
         environment.clear();
@@ -766,6 +770,7 @@ class HostedHarnessMySqlIT {
                 "OPENAI_API_KEY", "fake-local-key", "OPENAI_BASE_URL", modelUrl,
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN, "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString());
         if (workUrl != null) {
             environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
             environment.put("QWEN_MANAGED_HARNESS_WORK_URL", workUrl);
@@ -795,16 +800,27 @@ class HostedHarnessMySqlIT {
                 }
             }
         });
-        await(() -> {
-            assertThat(child.isAlive()).as("Hosted Harness exited:\n%s", logs()).isTrue();
-            var match = LISTENING.matcher(logs());
-            if (!match.find()) {
-                return false;
-            }
-            harnessPort = Integer.parseInt(match.group(1));
-            return true;
-        }, 30, "Hosted Harness startup");
-        await(this::harnessReady, 15, "Hosted Harness readiness");
+        if (workUrl != null) {
+            harnessPort = 0;
+            await(() -> {
+                assertThat(child.isAlive()).as("Hosted Harness exited:\n%s", logs()).isTrue();
+                JsonNode health = HostedGateTestSupport.readHarnessHealth(healthFile);
+                return health != null
+                        && health.path("pid").asLong(-1L) == child.pid()
+                        && !health.path("bootId").asText("").isBlank();
+            }, 30, "Hosted Harness pull startup");
+        } else {
+            await(() -> {
+                assertThat(child.isAlive()).as("Hosted Harness exited:\n%s", logs()).isTrue();
+                var match = LISTENING.matcher(logs());
+                if (!match.find()) {
+                    return false;
+                }
+                harnessPort = Integer.parseInt(match.group(1));
+                return true;
+            }, 30, "Hosted Harness startup");
+            await(this::harnessReady, 15, "Hosted Harness readiness");
+        }
     }
 
     private boolean harnessReady() {
