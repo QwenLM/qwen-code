@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
 import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
@@ -2524,6 +2525,29 @@ describe('package scripts', () => {
       expect(packageJson.scripts[script]).toContain(
         '--poolOptions.forks.maxForks 2',
       );
+    }
+  });
+
+  it('selects exactly the named test file for each SDK release filter', async () => {
+    const { scripts } = readPackageJson();
+    const { filter, options } = parseCLI(
+      scripts['test:integration:sdk:release'],
+    );
+    expect(filter.length).toBeGreaterThan(0);
+
+    const suite = await createVitest('test', { ...options, watch: false });
+    try {
+      for (const entry of filter) {
+        const files = await suite.globTestSpecifications([
+          path.posix.normalize(entry),
+        ]);
+        expect(
+          files.map(({ moduleId }) => path.normalize(moduleId)),
+          entry,
+        ).toEqual([path.resolve(root, 'integration-tests', entry)]);
+      }
+    } finally {
+      await suite.close();
     }
   });
 
