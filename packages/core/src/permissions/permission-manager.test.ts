@@ -3408,21 +3408,29 @@ describe('PermissionManager.removePersistentRule', () => {
   it('purges a persistent allow rule stashed by AUTO mode so restoreDangerousRules does not resurrect it', async () => {
     const pm = makePm({
       approvalMode: 'auto',
-      permissionsAllow: ['Bash(python:*)'],
+      permissionsAllow: ['Bash(python:*)', 'Agent(review)'],
     });
     expect(
       pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
-    ).toEqual(['Bash(python:*)']);
+    ).toEqual(['Bash(python:*)', 'Agent(review)']);
     expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
 
+    // A non-allow removal must not reach the AUTO allow stash.
+    expect(pm.removePersistentRule('Bash(python:*)', 'deny')).toBe(false);
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Bash(python:*)', 'Agent(review)']);
+
+    // Removing one stashed allow rule leaves sibling stashed rules intact.
     expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
     expect(
       pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
-    ).toEqual([]);
+    ).toEqual(['Agent(review)']);
     expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
 
     pm.restoreDangerousRules();
     expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
   });
 });
 
